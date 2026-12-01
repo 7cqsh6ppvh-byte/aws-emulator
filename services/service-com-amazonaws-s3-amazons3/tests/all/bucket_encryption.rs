@@ -20,11 +20,10 @@
 //!   server-side encryption with Amazon S3 managed keys (SSE-S3)"
 //!   (`GetBucketEncryption`'s documentation) and "General purpose buckets - By default, S3
 //!   Bucket Key is not enabled" (`ServerSideEncryptionRule$BucketKeyEnabled`): a bucket no
-//!   put has configured reports one `AES256` rule with the Bucket Key off — and the blocked
-//!   set every general purpose bucket carries, the customer-key type, since
-//!   `BlockedEncryptionTypes` is "a bucket-level setting … used to prevent the
-//!   upload of new objects encrypted with the specified server-side encryption type"
-//!   (`…$BlockedEncryptionTypes`) rather than a per-put one.
+//!   put has configured reports one `AES256` rule with the Bucket Key off and NO blocked
+//!   set, since blocking an encryption type is something a request does ("you can also
+//!   block encryption types using this operation", `PutBucketEncryption`'s own
+//!   documentation).
 //! * "This parameter is allowed if and only if `SSEAlgorithm` is set to `aws:kms` or
 //!   `aws:kms:dsse`" (`ApplyServerSideEncryptionByDefault$KMSMasterKeyID`): a rule naming a
 //!   KMS key beside any other algorithm is refused with `InvalidArgument` (HTTP 400).
@@ -134,20 +133,15 @@ impl Rule {
     /// `BucketKeyEnabled` is a switch with a documented off state ("General purpose
     /// buckets - By default, S3 Bucket Key is not enabled",
     /// `ServerSideEncryptionRule$BucketKeyEnabled`), so a rule stored without it is
-    /// reported with it OFF rather than with the member dropped. `BlockedEncryptionTypes`
-    /// is "a bucket-level setting for Amazon S3 general purpose buckets"
-    /// (`…$BlockedEncryptionTypes`) rather than a per-put one, so a rule that says nothing
-    /// about it is reported with the set the bucket carries anyway — the customer-key type —
-    /// and only a rule that NAMED a set is reported with that set. Every round-trip
-    /// assertion compares against this form, so what is pinned is the configuration a reader
-    /// sees rather than the bytes a writer sent.
+    /// reported with it OFF rather than with the member dropped. A blocked set, by
+    /// contrast, exists only where a put ESTABLISHED one — "you can also block encryption
+    /// types using this operation" (`PutBucketEncryption`'s own documentation) — so a rule
+    /// that named none is reported with no `BlockedEncryptionTypes` at all. Every
+    /// round-trip assertion compares against this form, so what is pinned is the
+    /// configuration a reader sees rather than the bytes a writer sent.
     pub(crate) fn as_reported(&self) -> Self {
         Self {
             bucket_key_enabled: Some(self.bucket_key_enabled.unwrap_or(false)),
-            blocked_encryption_types: self
-                .blocked_encryption_types
-                .clone()
-                .or_else(|| Some(vec![SSE_C_ENCRYPTION_TYPE.to_string()])),
             ..self.clone()
         }
     }
@@ -281,12 +275,15 @@ pub(crate) fn reported_rules(answer: &Answer) -> Vec<Rule> {
 }
 
 /// The one rule a bucket no `PutBucketEncryption` has configured reports: the SSE-S3
-/// default with the Bucket Key off and the customer-key type blocked, the blocked set every
-/// general purpose bucket carries.
-fn default_rule() -> Rule {
-    Rule::by_default(DEFAULT_SSE_ALGORITHM)
-        .with_bucket_key(DEFAULT_BUCKET_KEY_ENABLED)
-        .blocking(&[SSE_C_ENCRYPTION_TYPE])
+/// default with the Bucket Key off and no blocked set, since the configuration a bucket
+/// carries until a put configures one blocks no encryption type.
+///
+/// `pub(crate)`: the suites that assert what a bucket with no configuration of its own
+/// reports ([`super::bucket_encryption_blocked_types_opt_in`],
+/// [`super::bucket_encryption_bucket_kind`]) compare against this one reading of the
+/// documented default rather than re-deriving it.
+pub(crate) fn default_rule() -> Rule {
+    Rule::by_default(DEFAULT_SSE_ALGORITHM).with_bucket_key(DEFAULT_BUCKET_KEY_ENABLED)
 }
 
 #[test]

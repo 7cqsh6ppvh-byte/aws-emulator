@@ -267,13 +267,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             rule.bucket_key_enabled
                                 .unwrap_or(crate::state::DEFAULT_BUCKET_KEY_ENABLED),
                         ),
-                        // Reported on every rule in force: blocking an encryption type is
-                        // "a bucket-level setting for Amazon S3 general purpose buckets
-                        // used to prevent the upload of new objects encrypted with the
-                        // specified server-side encryption type"
-                        // (`ServerSideEncryptionRule$BlockedEncryptionTypes`), so a rule
-                        // that named no set is in force with the set the bucket carries
-                        // anyway and a rule that named one is in force with that
+                        // Reported only where a configuration ESTABLISHED one: blocking an
+                        // encryption type is something a request does ("you can also block
+                        // encryption types using this operation",
+                        // `PutBucketEncryption`'s own documentation), so a rule in force
+                        // that names no set has none to report and the member is omitted
+                        // rather than materialised
                         // (`crate::state::Bucket::effective_encryption_rules`).
                         blocked_encryption_types: rule.blocked_encryption_types.clone().map(
                             |encryption_type| BlockedEncryptionTypes {

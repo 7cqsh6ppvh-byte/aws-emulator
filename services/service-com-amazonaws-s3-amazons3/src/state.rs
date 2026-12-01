@@ -3531,13 +3531,10 @@ pub struct BucketEncryptionRule {
 /// enabled" (`ServerSideEncryptionRule$BucketKeyEnabled`) — so the rule a never-configured
 /// bucket reports is [`DEFAULT_SSE_ALGORITHM`] with the Bucket Key off.
 ///
-/// It names the blocked set every general purpose bucket carries
-/// ([`default_blocked_encryption_types`]): `BlockedEncryptionTypes` is "a bucket-level
-/// setting for Amazon S3 general purpose buckets"
-/// (`ServerSideEncryptionRule$BlockedEncryptionTypes`) whose recorded state on a bucket no
-/// request has named it on is the customer-key type blocked. WHICH buckets carry that setting
-/// at all is the bucket's own to say ([`Bucket::effective_encryption_rules`], which replaces
-/// this member for a kind of bucket the setting does not belong to).
+/// It names NO blocked encryption type: blocking one is something a request does ("you can
+/// also block encryption types using this operation", `PutBucketEncryption`'s own
+/// documentation), so the configuration a bucket carries until one does blocks nothing and
+/// reports no `BlockedEncryptionTypes` at all.
 ///
 /// COMPUTED rather than stored, so a read of a bucket that was never configured reports
 /// this without writing anything: [`Bucket::encryption`] stays `None` and a later reader
@@ -3547,7 +3544,7 @@ pub fn default_encryption_rule() -> BucketEncryptionRule {
         sse_algorithm: Some(DEFAULT_SSE_ALGORITHM.to_string()),
         kms_master_key_id: None,
         bucket_key_enabled: Some(DEFAULT_BUCKET_KEY_ENABLED),
-        blocked_encryption_types: Some(default_blocked_encryption_types()),
+        blocked_encryption_types: None,
     }
 }
 

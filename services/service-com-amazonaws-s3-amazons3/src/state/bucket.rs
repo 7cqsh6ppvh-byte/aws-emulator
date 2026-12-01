@@ -2026,51 +2026,21 @@ impl Bucket {
     /// `PutBucketEncryption` associated with it, or the single SSE-S3 rule every bucket
     /// carries until one does ([`default_encryption_rule`]).
     ///
-    /// A configured rule is reported with exactly the members it was configured with, except
-    /// for the blocked set: `BlockedEncryptionTypes` is "a bucket-level setting for Amazon S3
-    /// general purpose buckets used to prevent the upload of new objects encrypted with the
-    /// specified server-side encryption type"
-    /// (`ServerSideEncryptionRule$BlockedEncryptionTypes`) rather than a per-put one, so a
-    /// rule that named none is in force with the set the bucket carries anyway
-    /// ([`Self::carried_blocked_encryption_types`]) and only a rule that NAMED a set replaces
-    /// it.
+    /// A configured rule is in force with exactly the members it was configured with. That
+    /// includes the blocked set: blocking an encryption type is something a request does
+    /// ("you can also block encryption types using this operation",
+    /// `PutBucketEncryption`'s own documentation), so a rule that named no
+    /// `BlockedEncryptionTypes` has none in force and the bucket blocks nothing.
     ///
     /// COMPUTED, never stored: a bucket that was never configured keeps [`Self::encryption`]
     /// at `None`, so reading this changes nothing a later caller sees. This is what
     /// `GetBucketEncryption` reports and what [`Self::default_object_encryption`] resolves a
     /// write's inherited encryption from, so the two can never disagree.
     pub fn effective_encryption_rules(&self) -> Vec<BucketEncryptionRule> {
-        let carried = self.carried_blocked_encryption_types();
         match self.encryption() {
-            Some(configured) => configured
-                .iter()
-                .map(|rule| BucketEncryptionRule {
-                    blocked_encryption_types: rule
-                        .blocked_encryption_types
-                        .clone()
-                        .or_else(|| carried.clone()),
-                    ..rule.clone()
-                })
-                .collect(),
-            None => vec![BucketEncryptionRule {
-                blocked_encryption_types: carried,
-                ..default_encryption_rule()
-            }],
+            Some(configured) => configured.to_vec(),
+            None => vec![default_encryption_rule()],
         }
-    }
-
-    /// The `EncryptionType` values THIS bucket carries blocked while no configuration of its
-    /// own names a set, and `None` for a bucket whose kind carries no such setting.
-    ///
-    /// Blocking an encryption type is "a bucket-level setting for Amazon S3 general purpose
-    /// buckets" (`ServerSideEncryptionRule$BlockedEncryptionTypes`) — a setting of that KIND of
-    /// bucket — so a general purpose bucket carries the set every general purpose bucket does
-    /// ([`default_blocked_encryption_types`]) and a DIRECTORY bucket carries none to report.
-    /// That is the same reading [`Self::blocks_customer_key_encryption`] applies on the write
-    /// path, so what a read of the subresource says the bucket blocks and what a write carrying
-    /// that encryption type is refused for cannot disagree.
-    fn carried_blocked_encryption_types(&self) -> Option<Vec<String>> {
-        (!self.is_directory()).then(default_blocked_encryption_types)
     }
 
     /// Whether the bucket's default encryption configuration BLOCKS an upload that supplies
@@ -2085,7 +2055,9 @@ impl Bucket {
     ///
     /// Read off the rules IN FORCE ([`Self::effective_encryption_rules`]), the same accessor
     /// `GetBucketEncryption` reports from, so what a write is refused for is exactly what a read
-    /// of the subresource says the bucket blocks. A DIRECTORY bucket carries no such setting —
+    /// of the subresource says the bucket blocks — and a bucket whose configuration in force
+    /// names no blocked set blocks nothing, so such a write is served. A DIRECTORY bucket
+    /// carries no such setting —
     /// it is a general purpose bucket setting, and that kind of bucket refuses a
     /// customer-provided key for its own reason
     /// ([`crate::service::object_write::directory_bucket_customer_key_refusal`]) — so it blocks

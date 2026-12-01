@@ -4,21 +4,20 @@
 //! what `GetBucketEncryption` reports and what a write supplying its own encryption key is
 //! judged by are the SAME set, row by row.
 //!
-//! RULE: the types a bucket's default encryption configuration blocks are BUCKET-level state —
-//! `BlockedEncryptionTypes` is "a bucket-level setting for Amazon S3 general purpose buckets
-//! used to prevent the upload of new objects encrypted with the specified server-side
-//! encryption type", and "currently, this parameter only supports blocking or unblocking
-//! server-side encryption with customer-provided keys (SSE-C)"
+//! RULE: the types a bucket's default encryption configuration blocks are what its
+//! configuration in force NAMED — "you can also block encryption types using this
+//! operation" (`smithy_query(query="doc",shape="PutBucketEncryption")`), and
+//! `BlockedEncryptionTypes` "prevent[s] the upload of new objects encrypted with the
+//! specified server-side encryption type", where "currently, this parameter only supports
+//! blocking or unblocking server-side encryption with customer-provided keys (SSE-C)"
 //! (`smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BlockedEncryptionTypes")`)
-//! — so every rule the report carries names the set in force on the bucket (the set a
-//! configuration named, or the set the bucket carries anyway where none named one), and that
+//! — so every rule the report carries names the set that rule established, if any, and that
 //! same set is what refuses a write presenting a customer-provided key.
 //!
 //! Two consequences, which are what this suite pins together:
 //!
-//! * a reader of the subresource can tell "this type is blocked" from "nothing is reported",
-//!   because the member is always there — the whole point of a deploy-time hardening
-//!   assertion over it; and
+//! * a reader of the subresource is told the set in force and no set the bucket never had,
+//!   so a bucket nothing has blocked on reports no blocked member at all; and
 //! * the report can never disagree with what the bucket does, so a client that reads the set
 //!   and a client that writes an object see one bucket rather than two.
 //!
@@ -32,9 +31,9 @@
 //! all, WHICH algorithm its configuration names, whether a KMS key or the S3 Bucket Key
 //! accompanies it, whether a rule names a blocked set and WHICH published `EncryptionType`
 //! values it names, how MANY rules the configuration carries and which of them name a set,
-//! whether a later configuration or a reset replaced one that named a set, and whether the
-//! bucket is hardened elsewhere (versioning enabled and every published public-access switch
-//! on) — none of which may change the answer either half gives.
+//! whether a later configuration or a reset WITHDREW one that blocked the customer-key type,
+//! and whether the bucket is hardened elsewhere (versioning enabled and every published
+//! public-access switch on) — none of which may change the answer either half gives.
 
 use ::base64::Engine as _;
 use ::md5::Digest as _;
@@ -162,9 +161,7 @@ fn rows() -> Vec<Row> {
             reset: false,
             hardened: false,
             key_seed: 37,
-            reported: vec![Rule::by_default(SSE_S3)
-                .with_bucket_key(true)
-                .blocking(&[CUSTOMER_KEY_TYPE])],
+            reported: vec![Rule::by_default(SSE_S3).with_bucket_key(true)],
         },
         Row {
             case: "a configuration naming SSE-KMS with a key",
@@ -175,8 +172,7 @@ fn rows() -> Vec<Row> {
             key_seed: 53,
             reported: vec![Rule::by_default(SSE_KMS)
                 .with_key(KEY_ARN)
-                .with_bucket_key(BUCKET_KEY_OFF)
-                .blocking(&[CUSTOMER_KEY_TYPE])],
+                .with_bucket_key(BUCKET_KEY_OFF)],
         },
         Row {
             case: "a configuration naming the set that blocks nothing",
@@ -196,7 +192,9 @@ fn rows() -> Vec<Row> {
             reset: false,
             hardened: false,
             key_seed: 71,
-            reported: vec![default_rule()],
+            reported: vec![Rule::by_default(SSE_S3)
+                .with_bucket_key(BUCKET_KEY_OFF)
+                .blocking(&[CUSTOMER_KEY_TYPE])],
         },
         Row {
             case: "a configuration naming both published types, in that order",
@@ -212,10 +210,11 @@ fn rows() -> Vec<Row> {
                 .blocking(&[PERMITTED_TYPE, CUSTOMER_KEY_TYPE])],
         },
         Row {
-            case: "a configuration naming no set replacing one that named the permitting set",
+            case: "a configuration naming no set replacing one that blocked the customer-key \
+                   type",
             bucket_name: "in-force-replaced",
             puts: vec![
-                vec![Rule::by_default(SSE_S3).blocking(&[PERMITTED_TYPE])],
+                vec![Rule::by_default(SSE_S3).blocking(&[CUSTOMER_KEY_TYPE])],
                 vec![Rule::by_default(SSE_S3)],
             ],
             reset: false,
@@ -224,16 +223,16 @@ fn rows() -> Vec<Row> {
             reported: vec![default_rule()],
         },
         Row {
-            case: "the permitting configuration reset by a delete",
+            case: "the blocking configuration reset by a delete",
             bucket_name: "in-force-reset",
-            puts: vec![vec![Rule::by_default(SSE_S3).blocking(&[PERMITTED_TYPE])]],
+            puts: vec![vec![Rule::by_default(SSE_S3).blocking(&[CUSTOMER_KEY_TYPE])]],
             reset: true,
             hardened: false,
             key_seed: 103,
             reported: vec![default_rule()],
         },
         Row {
-            case: "two rules, only the second of which carries the bucket's own set",
+            case: "two rules, only the first of which names a set",
             bucket_name: "in-force-two-rules",
             puts: vec![vec![
                 Rule::by_default(SSE_S3).blocking(&[PERMITTED_TYPE]),
@@ -246,7 +245,7 @@ fn rows() -> Vec<Row> {
                 Rule::by_default(SSE_S3)
                     .with_bucket_key(BUCKET_KEY_OFF)
                     .blocking(&[PERMITTED_TYPE]),
-                Rule::bucket_key_only(true).blocking(&[CUSTOMER_KEY_TYPE]),
+                Rule::bucket_key_only(true),
             ],
         },
         Row {
@@ -323,8 +322,9 @@ async fn the_blocked_set_a_bucket_reports_is_the_set_its_writes_are_judged_by() 
             );
         }
 
-        // What the bucket REPORTS: every rule with the set in force on it, so the member is
-        // never absent and a reader can tell a blocked type from an unreported one.
+        // What the bucket REPORTS: every rule with the set its configuration established,
+        // so a rule that established none carries no blocked member and a reader is never
+        // told of a block the bucket never had.
         let read = get_encryption(&router, name).await;
         assert_eq!(
             read.status, 200,

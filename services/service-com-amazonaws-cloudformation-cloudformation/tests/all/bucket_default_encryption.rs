@@ -29,13 +29,12 @@
 //! SPELLING (JSON and YAML), and whether the declared key is a CONDITIONAL that resolves to
 //! `AWS::NoValue` or to the key a parameter names.
 //!
-//! What a bucket reports is what its declaration stated, plus the settings the BUCKET carries
-//! anyway: the conditional rows assert that for `BlockedEncryptionTypes` — "a bucket-level
-//! setting … used to prevent the upload of new objects encrypted with the specified
-//! server-side encryption type"
-//! (`smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BlockedEncryptionTypes"`,
-//! in the s3 model), which is a setting of the bucket rather than of the declaration, so it is
-//! reported whether a template states it or not.
+//! What a bucket reports is what its declaration stated, and nothing it did not: the
+//! conditional rows assert that for `BlockedEncryptionTypes` — "you can also block
+//! encryption types using this operation"
+//! (`smithy_query(query="doc",shape="PutBucketEncryption")`, in the s3 model), something a
+//! request DOES rather than a state a bucket is in, so a declaration that states no block
+//! leaves the bucket reporting none.
 //!
 //! Every expected value is computed from what the row declares, never read back out of the
 //! answer under test.
@@ -341,10 +340,9 @@ const CONDITIONAL_TEMPLATE: &str = r#"{
 const PARAMETERISED_KEY_ARN: &str =
     "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
 
-/// The element a reported rule carries the bucket's blocked encryption types in, and the one
-/// type a general purpose bucket carries blocked whatever a declaration states.
+/// The element a reported rule would carry a blocked encryption type in, which a bucket
+/// whose declaration states none must not report at all.
 const BLOCKED_ELEMENT: &str = "BlockedEncryptionTypes";
-const BLOCKED_TYPE: &str = "SSE-C";
 
 #[tokio::test]
 async fn a_declared_default_is_reported_with_only_the_members_it_declared() {
@@ -416,15 +414,12 @@ async fn a_declared_default_is_reported_with_only_the_members_it_declared() {
             "case {case:?}: {name:?} must report {expected:?}, got {reported:?} ({body})"
         );
 
-        // And nothing the declaration did not state, beyond the setting the BUCKET carries
-        // anyway: blocking an encryption type is a bucket-level setting rather than a
-        // per-declaration one, so the bucket reports the type it blocks whatever the
-        // `BucketEncryption` stated.
+        // And nothing the declaration did not state: blocking an encryption type is
+        // something a `PutBucketEncryption` does, so a `BucketEncryption` that states no
+        // block leaves the bucket reporting no blocked set at all.
         assert!(
-            body.contains(&format!(
-                "<{BLOCKED_ELEMENT}><EncryptionType>{BLOCKED_TYPE}</EncryptionType>"
-            )),
-            "case {case:?}: {name:?} must report the bucket's blocked type in \
+            !body.contains(&format!("<{BLOCKED_ELEMENT}>")),
+            "case {case:?}: {name:?} declared no block, so it must report no \
              <{BLOCKED_ELEMENT}>, got {body}"
         );
     }
