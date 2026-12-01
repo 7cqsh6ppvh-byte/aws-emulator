@@ -1427,9 +1427,13 @@ pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "The passed pagination token 
 /// Refuse a `NextToken` this service did not issue: HTTP 400 `InvalidPaginationToken`, with
 /// EC2's own sentence for that code — [`INVALID_PAGINATION_TOKEN_MESSAGE`].
 ///
-/// The sentence has NO variable part: EC2 answers a token it cannot read by saying that the
-/// token it was passed is invalid, and repeats no part of it back. This is the writer every
-/// paged read of this crate answers that refusal through.
+/// The sentence has NO variable part: EC2 answers a token it cannot resume from by saying
+/// that the token it was passed is invalid, and repeats no part of it back. This is what a
+/// value written in the text a pagination token is written in earns
+/// ([`crate::state::pagination_token_is_well_formed`]) — it IS a token, and what it carried
+/// was no page of this service — and what a read whose own wording for a value OUTSIDE that
+/// text has not been recorded answers for either (see
+/// [`invalid_pagination_token_parameter_value`] for the forms and how a read picks one).
 pub fn invalid_pagination_token<E>() -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::service_error(
         INVALID_PAGINATION_TOKEN,
@@ -1454,7 +1458,7 @@ pub fn invalid_pagination_token_for<E>(_refused_token: &str) -> crate::scaffolde
 /// the token it could not read: `Next token '<token>' is invalid`, carrying the value the
 /// request sent.
 ///
-/// WHICH of the two sentences a read answers is a fact of the OPERATION and not of the
+/// WHICH of this module's sentences a read answers is a fact of the OPERATION and not of the
 /// token: the CoIP pool reads quote the value they were passed, while the describes that go
 /// through [`INVALID_PAGINATION_TOKEN_MESSAGE`] repeat no part of it back. The quoted value
 /// is a caller-chosen string the model puts no `@length` on, so the echo is held to
@@ -1472,8 +1476,8 @@ pub fn quoted_pagination_token_message(refused_token: &str) -> String {
 /// it: HTTP 400 `InvalidPaginationToken` carrying
 /// [`quoted_pagination_token_message`].
 ///
-/// This is the writer the CoIP pool reads answer that refusal through; every other paged
-/// read of this crate goes through [`invalid_pagination_token`].
+/// This is the writer the CoIP pool reads answer that refusal through; a read whose own
+/// refusal has not been recorded goes through [`invalid_pagination_token`].
 pub fn invalid_pagination_token_quoting<E>(
     refused_token: &str,
 ) -> crate::scaffolded::Scaffolded<E> {
@@ -1482,6 +1486,71 @@ pub fn invalid_pagination_token_quoting<E>(
         400,
         quoted_pagination_token_message(refused_token),
     )
+}
+
+/// The member a `NextToken` refused at the PARAMETER layer is named by, as that layer spells
+/// it for the reads recorded answering it: the request member, as the model declares it.
+pub const NEXT_TOKEN_PARAMETER: &str = "NextToken";
+
+/// EC2's message for a `NextToken` an operation's PARAMETER layer rejected: that layer's own
+/// sentence — the fixed text `Value ( `, ` ) for parameter `, the member that carried the
+/// value, and the reason it was rejected — carrying the token the REQUEST sent and nothing
+/// else.
+///
+/// The spaced parentheses are that layer's own form, the one its page-size refusal carries
+/// too ([`crate::state::page_size_message`]). The echoed token is a caller-chosen string the
+/// model puts no `@length` on, so the echo is held to [`MAX_ECHOED_PAGE_TOKEN_CHARS`] — this
+/// crate's one ceiling for repeating such a value back.
+pub fn pagination_token_parameter_message(refused_token: &str) -> String {
+    let echoed: String = refused_token
+        .chars()
+        .take(MAX_ECHOED_PAGE_TOKEN_CHARS)
+        .collect();
+    format!(
+        "Value ( {echoed} ) for parameter {NEXT_TOKEN_PARAMETER} is invalid. \
+         The token is invalid."
+    )
+}
+
+/// Refuse a `NextToken` that is not written in the text a pagination token is written in
+/// ([`crate::state::pagination_token_is_well_formed`]), on a read that validates it at the
+/// PARAMETER layer: HTTP 400 `InvalidParameterValue` carrying
+/// [`pagination_token_parameter_message`].
+///
+/// A value that is no pagination token at all is a request PARAMETER the operation cannot
+/// use, so a read whose parameter layer rejects it answers the code every rejected parameter
+/// value of this service carries ([`invalid_parameter_value`]) rather than a code of its own
+/// — and that layer names the member and repeats the value, so a caller reads the value it
+/// sent off the refusal.
+///
+/// WHICH of this module's forms a read answers is a fact of the OPERATION and not of the
+/// token — the same per-operation fact the page-size refusals are recorded as
+/// ([`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]), and one the model itself shows these
+/// surfaces differing over: the reads recorded answering THIS sentence declare `NextToken`
+/// plainly, while the read recorded answering [`unparsable_pagination_token`] carries the
+/// lowerCamel wire name for the same member. So each paged read names the form recorded for
+/// it, and a read whose refusal has not been recorded keeps the default
+/// ([`invalid_pagination_token`]).
+pub fn invalid_pagination_token_parameter_value<E>(
+    refused_token: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(pagination_token_parameter_message(refused_token))
+}
+
+/// EC2's message for a `NextToken` the pagination layer of a read reports it could not
+/// decode: one fixed sentence, naming neither the token nor the member.
+pub const UNPARSABLE_PAGINATION_TOKEN_MESSAGE: &str = "Unable to parse pagination token";
+
+/// Refuse a `NextToken` that is not written in the text a pagination token is written in, on
+/// a read whose pagination layer reports the PARSE itself: HTTP 400 `InvalidParameterValue`
+/// carrying [`UNPARSABLE_PAGINATION_TOKEN_MESSAGE`].
+///
+/// The same code as [`invalid_pagination_token_parameter_value`] — a value that is no token
+/// is a parameter the service cannot use either way — stated of the parse rather than of the
+/// member, so this sentence has no variable part at all. Which of the two a read answers is
+/// recorded per operation, as that writer's documentation lays out.
+pub fn unparsable_pagination_token<E>() -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(UNPARSABLE_PAGINATION_TOKEN_MESSAGE)
 }
 
 /// Report that the emulator itself could not serve the request: HTTP 500

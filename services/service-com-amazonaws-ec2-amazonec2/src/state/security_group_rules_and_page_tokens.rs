@@ -70,6 +70,77 @@ pub fn decode_scoped_page_token(token: &str, scope: &str) -> Option<String> {
     (carried == scope).then(|| position.to_string())
 }
 
+/// Whether `token` is written in the TEXT a pagination token is written in — base64, the
+/// encoding a `NextToken` carries its opaque bytes as, which the hex of [`encode_page_token`]
+/// is written inside the alphabet of.
+///
+/// Asked of the characters alone, ahead of anything the value carries, because that is what
+/// tells a value that is no token at all from a token this service cannot resume from: a
+/// value carrying a character base64 text never carries is not a pagination token, which a
+/// read refuses as the request PARAMETER it is
+/// ([`crate::state::invalid_pagination_token_parameter_value`] and
+/// [`crate::state::unparsable_pagination_token`], the sentences recorded for the reads that
+/// word it), while a value written in that text which names no position this service can
+/// resume from is refused as a pagination token
+/// ([`crate::state::invalid_pagination_token`]) — it is a token, and what it carried was not
+/// a page. Nothing is decoded here and nothing depends on the value's LENGTH: a token is
+/// opaque and its length is its cursor's, so a short value in that text is a token that
+/// names no page rather than a value that is not one, and an absent value carries no token
+/// to reject. The alphabet comes from the codec crate rather than being written out here, so
+/// the question stays the one base64 answers.
+pub fn pagination_token_is_well_formed(token: &str) -> bool {
+    let alphabet = ::base64::alphabet::STANDARD.as_str();
+    token
+        .chars()
+        .all(|character| alphabet.contains(character) || character == BASE64_PADDING)
+}
+
+/// The character base64 text pads a value out to a whole group with, beside the alphabet
+/// [`pagination_token_is_well_formed`] reads (RFC 4648).
+const BASE64_PADDING: char = '=';
+
+/// How a read words a `NextToken` whose FORM is not a pagination token's at all
+/// ([`pagination_token_is_well_formed`]).
+///
+/// One refusal class, two recorded sentences — which one a read answers is a fact of that
+/// OPERATION and not of the token, the same per-operation fact the page-size refusals are
+/// recorded as ([`crate::state::RECORDED_PAGE_SIZE_WORDINGS`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MalformedPageTokenWording {
+    /// The parameter layer's own sentence, naming the member and echoing the value it could
+    /// not read: [`crate::state::invalid_pagination_token_parameter_value`].
+    ParameterValue,
+    /// The pagination layer's own report of the parse, with no variable part at all:
+    /// [`crate::state::unparsable_pagination_token`].
+    UnparsableToken,
+}
+
+/// The cursor the request's `NextToken` names, or the refusal EC2 answers it with — the ONE
+/// decision every paged read that takes a token through this module makes, so no two of them
+/// can tell a value that is not a token apart from a token that names no page differently.
+///
+/// `malformed` is how THIS read words the first of those two
+/// ([`MalformedPageTokenWording`]); the second has one sentence across the service
+/// ([`crate::state::invalid_pagination_token`]).
+pub fn require_page_cursor<E>(
+    token: &str,
+    malformed: MalformedPageTokenWording,
+) -> Result<String, crate::scaffolded::Scaffolded<E>> {
+    if let Some(cursor) = decode_page_token(token) {
+        return Ok(cursor);
+    }
+    Err(if pagination_token_is_well_formed(token) {
+        invalid_pagination_token()
+    } else {
+        match malformed {
+            MalformedPageTokenWording::ParameterValue => {
+                invalid_pagination_token_parameter_value(token)
+            }
+            MalformedPageTokenWording::UnparsableToken => unparsable_pagination_token(),
+        }
+    })
+}
+
 /// The checksum a token carries over its cursor.
 ///
 /// A token is only ever presented back to the process that minted it — pagination is

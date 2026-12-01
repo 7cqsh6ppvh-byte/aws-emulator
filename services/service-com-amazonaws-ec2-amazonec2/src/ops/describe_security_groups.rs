@@ -183,12 +183,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`DescribeSecurityGroupsRequest$NextToken`) — anything else is refused rather
         // than read as an id, and it is refused before any other member is looked at, so
         // whether a bogus token is caught never depends on the rest of the request.
+        //
+        // WHICH refusal depends on what the value IS, through the one decision every paged
+        // read of this crate takes ([`crate::state::require_page_cursor`]): a value that is
+        // not printed the way a pagination token is never reached this read's pagination at
+        // all, so it is refused as the request PARAMETER it is, and this read is recorded
+        // wording that as the parameter layer's own sentence — naming the member and
+        // repeating the value. A token in that form that names no page of this service is
+        // refused as a pagination token instead.
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(
-                crate::state::decode_page_token(token)
-                    .ok_or_else(|| crate::state::invalid_pagination_token_for(token))?,
-            ),
+            Some(token) => Some(crate::state::require_page_cursor(
+                token,
+                crate::state::MalformedPageTokenWording::ParameterValue,
+            )?),
         };
 
         // Matching cost is filters x values x value length x stored groups, and the model

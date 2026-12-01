@@ -161,8 +161,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            decode_page_token, invalid_id_parameter_value, invalid_pagination_token_for,
-            invalid_volume_id_not_found, require_service_state, volume_id_is_readable,
+            invalid_id_parameter_value, invalid_volume_id_not_found,
+            require_page_cursor, require_service_state, volume_id_is_readable,
             max_results_below_published_minimum, CompiledFilter,
             MatchBudget, MAX_FILTERS, MAX_FILTER_MATCH_STEPS, MAX_FILTER_VALUES,
             MAX_FILTER_VALUE_BYTES, MAX_PAGE_SIZE, MAX_RESOURCE_IDS, VOLUME_ID_PREFIX,
@@ -246,11 +246,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused rather than read as an id, and it is refused before any other member is
         // looked at, so whether a bogus token is caught never depends on the rest of the
         // request.
+        //
+        // WHICH refusal depends on what the value IS, through the one decision every paged
+        // read of this crate takes (`crate::state::require_page_cursor`): a value that is not
+        // printed the way a pagination token is cannot be PARSED as one, which this read is
+        // recorded reporting as exactly that and naming nothing of the request; a token in
+        // that form that names no page of this service is refused as a pagination token
+        // instead.
         let start_at = match input.next_token.as_deref() {
             None => None,
-            Some(token) => {
-                Some(decode_page_token(token).ok_or_else(|| invalid_pagination_token_for(token))?)
-            }
+            Some(token) => Some(require_page_cursor(
+                token,
+                crate::state::MalformedPageTokenWording::UnparsableToken,
+            )?),
         };
 
         let state = require_service_state(&*self.engine)?;

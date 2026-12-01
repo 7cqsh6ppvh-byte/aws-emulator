@@ -1039,8 +1039,12 @@ async fn describe_volumes_narrows_by_id_filter_and_page() {
         );
     }
 
-    // A token this service did not issue is refused rather than read as a cursor.
-    for token in ["not-a-token", "00", ""] {
+    // A token this service did not issue is refused rather than read as a cursor: a value
+    // written in the text a pagination token is written in names no page, and a value
+    // outside that text is no token at all, which this read reports as the parse it could
+    // not make (`tests/all/pagination_token_refusals.rs` asserts that rule across the
+    // reads).
+    for token in ["00", ""] {
         let (status, body) = describe(&router, &[p("NextToken", token)]).await;
         assert_eq!(
             status, 400,
@@ -1050,6 +1054,23 @@ async fn describe_volumes_narrows_by_id_filter_and_page() {
             error_code(&body),
             "InvalidPaginationToken",
             "case {token:?}: expected InvalidPaginationToken, got {body}"
+        );
+    }
+    for token in ["not-a-token", "vol-0123456789abcdef0"] {
+        let (status, body) = describe(&router, &[p("NextToken", token)]).await;
+        assert_eq!(
+            status, 400,
+            "case {token:?}: expected HTTP 400 for a foreign NextToken, got {status} / {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValue",
+            "case {token:?}: expected InvalidParameterValue, got {body}"
+        );
+        assert_eq!(
+            super::ec2_query::error_message(&body),
+            "Unable to parse pagination token",
+            "case {token:?}: expected the parse EC2 reports for this read, got {body}"
         );
     }
 

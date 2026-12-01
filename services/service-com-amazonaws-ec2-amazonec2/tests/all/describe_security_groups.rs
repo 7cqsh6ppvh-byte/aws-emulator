@@ -859,15 +859,22 @@ async fn max_results_pages_the_store_and_the_token_resumes_it() {
     );
 }
 
-/// A `NextToken` this service did not issue is refused rather than read as a cursor.
+/// A `NextToken` this service did not issue is refused rather than read as a cursor, in the
+/// refusal the value earns: a value written in the text a pagination token is written in
+/// names no page, so it is refused as a token; a value outside that text is no token at all,
+/// so it is refused as the parameter that carried it — this read's recorded sentence for
+/// that, naming the member and the value.
+///
+/// `tests/all/pagination_token_refusals.rs` is where that rule is asserted across the reads
+/// and the kinds of value; these rows are this operation's own.
 #[tokio::test]
 async fn a_token_this_service_did_not_issue_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
     let seeded = seed(&engine);
 
-    // A token is opaque: hex that decodes to nothing of this service's, a plain group id,
-    // and text that is not hex at all.
-    for token in ["00", &seeded.ids[0], "not-a-token"] {
+    // Written in the token text, naming no page: hex that decodes to nothing of this
+    // service's, and a page token's own shape without the marker a minted one carries.
+    for token in ["00", &::hex::encode(&seeded.ids[0])] {
         let (status, body) = describe(
             &router,
             &[("NextToken".to_string(), (*token).to_string())],
@@ -881,6 +888,30 @@ async fn a_token_this_service_did_not_issue_is_refused() {
             error_code(&body),
             "InvalidPaginationToken",
             "case {token:?}: expected InvalidPaginationToken, got {body}"
+        );
+    }
+
+    // Outside it — a plain group id and text that is no encoding at all: the parameter this
+    // read could not take, named with the value the request sent.
+    for token in [seeded.ids[0].as_str(), "not-a-token"] {
+        let (status, body) = describe(
+            &router,
+            &[("NextToken".to_string(), token.to_string())],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {token:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValue",
+            "case {token:?}: expected InvalidParameterValue, got {body}"
+        );
+        assert_eq!(
+            super::ec2_query::error_message(&body),
+            format!("Value ( {token} ) for parameter NextToken is invalid. The token is invalid."),
+            "case {token:?}: expected the parameter sentence naming the value, got {body}"
         );
     }
 }

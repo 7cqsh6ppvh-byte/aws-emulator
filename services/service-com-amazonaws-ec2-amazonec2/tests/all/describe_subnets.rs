@@ -941,26 +941,28 @@ async fn max_results_is_accepted_at_its_bounds_and_refused_past_them() {
     }
 }
 
-/// A `NextToken` this service did not issue is refused with `InvalidPaginationToken`,
-/// rather than read as a cursor.
+/// A `NextToken` this service did not issue is refused rather than read as a cursor, in the
+/// refusal the value earns: a value written in the text a pagination token is written in
+/// names no page, so it is refused as a token (`InvalidPaginationToken`); a value outside
+/// that text is no token at all, so it is refused as the parameter that carried it — this
+/// read's recorded sentence for that, naming the member and the value.
+///
+/// `tests/all/pagination_token_refusals.rs` is where that rule is asserted across the reads
+/// and the kinds of value; these rows are this operation's own.
 #[tokio::test]
 async fn a_next_token_this_service_did_not_issue_is_refused() {
     let (router, engine) = super::ec2_query::emulator();
     let seeded = seed(&engine);
 
-    // Rows: free text, punctuation, a hex string this service never minted, the bare
-    // resource id a caller might guess the token is, and that id hex-encoded (the shape
-    // the token takes, without the marker and checksum a minted token carries).
+    // Written in the token text, naming no page: a hex string this service never minted, a
+    // resource id hex-encoded, and this service's own marker with a checksum that does not
+    // check out.
     let forged_marker = ::hex::encode(format!("ec2-1:0000000000000000:{}", seeded.ids[0]));
-    let cases = [
-        "not-a-token".to_string(),
-        "###".to_string(),
+    for token in [
         "6161".to_string(),
-        seeded.ids[0].clone(),
         ::hex::encode(&seeded.ids[0]),
         forged_marker,
-    ];
-    for token in cases {
+    ] {
         let params = vec![("NextToken".to_string(), token.clone())];
         let (status, body) = describe(&router, &params).await;
         assert_eq!(
@@ -971,6 +973,31 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
             error_code(&body),
             "InvalidPaginationToken",
             "case {token:?}: expected InvalidPaginationToken, got {body}"
+        );
+    }
+
+    // Outside it — free text, punctuation, and the bare resource id a caller might guess the
+    // token is: the parameter this read could not take, named with the value it was sent.
+    for token in [
+        "not-a-token".to_string(),
+        "###".to_string(),
+        seeded.ids[0].clone(),
+    ] {
+        let params = vec![("NextToken".to_string(), token.clone())];
+        let (status, body) = describe(&router, &params).await;
+        assert_eq!(
+            status, 400,
+            "case {token:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValue",
+            "case {token:?}: expected InvalidParameterValue, got {body}"
+        );
+        assert_eq!(
+            super::ec2_query::error_message(&body),
+            format!("Value ( {token} ) for parameter NextToken is invalid. The token is invalid."),
+            "case {token:?}: expected the parameter sentence naming the value, got {body}"
         );
     }
 }

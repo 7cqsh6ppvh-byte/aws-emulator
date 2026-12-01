@@ -165,22 +165,26 @@ async fn every_byoip_range_operation_words_an_unreadable_cidr_the_same_way() {
 // Family 2: a pagination token the service did not mint
 // ---------------------------------------------------------------------------
 
-/// Every paged read refuses a `NextToken` it did not mint with AWS's one sentence for
+/// A paged read whose own wording for a value that is not a token at all has not been
+/// recorded refuses a `NextToken` it did not mint with AWS's one sentence for
 /// `InvalidPaginationToken` — which has NO variable part: the token the request sent is not
 /// repeated back, however long it was.
 ///
-/// The rows span the reads (each a different store behind the same paging layer) and the
+/// The rows span those reads (each a different store behind the same paging layer) and the
 /// ways a token is not one of the service's: free text, hexadecimal that decodes to no
 /// cursor of this service, a resource id a caller might guess the token is, and a token far
 /// longer than any this service mints — the row that shows no part of a caller-chosen value
 /// reaches the message.
+///
+/// The reads whose own sentence for a value outside the text a pagination token is written in
+/// WAS recorded answer that sentence instead, which is the test below;
+/// `tests/all/pagination_token_refusals.rs` holds the whole rule.
 #[tokio::test]
 async fn every_paged_read_words_a_foreign_pagination_token_the_same_way() {
     let router = emulator();
 
     let actions = [
         "DescribeVpcs",
-        "DescribeSubnets",
         "DescribeTags",
         "DescribeNatGateways",
         "DescribeTransitGatewayAttachments",
@@ -204,6 +208,63 @@ async fn every_paged_read_words_a_foreign_pagination_token_the_same_way() {
                 &[param("NextToken", token)],
                 "InvalidPaginationToken",
                 "The passed pagination token is invalid",
+            )
+            .await;
+        }
+    }
+}
+
+/// A read whose own sentence for a value that is NOT written in the text a pagination token
+/// is written in was recorded words it as the request parameter it is: HTTP 400
+/// `InvalidParameterValue`, naming the member and the value the request sent — or, for the
+/// read recorded reporting the parse itself, one fixed sentence naming nothing.
+///
+/// The rows span those reads and the ways a value leaves that text: free text with a hyphen,
+/// punctuation base64 never carries, a resource id a caller might guess the token is, and a
+/// value far longer than any token this service mints — the row that shows the echo is
+/// bounded rather than repeating a request back in full.
+#[tokio::test]
+async fn a_read_with_a_recorded_sentence_words_a_foreign_token_as_a_parameter() {
+    let router = emulator();
+
+    let long_token = "-".repeat(1024);
+    let values = [
+        "not-a-token",
+        "###",
+        "vpc-0123456789abcdef0",
+        long_token.as_str(),
+    ];
+    // The most characters of a caller-chosen value a refusal of this service repeats back.
+    const MAX_ECHOED: usize = 256;
+
+    for value in values {
+        let echoed: String = value.chars().take(MAX_ECHOED).collect();
+        for (action, message) in [
+            (
+                "DescribeSecurityGroups",
+                format!(
+                    "Value ( {echoed} ) for parameter NextToken is invalid. The token is invalid."
+                ),
+            ),
+            (
+                "DescribeSubnets",
+                format!(
+                    "Value ( {echoed} ) for parameter NextToken is invalid. The token is invalid."
+                ),
+            ),
+            (
+                "DescribeVolumes",
+                "Unable to parse pagination token".to_string(),
+            ),
+        ] {
+            let case = format!("{action} continuing a value of {} characters", value.len());
+            assert_refusal(
+                &case,
+                &router,
+                action,
+                &[param("NextToken", value)],
+                INVALID_PARAMETER_VALUE,
+                &message,
             )
             .await;
         }
