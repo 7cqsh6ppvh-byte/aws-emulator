@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateEnvironment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateEnvironment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateEnvironment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: attaches a new environment to the app that already exists, under the
+//! app's own record in [`crate::state::ComAmazonawsAmplifygen3OmegaState::apps`], so
+//! `GetEnvironment` serves it.
 //!
 //! ## Shape of an operation
 //!
@@ -169,18 +164,138 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateEnvironment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateEnvironmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateEnvironment"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // `EnvironmentName` is modelled by length alone, so the charset the ARN this
+        // call mints can carry is checked here.
+        if !crate::state::is_arn_safe_name(&input.environment_name) {
+            return Err(invalid(crate::state::invalid_name_message(
+                "EnvironmentName",
+                &input.environment_name,
+            )));
+        }
+
+        let created_at = crate::state::now();
+        let mut store = state.lock();
+        let Some(app) = store.app_mut(&input.app_name) else {
+            return Err(not_found(crate::state::app_not_found_message(
+                &input.app_name,
+            )));
+        };
+
+        // An environment is addressed by its name within its app, so a second
+        // environment of that app cannot take a name already in use — including one of
+        // the two names `CreateApp` gave the app's default environments.
+        if app.environments.contains_key(&input.environment_name) {
+            return Err(conflict(crate::state::environment_exists_message(
+                &input.app_name,
+                &input.environment_name,
+            )));
+        }
+        // "The backend settings for the environment. You can specify this only when the
+        // app has a backend."
+        if input.backend.is_some() && app.backend.is_none() {
+            return Err(invalid(format!(
+                "Backend settings cannot be applied to an environment of {}, which has no \
+                 backend.",
+                input.app_name
+            )));
+        }
+        // The app's environments are bounded: past the ceiling no further environment is
+        // created.
+        if app.environments.len() >= crate::state::MAX_ENVIRONMENTS_PER_APP {
+            return Err(quota_exceeded(crate::state::too_many_environments_message(
+                &input.app_name,
+            )));
+        }
+
+        let environment_arn =
+            crate::state::environment_arn(&app.app_arn, &input.environment_name);
+        let environment = crate::state::Environment {
+            app_name: app.app_name.clone(),
+            environment_name: input.environment_name.clone(),
+            environment_arn: environment_arn.clone(),
+            // An environment a caller adds is neither the app's production nor its
+            // preview environment: those two are the ones `CreateApp` created, and this
+            // request names no type at all.
+            environment_type: crate::state::ENVIRONMENT_TYPE_CUSTOM.to_string(),
+            environment_role_arn: input.environment_role_arn,
+            environment_role_permission_mode: Some(
+                input
+                    .environment_role_permission_mode
+                    .unwrap_or_else(|| crate::state::DEFAULT_PERMISSION_MODE.to_string()),
+            ),
+            source_config: input.source_config.as_ref().map(stored_source),
+            gradual_rollout_config: input.gradual_rollout_config,
+            web: crate::state::stored_environment_web(input.web.as_ref()),
+            backend: crate::state::stored_environment_backend(
+                app.backend.is_some(),
+                input.backend.as_ref(),
+            ),
+            network_config: crate::state::stored_environment_network(
+                input.network_config.as_ref(),
+            ),
+            tags: crate::state::stored_tags(input.tags.as_ref()),
+            created_at,
+            updated_at: None,
+        };
+
+        app.environments
+            .insert(input.environment_name, environment);
+
+        Ok(CreateEnvironmentOutput { environment_arn })
     }
+}
+
+/// The source settings the environment stores for `request`: the same branch patterns
+/// and trigger events, in the shape a read reports them.
+fn stored_source(request: &EnvironmentSourceConfigRequest) -> EnvironmentSourceConfig {
+    match request {
+        EnvironmentSourceConfigRequest::GitSource(source) => {
+            EnvironmentSourceConfig::GitSource(EnvironmentGitSource {
+                branch_match_patterns: source.branch_match_patterns.clone(),
+                deployment_trigger_events: source.deployment_trigger_events.clone(),
+            })
+        }
+    }
+}
+
+/// A 400 `ValidationException` carrying `message`.
+fn invalid(message: String) -> CreateEnvironmentError {
+    CreateEnvironmentErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 404 for an app name this service holds no app under.
+fn not_found(message: String) -> CreateEnvironmentError {
+    CreateEnvironmentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message,
+    })
+    .into()
+}
+
+/// The 409 for a name the app's environments already hold.
+fn conflict(message: String) -> CreateEnvironmentError {
+    CreateEnvironmentErrorModeled::ConflictException(ConflictException { message }).into()
+}
+
+/// The 402 for a create the app's own ceiling stops.
+fn quota_exceeded(message: String) -> CreateEnvironmentError {
+    CreateEnvironmentErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message,
+        quota_code: None,
+        service_code: None,
+    })
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> CreateEnvironmentError {
+    CreateEnvironmentErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

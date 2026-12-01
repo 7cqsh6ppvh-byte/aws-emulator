@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListApps
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListApps`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListApps::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: enumerates the apps
+//! [`crate::state::ComAmazonawsAmplifygen3OmegaState::apps`] holds, one page at a time,
+//! resuming after the app the previous page's `NextToken` named.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +143,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListApps` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAppsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListApps"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        let store = state.lock();
+        let sequence = crate::state::apps_sequence();
+        let key = store.page_token_key();
+
+        // A token this listing did not issue names no position in it, so it is refused
+        // rather than silently restarting the walk from the first app.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_next_token(&key, &sequence, token).ok_or_else(|| {
+                    invalid(crate::state::invalid_next_token_message(Self::NAME))
+                })?,
+            ),
+        };
+
+        // `apps` is ordered by the name each app is addressed by, so resuming is taking
+        // the names strictly after the one the token carries — which also skips an app
+        // deleted since the previous page without disturbing the rest of the walk.
+        let page_size = crate::state::page_size(input.max_results);
+        let mut remaining = match resume_after.as_deref() {
+            None => store.apps.range::<str, _>(..),
+            Some(cursor) => store.apps.range::<str, _>((
+                ::std::ops::Bound::Excluded(cursor),
+                ::std::ops::Bound::Unbounded,
+            )),
+        };
+
+        let mut apps: Vec<AppSummary> = Vec::new();
+        for (_, app) in remaining.by_ref().take(page_size) {
+            apps.push(summarise(app));
+        }
+        // A `NextToken` only when an app is left past this page; the last page carries
+        // none.
+        let next_token = remaining.next().and_then(|_| {
+            apps.last()
+                .map(|last| crate::state::encode_next_token(&key, &sequence, &last.app_name))
+        });
+
+        Ok(ListAppsOutput { apps, next_token })
     }
+}
+
+/// A stored app as the listing's summary view reports it.
+fn summarise(app: &crate::state::App) -> AppSummary {
+    AppSummary {
+        app_name: app.app_name.clone(),
+        app_arn: app.app_arn.clone(),
+        source_config: app.source_config.clone(),
+        created_at: crate::state::wire_timestamp(app.created_at),
+        updated_at: app.updated_at.map(crate::state::wire_timestamp),
+    }
+}
+
+/// A 400 `ValidationException` carrying `message`.
+fn invalid(message: String) -> ListAppsError {
+    ListAppsErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> ListAppsError {
+    ListAppsErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

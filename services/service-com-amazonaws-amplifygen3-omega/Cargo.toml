@@ -8,6 +8,11 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
+# `page_tokens`: the authenticated, opaque continuation token every paginated read of
+# this service issues and reads back, rather than a token codec of its own. `arn`:
+# the one statement of what a well-formed region label is, which `state::request_region`
+# holds a credential scope's region to before it mints an ARN in it.
+service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -29,6 +34,9 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# RFC 3986 percent-encoding, which is what an AWS SDK applies to a `@httpQuery` member:
+# the base64 `nextToken` a listing hands out travels through it in the paging suite.
+percent-encoding = "2"
 
 [lints]
 workspace = true

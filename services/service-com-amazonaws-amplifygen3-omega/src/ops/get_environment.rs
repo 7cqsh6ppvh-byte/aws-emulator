@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetEnvironment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetEnvironment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetEnvironment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports one stored environment of one stored app — whether
+//! `CreateEnvironment` added it or `CreateApp` created it with the app.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +164,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetEnvironment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetEnvironmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetEnvironment"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // A READ: it reports the environment as it stands and writes nothing.
+        let store = state.lock();
+        let Some(app) = store.app(&input.app_name) else {
+            return Err(not_found(crate::state::app_not_found_message(
+                &input.app_name,
+            )));
+        };
+        let Some(environment) = app.environment(&input.environment_name) else {
+            return Err(not_found(crate::state::environment_not_found_message(
+                &input.app_name,
+                &input.environment_name,
+            )));
+        };
+
+        Ok(GetEnvironmentOutput {
+            app_name: environment.app_name.clone(),
+            environment_name: environment.environment_name.clone(),
+            environment_arn: environment.environment_arn.clone(),
+            r#type: environment.environment_type.clone(),
+            environment_role_arn: environment.environment_role_arn.clone(),
+            environment_role_permission_mode: environment
+                .environment_role_permission_mode
+                .clone(),
+            source_config: environment.source_config.clone(),
+            // "Omitted when the environment has no WAF log configuration", which is
+            // every environment until one is configured — and what keeps the reported
+            // list inside `WafLogConfigList`'s own `@length(min: 1, max: 1)`.
+            waf_log_configs: None,
+            gradual_rollout_config: environment.gradual_rollout_config.clone(),
+            web: environment.web.clone(),
+            backend: environment.backend.clone(),
+            network_config: environment.network_config.clone(),
+            created_at: crate::state::wire_timestamp(environment.created_at),
+            updated_at: environment.updated_at.map(crate::state::wire_timestamp),
+        })
     }
+}
+
+/// The 404 for an app, or an environment of that app, this service holds none of.
+fn not_found(message: String) -> GetEnvironmentError {
+    GetEnvironmentErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
+        .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> GetEnvironmentError {
+    GetEnvironmentErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }

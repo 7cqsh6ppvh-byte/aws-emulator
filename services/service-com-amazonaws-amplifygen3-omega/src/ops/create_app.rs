@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateApp
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateApp`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateApp::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: mints the app's ARN, persists the app in
+//! [`crate::state::ComAmazonawsAmplifygen3OmegaState::apps`] and MATERIALISES the two
+//! environments `DefaultEnvironmentsConfiguration` describes, so `GetApp`, `ListApps`,
+//! `GetEnvironment` and `DeleteApp` all see what this call created.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +154,175 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateApp` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAppErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateApp"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // Every modeled constraint on this input — `AppName`'s length, the two-entry
+        // `DefaultEnvironmentsConfiguration`, each enum member's value set — is already
+        // refused by the boundary validator before this handler runs. What is left is
+        // the rules the model cannot state.
+        if !crate::state::is_arn_safe_name(&input.app_name) {
+            return Err(invalid(crate::state::invalid_name_message(
+                "AppName",
+                &input.app_name,
+            )));
+        }
+        // "Specify one entry for each environment": the list is two entries long, and
+        // the two environments it describes are the two values of `AppEnvironmentType`,
+        // so one entry per value is the only list that describes both.
+        for environment_type in crate::state::APP_ENVIRONMENT_TYPES {
+            let entries = input
+                .default_environments_configuration
+                .iter()
+                .filter(|entry| entry.environment_type == *environment_type)
+                .count();
+            if entries != 1 {
+                return Err(invalid(format!(
+                    "DefaultEnvironmentsConfiguration must carry exactly one entry whose \
+                     EnvironmentType is {environment_type}; got {entries}."
+                )));
+            }
+        }
+        // "You can specify this only when the app has a backend."
+        if input.backend.is_none()
+            && input
+                .default_environments_configuration
+                .iter()
+                .any(|entry| entry.backend.is_some())
+        {
+            return Err(invalid(
+                "DefaultEnvironmentsConfiguration carries Backend settings for an \
+                 environment, which an app created without a Backend cannot have."
+                    .to_string(),
+            ));
+        }
+
+        let region = crate::state::request_region(ctx.parts());
+        let mut store = state.lock();
+
+        // An app is addressed by its name, so a second app cannot take a name that is
+        // already in use.
+        if store.apps.contains_key(&input.app_name) {
+            return Err(conflict(crate::state::app_exists_message(&input.app_name)));
+        }
+        // The store is bounded: past the ceiling no further app is created.
+        if store.apps.len() >= crate::state::MAX_APPS {
+            return Err(quota_exceeded(crate::state::too_many_apps_message()));
+        }
+
+        let created_at = crate::state::now();
+        let app_arn = crate::state::app_arn(&region, &input.app_name);
+        let app = crate::state::App {
+            app_name: input.app_name.clone(),
+            app_arn: app_arn.clone(),
+            source_config: input
+                .source_config
+                .as_ref()
+                .map(crate::state::stored_app_source),
+            web: crate::state::stored_app_web(input.web.as_ref()),
+            backend: input
+                .backend
+                .as_ref()
+                .map(|backend| crate::state::stored_backend(backend, created_at)),
+            // A web ACL is associated by its own operation, not by this one.
+            waf_configs: Vec::new(),
+            tags: crate::state::stored_tags(input.tags.as_ref()),
+            created_at,
+            updated_at: None,
+            environments: default_environments(&input, &app_arn, created_at),
+        };
+
+        store.apps.insert(input.app_name, app);
+
+        Ok(CreateAppOutput { app_arn })
     }
+}
+
+/// The two environments the app is created with, keyed by the name each is addressed
+/// by.
+///
+/// They are STORED, not described: "The settings for the Production and Preview
+/// environments that Amplify creates for the app" — so `GetEnvironment` serves them
+/// exactly as it serves one `CreateEnvironment` added.
+fn default_environments(
+    input: &CreateAppInput,
+    app_arn: &str,
+    created_at: ::std::time::SystemTime,
+) -> ::std::collections::BTreeMap<String, crate::state::Environment> {
+    input
+        .default_environments_configuration
+        .iter()
+        .map(|entry| {
+            let environment_name = crate::state::default_environment_name(&entry.environment_type);
+            let environment = crate::state::Environment {
+                app_name: input.app_name.clone(),
+                environment_name: environment_name.clone(),
+                environment_arn: crate::state::environment_arn(app_arn, &environment_name),
+                environment_type: entry.environment_type.clone(),
+                environment_role_arn: entry
+                    .environment_permissions_config
+                    .execution_role_arn
+                    .clone(),
+                environment_role_permission_mode: Some(
+                    entry
+                        .environment_permissions_config
+                        .permission_mode
+                        .clone()
+                        .unwrap_or_else(|| crate::state::DEFAULT_PERMISSION_MODE.to_string()),
+                ),
+                source_config: crate::state::default_environment_source(
+                    input.source_config.as_ref(),
+                    &entry.environment_type,
+                ),
+                // Neither a gradual rollout nor web hosting overrides are part of an
+                // app's default environment settings.
+                gradual_rollout_config: None,
+                web: None,
+                backend: crate::state::stored_environment_backend(
+                    input.backend.is_some(),
+                    entry.backend.as_ref(),
+                ),
+                network_config: crate::state::stored_environment_network(
+                    entry.environment_network_config.as_ref(),
+                ),
+                // `Tags` tags the app this call creates; an environment carries the tags
+                // its own create or `TagResource` gives it.
+                tags: ::std::collections::BTreeMap::new(),
+                created_at,
+                updated_at: None,
+            };
+            (environment_name, environment)
+        })
+        .collect()
+}
+
+/// A 400 `ValidationException` carrying `message` — the MODELED error, which this
+/// operation declares, so a client deserializes the shape the model gives it.
+fn invalid(message: String) -> CreateAppError {
+    CreateAppErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The 409 for a name an app already holds.
+fn conflict(message: String) -> CreateAppError {
+    CreateAppErrorModeled::ConflictException(ConflictException { message }).into()
+}
+
+/// The 402 for a create the store's own ceiling stops.
+fn quota_exceeded(message: String) -> CreateAppError {
+    CreateAppErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message,
+        quota_code: None,
+        service_code: None,
+    })
+    .into()
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> CreateAppError {
+    CreateAppErrorModeled::InternalServerException(InternalServerException {
+        message: crate::state::state_unavailable_message(),
+        retry_after_seconds: None,
+    })
+    .into()
 }
