@@ -465,6 +465,11 @@ async fn create_client(
 /// What a client's create or update answered, as the resource's identity and attributes: the
 /// `ClientId` that service minted, the client's name, and the secret it generated where the
 /// declaration asked for one ("Fn::GetAtt … ClientSecret").
+///
+/// The id is reported as an ATTRIBUTE as well as as the identity, because the type publishes it
+/// under its own name (`Fn::GetAtt … ClientId`) and the uniform `Id`/`<Type>Id` convention does
+/// not spell that name for this type — so a read of it has to carry the id this service
+/// assigned rather than the stand-in the naming rules computed.
 fn client_created(client: &Value) -> Result<Created, Refusal> {
     let client_id = answered_text(client, CLIENT_ID_MEMBER).ok_or_else(|| Refusal {
         code: MISSING_PROPERTY.to_string(),
@@ -473,6 +478,7 @@ fn client_created(client: &Value) -> Result<Created, Refusal> {
             .to_string(),
     })?;
     let mut attributes = BTreeMap::new();
+    attributes.insert(CLIENT_ID_MEMBER.to_string(), client_id.clone());
     if let Some(name) = answered_text(client, CLIENT_NAME) {
         attributes.insert("Name".to_string(), name);
     }

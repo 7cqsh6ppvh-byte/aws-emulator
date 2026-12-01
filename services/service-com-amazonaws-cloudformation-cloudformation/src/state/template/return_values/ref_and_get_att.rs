@@ -352,11 +352,22 @@ pub(crate) fn return_values(
             attributes.extend(user_pool_attributes(region, name));
             (name.to_string(), attributes)
         }
-        // "Ref returns the client ID"; Fn::GetAtt: ClientSecret — the secret Amazon Cognito
-        // generated for the client, which only `CreateUserPoolClient`'s own answer carries,
-        // so what is computed here is the stand-in a declaration is resolved against until
-        // that create has answered ([`service_assigned_document`]).
+        // "Ref returns the client ID"; Fn::GetAtt: ClientId — the id of the app client, which
+        // is the resource's own IDENTITY and so the same value its `Ref` answers — and
+        // ClientSecret, the secret Amazon Cognito generated for the client, which only
+        // `CreateUserPoolClient`'s own answer carries, so what is computed for it here is the
+        // stand-in a declaration is resolved against until that create has answered
+        // ([`service_assigned_document`]).
+        //
+        // The id is published under the name the app client's own schema gives it, which the
+        // uniform `Id`/`<Type>Id` convention does not produce for this type
+        // (`UserPoolClientId` is what that convention spells): a read of it therefore has to
+        // come from this arm, and it carries the identifier in force — the name computed here
+        // until the create has answered, and the `ClientId` Amazon Cognito assigned from then
+        // on ([`crate::state::provisioning::cognito_user_pool`] reports it beside the identity
+        // itself, exactly as the pool's published attributes are re-pointed).
         COGNITO_USER_POOL_CLIENT => {
+            attributes.insert("ClientId".to_string(), name.to_string());
             attributes.insert(
                 "ClientSecret".to_string(),
                 service_assigned_document(name, "ClientSecret"),

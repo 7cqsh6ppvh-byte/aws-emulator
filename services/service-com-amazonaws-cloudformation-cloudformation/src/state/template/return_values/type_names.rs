@@ -2296,9 +2296,9 @@ pub fn user_pool_attributes(region: &str, identity: &str) -> Vec<(String, String
 pub const COGNITO_USER_POOL: &str = "AWS::Cognito::UserPool";
 
 /// The type of an APP CLIENT of a user pool, whose published return values
-/// [`return_values`] carries: the client id its `Ref` returns is what every sign-in and
-/// every `DescribeUserPoolClient` names the client by, and the secret its `ClientSecret`
-/// publishes is what a confidential client signs its token requests with.
+/// [`return_values`] carries: the client id its `Ref` and its `ClientId` attribute both return
+/// is what every sign-in and every `DescribeUserPoolClient` names the client by, and the secret
+/// its `ClientSecret` publishes is what a confidential client signs its token requests with.
 pub const COGNITO_USER_POOL_CLIENT: &str = "AWS::Cognito::UserPoolClient";
 
 /// The type of a DOMAIN of a user pool: the host the pool's managed login pages, its OAuth2

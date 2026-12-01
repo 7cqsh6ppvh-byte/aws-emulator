@@ -778,7 +778,7 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         CODEARTIFACT_DOMAIN => &["Arn", "EncryptionKey", "Name", "Owner"],
         CODEARTIFACT_REPOSITORY => &["Arn", "DomainOwner", "Name"],
         COGNITO_USER_POOL => &["Arn", "ProviderName", "ProviderURL"],
-        COGNITO_USER_POOL_CLIENT => &["ClientSecret"],
+        COGNITO_USER_POOL_CLIENT => &["ClientId", "ClientSecret"],
         FIS_EXPERIMENT_TEMPLATE => &["Id"],
         CLOUDFRONT_DISTRIBUTION => &["DomainName", "Id"],
         CLOUDFRONT_ORIGIN_ACCESS_CONTROL => &["Id"],
