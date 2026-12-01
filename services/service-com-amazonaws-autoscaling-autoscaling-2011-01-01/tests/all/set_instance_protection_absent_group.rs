@@ -88,9 +88,15 @@ fn fabricated_id(seed: usize) -> String {
     format!("i-0fff{seed:013x}")
 }
 
-/// Delete `name` along with the instances it holds, and read the account back: the group
-/// is gone once this returns, which is what makes the row's name absent and the instance
-/// it held a FORMER member.
+/// Delete `name` along with the instances it holds, and read the account back until the
+/// group is gone: the group is gone once this returns, which is what makes the row's name
+/// absent and the instance it held a FORMER member.
+///
+/// The read LOOKS AGAIN rather than once: a forced delete of a group that still holds
+/// instances starts the delete — "without waiting for all instances to be terminated"
+/// (`DeleteAutoScalingGroupType$ForceDelete`) — so the group is reported under `Status`
+/// "Delete in progress" until the instances it terminated have ended, and its record goes
+/// then.
 async fn delete_group(router: &MultiServiceRouter, name: &str) {
     let (status, body) = query(
         router,
@@ -102,20 +108,27 @@ async fn delete_group(router: &MultiServiceRouter, name: &str) {
         status, 200,
         "deleting {name:?} must succeed, got {status} with {body:?}"
     );
-    let (status, body) = query(
-        router,
-        "DescribeAutoScalingGroups",
-        &[("AutoScalingGroupNames.member.1", name)],
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "reading {name:?} back must succeed, got {status} with {body:?}"
-    );
-    assert!(
-        !body.contains(name),
-        "the account must hold no group named {name:?} after the delete, got {body:?}"
-    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let (status, body) = query(
+            router,
+            "DescribeAutoScalingGroups",
+            &[("AutoScalingGroupNames.member.1", name)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "reading {name:?} back must succeed, got {status} with {body:?}"
+        );
+        if !body.contains(name) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the account must hold no group named {name:?} after the delete, got {body:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 #[tokio::test]

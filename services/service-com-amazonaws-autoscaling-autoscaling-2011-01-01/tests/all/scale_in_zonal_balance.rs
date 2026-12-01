@@ -45,6 +45,11 @@ const LAUNCH_TEMPLATE: &str = "lt-1";
 /// (`smithy_query(query="shape",shape="LifecycleState")`).
 const IN_SERVICE: &str = "InService";
 
+/// The scaling process that balances a group's instances across the Availability Zones it
+/// declares, as the published catalog of scaling processes names it
+/// (`smithy_query(query="doc",shape="ScalingProcessQuery",member="ScalingProcesses")`).
+const AZ_REBALANCE: &str = "AZRebalance";
+
 /// The largest capacity any group of this suite is configured for, which leaves room for
 /// every row's launches.
 const MAX_SIZE: i32 = 6;
@@ -119,7 +124,16 @@ async fn settled(
 }
 
 /// Create `group` placed in `zone` alone, holding nothing yet, with the termination
-/// policies a case names.
+/// policies a case names — and with `AZRebalance` suspended.
+///
+/// The suite builds each spread by moving the group's declared zone between launches
+/// ([`launch_waves`]), and a group that holds a member in a zone it no longer declares
+/// rebalances: it terminates that member and launches a replacement where it now places its
+/// capacity. "AZRebalance — balances the number of EC2 instances in the group across the
+/// Availability Zones in the region"
+/// (`smithy_query(query="doc",shape="ScalingProcessQuery",member="ScalingProcesses")`) is
+/// the process that does it, so the suite suspends it: what these cases are about is which
+/// instance a SCALE-IN takes, and the spread they set up has to stay where they put it.
 async fn create_group(
     router: &MultiServiceRouter,
     group: &str,
@@ -144,6 +158,19 @@ async fn create_group(
     assert_eq!(
         status, 200,
         "creating {group:?}: expected 200, got {status} with {body}"
+    );
+    let (status, body) = query(
+        router,
+        "SuspendProcesses",
+        &[
+            ("AutoScalingGroupName", group),
+            ("ScalingProcesses.member.1", AZ_REBALANCE),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "suspending {AZ_REBALANCE} for {group:?}: expected 200, got {status} with {body}"
     );
 }
 

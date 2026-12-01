@@ -141,6 +141,26 @@ async fn settled_activities(
     }
 }
 
+/// Look again until the account no longer holds `group`, or the deadline passes.
+///
+/// A forced delete of a group that still holds instances STARTS the delete — the group is
+/// reported under `Status` "Delete in progress" until the instances it terminated have ended
+/// — so a case about a name the account holds no group under waits for the record to go.
+async fn group_gone(router: &MultiServiceRouter, case: &str, group: &str) {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let body = described(router, group).await;
+        if tag_values(&body, "AutoScalingGroupName").is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the deleted group {group} is still reported; last read {body}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
 /// Look again until the group reports exactly `wanted` instances in `state`, answering the
 /// ids it last read.
 async fn instances_in_state(
@@ -641,7 +661,7 @@ async fn the_activity_log_of_a_group_the_account_does_not_hold_is_refused() {
         status, 200,
         "DeleteAutoScalingGroup for {deleted} expected 200, got {status}: {body}"
     );
-
+    group_gone(&router, "the deleted group", deleted).await;
     let rows = [
         ReadRow {
             case: "the group the account holds",

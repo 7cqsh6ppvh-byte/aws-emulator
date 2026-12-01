@@ -857,6 +857,11 @@ impl AutoScalingState {
             // no further Auto Scaling call, so a datapoint published only by the next reader
             // would never be published at all.
             .chain(self.group_metric_due_instants())
+            // And the span a group whose delete is in progress is waiting out: its record
+            // goes away once Amazon EC2 has ended the instances the delete terminated
+            // ([`super::group_deletion`]), which is that service's clock rather than a call
+            // from anybody.
+            .chain(self.deleting_group_due_at(SystemTime::now()))
             .min()
     }
 

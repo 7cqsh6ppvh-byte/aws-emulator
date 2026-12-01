@@ -926,8 +926,20 @@ async fn a_forced_delete_takes_the_warm_pool_with_the_group() {
     .await;
     assert_eq!(status, 200, "a forced delete expected 200, got {status}: {body}");
 
-    // The pool answers no reader: the group it belonged to is gone.
-    let (status, body) = describe_warm_pool(&router, "asg-cascade").await;
+    // The pool answers no reader once the group it belonged to is gone — which a forced
+    // delete of a group that still holds instances does not do as it answers: it starts the
+    // delete "without waiting for all instances to be terminated"
+    // (`DeleteAutoScalingGroupType$ForceDelete`), so the group is reported under `Status`
+    // "Delete in progress" until the instances it terminated have ended. The read below looks
+    // again until the pool's own read refuses, rather than waiting for a span.
+    let deadline = Instant::now() + poll_budget();
+    let (status, body) = loop {
+        let (status, body) = describe_warm_pool(&router, "asg-cascade").await;
+        if status == 400 || Instant::now() >= deadline {
+            break (status, body);
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
     assert_eq!(
         status, 400,
         "the pool of a deleted group answers no reader, got {status}: {body}"

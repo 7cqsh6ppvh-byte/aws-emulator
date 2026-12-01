@@ -28,14 +28,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_ec2_amazonec2::ops::types::{
-    EbsBlockDevice, IamInstanceProfile, IamInstanceProfileSpecification, RequestLaunchTemplateData,
+    EbsBlockDevice, IamInstanceProfile, IamInstanceProfileSpecification, LaunchSpecification,
+    RequestLaunchTemplateData, SpotInstanceRequest, SpotInstanceStatus, SpotPlacement,
 };
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
 
 pub use ::service_com_amazonaws_ec2_amazonec2::state::VolumeKeyRefusal;
 
 use crate::ops::types::{LaunchTemplateSpecification, MixedInstancesPolicy, Tag};
-use crate::state::{ec2_subnets, StoredInstance, StoredLaunchConfiguration};
+use crate::state::{ec2_subnets, group_defaults, StoredInstance, StoredLaunchConfiguration};
 
 /// The tag Amazon EC2 Auto Scaling itself puts on every instance it launches, naming
 /// the group the instance belongs to — beside the group's own propagate-at-launch tags.
@@ -63,6 +64,11 @@ pub struct LaunchRequest<'a> {
     pub zones: &'a [String],
     /// The group's `VPCZoneIdentifier`, when it has one.
     pub vpc_zone_identifier: Option<&'a str>,
+    /// The placement group the group launches its instances into
+    /// (`CreateAutoScalingGroup$PlacementGroup`), when it names one: "the name of the
+    /// placement group into which to launch your instances", so every instance this launch
+    /// places is placed in it.
+    pub placement_group: Option<&'a str>,
     /// The launch configuration the group launches from, when it launches from one.
     pub launch_configuration: Option<&'a StoredLaunchConfiguration>,
     /// The launch template the group launches from, when it names one.
@@ -182,7 +188,23 @@ pub fn launch<Eng: Send + Sync + 'static>(
         return Vec::new();
     };
     let mut store = state.lock();
-    let parameters = launch_parameters(&store, request, resolved_image.as_deref());
+    let mut parameters = launch_parameters(&store, request, resolved_image.as_deref());
+    // "The name of the placement group into which to launch your instances"
+    // (`CreateAutoScalingGroup$PlacementGroup`): the placement is the GROUP's, so every
+    // instance Amazon EC2 Auto Scaling launches for it goes into that placement group and
+    // Amazon EC2 reports the instance under `Placement$GroupName` — which is why the group's
+    // own placement stands over whatever the launch-template version names. Resolved against
+    // the account's own placement groups, the store that OWNS them, exactly as Amazon EC2's
+    // own launch resolves one: a name no placement group of the account answers to places
+    // the instance in none rather than reporting a placement group nothing holds.
+    if let Some(placement_group) = request
+        .placement_group
+        .filter(|name| !name.is_empty())
+        .filter(|name| store.placement_group_id_for_name(name).is_some())
+    {
+        parameters.detail.placement_group_name = Some(placement_group.to_string());
+    }
+    let parameters = parameters;
     let placements = placements(&store, request);
     if placements.is_empty() {
         return Vec::new();
@@ -303,6 +325,19 @@ pub fn launch<Eng: Send + Sync + 'static>(
         if store.instances.len() >= ec2::MAX_STORED_INSTANCES {
             break;
         }
+        // Which purchase option THIS unit of the group's capacity is bought under: a group
+        // launching from a mixed instances policy spreads its capacity over On-Demand and
+        // Spot Instances as that policy's `InstancesDistribution` states
+        // ([`launches_spot`]). The position counted is the unit's own across everything the
+        // group has placed ([`LaunchRequest::placed`]), so the split holds ACROSS capacity
+        // changes instead of restarting at the first unit on every launch.
+        let spot = launches_spot(request.mixed_instances_policy, request.placed + offset);
+        // A Spot unit is bought with a Spot Instance request of the account, so a store with
+        // no room left for one places nothing rather than placing the instance as On-Demand:
+        // the capacity stays owed, which is what the group then converges on.
+        if spot && !store.has_spot_instance_request_capacity(1) {
+            break;
+        }
         let placement = &placements[(request.placed + offset) % placements.len()];
         // An instance of a subnet is addressed out of that subnet's own block; one the
         // group placed by zone alone is addressed the way a launch that names no subnet
@@ -418,7 +453,9 @@ pub fn launch<Eng: Send + Sync + 'static>(
             // No client token: this launch is not a caller's request to replay.
             client_token: None,
             // An Auto Scaling group's own capacity is on-demand here: no Spot Instance
-            // request is modelled, so the instance fulfills none.
+            // request is modelled, so the instance fulfills none. A unit of capacity bought
+            // as SPOT does fulfil one, which is recorded below once the instance it bought
+            // is stored ([`fulfil_spot_request`]).
             spot_instance_request_id: None,
             cpu_credits,
         };
@@ -436,6 +473,26 @@ pub fn launch<Eng: Send + Sync + 'static>(
             instance_ids: Vec::new(),
         });
         store.insert_instance(record);
+        // A Spot unit of the group's capacity is capacity Amazon EC2 Auto Scaling buys with a
+        // Spot Instance request of the account, which the instance it just placed FULFILS:
+        // the request is stored where every Spot Instance request of the account lives and
+        // the instance points at it, which is what makes Amazon EC2 report the instance's
+        // `InstanceLifecycle` as `spot` and `DescribeSpotInstanceRequests` report the request
+        // that bought it.
+        if spot {
+            fulfil_spot_request(
+                &mut store,
+                request,
+                &SpotPurchase {
+                    instance_id: &instance_id,
+                    instance_type: &instance_type,
+                    image_id: parameters.image_id.as_deref(),
+                    key_name: parameters.key_name.as_deref(),
+                    placement,
+                    at: launch_time,
+                },
+            );
+        }
         // The interface Amazon EC2 gives the instance it just stored is attached to that
         // instance by this launch, not by a later call: NOTHING answers a caller the
         // attachment being made — the group launches the instance itself, and the first
@@ -766,6 +823,40 @@ pub fn gone<Eng: Send + Sync + 'static>(
     )
 }
 
+/// The instances of `instance_ids` the account's own Amazon EC2 store no longer RUNS: the
+/// ones it reports `terminated`, and the ones it holds no record of at all.
+///
+/// The narrower half of [`gone`], which answers the instances that are terminating too: a
+/// consumer that has to wait for an instance to be over — the forced delete of a group, which
+/// takes the group's record away only once the instances it terminated have ended
+/// ([`super::group_deletion`]) — waits for the state Amazon EC2's own clock moves the
+/// instance to rather than for the start of the shutdown.
+///
+/// An engine carrying no Amazon EC2 store runs no instance at all, so every id is ended
+/// there: nothing holds the instance, and nothing ever will. Amazon EC2's own clock-owed
+/// moves are materialised through EC2's own pass first, for the reason [`held`] states; its
+/// store lock is taken for that one pass and released before this returns.
+pub fn ended<Eng: Send + Sync + 'static>(engine: &Eng, instance_ids: &[String]) -> Vec<String> {
+    if instance_ids.is_empty() {
+        return Vec::new();
+    }
+    let Some(state) = ec2::service_state(engine) else {
+        return instance_ids.to_vec();
+    };
+    let mut store = state.lock();
+    store.materialize_due_transitions();
+    instance_ids
+        .iter()
+        .filter(|instance_id| {
+            store
+                .instances
+                .get(instance_id.as_str())
+                .is_none_or(|record| record.state == ec2::InstanceStateName::Terminated)
+        })
+        .cloned()
+        .collect()
+}
+
 /// Record in the account's own Amazon EC2 store that the instances `instance_ids` names are
 /// now instances of the group `group_name`: the tag Amazon EC2 Auto Scaling itself puts on
 /// every instance of a group ([`GROUP_NAME_TAG`]).
@@ -937,6 +1028,168 @@ fn placements(
             .collect();
     }
     placements
+}
+
+/// Whether the unit of a group's capacity at `position` is bought as a SPOT Instance.
+///
+/// "Controls the percentages of On-Demand Instances and Spot Instances for your additional
+/// capacity beyond `OnDemandBaseCapacity`. Expressed as a number (for example, 20 specifies
+/// 20% On-Demand Instances, 80% Spot Instances). If set to 100, only On-Demand Instances are
+/// used. Default: 100" (`InstancesDistribution$OnDemandPercentageAboveBaseCapacity`), beside
+/// "the minimum amount of the Auto Scaling group's capacity that must be fulfilled by
+/// On-Demand Instances. Default: 0" (`$OnDemandBaseCapacity`): the first
+/// `OnDemandBaseCapacity` units of the group's capacity are On-Demand, and of the units above
+/// that base the stated percentage is On-Demand and the rest is Spot.
+///
+/// `position` is the unit's own position across the group's capacity, counted from zero, so
+/// the split holds across capacity changes rather than restarting on every launch. A group
+/// with no mixed instances policy states no distribution and buys every unit On-Demand, which
+/// is the purchase option a group launching from a launch template or a launch configuration
+/// has.
+///
+/// The share is counted by ROUNDING THE ON-DEMAND SIDE UP ([`on_demand_units`]), so a
+/// percentage that does not divide the capacity evenly leaves the On-Demand share at or above
+/// the one the policy asks for, and only `0` buys no On-Demand unit at all.
+fn launches_spot(policy: Option<&MixedInstancesPolicy>, position: usize) -> bool {
+    let Some(distribution) = policy.and_then(|policy| policy.instances_distribution.as_ref())
+    else {
+        return false;
+    };
+    let base = distribution
+        .on_demand_base_capacity
+        .unwrap_or(group_defaults::DEFAULT_ON_DEMAND_BASE_CAPACITY)
+        .max(0);
+    let base = usize::try_from(base).unwrap_or(0);
+    if position < base {
+        return false;
+    }
+    let percentage = distribution
+        .on_demand_percentage_above_base_capacity
+        .unwrap_or(group_defaults::DEFAULT_ON_DEMAND_PERCENTAGE_ABOVE_BASE_CAPACITY)
+        .clamp(0, 100);
+    // This unit is On-Demand exactly when it is the one that raises the On-Demand count of
+    // the capacity above the base; otherwise the percentage is already met and it is Spot.
+    let above = position - base;
+    on_demand_units(above.saturating_add(1), percentage) == on_demand_units(above, percentage)
+}
+
+/// How many of the first `units` of capacity above the base are On-Demand at `percentage`:
+/// that share of them, rounded up.
+fn on_demand_units(units: usize, percentage: i32) -> usize {
+    let percentage = usize::try_from(percentage.max(0)).unwrap_or(0);
+    units.saturating_mul(percentage).div_ceil(100)
+}
+
+/// One Spot unit of a group's capacity, as [`fulfil_spot_request`] records it: the instance
+/// that bought it and what that instance runs.
+struct SpotPurchase<'a> {
+    instance_id: &'a str,
+    instance_type: &'a str,
+    image_id: Option<&'a str>,
+    key_name: Option<&'a str>,
+    /// Where the launch placed the instance, which is where the request was launched.
+    placement: &'a Placement,
+    /// The instant the launch was owed, which is when the request was made and fulfilled.
+    at: SystemTime,
+}
+
+/// Record the Spot Instance request the group bought one unit of its capacity with, already
+/// fulfilled by the instance `purchase` names.
+///
+/// "`spot` - the instance is a Spot Instance" (`Instance$InstanceLifecycle`) is reported for
+/// an instance a Spot Instance request launched, so a Spot unit of a group's capacity IS such
+/// a request: it is stored where every Spot Instance request of the account lives — "the
+/// instance ID, if an instance has been launched to fulfill the Spot Instance request"
+/// (`SpotInstanceRequest$InstanceId`) naming the instance the group just placed — and the
+/// instance points back at it, so `DescribeInstances` and `DescribeSpotInstanceRequests`
+/// cannot disagree about which instances of the account are Spot Instances.
+///
+/// The request is `active` / `fulfilled` from the start: the capacity was bought and placed
+/// by the launch itself, so there is no `open` request for a client to watch — the instance
+/// it was fulfilled by already exists when the group reports it.
+fn fulfil_spot_request(
+    store: &mut ec2::ComAmazonawsEc2Amazonec2State,
+    request: &LaunchRequest<'_>,
+    purchase: &SpotPurchase<'_>,
+) {
+    let product_description = store.spot_product_description(purchase.image_id).to_string();
+    let view = SpotInstanceRequest {
+        // Set by the store's own writer, from its own mint.
+        spot_instance_request_id: None,
+        state: Some(ec2::SPOT_REQUEST_STATE_ACTIVE.to_string()),
+        status: Some(SpotInstanceStatus {
+            code: Some(ec2::SPOT_STATUS_FULFILLED.to_string()),
+            message: Some(ec2::SPOT_STATUS_MESSAGE_FULFILLED.to_string()),
+            update_time: Some(ec2::system_time_to_date_time(purchase.at)),
+        }),
+        create_time: Some(ec2::system_time_to_date_time(purchase.at)),
+        // "Default: one-time" (`RequestSpotInstancesRequest$Type`): the group buys one unit
+        // of capacity per request and replaces a unit it loses by converging on its own
+        // capacity, rather than leaving a request open to be fulfilled again.
+        r#type: Some(ec2::SPOT_INSTANCE_TYPE_ONE_TIME.to_string()),
+        instance_interruption_behavior: Some(
+            ec2::INSTANCE_INTERRUPTION_BEHAVIOR_TERMINATE.to_string(),
+        ),
+        // A request the group placed states no window of its own: the capacity was bought as
+        // the launch was made.
+        valid_from: None,
+        valid_until: None,
+        // Neither member is a group's to set: its units are launched and terminated as its
+        // own capacity decides.
+        launch_group: None,
+        availability_zone_group: None,
+        // "The maximum price per unit hour that you are willing to pay for a Spot Instance"
+        // (`InstancesDistribution$SpotMaxPrice`), where the policy states one; a policy that
+        // states none pays the On-Demand price, which is the member left unset.
+        spot_price: request
+            .mixed_instances_policy
+            .and_then(|policy| policy.instances_distribution.as_ref())
+            .and_then(|distribution| distribution.spot_max_price.clone())
+            .filter(|price| !price.is_empty()),
+        product_description: Some(product_description),
+        launch_specification: Some(LaunchSpecification {
+            image_id: purchase.image_id.map(str::to_string),
+            instance_type: Some(purchase.instance_type.to_string()),
+            key_name: purchase.key_name.map(str::to_string),
+            subnet_id: purchase.placement.subnet_id.clone(),
+            placement: Some(SpotPlacement {
+                availability_zone: Some(purchase.placement.availability_zone.clone()),
+                ..SpotPlacement::default()
+            }),
+            ..LaunchSpecification::default()
+        }),
+        // The group's own tags go on the INSTANCE it launches ("determines whether the tag is
+        // added to new instances as they are launched in the group",
+        // `Tag$PropagateAtLaunch`); nothing tags the request the group placed.
+        tags: Some(Vec::new()),
+        instance_id: Some(purchase.instance_id.to_string()),
+        // "The Availability Zone in which the request is launched", which is where this
+        // launch placed the instance. Its zone ID is deliberately not set beside it: "either
+        // launchedAvailabilityZone or launchedAvailabilityZoneId can be specified, but not
+        // both" (`SpotInstanceRequest$LaunchedAvailabilityZone`).
+        launched_availability_zone: Some(purchase.placement.availability_zone.clone()),
+        launched_availability_zone_id: None,
+        // "Deprecated" (`SpotInstanceRequest$BlockDurationMinutes` and
+        // `ActualBlockHourlyPrice`): Spot blocks are not offered any more.
+        block_duration_minutes: None,
+        actual_block_hourly_price: None,
+        fault: None,
+    };
+    let request_id = store.insert_spot_instance_request(
+        view,
+        // Nothing is owed on it: the instance that fulfils it has already been launched.
+        None,
+        ec2::due_instant(ec2::MAX_CLOCK_HORIZON),
+        request.region,
+        None,
+        // The instance profile the group's launch source names is recorded over the instance
+        // by the launch itself, through the store's one writer of an association, so the
+        // request carries none to apply.
+        None,
+    );
+    if let Some(instance) = store.instances.get_mut(purchase.instance_id) {
+        instance.spot_instance_request_id = Some(request_id);
+    }
 }
 
 /// The launch parameters the group's launch source gives its instances.

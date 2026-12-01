@@ -47,6 +47,39 @@ async fn settled(router: &MultiServiceRouter) {
     );
 }
 
+/// Look again until the account no longer holds `group`.
+///
+/// A forced delete of a group that still holds instances STARTS the delete: "specifies that
+/// the group is to be deleted along with all instances associated with the group, without
+/// waiting for all instances to be terminated"
+/// (`DeleteAutoScalingGroupType$ForceDelete`), so the group is reported under `Status`
+/// "Delete in progress" until the instances it terminated have ended, and its record goes
+/// then. A case about the activities of a group the account no longer holds waits for that
+/// rather than for a span.
+async fn group_gone(router: &MultiServiceRouter, group: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, body) = query(
+            router,
+            "DescribeAutoScalingGroups",
+            &[("AutoScalingGroupNames.member.1", group)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "DescribeAutoScalingGroups for {group} expected 200, got {status}: {body}"
+        );
+        if tag_values(&body, "AutoScalingGroupName").is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the deleted group {group} must stop being reported, got {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// Create one group holding `capacity` instances.
 async fn create_group(router: &MultiServiceRouter, name: &str, capacity: i32) {
     let capacity = capacity.to_string();
@@ -339,6 +372,7 @@ async fn the_criteria_a_read_states_select_the_activities_reported() {
         status, 200,
         "DeleteAutoScalingGroup expected 200, got {status}: {body}"
     );
+    group_gone(&router, "asg-deleted").await;
     settled(&router).await;
 
     let now = SystemTime::now();

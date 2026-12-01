@@ -108,6 +108,36 @@ async fn instance_in_state(router: &MultiServiceRouter, group: &str, lifecycle: 
     }
 }
 
+/// Look again until the account no longer holds `group`, or a generous deadline passes.
+///
+/// A forced delete of a group that still holds instances STARTS the delete: the group is
+/// reported under `Status` "Delete in progress" until the instances it terminated have ended,
+/// and its record goes away then. So a case that is about what outlives the group waits for
+/// the group to be gone rather than assuming the delete took it away as it answered.
+async fn group_gone(router: &MultiServiceRouter, group: &str) {
+    let deadline = Instant::now() + LIFECYCLE_DEADLINE;
+    loop {
+        let (status, body) = query(
+            router,
+            "DescribeAutoScalingGroups",
+            &[("AutoScalingGroupNames.member.1", group)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "DescribeAutoScalingGroups for {group} expected 200, got {status}: {body}"
+        );
+        if tag_values(&body, "AutoScalingGroupName").is_empty() {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the deleted group {group} must stop being reported, got {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// What the activities one read answers with must say about the state of their groups:
 /// how many report the group in service and how many report it deleted. Both zero is a
 /// read that reports no state at all.
@@ -150,7 +180,10 @@ async fn the_group_state_is_reported_only_to_a_read_that_asked_about_deleted_gro
         status, 200,
         "DeleteAutoScalingGroup expected 200, got {status}: {body}"
     );
-
+    // The delete ends the group's instance, and the group's record goes with the last of
+    // them: the rows below are about an activity of a group the account NO LONGER holds, so
+    // they wait for that.
+    group_gone(&router, "asg-gone").await;
     // One activity of the group the account holds, to select a read by its id.
     let held = reported(&router, "the held group", &[("AutoScalingGroupName", "asg-held")]).await;
     let held_ids = tag_values(&held, "ActivityId");

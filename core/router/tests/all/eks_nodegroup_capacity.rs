@@ -64,6 +64,38 @@ fn wait_for_active_cluster(
     panic!("setup: cluster {cluster:?} never reached ACTIVE");
 }
 
+/// Look again until Auto Scaling no longer holds `group`, and answer the last body it
+/// answered.
+///
+/// A delete that forces itself STARTS the delete of the group — "specifies that the group
+/// is to be deleted along with all instances associated with the group, without waiting
+/// for all instances to be terminated" (`DeleteAutoScalingGroupType$ForceDelete`), which
+/// is the delete Amazon EKS makes for the capacity of a node group it is releasing — so
+/// the group is reported under `Status` "Delete in progress" while the instances it
+/// terminated end, and its record goes away then. The release is therefore polled, like
+/// every other clock-owed read in this suite, rather than read once.
+fn wait_for_released_group(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+    group: &str,
+) -> String {
+    let mut last = String::new();
+    for _ in 0..POLLS {
+        let after = autoscaling(
+            router,
+            runtime,
+            "DescribeAutoScalingGroups",
+            &[("AutoScalingGroupNames.member.1", group)],
+        );
+        if opt_element(&after.text, "AutoScalingGroupName").is_none() {
+            return after.text;
+        }
+        last = after.text;
+        std::thread::sleep(POLL_INTERVAL);
+    }
+    last
+}
+
 /// The node group `nodegroup` of `cluster`, as Amazon EKS reports it.
 fn describe_nodegroup(
     router: &smithy_server_runtime::MultiServiceRouter,
@@ -303,18 +335,12 @@ fn a_managed_node_group_reports_the_auto_scaling_group_that_really_backs_it() {
                     deleted.status, 200,
                     "case {case:?}: the node group must be deleted, got {deleted:?}"
                 );
-                let after = autoscaling(
-                    &router,
-                    &runtime,
-                    "DescribeAutoScalingGroups",
-                    &[("AutoScalingGroupNames.member.1", group_name.as_str())],
-                );
+                let after = wait_for_released_group(&router, &runtime, group_name.as_str());
                 assert_eq!(
-                    opt_element(&after.text, "AutoScalingGroupName"),
+                    opt_element(&after, "AutoScalingGroupName"),
                     None,
                     "case {case:?}: the deleted node group's Auto Scaling group must be \
-                     released, got {}",
-                    after.text
+                     released, got {after}"
                 );
             }
         })

@@ -246,12 +246,25 @@ async fn the_group_lifecycle_round_trips_over_the_wire() {
     .await;
     assert_eq!(status, 200, "DeleteAutoScalingGroup --force-delete: got {status}: {body}");
 
-    let (status, body) = query(&router, "DescribeAutoScalingGroups", &[]).await;
-    assert_eq!(status, 200, "DescribeAutoScalingGroups: got {status}: {body}");
-    assert!(
-        tag_values(&body, "AutoScalingGroupName").is_empty(),
-        "a deleted group must no longer be listed, got {body}"
-    );
+    // A forced delete STARTS the delete: "specifies that the group is to be deleted along
+    // with all instances associated with the group, without waiting for all instances to be
+    // terminated" (`DeleteAutoScalingGroupType$ForceDelete`), so the group is reported in
+    // `Status` "Delete in progress" while the instances it terminated end, and its record is
+    // gone once they have. The read below looks again until it is, rather than waiting for a
+    // span.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, body) = query(&router, "DescribeAutoScalingGroups", &[]).await;
+        assert_eq!(status, 200, "DescribeAutoScalingGroups: got {status}: {body}");
+        if tag_values(&body, "AutoScalingGroupName").is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a deleted group must stop being listed, got {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     // And a name that names nothing is refused, not silently accepted.
     for action in ["DeleteAutoScalingGroup", "SetDesiredCapacity", "UpdateAutoScalingGroup"] {

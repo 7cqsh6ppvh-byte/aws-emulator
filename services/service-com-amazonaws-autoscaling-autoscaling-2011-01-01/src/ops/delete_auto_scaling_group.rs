@@ -232,6 +232,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|instance| instance.instance_id.clone())
             .collect();
         let instance_count = instance_ids.len();
+        // Every member the group's own record holds, the ones already on their way out
+        // included: a forced delete ends all of them, and the group is reported until Amazon
+        // EC2 has ([`crate::state::group_deletion`]).
+        let member_ids: Vec<String> = group
+            .instances
+            .iter()
+            .map(|instance| instance.instance_id.clone())
+            .collect();
         let holds_instances_or_capacity = group.holds_instances_or_capacity();
         let warm_pool_in_use = group.warm_pool_holds_instances();
         let settling = group.is_settling();
@@ -358,7 +366,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        state.groups.remove(&name);
+        // `ForceDelete` "specifies that the group is to be deleted along with all instances
+        // associated with the group, WITHOUT waiting for all instances to be terminated"
+        // (`ForceDelete`), and `AutoScalingGroup$Status` is "the current state of the Auto
+        // Scaling group when the DeleteAutoScalingGroup operation is in progress": so a
+        // delete that has instances to end does not take the group's record with it as it
+        // answers — the group is reported, in that state and holding the members it is
+        // ending, until Amazon EC2 has ended them, and its record goes away then
+        // ([`crate::state::group_deletion`]). A delete with nothing left to end removes the
+        // group here: there is nothing for a client to wait for.
+        //
+        // WHAT BOUNDS THE RETAINED RECORD. Nothing is stored that was not stored already:
+        // the record retained here is the group's OWN, which this store has held since the
+        // create, so a delete cannot grow the store — it either removes that record or keeps
+        // the one record it already had, and no second group can be created under the name
+        // while it is there. The retention ENDS at the instant Amazon EC2 reports the
+        // instances this call terminated `terminated`, which is EC2's own transition span
+        // from this instant ([`crate::state::ec2_instances::terminate`] gives each of them to
+        // that service's clock): the store's own pass releases the record at that instant —
+        // [`crate::state::AutoScalingState::retire_deleted_groups`], called by the
+        // materialisation every handler makes first — and the clock pump wakes at the same
+        // instant ([`crate::state::AutoScalingState::deleting_group_due_at`]), so the record
+        // is released whether or not anybody calls again. A group held in this state
+        // maintains no capacity and keeps no warm pool, so it launches nothing further while
+        // it waits.
+        if member_ids.is_empty() {
+            state.groups.remove(&name);
+        } else {
+            state.begin_group_deletion(&name);
+        }
         // A policy only exists against a group that exists, so the group's policies go
         // with it — and the CloudWatch alarms that would have executed them, which are
         // retired once this store's lock is released below.
@@ -369,7 +405,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // state, which is where this group launched them. (Without `ForceDelete` a group
         // that still holds instances was refused above, so there is nothing to
         // terminate on that path.)
-        crate::state::ec2_instances::terminate(&*self.engine, &instance_ids, now);
+        crate::state::ec2_instances::terminate(&*self.engine, &member_ids, now);
         // The warm pool goes with the group's record, so the instances it was holding are
         // terminated where they live too.
         crate::state::ec2_instances::terminate(&*self.engine, &warm_pool_instance_ids, now);

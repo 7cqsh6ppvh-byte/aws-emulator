@@ -311,6 +311,20 @@ pub mod managed_resources;
 
 pub use managed_resources::{includes_managed, DEFAULT_INCLUDE_MANAGED_RESOURCES};
 
+/// The group a forced delete is taking down: the state it is reported in while the instances
+/// it terminated end, and the instant its record goes away.
+pub mod group_deletion;
+
+pub use group_deletion::DELETE_IN_PROGRESS;
+
+/// The members a group holds in an Availability Zone it no longer declares: the rebalance
+/// that moves them into one it does.
+pub mod zone_rebalance;
+
+pub use zone_rebalance::{
+    PROCESS_AZ_REBALANCE, ZONE_REBALANCE_REASON, ZONE_REBALANCE_REPLACEMENT_REASON,
+};
+
 /// The members of a group the SERVICE decides when the request leaves them out: the
 /// option sets every group carries, each at the default its own documentation states.
 pub mod group_defaults;
@@ -2366,6 +2380,10 @@ impl AutoScalingState {
         self.expire_lifecycle_actions(engine, now);
 
         for group in self.groups.values_mut() {
+            // A group whose delete is in progress keeps every member it is ending until
+            // Amazon EC2 has ended it ([`group_deletion`]), which is what the pass below
+            // reads: nothing of this service's own clock moves them any further.
+            let deleting = group.is_deleting();
             for instance in &mut group.instances {
                 // A move is owed from the instant the call that decided it answers
                 // ([`LIFECYCLE_TRANSITION`]), and this pass is every handler's FIRST act on
@@ -2397,12 +2415,23 @@ impl AutoScalingState {
             // was abandoned under a retention trigger that keeps it, so it stays a member
             // until a caller takes it out.
             group.instances.retain(|i| {
-                !i.is_leaving_group()
+                deleting
+                    || !i.is_leaving_group()
                     || i.transition_due.is_some()
                     || i.is_held_by_lifecycle_hook()
                     || i.is_retained()
             });
         }
+        // The groups whose delete is in progress that have nothing left to end: each member
+        // Amazon EC2 has ended is dropped, and the group's own record goes with the last of
+        // them ([`group_deletion`]). After the pass above, so what it reads is the membership
+        // this instant leaves the group with.
+        self.retire_deleted_groups(engine);
+        // The members the groups hold in a zone they no longer declare, moved into one they
+        // do ([`zone_rebalance`]): the group terminates such a member and the convergence
+        // below launches the replacement where the group now places its capacity. Before that
+        // convergence, so the replacement is part of this same pass.
+        self.rebalance_declared_zones(engine, now);
         // The capacity the groups are still OWED, launched now that nothing stands in the
         // way of placing it ([`Self::converge_capacity`]). After the pass above, so the
         // shortfall is counted from the instances this instant leaves each group with.
@@ -3165,6 +3194,11 @@ impl AutoScalingState {
             ),
         };
         let tags = group.tags.clone();
+        // The placement group the group launches into, when it names one: "the name of the
+        // placement group into which to launch your instances"
+        // (`CreateAutoScalingGroup$PlacementGroup`) is the GROUP's placement, so every
+        // instance any launch of the group makes goes into it ([`ec2_instances`]).
+        let placement_group = group.placement_group.clone();
         let protected = group.new_instances_protected_from_scale_in;
         // Whether an instance this launch brings INTO SERVICE is registered with the group's
         // load balancing, which is the group's own `AddToLoadBalancer`
@@ -3240,6 +3274,7 @@ impl AutoScalingState {
             placed,
             zones: &zones,
             vpc_zone_identifier: vpc_zone_identifier.as_deref(),
+            placement_group: placement_group.as_deref(),
             launch_configuration: launch_configuration.as_ref(),
             launch_template: launch_template.as_ref(),
             mixed_instances_policy: mixed_instances_policy.as_ref(),
@@ -3653,6 +3688,26 @@ impl AutoScalingState {
                     );
                     group.launch_configuration_name = None;
                 }
+                // Every launch-template specification a GROUP carries names its template both
+                // ways: "conditional: you must specify either a `LaunchTemplateId` or a
+                // `LaunchTemplateName`" (`LaunchTemplateSpecification`), so a specification
+                // reaching the group states one of them and Amazon EC2 Auto Scaling resolves
+                // the other against the account's own launch-template store — which is why
+                // every read of a group reports both
+                // ([`ec2_instances::complete_launch_template_specifications`], the same
+                // resolution the create and the update make). A refresh's desired
+                // configuration is such a specification: it is the group's launch source once
+                // the refresh has applied it, so it is resolved here exactly as a request
+                // that wrote the same source would have been.
+                let (launch_template, mixed_instances_policy) = (
+                    group.launch_template.as_mut(),
+                    group.mixed_instances_policy.as_mut(),
+                );
+                ec2_instances::complete_launch_template_specifications(
+                    engine,
+                    launch_template,
+                    mixed_instances_policy,
+                );
             }
         }
         if let Some(refresh) = self.instance_refreshes.get_mut(index) {
