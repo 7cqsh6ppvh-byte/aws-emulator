@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCredentials
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCredentials`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: issues temporary credentials for logging on to the database of the
+//! workgroup the request names — the database user the calling IAM identity maps to, a
+//! temporary password minted by the emulator's credential store, and the instant that
+//! password expires.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCredentials::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The workgroup is resolved against this service's store first — by `workgroupName`, or by
+//! the `customDomainName` one of this account's workgroups serves — so a request naming no
+//! workgroup of this account answers the modelled `ResourceNotFoundException` and nothing
+//! is issued. A `workgroupName` no workgroup HAS is reported that way whatever the name
+//! looks like, including one no workgroup could have, because a name outside the modelled
+//! length or character set is a name `CreateWorkgroup` refuses too. `customDomainName` is
+//! held to its own modelled constraints before it is used as a key: both members carry
+//! `skip_validation` (see [`super::types::get_credentials_types`]), so the request walk in
+//! front of this handler refuses neither, and the constraints AWS does apply here — that
+//! member's `@length` and `@pattern` — are applied below, each worded as AWS words that
+//! class of refusal
+//! ([`crate::state::temporary_credentials::custom_domain_name_refusal`]).
+//!
+//! The password is minted by the emulator's credential store and by nothing in this file,
+//! the lifetime is the documented window
+//! ([`crate::state::temporary_credentials::credential_duration`]), and the pair is held
+//! against the workgroup so the endpoint that workgroup publishes authenticates it until it
+//! expires ([`crate::state::workgroup_data_plane`]) — the authorization this operation
+//! promises, made real.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +182,217 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCredentials` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCredentialsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        use crate::state as st;
+        use crate::state::temporary_credentials as tc;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(store_unavailable(
+                "the redshift-serverless store is unreachable",
+            ));
+        };
+
+        // The modelled constraints AWS applies to this input itself, before anything is
+        // looked up: `customDomainName`'s length and then its expression, and the length the
+        // documentation bounds `dbName` by. Each refusal names the member and either the
+        // LENGTH of what was submitted or the expression the model declares — never the
+        // value, whose size a caller controls.
+        if let Some(custom_domain_name) = input.custom_domain_name.as_deref() {
+            if let Some(message) = tc::custom_domain_name_refusal(custom_domain_name) {
+                return Err(invalid(message));
+            }
+        }
+        if let Some(db_name) = input.db_name.as_deref() {
+            if let Some(message) = tc::db_name_length_refusal(db_name) {
+                return Err(invalid(message));
+            }
+        }
+        // The credentials are issued for the database OF a workgroup, and which workgroup a
+        // request names is resolved below — a request naming none resolves no workgroup
+        // either, which is how the recorded service answers it.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCredentials"))
+        // WHO the request speaks for, resolved before this service's store is locked.
+        let db_user = tc::caller_database_user();
+        // The instant the credentials are issued at, which their expiry is measured from.
+        let issued_at = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        store.settle_due_transitions();
+
+        // The workgroup the request names is resolved BEFORE anything else about the request
+        // is judged — the order every workgroup-scoped operation of this service resolves a
+        // name in — so a request naming no workgroup of this account is answered with that
+        // resource's own modelled error whatever else it carries.
+        let workgroup_name = resolve_workgroup(&store, &input)?;
+
+        // The lifetime is judged against the workgroup the credentials would be for: it is a
+        // documented window the model expresses as a plain integer, so it is this operation's
+        // own rule rather than the boundary walk's.
+        let duration = tc::credential_duration(input.duration_seconds).map_err(invalid)?;
+
+        // The password is minted by the emulator's credential store, never derived from the
+        // request: a password this handler made up is not a credential. A call the store
+        // minted none for answers the modelled server failure rather than a success
+        // carrying no password.
+        let Some(db_password) = tc::mint_database_password(ctx.credential_store()) else {
+            return Err(store_unavailable(
+                "a temporary database password could not be issued; retry the request",
+            ));
+        };
+
+        let expiration = ::aws_smithy_types::DateTime::from(issued_at + duration);
+        if let Some(record) = store.workgroups.get_mut(&workgroup_name) {
+            // Held against the workgroup: the endpoint it publishes authenticates this pair
+            // until it expires, which is the authorization this operation answers with.
+            tc::issue_against(
+                &mut record.issued_credentials,
+                tc::IssuedDatabaseCredential {
+                    db_user: db_user.clone(),
+                    db_password: db_password.clone(),
+                    db_name: input.db_name.clone(),
+                    expires_at: ::std::time::Instant::now() + duration,
+                },
+            );
+        }
+        // Issuing a database credential is the security-relevant event of this operation, so
+        // it is attributable in the emulator's log: which operation, the access key id the
+        // request presented, the workgroup and database user the credentials are for, when
+        // they expire and the outcome. The password itself is logged nowhere — only the
+        // caller gets it.
+        ::tracing::info!(
+            operation = Self::NAME,
+            presented_access_key_id = %::engine::extract_akid(&ctx.parts().headers),
+            workgroup_name = %workgroup_name,
+            db_user = %db_user,
+            expires_at_unix_seconds = expiration.secs(),
+            outcome = "issued",
+            "issued temporary database credentials for an IAM identity"
+        );
+
+        Ok(GetCredentialsOutput {
+            db_user: Some(db_user),
+            db_password: Some(db_password),
+            // "The date and time the password in DbPassword expires."
+            expiration: Some(expiration),
+            // "The date and time of when the DbUser and DbPassword authorization
+            // refreshes": this call IS that refresh — the authorization it answers with is
+            // minted now and lasts until `expiration` — so the instant reported is the one
+            // these credentials were issued at, which is what the documented response
+            // carries one lifetime before the expiry it reports.
+            next_refresh_time: Some(::aws_smithy_types::DateTime::from(issued_at)),
+        })
     }
+}
+
+/// The name of the workgroup this request's credentials are for, or why it names none.
+///
+/// Both members name ONE workgroup: `workgroupName` is "the name of the workgroup associated
+/// with the database" and `customDomainName` is "the custom domain name associated with the
+/// workgroup", a property of the workgroup that serves it (`Workgroup$customDomainName`) —
+/// so a request carrying both is served only when the two name the same workgroup.
+///
+/// A `workgroupName` this account holds no workgroup under is reported as that workgroup
+/// missing, whatever the name looks like: a name outside the length or character set
+/// `CreateWorkgroup` accepts can name no workgroup either, so it resolves to nothing exactly
+/// as an unused well-formed name does. A `customDomainName` no workgroup of this account
+/// serves is refused as the resource it addresses being absent
+/// ([`crate::state::temporary_credentials::CUSTOM_DOMAIN_NOT_LINKED`]), naming no workgroup
+/// back — the request named none.
+fn resolve_workgroup(
+    store: &crate::state::ComAmazonawsRedshiftserverlessRedshiftserverlessState,
+    input: &GetCredentialsInput,
+) -> Result<String, GetCredentialsError> {
+    let serving_the_domain = |custom_domain_name: &str| -> Result<String, GetCredentialsError> {
+        store
+            .workgroup_with_custom_domain(custom_domain_name)
+            .and_then(|record| record.workgroup.workgroup_name.clone())
+            .ok_or_else(custom_domain_not_linked)
+    };
+
+    match (
+        input.workgroup_name.as_deref(),
+        input.custom_domain_name.as_deref(),
+    ) {
+        (Some(workgroup_name), custom_domain_name) => {
+            let Some(record) = store.workgroups.get(workgroup_name) else {
+                return Err(workgroup_not_found(workgroup_name));
+            };
+            if let Some(custom_domain_name) = custom_domain_name {
+                let holder = serving_the_domain(custom_domain_name)?;
+                if holder != workgroup_name {
+                    return Err(custom_domain_not_linked());
+                }
+            }
+            Ok(record
+                .workgroup
+                .workgroup_name
+                .clone()
+                .unwrap_or_else(|| workgroup_name.to_string()))
+        }
+        (None, Some(custom_domain_name)) => serving_the_domain(custom_domain_name),
+        // A request that names NEITHER member names which workgroup to issue credentials for
+        // with no value at all, so the lookup resolves nothing: it is answered as the
+        // workgroup it did not name being missing, with the absent value rendered where the
+        // name goes ([`crate::state::temporary_credentials::ABSENT_WORKGROUP_NAME`]).
+        (None, None) => Err(absent_workgroup_not_found()),
+    }
+}
+
+/// A request that named no workgroup at all: the same modelled `ResourceNotFoundException`,
+/// at the same status, as a name that resolves to nothing — there is just no name to report
+/// back in `resourceName`.
+fn absent_workgroup_not_found() -> GetCredentialsError {
+    crate::scaffolded::Scaffolded::restated(
+        crate::state::RESOURCE_NAME_REFUSAL_STATUS,
+        GetCredentialsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+            message: crate::state::workgroup_not_found(
+                crate::state::temporary_credentials::ABSENT_WORKGROUP_NAME,
+            ),
+            resource_name: None,
+        }),
+    )
+}
+
+/// A `workgroupName` that resolves to nothing: the modelled `ResourceNotFoundException`,
+/// worded from the name the request asked for and answered with the status this service
+/// sends for a resource NAME that names nothing
+/// ([`crate::state::RESOURCE_NAME_REFUSAL_STATUS`]).
+fn workgroup_not_found(workgroup_name: &str) -> GetCredentialsError {
+    crate::scaffolded::Scaffolded::restated(
+        crate::state::RESOURCE_NAME_REFUSAL_STATUS,
+        GetCredentialsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+            message: crate::state::workgroup_not_found(workgroup_name),
+            resource_name: Some(workgroup_name.to_string()),
+        }),
+    )
+}
+
+/// A `customDomainName` that no workgroup of this account serves: the modelled
+/// `ResourceNotFoundException` — the workgroup the domain name addresses is not there —
+/// carrying the fixed sentence AWS words it with
+/// ([`crate::state::temporary_credentials::CUSTOM_DOMAIN_NOT_LINKED`]) and answered with the
+/// status this service sends for a resource that resolves to nothing.
+fn custom_domain_not_linked() -> GetCredentialsError {
+    crate::scaffolded::Scaffolded::restated(
+        crate::state::RESOURCE_NAME_REFUSAL_STATUS,
+        GetCredentialsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+            message: crate::state::temporary_credentials::CUSTOM_DOMAIN_NOT_LINKED.to_string(),
+            // The request named no workgroup, so there is none for the refusal to name back.
+            resource_name: None,
+        }),
+    )
+}
+
+/// The modelled `ValidationException` (HTTP 400) carrying `message`: the input is what this
+/// operation will not take, so the error class is the one the model declares for exactly
+/// that.
+fn invalid(message: String) -> GetCredentialsError {
+    GetCredentialsErrorModeled::ValidationException(ValidationException { message }).into()
+}
+
+/// The modelled server failure for credentials this emulator could not issue.
+fn store_unavailable(message: &str) -> GetCredentialsError {
+    GetCredentialsErrorModeled::InternalServerException(InternalServerException {
+        message: message.to_string(),
+    })
+    .into()
 }

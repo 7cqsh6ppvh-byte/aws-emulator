@@ -11,7 +11,31 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-redshiftserverless-redshiftserverless.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshiftserverless#GetCredentialsRequest")]
+// `skip_validation` names the two members this OPERATION judges itself, because Amazon
+// Redshift Serverless does not answer a bad value in either of them the way the boundary
+// walk would:
+//
+// * `workgroupName` is a LOOKUP KEY. The recorded service resolves the workgroup the
+//   request names and reports a name it holds none under as the modelled
+//   `ResourceNotFoundException` — including a name no workgroup could have, because its
+//   length or character set is outside what `CreateWorkgroup` accepts. Held to the
+//   modelled `@length`/`@pattern` at the boundary, such a request is refused as a
+//   constraint violation and the class a client branches on is wrong.
+// * `customDomainName`'s own modelled constraints ARE applied — but as the refusals AWS
+//   words for them, which name the member and either the submitted value's LENGTH or the
+//   expression the model declares, rather than echoing the value inside the boundary walk's
+//   envelope (`crate::state::temporary_credentials::custom_domain_name_refusal`). Its
+//   `@pattern` uses look-around, which the engine the boundary compiles with cannot read at
+//   all, so held to the schema alone that expression reaches no request.
+//
+// `skip_validation` drops only these two members' constraint traits; `dbName` and
+// `durationSeconds` are validated at the boundary exactly as before — the model puts no
+// constraint on either, and `durationSeconds`' documented window is this operation's own
+// rule ([`crate::state::temporary_credentials::credential_duration`]).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.redshiftserverless#GetCredentialsRequest",
+    skip_validation = ["workgroupName", "customDomainName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetCredentialsInput {
     pub db_name: Option<String>,

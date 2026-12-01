@@ -376,6 +376,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Held on the record, so the port stays open for exactly as long as the
             // workgroup exists.
             endpoint_plane: Some(endpoint_plane),
+            // Nothing is issued by a create: `GetCredentials` is what mints a temporary
+            // database credential, and what it mints is held here.
+            issued_credentials: Vec::new(),
         };
         record.begin_transition(
             crate::state::WORKGROUP_CREATING,

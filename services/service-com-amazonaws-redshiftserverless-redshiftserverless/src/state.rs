@@ -40,6 +40,11 @@ pub mod managed_admin_secret;
 /// module beside this one.
 pub mod workgroup_data_plane;
 
+/// The temporary database credentials `GetCredentials` issues for a workgroup, and the
+/// input rules that operation applies itself — a concern of its own, so it lives in its own
+/// module beside this one.
+pub mod temporary_credentials;
+
 /// The identity the calls above are made as: a secret this service manages is created and
 /// deleted as this service's OWN principal, never as the caller.
 mod service_principal_call;
@@ -756,6 +761,14 @@ pub struct WorkgroupRecord {
     /// open: dropping this record — which is what `DeleteWorkgroup` does — closes the
     /// port and severs every session on it.
     pub endpoint_plane: Option<::std::sync::Arc<workgroup_data_plane::WorkgroupDataPlane>>,
+    /// The temporary database credentials `GetCredentials` has issued for this workgroup
+    /// and that have not expired yet, which the endpoint above authenticates
+    /// ([`temporary_credentials::IssuedDatabaseCredential`]).
+    ///
+    /// Held on the record rather than beside it, so a `DeleteWorkgroup` takes them with the
+    /// workgroup: a credential issued for a workgroup nobody holds logs on to nothing, and
+    /// a later workgroup of the same name inherits none of them.
+    pub issued_credentials: Vec<temporary_credentials::IssuedDatabaseCredential>,
 }
 
 impl WorkgroupRecord {
@@ -774,6 +787,9 @@ impl WorkgroupRecord {
         if let Some(status) = PendingStatus::settled_by(&mut self.pending_status, now) {
             self.workgroup.status = Some(status.to_string());
         }
+        // A temporary credential's lifetime is owed the same way: it ran out at `now`
+        // whether or not anybody called, so it logs on to nothing from that instant.
+        temporary_credentials::expire_issued(&mut self.issued_credentials, now);
     }
 }
 
@@ -967,6 +983,19 @@ impl ComAmazonawsRedshiftserverlessRedshiftserverlessState {
                     && limit.period.as_deref() == Some(period)
             })
             .and_then(|limit| limit.usage_limit_id.as_deref())
+    }
+
+    /// The workgroup that SERVES `custom_domain_name`, if this store holds one.
+    ///
+    /// A custom domain name is a property of the workgroup it is associated with
+    /// (`Workgroup$customDomainName`, "the custom domain name associated with the
+    /// workgroup"), so it names at most one workgroup and is compared against the STORED
+    /// value rather than re-derived — a name no workgroup of this account is associated with
+    /// resolves to nothing.
+    pub fn workgroup_with_custom_domain(&self, custom_domain_name: &str) -> Option<&WorkgroupRecord> {
+        self.workgroups.values().find(|record| {
+            record.workgroup.custom_domain_name.as_deref() == Some(custom_domain_name)
+        })
     }
 
     /// The names of the workgroups attached to `namespace_name`, in list order. A

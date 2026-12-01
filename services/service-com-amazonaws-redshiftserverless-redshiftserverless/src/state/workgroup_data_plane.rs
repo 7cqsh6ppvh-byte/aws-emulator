@@ -37,7 +37,10 @@
 //!   against. A namespace whose admin password this service does not hold
 //!   (`manageAdminPassword`, whose password lives in the Secrets Manager secret the
 //!   namespace reports) has none to compare a login with, so the wire admits none on
-//!   it rather than admitting any;
+//!   it rather than admitting any. Beside that administrator, the TEMPORARY credentials
+//!   `GetCredentials` minted for this workgroup log on until they expire
+//!   ([`crate::state::temporary_credentials`]) — the authorization that operation
+//!   promises, made real;
 //! * which DIALECT of the PostgreSQL protocol the endpoint answers in
 //!   ([`::service_common::sql_wire_planes::EngineWire::Redshift`]): the server behind
 //!   it is a data warehouse and not a PostgreSQL server, so `version()` names the
@@ -62,7 +65,7 @@
 use std::sync::Arc;
 
 use ::service_common::sql_wire_planes::{
-    self, DatabaseFacts, EngineWire, ServedDatabase, ServingState,
+    self, DatabaseFacts, EngineWire, IssuedCredential, ServedDatabase, ServingState,
 };
 
 use crate::state::{
@@ -149,6 +152,29 @@ impl ServedDatabase for WorkgroupFacts {
                 .unwrap_or_default(),
             server_version: WORKGROUP_SERVER_VERSION.to_string(),
         })
+    }
+
+    /// The temporary database credentials `GetCredentials` issued for this workgroup and
+    /// that have not expired yet.
+    ///
+    /// What that operation answers with is a LOGIN — "a database user name and temporary
+    /// password with temporary authorization to log in" — so the pair it minted is admitted
+    /// here until its `expiration`. Read per login out of the record, with every clock-owed
+    /// expiry already applied ([`crate::state::WorkgroupRecord::settle`]), so a credential
+    /// past its lifetime is simply not reported.
+    fn issued_credentials(&self) -> Vec<IssuedCredential> {
+        self.with_workgroup(|record, _namespace| {
+            record
+                .issued_credentials
+                .iter()
+                .map(|issued| IssuedCredential {
+                    user: issued.db_user.clone(),
+                    password: issued.db_password.clone(),
+                    database: issued.db_name.clone(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
     }
 }
 

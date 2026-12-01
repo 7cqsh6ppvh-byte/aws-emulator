@@ -526,6 +526,92 @@ async fn only_the_namespaces_own_credentials_are_admitted() {
     );
 }
 
+/// RULE: the temporary credentials `GetCredentials` issues for a workgroup are a LOGIN on
+/// the endpoint that workgroup publishes — "a database user name and temporary password with
+/// temporary authorization to log in" — so the pair that call answered is admitted there,
+/// and a password this control plane never issued for that user is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_credentials_this_control_plane_issued_log_on_to_the_workgroup() {
+    let case = "issued credentials";
+    let emulator = Emulator::new();
+    let workgroup = available_workgroup(
+        &emulator,
+        case,
+        "wire-issued-ns",
+        "wire-issued-wg",
+        json!({}),
+    )
+    .await;
+    let address = at(&workgroup, "endpoint.address")
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let port = at(&workgroup, "endpoint.port")
+        .as_i64()
+        .and_then(|port| u16::try_from(port).ok())
+        .unwrap_or_default();
+
+    // The control plane's own answer, taken exactly as a client would take it: nothing of
+    // the pair below is written by this case.
+    let issued = emulator
+        .ok(
+            case,
+            "GetCredentials",
+            json!({ "workgroupName": "wire-issued-wg" }),
+        )
+        .await;
+    let db_user = issued["dbUser"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: the call answers a database user, got {issued}"))
+        .to_string();
+    let db_password = issued["dbPassword"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: the call answers a password, got {issued}"))
+        .to_string();
+
+    let mut session = postgres_login(
+        case,
+        dial_published(case, &emulator, &address, port).await,
+        Transport::Plaintext,
+        &db_user,
+        &db_password,
+        Some(state::DEFAULT_DB_NAME),
+    )
+    .await
+    .unwrap_or_else(|refusal| {
+        panic!("case {case}: the issued credentials must be admitted, got {refusal:?}")
+    });
+    let named = session
+        .query("SELECT current_database()")
+        .await
+        .unwrap_or_else(|refusal| {
+            panic!("case {case}: the session must run a statement, got {refusal:?}")
+        });
+    assert_eq!(
+        named.only(),
+        Some(state::DEFAULT_DB_NAME),
+        "case {case}: expected the namespace's first database, got {named:?}"
+    );
+
+    // The same user with a password nothing issued proves nothing: what admits the session
+    // above is the secret the control plane minted, not the user name it reported.
+    let refusal = postgres_login(
+        "a password nothing issued",
+        dial_published("a password nothing issued", &emulator, &address, port).await,
+        Transport::Plaintext,
+        &db_user,
+        "not-the-issued-password",
+        Some(state::DEFAULT_DB_NAME),
+    )
+    .await
+    .err()
+    .unwrap_or_else(|| panic!("case a password nothing issued: expected the login refused"));
+    assert_eq!(
+        refusal.code, "28P01",
+        "case a password nothing issued: expected the authentication SQLSTATE, got {refusal:?}"
+    );
+}
+
 /// RULE: the endpoint belongs to the workgroup — two workgroups answer on two addresses,
 /// each with its own engine, and deleting a workgroup closes the port it answered on.
 /// RULE: the endpoint belongs to the workgroup — two workgroups answer on two addresses,
