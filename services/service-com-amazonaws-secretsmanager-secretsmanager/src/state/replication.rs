@@ -246,6 +246,36 @@ pub struct SecretView<'a> {
     pub content: &'a Secret,
 }
 
+impl SecretView<'_> {
+    /// Whether this Region serves a value that was sealed for ANOTHER record of this
+    /// store: a replica reading its primary's versions, a cross-account replica holding
+    /// the copy replicated into it, and a replica promoted to stand on its own, which
+    /// kept the content it had been reading ([`Secret::sealed_under`]).
+    #[must_use]
+    pub fn serves_another_records_value(&self) -> bool {
+        self.content.value_context_arn() != self.secret.arn
+    }
+
+    /// The key the record this read is addressed to holds that value under, for such a
+    /// record; `None` for one holding its own value, which is held under the key that
+    /// sealed it.
+    ///
+    /// A replica "is encrypted with the KMS key" its own Region named
+    /// (`ReplicaRegionType$KmsKeyId`, this service's Smithy model), so that is the key a
+    /// read served from this Region needs the caller's `kms:Decrypt` on — the key of the
+    /// Region the value was SEALED in is not what such a caller is judged on (see
+    /// [`envelope::HoldingKey`]).
+    #[must_use]
+    pub fn holding_key(&self) -> Option<envelope::HoldingKey> {
+        self.serves_another_records_value()
+            .then(|| envelope::HoldingKey {
+                region: self.secret.region.clone(),
+                secret_arn: self.secret.arn.clone(),
+                kms_key_id: self.secret.kms_key_id.clone(),
+            })
+    }
+}
+
 impl ComAmazonawsSecretsmanagerSecretsmanagerState {
     /// Where `secret`'s content lives: the primary it tracks while it is a
     /// replica, else the secret itself. A replica whose primary this store no

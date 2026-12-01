@@ -43,6 +43,12 @@
 //! ([`KMS_ACCESS_DENIED_MESSAGE`]), which states nothing about the principal, the
 //! action or the key — the access the operation needed was simply not allowed.
 //!
+//! WHICH key that authority is asked about is the key the record SERVING the value holds
+//! it under ([`HoldingKey`]): the key that sealed the version, for a record holding its
+//! own value, and the key the record's own Region names, for one that serves a value
+//! sealed for another record — a replica of another Region's secret, a cross-account
+//! replica, a replica promoted to stand on its own.
+//!
 //! A secret left on the service-managed key names no key a caller can act on — it
 //! cannot be disabled, scheduled for deletion or deleted — so there is no refusal
 //! for this module to meet and the value is held as sent.
@@ -390,6 +396,34 @@ impl ValueContext {
     }
 }
 
+/// The key a record of this store holds a value SEALED FOR ANOTHER record under.
+///
+/// A Region answers for the secret IT holds, and it holds that secret's value under the
+/// key its own record names: a replica "is encrypted with the KMS key" the Region it was
+/// created in named (`ReplicaRegionType$KmsKeyId`, this service's Smithy model) rather
+/// than with the key of the Region the primary lives in, and the same is true of a
+/// cross-account replica and of a replica promoted to stand on its own. So THAT key is
+/// the one a read served from such a record is authorized against — which is what makes
+/// a key named per Region mean what it says: a caller whose `kms:Decrypt` reaches only
+/// another Region's key cannot read what this Region holds.
+///
+/// This store keeps ONE envelope per version, because a replica holds no copy of the
+/// content it serves (see [`super::replication`]): the envelope is opened under the key
+/// that sealed it, which is this service reading a value it already holds, while the
+/// CALLER's authority is judged on the key named here.
+#[derive(Debug, Clone)]
+pub struct HoldingKey {
+    /// The Region that record is in, which is where its key is used.
+    pub region: String,
+    /// That record's own ARN: the value the Region serves belongs to the secret that
+    /// Region addresses, so that secret is what the authority is judged under.
+    pub secret_arn: String,
+    /// The KMS key that record names, or `None` for a record left on the Amazon Web
+    /// Services managed key, which names no key a caller needs an authority of its own
+    /// on.
+    pub kms_key_id: Option<String>,
+}
+
 /// Why the key a call needed could not be used, which is what decides WHICH class an
 /// operation naming that key is refused under: KMS answers each kind of key failure
 /// under its own error code, and the code says whether the caller named the wrong key,
@@ -586,19 +620,45 @@ pub async fn seal<Eng: Send + Sync + 'static>(
     })
 }
 
-/// Open `stored`, the value of the version `context` names.
+/// Open `stored`, the value of the version `context` names, as the record `held_under`
+/// names holds it — `None` for a record holding its own value, which is held under the
+/// key that sealed it.
 ///
 /// A value held as sent is answered as it is; a sealed one is answered only once KMS
 /// unwraps the data key it was sealed under. The unwrap names no key: the wrapped
 /// data key carries the identity of the key that wrapped it, which is what keeps a
 /// version readable after the secret is pointed at another key.
+///
+/// `region` is where the value was SEALED, which for a record serving another record's
+/// value is not where it is read: the key the CALLER is judged on is then the one that
+/// record holds the value under, in its own Region (see [`HoldingKey`]).
 pub async fn open<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    held_under: Option<&HoldingKey>,
     context: &ValueContext,
     stored: &StoredValue,
 ) -> Result<SecretValue, KmsRefusal> {
+    // A record that serves a value sealed for another one holds it under its OWN key, so
+    // that key — in that record's Region, and under the context binding the value to that
+    // record — is what the caller's `kms:Decrypt` is judged on, whether or not this
+    // store's envelope takes a KMS call to open.
+    if let Some(holding) = held_under {
+        if let Some(key_id) = customer_managed_key(holding.kms_key_id.as_deref()) {
+            let held = ValueContext::new(&holding.secret_arn, &context.version_id);
+            if let Some(refusal) = use_refusal(
+                engine,
+                ctx,
+                &holding.region,
+                key_id,
+                DECRYPT_OPERATION,
+                &held,
+            ) {
+                return Err(refusal);
+            }
+        }
+    }
     let sealed = match &stored.content {
         Content::AsSent(bytes) => {
             return Ok(SecretValue {
@@ -609,16 +669,26 @@ pub async fn open<Eng: Send + Sync + 'static>(
         Content::Sealed(sealed) => sealed,
     };
     // Unwrapping the data key is the caller's own use of the key that sealed it, so
-    // that key is asked about THIS caller before the ciphertext is opened.
-    if let Some(refusal) =
-        use_refusal(engine, ctx, region, &sealed.key_id, DECRYPT_OPERATION, context)
-    {
-        return Err(refusal);
+    // that key is asked about THIS caller before the ciphertext is opened — unless the
+    // record this read was served from holds the value under a key of its own, which is
+    // the key the caller was judged on just above: the envelope is then the one copy this
+    // store keeps of a value that record holds, so opening it is this service reading its
+    // own store rather than the caller using another Region's key.
+    if held_under.is_none() {
+        if let Some(refusal) =
+            use_refusal(engine, ctx, region, &sealed.key_id, DECRYPT_OPERATION, context)
+        {
+            return Err(refusal);
+        }
     }
 
     // The unwrap is this service's call on the caller's behalf too, so it arrives through
-    // the same path the seal did.
-    let session = forward_access_session(engine, ctx, region);
+    // the same path the seal did — except for that one copy, which this service opens as
+    // the store that holds it rather than for the caller.
+    let session = match held_under {
+        None => forward_access_session(engine, ctx, region),
+        Some(_) => None,
+    };
     let opened = match kms_client(ctx, region, session.as_ref())
         .decrypt()
         .ciphertext_blob(::aws_smithy_types::Blob::new(

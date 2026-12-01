@@ -133,6 +133,11 @@ struct Resolved {
     /// primary's Region.
     context_arn: String,
     sealed_region: String,
+    /// The key the record this read was served from holds that value under, where the
+    /// record serves a value sealed for another one: a replica holds the primary's value
+    /// under its own Region's key, which is the key the caller is judged on (see
+    /// `secrets::envelope::HoldingKey`). `None` for a secret serving its own value.
+    held_under: Option<secrets::envelope::HoldingKey>,
     value: secrets::envelope::StoredValue,
 }
 
@@ -223,6 +228,7 @@ pub async fn resolve<Eng: Send + Sync + 'static>(
             sealed_region: secrets::arn_region(content.value_context_arn())
                 .unwrap_or(region)
                 .to_string(),
+            held_under: view.holding_key(),
             value: version.value.clone(),
         }
     };
@@ -235,15 +241,17 @@ pub async fn resolve<Eng: Send + Sync + 'static>(
         return Ok(reported(&resolved, path, selector, None, None));
     }
 
-    // The value is held under the secret's own key, so answering with it means opening it
-    // under that key as this caller: a caller the key does not permit is refused rather
-    // than answered with the plaintext.
+    // The value is held under the key the record serving it names, so answering with it
+    // means opening it under that key as this caller: a caller the key does not permit is
+    // refused rather than answered with the plaintext. For a replica that key is its own
+    // Region's, not the key of the Region the value was sealed in.
     let context =
         secrets::envelope::ValueContext::new(&resolved.context_arn, &resolved.version_id);
     let opened = secrets::envelope::open(
         engine,
         ctx,
         &resolved.sealed_region,
+        resolved.held_under.as_ref(),
         &context,
         &resolved.value,
     )

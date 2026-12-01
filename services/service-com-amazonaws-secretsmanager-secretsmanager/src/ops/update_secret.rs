@@ -731,7 +731,7 @@ async fn reseal_staged<Eng: Send + Sync + 'static>(
     let mut resealed = Vec::with_capacity(staged.len());
     for (staged_id, stored) in staged {
         let context = crate::state::envelope::ValueContext::new(&target.arn, &staged_id);
-        let opened = crate::state::envelope::open(engine, ctx, region, &context, &stored)
+        let opened = crate::state::envelope::open(engine, ctx, region, None, &context, &stored)
             .await
             .map_err(decryption_failure)?;
         match crate::state::envelope::seal(

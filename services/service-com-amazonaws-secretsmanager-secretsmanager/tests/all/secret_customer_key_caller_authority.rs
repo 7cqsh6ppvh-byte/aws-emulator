@@ -28,11 +28,22 @@
 //! encryption-context entry the call does not carry that value for, or is overridden by an
 //! explicit deny) and whichever operation needed the access — and on the batched read it is
 //! one per-entry `Errors` element while the other requested secrets are still served.
+//!
+//! WHICH key that is, which the last two tables span: the value a Region serves is the one
+//! ITS OWN record holds, and that record holds it under the key IT names — a secret
+//! replicated to another Region "will use" the key that Region named for it
+//! (`ReplicaRegionType$KmsKeyId`, this service's Smithy model) — so a read is authorized
+//! against the key of the Region it is made in. A role granted `kms:Decrypt` only on the
+//! primary Region's key is therefore refused the replica's value and served the primary's,
+//! one granted it only on the replica Region's key is served the replica's and refused the
+//! primary's, and a replica left on the Amazon Web Services managed key is served to a
+//! caller holding no authority on any key at all.
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kms_trentservice::state as kms_store;
+use service_com_amazonaws_secretsmanager_secretsmanager::state::REPLICA_STATUS_FAILED;
 use service_com_amazonaws_secretsmanager_secretsmanager::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -82,9 +93,13 @@ impl Emulator {
         Self { router, engine }
     }
 
-    /// POST one awsJson1_1 operation of `service` signed with `access_key_id`.
-    async fn call(
+    /// POST one awsJson1_1 operation of `service` signed with `access_key_id`, for
+    /// `region`, which is the Region the request addresses: a KMS key and a secret are
+    /// both regional, so a suite spanning two Regions names the Region of every call it
+    /// makes.
+    async fn call_in(
         &self,
+        region: &str,
         service: &str,
         target_prefix: &str,
         access_key_id: &str,
@@ -93,14 +108,14 @@ impl Emulator {
     ) -> (u16, Value) {
         let request = http::Request::builder()
             .method("POST")
-            .uri(format!("https://{service}.{REGION}.amazonaws.com/"))
+            .uri(format!("https://{service}.{region}.amazonaws.com/"))
             .header("content-type", "application/x-amz-json-1.1")
             .header("x-amz-target", format!("{target_prefix}.{operation}"))
             .header(
                 "authorization",
                 format!(
                     "AWS4-HMAC-SHA256 \
-                     Credential={access_key_id}/20260101/{REGION}/{service}/aws4_request, \
+                     Credential={access_key_id}/20260101/{region}/{service}/aws4_request, \
                      SignedHeaders=host;x-amz-target, Signature=deadbeef"
                 ),
             )
@@ -118,9 +133,21 @@ impl Emulator {
         (status, parsed)
     }
 
-    /// One Secrets Manager operation signed with `access_key_id`.
+    /// One Secrets Manager operation signed with `access_key_id`, for [`REGION`].
     async fn sm(&self, access_key_id: &str, operation: &str, body: &Value) -> (u16, Value) {
-        self.call(
+        self.sm_in(REGION, access_key_id, operation, body).await
+    }
+
+    /// One Secrets Manager operation signed with `access_key_id`, for `region`.
+    async fn sm_in(
+        &self,
+        region: &str,
+        access_key_id: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
+        self.call_in(
+            region,
             "secretsmanager",
             "secretsmanager",
             access_key_id,
@@ -142,12 +169,18 @@ impl Emulator {
 
     /// One KMS operation, as the account's own credential, that must succeed.
     async fn kms_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
+        self.kms_ok_in(REGION, case, operation, body).await
+    }
+
+    /// One KMS operation in `region`, as the account's own credential, that must succeed.
+    async fn kms_ok_in(&self, region: &str, case: &str, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self
-            .call("kms", "TrentService", ACCOUNT_KEY_ID, operation, body)
+            .call_in(region, "kms", "TrentService", ACCOUNT_KEY_ID, operation, body)
             .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected HTTP 200 from KMS {operation}, got {status} with {parsed}"
+            "case {case:?}: expected HTTP 200 from KMS {operation} in {region}, got {status} \
+             with {parsed}"
         );
         parsed
     }
@@ -155,12 +188,18 @@ impl Emulator {
     /// Mint a customer managed key, carrying `policy` when the row names one and AWS's
     /// default key policy otherwise, and answer its ARN.
     async fn create_key(&self, case: &str, policy: Option<Value>) -> String {
+        self.create_key_in(REGION, case, policy).await
+    }
+
+    /// The same key minted in `region`: a KMS key belongs to one Region, which is why a
+    /// secret replicated to another Region names a key of that Region's.
+    async fn create_key_in(&self, region: &str, case: &str, policy: Option<Value>) -> String {
         let mut body = json!({});
         if let Some(policy) = policy {
             body["Policy"] = json!(policy.to_string());
             body["BypassPolicyLockoutSafetyCheck"] = json!(true);
         }
-        let created = self.kms_ok(case, "CreateKey", &body).await;
+        let created = self.kms_ok_in(region, case, "CreateKey", &body).await;
         created["KeyMetadata"]["Arn"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: CreateKey reported no Arn in {created}"))
@@ -845,4 +884,343 @@ fn served_values(parsed: &Value, case: &str) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+/// The Region the secret below is replicated to, and so the Region whose own KMS key that
+/// replica holds the value under.
+const REPLICA_REGION: &str = "us-east-1";
+
+/// Where the role's identity policy points `kms:Decrypt`: a key belongs to one Region, so
+/// what a grant names is one Region's key, the other's, both or neither.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Granted {
+    Neither,
+    PrimaryRegionKey,
+    ReplicaRegionKey,
+    BothRegionsKeys,
+}
+
+impl Granted {
+    /// The identity-based document this row puts in force on the role: this service's own
+    /// actions on everything, and `kms:Decrypt` on the keys this row names — the
+    /// decrypt-only authority a client reasoning about per-Region key access holds.
+    fn document(self, primary_region_key: &str, replica_region_key: &str) -> Value {
+        let keys: Vec<&str> = match self {
+            Self::Neither => Vec::new(),
+            Self::PrimaryRegionKey => vec![primary_region_key],
+            Self::ReplicaRegionKey => vec![replica_region_key],
+            Self::BothRegionsKeys => vec![primary_region_key, replica_region_key],
+        };
+        let mut statements = vec![json!({
+            "Effect": "Allow",
+            "Action": SERVICE_ACTIONS,
+            "Resource": "*",
+        })];
+        if !keys.is_empty() {
+            statements.push(json!({
+                "Effect": "Allow",
+                "Action": "kms:Decrypt",
+                "Resource": keys,
+            }));
+        }
+        json!({"Version": "2012-10-17", "Statement": statements})
+    }
+}
+
+/// Which Region the read is made in, and therefore which record serves it: the primary, or
+/// the replica of it the other Region holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadIn {
+    PrimaryRegion,
+    ReplicaRegion,
+}
+
+impl ReadIn {
+    fn region(self) -> &'static str {
+        match self {
+            Self::PrimaryRegion => REGION,
+            Self::ReplicaRegion => REPLICA_REGION,
+        }
+    }
+}
+
+/// One row: what key the replica names, where the caller's `kms:Decrypt` points, which
+/// Region the read is made in, and whether the value is served.
+struct ReplicaRow {
+    case: &'static str,
+    /// Whether the replica names a customer managed key of its own Region, or is left on
+    /// the Amazon Web Services managed key, which names no key a caller acts on.
+    replica_names_a_customer_key: bool,
+    granted: Granted,
+    read_in: ReadIn,
+    served: bool,
+}
+
+/// The rows differ along what the rule generalises over: WHICH Region's key the caller's
+/// authority reaches, which Region the read is made in, and whether the Region the read is
+/// made in names a customer managed key at all.
+const REPLICA_ROWS: &[ReplicaRow] = &[
+    ReplicaRow {
+        case: "kms:Decrypt on the primary Region's key only, read in the replica Region",
+        replica_names_a_customer_key: true,
+        granted: Granted::PrimaryRegionKey,
+        read_in: ReadIn::ReplicaRegion,
+        served: false,
+    },
+    ReplicaRow {
+        case: "kms:Decrypt on the replica Region's key only, read in the replica Region",
+        replica_names_a_customer_key: true,
+        granted: Granted::ReplicaRegionKey,
+        read_in: ReadIn::ReplicaRegion,
+        served: true,
+    },
+    ReplicaRow {
+        case: "kms:Decrypt on the primary Region's key only, read in the primary Region",
+        replica_names_a_customer_key: true,
+        granted: Granted::PrimaryRegionKey,
+        read_in: ReadIn::PrimaryRegion,
+        served: true,
+    },
+    ReplicaRow {
+        case: "kms:Decrypt on the replica Region's key only, read in the primary Region",
+        replica_names_a_customer_key: true,
+        granted: Granted::ReplicaRegionKey,
+        read_in: ReadIn::PrimaryRegion,
+        served: false,
+    },
+    ReplicaRow {
+        case: "kms:Decrypt on neither Region's key, read in the replica Region",
+        replica_names_a_customer_key: true,
+        granted: Granted::Neither,
+        read_in: ReadIn::ReplicaRegion,
+        served: false,
+    },
+    ReplicaRow {
+        case: "kms:Decrypt on both Regions' keys, read in the replica Region",
+        replica_names_a_customer_key: true,
+        granted: Granted::BothRegionsKeys,
+        read_in: ReadIn::ReplicaRegion,
+        served: true,
+    },
+    ReplicaRow {
+        case: "the replica is on the managed key and kms:Decrypt names the primary's key, \
+               read in the replica Region",
+        replica_names_a_customer_key: false,
+        granted: Granted::PrimaryRegionKey,
+        read_in: ReadIn::ReplicaRegion,
+        served: true,
+    },
+    ReplicaRow {
+        case: "the replica is on the managed key and kms:Decrypt names no key, read in the \
+               replica Region",
+        replica_names_a_customer_key: false,
+        granted: Granted::Neither,
+        read_in: ReadIn::ReplicaRegion,
+        served: true,
+    },
+];
+
+/// RULE: a Region serves the value the record IT holds holds, under the key that record
+/// names, so a read is authorized against the caller's `kms:Decrypt` on the key of the
+/// Region the read is made in — the replica Region's key for a read of the replica, and
+/// the primary's for a read of the primary — and a caller the key of the OTHER Region
+/// grants is refused `AccessDeniedException` carrying this service's own sentence.
+#[tokio::test]
+async fn the_region_a_read_is_made_in_decides_which_key_authorizes_it() {
+    for (index, row) in REPLICA_ROWS.iter().enumerate() {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let primary_region_key = emulator.create_key(case, None).await;
+        let replica_region_key = emulator.create_key_in(REPLICA_REGION, case, None).await;
+        let name = format!("replicated-under-regional-keys-{index}");
+        emulator
+            .sm_ok(
+                case,
+                "CreateSecret",
+                &json!({
+                    "Name": &name,
+                    "KmsKeyId": &primary_region_key,
+                    "SecretString": SECRET_VALUE,
+                    "ClientRequestToken": fresh_token(),
+                }),
+            )
+            .await;
+        let replica = match row.replica_names_a_customer_key {
+            true => json!({"Region": REPLICA_REGION, "KmsKeyId": &replica_region_key}),
+            false => json!({"Region": REPLICA_REGION}),
+        };
+        let replicated = emulator
+            .sm_ok(
+                case,
+                "ReplicateSecretToRegions",
+                &json!({"SecretId": &name, "AddReplicaRegions": [replica]}),
+            )
+            .await;
+        assert_replica_was_created(case, &replicated);
+        given_role_policy(
+            &emulator.engine,
+            Some(
+                &row.granted
+                    .document(&primary_region_key, &replica_region_key),
+            ),
+        );
+
+        let region = row.read_in.region();
+        let (status, parsed) = emulator
+            .sm_in(
+                region,
+                SESSION_KEY_ID,
+                "GetSecretValue",
+                &json!({"SecretId": &name}),
+            )
+            .await;
+        if row.served {
+            assert_eq!(
+                (status, parsed["SecretString"].as_str()),
+                (200, Some(SECRET_VALUE)),
+                "case {case:?}: expected the value to be served in {region} to {}, got {status} \
+                 with {parsed}",
+                session_arn()
+            );
+            continue;
+        }
+        assert_eq!(
+            (
+                status,
+                error_code(&parsed).as_str(),
+                error_message(&parsed).as_str()
+            ),
+            (
+                ACCESS_DENIED_STATUS,
+                ACCESS_DENIED,
+                KMS_ACCESS_DENIED_MESSAGE
+            ),
+            "case {case:?}: expected the read in {region} to be refused, got {status} with \
+             {parsed}"
+        );
+    }
+}
+
+/// RULE, on the batched read: the same key decides it, and a refusal is the one entry's own
+/// `Errors` element inside a 200.
+#[tokio::test]
+async fn the_batched_read_of_a_replica_is_judged_on_the_replica_regions_key() {
+    let rows: &[(&str, Granted, bool)] = &[
+        (
+            "kms:Decrypt on the primary Region's key only",
+            Granted::PrimaryRegionKey,
+            false,
+        ),
+        (
+            "kms:Decrypt on the replica Region's key only",
+            Granted::ReplicaRegionKey,
+            true,
+        ),
+    ];
+    for (index, (case, granted, served)) in rows.iter().enumerate() {
+        let emulator = Emulator::new();
+        let primary_region_key = emulator.create_key(case, None).await;
+        let replica_region_key = emulator.create_key_in(REPLICA_REGION, case, None).await;
+        let name = format!("batched-replica-read-{index}");
+        emulator
+            .sm_ok(
+                case,
+                "CreateSecret",
+                &json!({
+                    "Name": &name,
+                    "KmsKeyId": &primary_region_key,
+                    "SecretString": SECRET_VALUE,
+                    "ClientRequestToken": fresh_token(),
+                }),
+            )
+            .await;
+        let replicated = emulator
+            .sm_ok(
+                case,
+                "ReplicateSecretToRegions",
+                &json!({
+                    "SecretId": &name,
+                    "AddReplicaRegions": [
+                        {"Region": REPLICA_REGION, "KmsKeyId": &replica_region_key},
+                    ],
+                }),
+            )
+            .await;
+        assert_replica_was_created(case, &replicated);
+        given_role_policy(
+            &emulator.engine,
+            Some(&granted.document(&primary_region_key, &replica_region_key)),
+        );
+
+        let (status, parsed) = emulator
+            .sm_in(
+                REPLICA_REGION,
+                SESSION_KEY_ID,
+                "BatchGetSecretValue",
+                &json!({"SecretIdList": [&name]}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a batched read answers 200 whatever one entry met, got {status} with \
+             {parsed}"
+        );
+        let values: Vec<String> = served_values(&parsed, case)
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect();
+        let errors = parsed["Errors"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no Errors in {parsed}"))
+            .clone();
+        if *served {
+            assert_eq!(
+                (values.as_slice(), errors.is_empty()),
+                ([SECRET_VALUE.to_string()].as_slice(), true),
+                "case {case:?}: expected the replica's value to be served with no per-entry \
+                 error, got {parsed}"
+            );
+            continue;
+        }
+        assert!(
+            values.is_empty(),
+            "case {case:?}: expected no value to be served, got {parsed}"
+        );
+        assert_eq!(errors.len(), 1, "case {case:?}: expected one error, got {parsed}");
+        let error = &errors[0];
+        assert_eq!(
+            (
+                error["SecretId"].as_str(),
+                error["ErrorCode"].as_str(),
+                error["Message"].as_str()
+            ),
+            (
+                Some(name.as_str()),
+                Some(ACCESS_DENIED),
+                Some(KMS_ACCESS_DENIED_MESSAGE)
+            ),
+            "case {case:?}: expected the per-entry refusal of {name:?}, got {error}"
+        );
+    }
+}
+
+/// Assert the replica this row replicated to [`REPLICA_REGION`] was created: a replica
+/// whose Region's key could not be used is recorded `Failed` and is no secret in that
+/// Region at all, which would make every row below it say nothing about the key.
+fn assert_replica_was_created(case: &str, replicated: &Value) {
+    let entries = replicated["ReplicationStatus"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no ReplicationStatus in {replicated}"))
+        .clone();
+    let entry = entries
+        .iter()
+        .find(|entry| entry["Region"].as_str() == Some(REPLICA_REGION))
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: no entry for {REPLICA_REGION} in {replicated}")
+        });
+    assert_ne!(
+        entry["Status"].as_str(),
+        Some(REPLICA_STATUS_FAILED),
+        "case {case:?}: the replica under its own Region's key was not created, got {entry}"
+    );
 }

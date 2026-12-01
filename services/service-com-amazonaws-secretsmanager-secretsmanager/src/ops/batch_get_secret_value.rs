@@ -428,6 +428,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &*self.engine,
                 ctx,
                 &entry.sealed_region,
+                entry.held_under.as_ref(),
                 &context,
                 &entry.value,
             )
@@ -502,6 +503,12 @@ struct Pending {
     /// [`crate::state::Secret::sealed_under`]).
     context_arn: String,
     sealed_region: String,
+    /// The key the record this entry was served from holds the value under, where that
+    /// record serves a value sealed for another one: a replica holds the primary's
+    /// value under its own Region's key, which is the key this caller's `kms:Decrypt`
+    /// is judged on (see [`crate::state::envelope::HoldingKey`]). `None` for a secret
+    /// serving its own value.
+    held_under: Option<crate::state::envelope::HoldingKey>,
     name: String,
     version_id: String,
     stages: Option<Vec<String>>,
@@ -579,6 +586,7 @@ fn entry_for(
         sealed_region: crate::state::arn_region(content.value_context_arn())
             .unwrap_or(region)
             .to_string(),
+        held_under: view.holding_key(),
         name: secret.name.clone(),
         version_id: version.version_id.clone(),
         stages: version.stages_out(),

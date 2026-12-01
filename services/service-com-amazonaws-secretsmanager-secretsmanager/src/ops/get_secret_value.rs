@@ -9,7 +9,10 @@
 //!
 //! The value is held under the secret's own KMS key, so answering with it means
 //! decrypting it under that key ([`crate::state::envelope`]): a key KMS will not
-//! decrypt with makes this read `DecryptionFailure`, relaying the KMS refusal.
+//! decrypt with makes this read `DecryptionFailure`, relaying the KMS refusal. The
+//! key a caller is judged on is the one the record THIS Region holds the value under,
+//! so a replica is read under the key its own Region names
+//! ([`crate::state::envelope::HoldingKey`]).
 //!
 //! ## Shape of an operation
 //!
@@ -331,6 +334,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Resolved {
                 key,
                 arn: secret.arn.clone(),
+                // The Region this read was made in serves the value ITS OWN record
+                // holds, under the key that record names: a replica holds the
+                // primary's value under its own Region's key, so that is the key
+                // this caller's `kms:Decrypt` is judged on and the primary's key is
+                // not (see `crate::state::envelope::HoldingKey`).
+                held_under: view.holding_key(),
                 // A value is opened under the ARN it was sealed for, and in the
                 // Region it was sealed in: the values of a replica are the
                 // primary's, so they open under the primary's ARN and against
@@ -356,6 +365,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             &resolved.sealed_region,
+            resolved.held_under.as_ref(),
             &context,
             &resolved.value,
         )
@@ -394,6 +404,10 @@ struct Resolved {
     arn: String,
     context_arn: String,
     sealed_region: String,
+    /// The key the record this read was served from holds the value under, where that
+    /// record serves a value sealed for another one; `None` for a secret serving its
+    /// own value.
+    held_under: Option<crate::state::envelope::HoldingKey>,
     name: String,
     version_id: String,
     stages: Option<Vec<String>>,
