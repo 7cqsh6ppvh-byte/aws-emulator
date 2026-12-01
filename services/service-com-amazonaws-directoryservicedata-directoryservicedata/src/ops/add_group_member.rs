@@ -183,6 +183,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let group_key = crate::state::fold(&input.group_name);
         let member_key = crate::state::fold(&input.member_name);
         let now = ::std::time::SystemTime::now();
+
+        // A `MemberRealm` this directory neither owns nor trusts names a domain no member
+        // of it can come from, so the request is refused rather than resolved against
+        // another domain. The directory's own domain is the control plane's record, read
+        // before this service's store is locked.
+        let access =
+            crate::state::DirectoryDataAccess::resolve(&*self.engine, &input.directory_id);
+        if let Some(refusal) = crate::state::unreachable_realm(
+            &*self.engine,
+            &input.directory_id,
+            access.realm(),
+            &[input.member_realm.as_deref()],
+        ) {
+            return Err(AddGroupMemberErrorModeled::ValidationException(refusal).into());
+        }
+
         // What this call IS, for the `@idempotencyToken` ledger: the same token with
         // these inputs replays, the same token with different ones conflicts.
         let fingerprint = crate::state::fingerprint(&[

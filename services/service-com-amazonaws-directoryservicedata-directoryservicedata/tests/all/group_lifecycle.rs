@@ -517,8 +517,9 @@ async fn describe_group_projects_only_the_requested_attributes() {
 }
 
 /// `Realm` names the domain a read reads, and a read changes nothing: a group asked
-/// for in another realm, or in a directory nothing was written to, is not found, and a
-/// create after those reads still gets the directory's first RID.
+/// for in a realm the directory neither owns nor trusts is refused as an invalid realm, a
+/// group of a directory nothing was written to is not found, and a create after those
+/// reads still gets the directory's first RID.
 #[tokio::test]
 async fn a_realm_names_the_domain_a_group_read_reads() {
     let router = emulator();
@@ -579,16 +580,29 @@ async fn a_realm_names_the_domain_a_group_read_reads() {
         );
     }
 
-    // Another realm is a domain this directory holds no groups in.
+    // A realm this directory neither owns nor has a trust with names a domain it cannot
+    // read at all.
     let other = describe_group(
         &router,
         &json!({"SAMAccountName": "engineers", "Realm": "trusted.example.net"}),
     )
     .await;
     assert_eq!(
-        other.status, 404,
-        "a group of another realm is not held here, got {} with {:?}",
+        other.status, 400,
+        "a realm the directory does not trust must be refused, got {} with {:?}",
         other.status, other.body
+    );
+    assert_eq!(
+        other.error_code(),
+        "ValidationException",
+        "expected ValidationException, got {:?}",
+        other.body
+    );
+    assert_eq!(
+        text(&other, "Reason"),
+        "INVALID_REALM",
+        "expected the modelled INVALID_REALM reason, got {:?}",
+        other.body
     );
 
     // A read never materialises a directory: the first write to OTHER_DIRECTORY still

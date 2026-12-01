@@ -20,8 +20,9 @@
 //! routing, deserialization, the handler, the persisted state and serialization.
 //!
 //! `Realm` as a REQUEST member is matched against that same domain: a request naming the
-//! directory's own domain (in any case) is served, and one naming another directory's domain
-//! is asking about a domain this directory holds no objects in.
+//! directory's own domain (in any case) is served, and one naming a domain the directory
+//! neither owns nor has a trust relationship with is refused as an invalid realm — it names
+//! a domain this directory cannot query at all.
 
 use std::sync::Arc;
 
@@ -342,7 +343,8 @@ async fn every_projection_reports_the_directory_s_own_domain() {
         "expected one domain per directory, got {reported:?}"
     );
 
-    // Another directory's domain is a domain this directory holds no objects in.
+    // Another directory's domain is a domain this one neither owns nor trusts, so every
+    // projection refuses it as an invalid realm rather than answering about it.
     for row in &rows {
         let foreign = rows
             .iter()
@@ -362,21 +364,30 @@ async fn every_projection_reports_the_directory_s_own_domain() {
         )
         .await;
         assert_eq!(
-            searched.status, 200,
-            "case {:?}: searching another domain must be accepted, got {} with {:?}",
+            searched.status, 400,
+            "case {:?}: searching a domain this directory does not trust must be refused, \
+             got {} with {:?}",
             row.case, searched.status, searched.body
         );
         assert_eq!(
-            count(&searched, "Groups"),
-            0,
-            "case {:?}: domain {foreign:?} holds no group of this directory, got {:?}",
+            searched.error_code(),
+            "ValidationException",
+            "case {:?}: expected ValidationException for domain {foreign:?}, got {:?}",
             row.case,
             searched.body
         );
         assert_eq!(
-            text(&searched, "Realm"),
-            foreign,
-            "case {:?}: the answer must report the domain it was asked for, got {:?}",
+            text(&searched, "Reason"),
+            "INVALID_REALM",
+            "case {:?}: expected the modelled INVALID_REALM reason, got {:?}",
+            row.case,
+            searched.body
+        );
+        assert_eq!(
+            searched.message(),
+            Some(format!("Invalid realm for directory {}.", row.directory).as_str()),
+            "case {:?}: the sentence must name the directory the realm could not be \
+             resolved for, got {:?}",
             row.case,
             searched.body
         );
@@ -390,8 +401,9 @@ async fn every_projection_reports_the_directory_s_own_domain() {
         .await;
         assert_eq!(
             described.error_code(),
-            "ResourceNotFoundException",
-            "case {:?}: a group of domain {foreign:?} is not held here, got {} with {:?}",
+            "ValidationException",
+            "case {:?}: a group asked for in untrusted domain {foreign:?} is refused the \
+             same way, got {} with {:?}",
             row.case,
             described.status,
             described.body

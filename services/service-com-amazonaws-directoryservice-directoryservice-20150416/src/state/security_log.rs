@@ -101,6 +101,12 @@ pub const USER_PASSWORD_RESET: AuditedAct = AuditedAct {
     description: "An attempt was made to reset an account's password.",
 };
 
+/// A user account was disabled (`ds-data:DisableUser`).
+pub const USER_ACCOUNT_DISABLED: AuditedAct = AuditedAct {
+    event_id: 4725,
+    description: "A user account was disabled.",
+};
+
 /// A user account was deleted (`ds-data:DeleteUser`).
 pub const USER_ACCOUNT_DELETED: AuditedAct = AuditedAct {
     event_id: 4726,
@@ -130,6 +136,12 @@ pub const GROUP_MEMBER_ADDED: AuditedAct = AuditedAct {
 pub const GROUP_MEMBER_REMOVED: AuditedAct = AuditedAct {
     event_id: 4729,
     description: "A member was removed from a security-enabled global group.",
+};
+
+/// A security-enabled global group was deleted (`ds-data:DeleteGroup`).
+pub const GROUP_DELETED: AuditedAct = AuditedAct {
+    event_id: 4730,
+    description: "A security-enabled global group was deleted.",
 };
 
 /// A computer account was created (`ds:CreateComputer`).

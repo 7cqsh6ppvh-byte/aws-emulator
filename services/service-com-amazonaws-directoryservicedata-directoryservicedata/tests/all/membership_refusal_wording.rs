@@ -15,9 +15,11 @@
 //!   named — over every spelling of the stored name the case-insensitive lookup folds
 //!   together, over a user member and a group member, and in two directories;
 //! * a member, a group or a membership the directory does NOT hold is refused with the
-//!   modelled `ResourceNotFoundException` (HTTP 404) stating the one sentence that names all
-//!   three subjects — over all four group-membership operations and over each of the three
-//!   subjects that can be missing;
+//!   modelled `ResourceNotFoundException` (HTTP 404) stating the subject the request asked
+//!   about — the one sentence that names all three for the two operations whose subject is a
+//!   membership, and the class of the ONE object a member or group listing asks about — over
+//!   all four group-membership operations and over each of the three subjects that can be
+//!   missing;
 //! * a `ClientToken` already spent on a DIFFERENT call is refused with `ConflictException`
 //!   stating that the token was used before — over every operation of this API that takes
 //!   one.
@@ -56,11 +58,17 @@ fn duplicate_membership(directory: &str) -> String {
     format!("Member already exists in directory {directory} group.")
 }
 
-/// The sentence a membership operation states for a subject the directory does not hold: a
-/// membership is a member AND a group, so the request names three things that can be
-/// missing and the refusal names all three rather than saying which.
+/// The sentence an operation whose subject is a MEMBERSHIP states for a subject the
+/// directory does not hold: a membership is a member AND a group, so the request names three
+/// things that can be missing and the refusal names all three rather than saying which.
 fn membership_absent(directory: &str) -> String {
     format!("Member, group, or membership does not exist in directory {directory}.")
+}
+
+/// The sentence a listing that asks about ONE object states instead: the class of that
+/// object, and the directory it was asked about in.
+fn object_absent(object_class: &str, directory: &str) -> String {
+    format!("{object_class} not found in directory {directory}.")
 }
 
 /// The sentence a spent `ClientToken` is refused in, which quotes nothing of the request:
@@ -243,18 +251,21 @@ async fn a_duplicate_membership_is_refused_as_a_conflict_in_the_directory_it_nam
     }
 }
 
-/// One not-found row: the operation a request naming a missing subject goes to, and the body
-/// it carries.
+/// One not-found row: the operation a request naming a missing subject goes to, the body it
+/// carries, and the sentence that operation states for it.
 struct AbsentRow {
     case: &'static str,
     route: &'static str,
     body: fn() -> Value,
+    expected: fn(&str) -> String,
 }
 
 /// RULE: every group-membership operation answers a subject the directory does not hold —
 /// the member, the group, or the membership between a member and a group it DOES hold —
-/// with the modelled `ResourceNotFoundException` and the one sentence that names all three,
-/// naming the directory the request was addressed to and no object.
+/// with the modelled `ResourceNotFoundException`, naming the subject the request asked
+/// about (all three for the two operations whose subject is a membership, the one object's
+/// class for a listing that asks about one), the directory the request was addressed to and
+/// no object name.
 #[tokio::test]
 async fn an_absent_membership_subject_is_refused_in_one_sentence_for_all_three() {
     let router = emulator();
@@ -275,37 +286,47 @@ async fn an_absent_membership_subject_is_refused_in_one_sentence_for_all_three()
             case: "an add whose member the directory holds no object for",
             route: ADD_GROUP_MEMBER,
             body: || json!({ "GroupName": "orchardcrew", "MemberName": ABSENT }),
+            expected: membership_absent,
         },
         AbsentRow {
             case: "an add whose group the directory holds none of",
             route: ADD_GROUP_MEMBER,
             body: || json!({ "GroupName": ABSENT, "MemberName": "cedar" }),
+            expected: membership_absent,
         },
         AbsentRow {
             case: "a removal whose member the directory holds no object for",
             route: REMOVE_GROUP_MEMBER,
             body: || json!({ "GroupName": "orchardcrew", "MemberName": ABSENT }),
+            expected: membership_absent,
         },
         AbsentRow {
             case: "a removal whose group the directory holds none of",
             route: REMOVE_GROUP_MEMBER,
             body: || json!({ "GroupName": ABSENT, "MemberName": "cedar" }),
+            expected: membership_absent,
         },
         AbsentRow {
             // Both objects exist: what is missing is the MEMBERSHIP between them.
             case: "a removal of a membership the group does not hold",
             route: REMOVE_GROUP_MEMBER,
             body: || json!({ "GroupName": "orchardcrew", "MemberName": "cedar" }),
+            expected: membership_absent,
         },
         AbsentRow {
+            // A member listing asks about ONE object, the group whose members it lists.
             case: "a member listing of a group the directory holds none of",
             route: LIST_GROUP_MEMBERS,
             body: || json!({ "SAMAccountName": ABSENT }),
+            expected: |directory| object_absent("Group", directory),
         },
         AbsentRow {
+            // And a group listing asks about ONE object too, the member whose groups it
+            // lists.
             case: "a group listing for a member the directory holds no object for",
             route: LIST_GROUPS_FOR_MEMBER,
             body: || json!({ "SAMAccountName": ABSENT }),
+            expected: |directory| object_absent("Member object", directory),
         },
     ];
 
@@ -315,7 +336,7 @@ async fn an_absent_membership_subject_is_refused_in_one_sentence_for_all_three()
             &refused,
             404,
             NOT_FOUND,
-            &membership_absent(DIRECTORY),
+            &(row.expected)(DIRECTORY),
             row.case,
         );
         let message = refused.message().unwrap_or_default().to_string();

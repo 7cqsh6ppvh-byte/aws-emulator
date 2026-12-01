@@ -748,25 +748,26 @@ async fn a_search_reads_one_directory_and_one_realm() {
         );
     }
 
-    // Another realm is a domain this directory holds no groups in.
+    // A realm this directory neither owns nor has a trust with cannot be searched at all.
     let other_realm = "trusted.example.net";
     let mut request = search("Engineering", &["Description"]);
     request["Realm"] = json!(other_realm);
     let foreign = search_groups(&router, DIRECTORY, &request).await;
     assert_eq!(
-        foreign.status, 200,
-        "searching another realm must be accepted, got {} with {:?}",
+        foreign.status, 400,
+        "searching a realm the directory does not trust must be refused, got {} with {:?}",
         foreign.status, foreign.body
     );
-    assert!(
-        matched_names(&foreign).is_empty(),
-        "another realm holds no groups here, got {:?}",
+    assert_eq!(
+        foreign.error_code(),
+        "ValidationException",
+        "expected ValidationException, got {:?}",
         foreign.body
     );
     assert_eq!(
-        text(&foreign, "Realm"),
-        other_realm,
-        "the answer must report the realm it read, got {:?}",
+        text(&foreign, "Reason"),
+        "INVALID_REALM",
+        "expected the modelled INVALID_REALM reason, got {:?}",
         foreign.body
     );
 

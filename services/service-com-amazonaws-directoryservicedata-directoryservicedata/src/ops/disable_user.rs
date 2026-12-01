@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisableUser
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisableUser`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisableUser::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deactivates the user object a directory holds under `SAMAccountName`: after it,
+//! `DescribeUser`, `ListUsers` and `SearchUsers` report that user with `Enabled` false and
+//! every other member of the record — its `SID` above all — exactly as it stood, because a
+//! deactivation changes the account's state and not the account. A name the directory holds
+//! no user object under is `ResourceNotFoundException`, and nothing is created for it. The
+//! account becomes usable again through the control plane's `ResetUserPassword`, which
+//! documents that "Disabled users will become enabled and can be authenticated following
+//! the API call" — which is why an account's activity is recorded in the inventory BOTH
+//! planes read (`crate::state::link_deactivated_account`).
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +168,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisableUser` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisableUserErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisableUser"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DisableUserErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the directory object store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let key = crate::state::fold(&input.sam_account_name);
+        let now = ::std::time::SystemTime::now();
+        // What this call IS, for the `@idempotencyToken` ledger: the same token with
+        // these inputs replays, the same token with different ones conflicts.
+        let fingerprint = crate::state::fingerprint(&[Self::NAME, &input.directory_id, &key]);
+
+        let mut store = state.lock();
+
+        match store.claim_token(input.client_token.as_deref(), &fingerprint, now) {
+            // The first call already deactivated the account, so the replay answers as it
+            // did rather than deactivating it a second time.
+            crate::state::TokenClaim::Replayed(_) => return Ok(DisableUserOutput {}),
+            crate::state::TokenClaim::Conflict => {
+                return Err(DisableUserErrorModeled::ConflictException(
+                    crate::state::client_token_reused(),
+                )
+                .into());
+            }
+            crate::state::TokenClaim::Fresh => {}
+        }
+
+        // A deactivation writes onto a record that already exists, so it materialises no
+        // directory and no user: a `DirectoryId` nothing has written to holds no user to
+        // deactivate, and neither does a directory holding no USER object of that name — a
+        // group of that name is not one either, since this operation's subject is a user.
+        let held = store
+            .directories
+            .get(&input.directory_id)
+            .and_then(|directory| directory.users.get(&key))
+            .map(|user| user.sam_account_name.clone());
+        let Some(held) = held else {
+            return Err(DisableUserErrorModeled::ResourceNotFoundException(
+                crate::state::user_not_found(&input.directory_id),
+            )
+            .into());
+        };
+
+        store.record_token(input.client_token, fingerprint, None, now);
+        drop(store);
+
+        // Whether an account is ACTIVE is a fact both planes hold — the control plane sets
+        // the password that makes it usable, and reactivates it — so the deactivation is
+        // recorded there, under the name the directory holds the object as.
+        crate::state::link_deactivated_account(&*self.engine, &input.directory_id, &held);
+
+        // Deactivating an account CHANGES the directory, and its domain controllers audit
+        // every such change in their security log — so a directory whose log subscription
+        // forwards that log forwards this record too. The store's guard was released
+        // above: the emitter takes the control plane's store and then CloudWatch Logs'.
+        crate::state::security_log::record(
+            &*self.engine,
+            &input.directory_id,
+            crate::state::security_log::USER_ACCOUNT_DISABLED,
+            &held,
+            now,
+        );
+
+        Ok(DisableUserOutput {})
     }
 }

@@ -25,7 +25,11 @@
 //!   creates are placed in;
 //! * whether an account's PASSWORD has been set, which is what makes a domain account
 //!   usable: an account the data plane creates has no password — its create carries none —
-//!   so the directory leaves it inactive until the control plane's password reset sets one.
+//!   so the directory leaves it inactive until the control plane's password reset sets one;
+//! * whether an account has been DEACTIVATED, which the data plane's own deactivation
+//!   records and the control plane's password reset undoes ("Disabled users will become
+//!   enabled and can be authenticated following the API call"), so one record decides
+//!   whether an account is active however the two planes last touched it.
 //!
 //! This is that record: ONE inventory in the shared engine, written by the control plane
 //! when it creates a directory, when it toggles the data API, when it sets an account's
@@ -127,6 +131,11 @@ struct AccountRecord {
     /// password has never been set has no credential to authenticate with, which is what
     /// leaves it inactive.
     password_set: bool,
+    /// Whether the account has been DEACTIVATED since its password was last set. Active
+    /// Directory holds this as a bit of the account's `userAccountControl`, independent of
+    /// the credential, so a deactivated account keeps the password it has and is still
+    /// inactive.
+    deactivated: bool,
 }
 
 /// What the inventory holds about one directory.
@@ -386,6 +395,10 @@ impl AdDirectoryInventory {
 
     /// Record that the control plane set the password of `account_name` in `directory_id`,
     /// and answer whether there was such an account to set it on.
+    ///
+    /// A password reset also REACTIVATES the account, from `ResetUserPassword`'s own
+    /// documentation: "Disabled users will become enabled and can be authenticated following
+    /// the API call."
     pub fn record_password_set(&mut self, directory_id: &str, account_name: &str) -> bool {
         let key = account_key(account_name);
         let Some(account) = self
@@ -396,7 +409,37 @@ impl AdDirectoryInventory {
             return false;
         };
         account.password_set = true;
+        account.deactivated = false;
         true
+    }
+
+    /// Record that `account_name` in `directory_id` has been DEACTIVATED, and answer whether
+    /// there was such an account to deactivate.
+    ///
+    /// Deactivating keeps everything else the record holds — the account is the same account,
+    /// with the same password — so a reactivation (a control-plane password reset) leaves it
+    /// exactly as it was before.
+    pub fn record_account_deactivated(&mut self, directory_id: &str, account_name: &str) -> bool {
+        let key = account_key(account_name);
+        let Some(account) = self
+            .held
+            .get_mut(directory_id)
+            .and_then(|record| record.accounts.get_mut(&key))
+        else {
+            return false;
+        };
+        account.deactivated = true;
+        true
+    }
+
+    /// Whether `account_name` in `directory_id` has been deactivated and not reactivated
+    /// since.
+    #[must_use]
+    pub fn account_is_deactivated(&self, directory_id: &str, account_name: &str) -> bool {
+        self.held
+            .get(directory_id)
+            .and_then(|record| record.accounts.get(&account_key(account_name)))
+            .is_some_and(|account| account.deactivated)
     }
 
     /// Whether the password of `account_name` in `directory_id` has been set.
@@ -420,6 +463,24 @@ impl AdDirectoryInventory {
             .into_iter()
             .flat_map(|record| record.accounts.iter())
             .filter(|(_, account)| account.password_set)
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// Every ACTIVE account of `directory_id`, by folded name: one whose password the
+    /// control plane has set and which has not been deactivated since.
+    ///
+    /// The two facts an account's activity rests on are held here together, so a reader that
+    /// has to answer "is this one active" for MANY accounts at once — a listing, a search —
+    /// takes the inventory's answer once rather than asking it per account, and does not hold
+    /// this inventory while reading its own store.
+    #[must_use]
+    pub fn active_accounts(&self, directory_id: &str) -> BTreeSet<String> {
+        self.held
+            .get(directory_id)
+            .into_iter()
+            .flat_map(|record| record.accounts.iter())
+            .filter(|(_, account)| account.password_set && !account.deactivated)
             .map(|(key, _)| key.clone())
             .collect()
     }
@@ -722,6 +783,108 @@ mod tests {
             !inventory.holds_account(&id, "ada.lovelace")
                 && inventory.accounts_with_password(&id).is_empty(),
             "case a deleted directory: expected the inventory to hold no account of it"
+        );
+    }
+
+    /// RULE: an account is ACTIVE when its password has been set and it has not been
+    /// deactivated since; a deactivation keeps the password it has, and a password reset
+    /// reactivates it ("Disabled users will become enabled and can be authenticated
+    /// following the API call").
+    #[test]
+    fn an_account_is_active_while_it_has_a_password_and_is_not_deactivated() {
+        let mut inventory = AdDirectoryInventory::default();
+        let id = directory(4);
+        inventory.register_in_domain(&id, &domain(4), Some(&short_name(4)));
+        inventory.record_account(&id, "Grace.Hopper");
+
+        // (what the row does to the account, the active set it leaves, whether the account
+        // reads as deactivated) — walked in order, so each row starts from the one before.
+        type Step = fn(&mut AdDirectoryInventory, &str);
+        let rows: [(&str, Step, bool, bool); 6] = [
+            (
+                "a created account, before any password",
+                |_, _| {},
+                false,
+                false,
+            ),
+            (
+                "a password set",
+                |inventory, id| {
+                    inventory.record_password_set(id, "grace.hopper");
+                },
+                true,
+                false,
+            ),
+            (
+                "deactivated under another spelling",
+                |inventory, id| {
+                    inventory.record_account_deactivated(id, "GRACE.HOPPER");
+                },
+                false,
+                true,
+            ),
+            (
+                "deactivated again",
+                |inventory, id| {
+                    inventory.record_account_deactivated(id, "grace.hopper");
+                },
+                false,
+                true,
+            ),
+            (
+                "the password reset that reactivates it",
+                |inventory, id| {
+                    inventory.record_password_set(id, "Grace.Hopper");
+                },
+                true,
+                false,
+            ),
+            (
+                "deactivated once more",
+                |inventory, id| {
+                    inventory.record_account_deactivated(id, "grace.hopper");
+                },
+                false,
+                true,
+            ),
+        ];
+
+        for (case, step, active, deactivated) in rows {
+            step(&mut inventory, &id);
+            let expected = if active {
+                BTreeSet::from(["grace.hopper".to_string()])
+            } else {
+                BTreeSet::new()
+            };
+            assert_eq!(
+                inventory.active_accounts(&id),
+                expected,
+                "case {case:?}: expected the active accounts to be {expected:?}, got {:?}",
+                inventory.active_accounts(&id)
+            );
+            assert_eq!(
+                inventory.account_is_deactivated(&id, "grace.hopper"),
+                deactivated,
+                "case {case:?}: expected deactivated to be {deactivated}"
+            );
+            // A deactivation never takes the password away: the account keeps it.
+            assert!(
+                inventory.password_set(&id, "grace.hopper") == !matches!(case, "a created account, before any password"),
+                "case {case:?}: expected the recorded password to stand, got {}",
+                inventory.password_set(&id, "grace.hopper")
+            );
+        }
+
+        // An account nothing recorded cannot be deactivated, and a directory nothing
+        // registered holds no active account.
+        assert!(
+            !inventory.record_account_deactivated(&id, "nobody")
+                && !inventory.account_is_deactivated(&id, "nobody"),
+            "case a name nothing recorded: expected no account to deactivate"
+        );
+        assert!(
+            inventory.active_accounts(&directory(9)).is_empty(),
+            "case an unregistered directory: expected no active account"
         );
     }
 

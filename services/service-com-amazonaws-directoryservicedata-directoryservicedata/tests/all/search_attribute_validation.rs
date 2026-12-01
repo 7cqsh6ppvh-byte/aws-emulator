@@ -38,6 +38,11 @@ const INVALID_ATTRIBUTE_FOR_SEARCH: &str = "INVALID_ATTRIBUTE_FOR_SEARCH";
 /// they pin that the attribute set is read FIRST.
 const INVALID_NEXT_TOKEN: &str = "INVALID_NEXT_TOKEN";
 
+/// The `ValidationExceptionReason` a read refuses a realm the directory neither owns nor
+/// trusts with (`smithy_query(query="shape", shape="ValidationExceptionReason")` holds it
+/// too), read by the same rows for the same reason.
+const INVALID_REALM: &str = "INVALID_REALM";
+
 /// The attribute of a user and of a group that the service's attribute list holds and marks
 /// `Searchable: No`: the object's common name, which carries the account name over again.
 const UNSEARCHABLE: &str = "cn";
@@ -456,7 +461,10 @@ async fn the_attribute_set_alone_decides_whether_the_search_is_refused() {
             vec!["Description", "CN"],
             "CN",
             vec!["Description"],
-            None,
+            // With every name searchable, the realm is what the request fails on — a domain
+            // the directory neither owns nor trusts cannot be searched — which is the
+            // ordering this row pins: the attribute set is read first.
+            Some(INVALID_REALM),
         ),
         (
             "the largest page the model admits",

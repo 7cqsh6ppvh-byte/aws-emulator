@@ -564,9 +564,9 @@ async fn list_groups_for_member_pages_through_the_groups_that_hold_it() {
     }
 }
 
-/// What `ListGroupsForMember` refuses, and what it serves as an empty list: a member no
-/// object of the addressed directory answers to is not found, while a domain that holds
-/// none of this directory's groups simply reports none.
+/// What `ListGroupsForMember` refuses: a member no object of the addressed directory
+/// answers to is not found, and a realm the directory neither owns nor trusts — the
+/// member's or the groups' — is refused as an invalid realm.
 #[tokio::test]
 async fn a_member_the_directory_holds_no_object_for_is_not_found() {
     let router = emulator();
@@ -593,11 +593,6 @@ async fn a_member_the_directory_holds_no_object_for_is_not_found() {
             OTHER_DIRECTORY,
             json!({"SAMAccountName": "jdoe"}),
         ),
-        (
-            "a MemberRealm naming a domain this directory holds no objects in",
-            DIRECTORY,
-            json!({"SAMAccountName": "jdoe", "MemberRealm": ANOTHER_REALM}),
-        ),
     ];
     for (what, directory, body) in not_found_cases {
         let refused = list_groups_for_member(&router, directory, &body).await;
@@ -610,6 +605,52 @@ async fn a_member_the_directory_holds_no_object_for_is_not_found() {
             refused.error_code(),
             "ResourceNotFoundException",
             "case {what:?}: expected ResourceNotFoundException, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            Some(format!("Member object not found in directory {directory}.").as_str()),
+            "case {what:?}: expected the sentence this API states for a member object it \
+             does not hold, got {:?}",
+            refused.body
+        );
+    }
+
+    // A realm the directory neither owns nor has a trust with names a domain it cannot
+    // read at all — whichever of the two realm-valued members carries it.
+    for (what, body) in [
+        (
+            "a MemberRealm naming a domain the directory does not trust",
+            json!({"SAMAccountName": "jdoe", "MemberRealm": ANOTHER_REALM}),
+        ),
+        (
+            "a Realm naming a domain the directory does not trust",
+            json!({"SAMAccountName": "jdoe", "Realm": ANOTHER_REALM}),
+        ),
+    ] {
+        let refused = list_groups_for_member(&router, DIRECTORY, &body).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {what:?}: expected HTTP 400, got {} with {:?}",
+            refused.status, refused.body
+        );
+        assert_eq!(
+            refused.error_code(),
+            "ValidationException",
+            "case {what:?}: expected ValidationException, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            text(&refused, "Reason"),
+            "INVALID_REALM",
+            "case {what:?}: expected the modelled INVALID_REALM reason, got {:?}",
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            Some(format!("Invalid realm for directory {DIRECTORY}.").as_str()),
+            "case {what:?}: expected the sentence this API states for an invalid realm, \
+             got {:?}",
             refused.body
         );
     }
@@ -637,30 +678,6 @@ async fn a_member_the_directory_holds_no_object_for_is_not_found() {
         );
     }
 
-    // `Realm` names the domain the GROUPS are in: another domain holds none of this
-    // directory's groups, which is an empty page and not a refusal.
-    let elsewhere = list_groups_for_member(
-        &router,
-        DIRECTORY,
-        &json!({"SAMAccountName": "jdoe", "Realm": ANOTHER_REALM}),
-    )
-    .await;
-    assert_eq!(
-        elsewhere.status, 200,
-        "a group domain this directory holds nothing in must still be served, got {} with {:?}",
-        elsewhere.status, elsewhere.body
-    );
-    assert!(
-        listed_group_names(&elsewhere).is_empty(),
-        "no group of this directory is in another domain, got {:?}",
-        elsewhere.body
-    );
-    assert_eq!(
-        text(&elsewhere, "Realm"),
-        ANOTHER_REALM,
-        "the answer must report the domain the call asked about, got {:?}",
-        elsewhere.body
-    );
 }
 
 /// A `NextToken` this listing did not issue is refused: a token is a position in one

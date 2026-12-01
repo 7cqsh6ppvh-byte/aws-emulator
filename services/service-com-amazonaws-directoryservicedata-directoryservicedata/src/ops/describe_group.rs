@@ -181,6 +181,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A `Realm` this directory neither owns nor trusts names a domain it cannot read
+        // at all, so the request is refused rather than answered about another domain. The
+        // directory's own domain is the control plane's record, read before this service's
+        // store is locked.
+        let access =
+            crate::state::DirectoryDataAccess::resolve(&*self.engine, &input.directory_id);
+        if let Some(refusal) = crate::state::unreachable_realm(
+            &*self.engine,
+            &input.directory_id,
+            access.realm(),
+            &[input.realm.as_deref()],
+        ) {
+            return Err(DescribeGroupErrorModeled::ValidationException(refusal).into());
+        }
+
         // A read NEVER materialises a directory: a `DirectoryId` nothing has written
         // to holds no objects, so the group it asks about is not found.
         let store = state.lock();

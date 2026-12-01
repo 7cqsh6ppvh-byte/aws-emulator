@@ -686,17 +686,17 @@ fn object_absent(object_class: &str, directory: &str) -> String {
     format!("{object_class} not found in directory {directory}.")
 }
 
-/// The sentence a GROUP MEMBERSHIP operation states instead: a membership is a member AND a
-/// group, so the request names three things that can be missing and the refusal says which
-/// of them it is about rather than which of them is missing.
+/// The sentence an operation whose subject is a MEMBERSHIP states instead: a membership is
+/// a member AND a group, so the request names three things that can be missing and the
+/// refusal says which of them it is about rather than which of them is missing.
 fn membership_absent(directory: &str) -> String {
     format!("Member, group, or membership does not exist in directory {directory}.")
 }
 
 /// RULE: a `ResourceNotFoundException` of this API states the SUBJECT the request asked
 /// about — one object's class for an operation that names one object, the
-/// member/group/membership triple for a group-membership operation — and the directory it
-/// asked in, and no object name.
+/// member/group/membership triple for an operation whose subject is a MEMBERSHIP — and the
+/// directory it asked in, and no object name.
 #[tokio::test]
 async fn a_not_found_refusal_states_the_object_class_and_the_directory() {
     let rows = rows();
@@ -766,16 +766,18 @@ async fn a_not_found_refusal_states_the_object_class_and_the_directory() {
             expected: |directory| object_absent("Group", directory),
         },
         RefusalRow {
+            // A member listing names ONE object, the group whose members it lists.
             case: "a member listing of a group the directory holds none of",
             route: "/GroupMemberships/ListGroupMembers",
             body: || json!({"SAMAccountName": "never.created"}),
-            expected: membership_absent,
+            expected: |directory| object_absent("Group", directory),
         },
         RefusalRow {
+            // And a group listing names ONE object too, the member whose groups it lists.
             case: "a group listing for a member the directory holds no object for",
             route: "/GroupMemberships/ListGroupsForMember",
             body: || json!({"SAMAccountName": "never.created"}),
-            expected: membership_absent,
+            expected: |directory| object_absent("Member object", directory),
         },
         RefusalRow {
             case: "an addition of a member the directory holds no object for",

@@ -499,8 +499,8 @@ fn flip_last(token: &str) -> String {
 }
 
 /// `Realm` names the domain to read from: the directory's own realm (in any case)
-/// reports its inventory, and any other realm reports none of it while echoing the
-/// realm that was asked for.
+/// reports its inventory, and a realm the directory neither owns nor trusts is refused
+/// as an invalid realm rather than reported on.
 #[tokio::test]
 async fn a_realm_decides_which_domain_is_reported() {
     let router = emulator();
@@ -547,6 +547,7 @@ async fn a_realm_decides_which_domain_is_reported() {
         );
     }
 
+    // A domain this directory neither owns nor has a trust with cannot be read at all.
     for case in ["example.org", "trusted.corp.example.com", "corp.example"] {
         let answer = list_groups(
             &router,
@@ -555,25 +556,27 @@ async fn a_realm_decides_which_domain_is_reported() {
         )
         .await;
         assert_eq!(
-            answer.status, 200,
-            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with {:?}",
             answer.status, answer.body
         );
-        assert!(
-            groups(&answer).is_empty(),
-            "case {case:?}: this directory holds no groups in another domain, got {:?}",
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
             answer.body
         );
         assert_eq!(
-            text(&answer, "Realm"),
-            case,
-            "case {case:?}: the answer must report the realm that was asked for, got {:?}",
+            text(&answer, "Reason"),
+            "INVALID_REALM",
+            "case {case:?}: expected the modelled INVALID_REALM reason, got {:?}",
             answer.body
         );
         assert_eq!(
-            text(&answer, "DirectoryId"),
-            DIRECTORY,
-            "case {case:?}: the answer must report the directory it was addressed to, got {:?}",
+            answer.message(),
+            Some(format!("Invalid realm for directory {DIRECTORY}.").as_str()),
+            "case {case:?}: expected the sentence this API states for an invalid realm, \
+             got {:?}",
             answer.body
         );
     }

@@ -188,12 +188,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_size = crate::state::page_size(input.max_results);
         let group_key = crate::state::fold(&input.sam_account_name);
 
+        // A realm this directory neither owns nor trusts names a domain it cannot read at
+        // all, so the request is refused rather than answered about another domain. The
+        // directory's own domain is the control plane's record, read before this service's
+        // store is locked.
+        let access =
+            crate::state::DirectoryDataAccess::resolve(&*self.engine, &input.directory_id);
+        if let Some(refusal) = crate::state::unreachable_realm(
+            &*self.engine,
+            &input.directory_id,
+            access.realm(),
+            &[
+                input.realm.as_deref(),
+                input.member_realm.as_deref(),
+            ],
+        ) {
+            return Err(ListGroupMembersErrorModeled::ValidationException(refusal).into());
+        }
+
         // A read NEVER materialises a directory: a `DirectoryId` nothing has written
         // to holds no group to report on.
         let store = state.lock();
+        // What this call asks about is ONE object — the group whose members it lists — so
+        // the refusal names that object's class, as every single-object lookup of this API
+        // does; the three-subject sentence belongs to the operations whose subject is a
+        // membership (`AddGroupMember`, `RemoveGroupMember`).
         let not_found = || {
             ListGroupMembersErrorModeled::ResourceNotFoundException(
-                crate::state::membership_not_found(&input.directory_id),
+                crate::state::group_not_found(&input.directory_id),
             )
         };
         let Some(directory) = store.directories.get(&input.directory_id) else {

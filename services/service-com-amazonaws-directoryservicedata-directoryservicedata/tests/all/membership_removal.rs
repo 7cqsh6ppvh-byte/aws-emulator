@@ -27,7 +27,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::validation_envelope::{call, emulator, Answer, DIRECTORY};
+use super::validation_envelope::{call, emulator, Answer, DIRECTORY, VALIDATION_EXCEPTION};
 
 /// A second `DirectoryId` inside `^d-[0-9a-f]{10}$`, for the case that is about one
 /// directory not answering for another.
@@ -482,15 +482,6 @@ async fn a_name_that_names_no_held_membership_is_refused() {
             DIRECTORY,
             json!({"GroupName": "engineering", "MemberName": "alice"}),
         ),
-        (
-            "a MemberRealm naming a domain this directory holds no objects in",
-            DIRECTORY,
-            json!({
-                "GroupName": "engineering",
-                "MemberName": "jdoe",
-                "MemberRealm": ANOTHER_REALM,
-            }),
-        ),
     ];
 
     for (what, directory, body) in refusals {
@@ -517,6 +508,37 @@ async fn a_name_that_names_no_held_membership_is_refused() {
             refused.body
         );
     }
+
+    // A `MemberRealm` naming a domain the directory neither owns nor trusts names a
+    // domain no member of it can come from, which is refused as an invalid realm rather
+    // than as a membership that is not there.
+    let foreign = remove_group_member(
+        &router,
+        DIRECTORY,
+        &json!({
+            "GroupName": "engineering",
+            "MemberName": "jdoe",
+            "MemberRealm": ANOTHER_REALM,
+        }),
+    )
+    .await;
+    assert_eq!(
+        foreign.status, 400,
+        "a realm the directory does not trust must be refused, got {} with {:?}",
+        foreign.status, foreign.body
+    );
+    assert_eq!(
+        foreign.error_code(),
+        VALIDATION_EXCEPTION,
+        "expected {VALIDATION_EXCEPTION}, got {:?}",
+        foreign.body
+    );
+    assert_eq!(
+        foreign.body["Reason"],
+        json!("INVALID_REALM"),
+        "expected the modelled INVALID_REALM reason, got {:?}",
+        foreign.body
+    );
 
     // A refusal removed nothing: the membership and the objects are as they were.
     let members = members_of(&router, "engineering").await;

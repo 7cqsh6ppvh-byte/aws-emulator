@@ -1398,8 +1398,8 @@ async fn a_request_outside_a_modelled_constraint_is_refused() {
 }
 
 /// `Realm` names the domain a call reads: naming the directory's own realm reads the
-/// directory's objects, and naming another realm reads a domain this directory holds
-/// no objects in.
+/// directory's objects, and naming a realm the directory neither owns nor trusts is
+/// refused as an invalid realm.
 #[tokio::test]
 async fn a_realm_names_the_domain_a_call_reads() {
     let router = emulator();
@@ -1450,53 +1450,52 @@ async fn a_realm_names_the_domain_a_call_reads() {
         );
     }
 
-    // Another realm is a domain this directory holds nothing in.
+    // A realm this directory neither owns nor has a trust with names a domain it cannot
+    // read at all: every realm-valued member of every projection is refused the same way.
     let other_realm = "trusted.example.net";
-    let described = describe_user(
-        &router,
-        DIRECTORY,
-        &json!({"SAMAccountName": "jdoe", "Realm": other_realm}),
-    )
-    .await;
-    assert_eq!(
-        described.status, 404,
-        "a user of another realm is not held here, got {} with {:?}",
-        described.status, described.body
-    );
-    let listed = list_users(&router, DIRECTORY, &json!({"Realm": other_realm})).await;
-    assert_eq!(
-        listed.status, 200,
-        "listing another realm must be accepted, got {} with {:?}",
-        listed.status, listed.body
-    );
-    assert!(
-        listed_user_names(&listed).is_empty(),
-        "another realm holds no users here, got {:?}",
-        listed.body
-    );
-    assert_eq!(
-        listed.body["Realm"],
-        json!(other_realm),
-        "the answer must report the realm it read, got {:?}",
-        listed.body
-    );
-    let members = list_group_members(
-        &router,
-        DIRECTORY,
-        &json!({"SAMAccountName": "engineers", "MemberRealm": other_realm}),
-    )
-    .await;
-    assert!(
-        listed_member_names(&members).is_empty(),
-        "another member realm holds no members here, got {:?}",
-        members.body
-    );
-    assert_eq!(
-        members.body["MemberRealm"],
-        json!(other_realm),
-        "the answer must report the member realm it read, got {:?}",
-        members.body
-    );
+    for (case, answer) in [
+        (
+            "DescribeUser in another realm",
+            describe_user(
+                &router,
+                DIRECTORY,
+                &json!({"SAMAccountName": "jdoe", "Realm": other_realm}),
+            )
+            .await,
+        ),
+        (
+            "ListUsers in another realm",
+            list_users(&router, DIRECTORY, &json!({"Realm": other_realm})).await,
+        ),
+        (
+            "ListGroupMembers for another member realm",
+            list_group_members(
+                &router,
+                DIRECTORY,
+                &json!({"SAMAccountName": "engineers", "MemberRealm": other_realm}),
+            )
+            .await,
+        ),
+    ] {
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: a realm the directory does not trust must be refused, got {} \
+             with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+        assert_eq!(
+            answer.body["Reason"],
+            json!("INVALID_REALM"),
+            "case {case:?}: expected the modelled INVALID_REALM reason, got {:?}",
+            answer.body
+        );
+    }
 }
 
 /// Two directories are two stores: an object of one is invisible in the other, and

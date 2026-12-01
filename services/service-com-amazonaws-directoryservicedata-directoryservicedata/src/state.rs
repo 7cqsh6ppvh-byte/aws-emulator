@@ -37,8 +37,10 @@ use std::time::{Duration, SystemTime};
 
 mod attribute_schema;
 mod builtin_groups;
+mod realm_scope;
 mod search_attributes;
 
+pub use realm_scope::{unreachable_realm, INVALID_REALM};
 pub use search_attributes::{unsearchable_attribute, INVALID_ATTRIBUTE_FOR_SEARCH};
 
 use sha2::Digest;
@@ -804,6 +806,34 @@ impl Directory {
         }
         Some(user)
     }
+
+    /// Remove the group `key` names, and with it every membership that group was part of:
+    /// the memberships it HELD (its own members) and the memberships OF it (the groups it
+    /// was a member of).
+    ///
+    /// `None` when no such group is stored — the caller answers
+    /// `ResourceNotFoundException`.
+    pub fn delete_group(&mut self, key: &str) -> Option<Group> {
+        let group = self.groups.remove(key)?;
+        // The members it held: each one's reverse-index entry named this group.
+        for member_key in group.members.keys() {
+            if let Some(groups) = self.groups_by_member.get_mut(member_key) {
+                groups.remove(key);
+                // An index entry naming no group would answer for a member in no group.
+                if groups.is_empty() {
+                    self.groups_by_member.remove(member_key);
+                }
+            }
+        }
+        // And the memberships OF it: a group is itself a security principal, so other
+        // groups may have held it as a member.
+        for group_key in self.groups_by_member.remove(key).unwrap_or_default() {
+            if let Some(holder) = self.groups.get_mut(&group_key) {
+                holder.members.remove(key);
+            }
+        }
+        Some(group)
+    }
 }
 
 /// What a `ClientToken` the store has seen before says about the call carrying it.
@@ -1129,6 +1159,15 @@ pub fn group_not_found(directory_id: &str) -> ResourceNotFoundException {
     object_not_found(OBJECT_CLASS_GROUP, directory_id)
 }
 
+/// The `ResourceNotFoundException` payload for a MEMBER object no directory holds: the
+/// object a request that asks what groups a member belongs to names.
+///
+/// A member is a user object or a group object, reached as a member, so the refusal names
+/// that role's object class the way the user and group refusals name theirs.
+pub fn member_object_not_found(directory_id: &str) -> ResourceNotFoundException {
+    object_not_found(OBJECT_CLASS_MEMBER_OBJECT, directory_id)
+}
+
 /// The `ResourceNotFoundException` payload every GROUP MEMBERSHIP operation of this API
 /// states: the membership the request named does not exist, because the member does not,
 /// because the group does not, or because that group does not hold that member.
@@ -1157,6 +1196,10 @@ const OBJECT_CLASS_GROUP: &str = "Group";
 /// The object class it names for a member of a group — which is a user or a group object,
 /// reached as a MEMBER, so the refusal states the role the request named it in.
 const OBJECT_CLASS_MEMBER: &str = "Member";
+
+/// The object class a refusal names for the one object a MEMBER lookup asks about: the
+/// member itself, which is a user or a group object reached as a member.
+const OBJECT_CLASS_MEMBER_OBJECT: &str = "Member object";
 
 /// The sentence every not-found refusal of this API states: the CLASS of object the request
 /// asked about and the directory it was asked about in, and no object name.
@@ -1343,6 +1386,26 @@ pub fn link_deleted_account<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Record that an account this plane just DEACTIVATED is deactivated, in the shared
+/// [`ad_directory_inventory`] both planes read an account's activity from, and answer
+/// whether that inventory held such an account.
+///
+/// The bit lives there rather than on this plane's own object record because the CONTROL
+/// plane undoes it: `ResetUserPassword` documents that "Disabled users will become enabled
+/// and can be authenticated following the API call", so the two planes have to read and
+/// write one record.
+pub fn link_deactivated_account<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    directory_id: &str,
+    sam_account_name: &str,
+) -> bool {
+    ad_directory_inventory(engine).is_some_and(|inventory| {
+        inventory
+            .lock()
+            .record_account_deactivated(directory_id, sam_account_name)
+    })
+}
+
 /// What the control plane says about the directory a call names: the realm its objects are
 /// reported in, the organizational unit it delegates to the account, and which of its
 /// accounts have a password.
@@ -1364,8 +1427,9 @@ pub struct DirectoryDataAccess {
     /// organizational unit it delegates to the account; derived from the realm
     /// ([`default_short_name`]) for a directory the control plane recorded none for.
     short_name: String,
-    /// The directory's accounts whose password the control plane has set, by folded name.
-    accounts_with_password: BTreeSet<String>,
+    /// The directory's accounts that are ACTIVE, by folded name: the control plane has set
+    /// the account's password and nothing has deactivated it since.
+    active_accounts: BTreeSet<String>,
 }
 
 impl Default for DirectoryDataAccess {
@@ -1376,7 +1440,7 @@ impl Default for DirectoryDataAccess {
         Self {
             realm: DEFAULT_REALM.to_string(),
             short_name: default_short_name(DEFAULT_REALM),
-            accounts_with_password: BTreeSet::new(),
+            active_accounts: BTreeSet::new(),
         }
     }
 }
@@ -1420,7 +1484,7 @@ impl DirectoryDataAccess {
                 .short_name(directory_id)
                 .map_or_else(|| default_short_name(&realm), str::to_string),
             realm,
-            accounts_with_password: inventory.accounts_with_password(directory_id),
+            active_accounts: inventory.active_accounts(directory_id),
         }
     }
 
@@ -1441,9 +1505,10 @@ impl DirectoryDataAccess {
     /// `CreateUser` carries no password member, so an account created through this API
     /// has none — and Active Directory leaves an account without a password inactive. A
     /// `ResetUserPassword` on the control plane is what gives it one, which is what makes
-    /// the account active.
+    /// the account active; a `DisableUser` on this one deactivates it again, which leaves it
+    /// inactive however long it has had a password.
     pub fn is_enabled(&self, sam_account_name: &str) -> bool {
-        self.accounts_with_password
+        self.active_accounts
             .contains(&sam_account_name.to_lowercase())
     }
 }
