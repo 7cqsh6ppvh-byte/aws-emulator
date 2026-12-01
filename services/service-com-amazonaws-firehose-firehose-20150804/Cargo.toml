@@ -117,6 +117,9 @@ memchr = "2"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so the single integration-test target
+# rooted at `tests/all/main.rs` keeps no hand-written list of suites.
+automod = { workspace = true }
 # The IAM store the delivery suite's roles are created in: a delivery is made under the
 # destination's role, and whether that role's permissions allow the write is IAM's answer, so
 # the suite that drives it mounts IAM beside Firehose on the same engine.
