@@ -293,8 +293,16 @@ impl ConnectionFamily {
 
     /// The compute environments that can use a connection of this family: the Spark runtime
     /// wherever Glue has a driver for the source, the Python shell where the source is
-    /// reached by an API or a JDBC engine, and Athena where the source is queryable through
-    /// a federated catalog.
+    /// reached by a JDBC engine, and Athena where the source is queryable through a
+    /// federated catalog.
+    ///
+    /// A source read through the VENDOR'S OWN REST API is reached by the connector Glue
+    /// ships for it, and that connector is a Spark one: the Spark runtime is the only
+    /// environment such a type is usable from, so neither a connector the service ships for
+    /// a SaaS source nor a REST integration an account registered reports any other. An
+    /// environment a type is not usable from is an environment a caller would configure a
+    /// job it cannot run in, so the set reported is the one the type supports and nothing
+    /// wider.
     pub fn supported_compute_environments(self) -> Vec<String> {
         let environments: &[&str] = match self {
             Self::Relational | Self::AwsService | Self::Connector => &[
@@ -302,10 +310,10 @@ impl ConnectionFamily {
                 COMPUTE_ENVIRONMENT_PYTHON,
                 COMPUTE_ENVIRONMENT_ATHENA,
             ],
-            Self::GenericJdbc | Self::RestSource | Self::Network => {
+            Self::GenericJdbc | Self::Network => {
                 &[COMPUTE_ENVIRONMENT_SPARK, COMPUTE_ENVIRONMENT_PYTHON]
             }
-            Self::DocumentStore | Self::Stream | Self::FileTransfer => {
+            Self::DocumentStore | Self::Stream | Self::FileTransfer | Self::RestSource => {
                 &[COMPUTE_ENVIRONMENT_SPARK]
             }
             Self::ViewValidationAthena => &[COMPUTE_ENVIRONMENT_ATHENA],

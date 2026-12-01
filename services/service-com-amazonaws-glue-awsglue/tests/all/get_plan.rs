@@ -18,6 +18,11 @@
 //! `ScalaCode`, `PYTHON` or no language at all answers `PythonScript`, and the other member
 //! is absent. Nothing is persisted.
 //!
+//! A plan OPTION the request carries (`AdditionalPlanOptionsMap`) is a parameter of the
+//! generation and not an argument of a generated node, so no node's call or annotation
+//! carries it; the script's text ends on its closing statement, which
+//! [`crate::generated_script_termination`] pins for both operations that generate one.
+//!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
@@ -410,7 +415,7 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "the additional plan options are carried into the source read",
+            case: "a plan option changes no argument of the generated read",
             language: None,
             source: flat("orders", &[("id", Some("int"))]),
             sinks: vec![],
@@ -418,12 +423,12 @@ fn rows() -> Vec<Row> {
             location: Some(json!({
                 "S3": [{ "Name": "path", "Value": "s3://bucket/orders_out/" }],
             })),
-            // The documented pair, plus a second one, so the ordering is visible.
+            // The documented pair, plus a second one: a parameter of the GENERATION, which
+            // is no argument of a generated node.
             additional_options: Some(json!({ "inferSchema": "true", "another": "value" })),
             expected: vec![
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
-                 \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\", \
-                 additional_options = {\"another\": \"value\", \"inferSchema\": \"true\"})",
+                 \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
                  \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
                 "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
@@ -492,8 +497,7 @@ fn rows() -> Vec<Row> {
             expected: vec![
                 "val datasource0 = glueContext.getCatalogSource(database = \"plan_db\", \
                  tableName = \"orders\", redshiftTmpDir = \"\", transformationContext = \
-                 \"datasource0\", additionalOptions = \
-                 JsonOptions(\"\"\"{\"inferSchema\": \"true\"}\"\"\")).getDynamicFrame()",
+                 \"datasource0\").getDynamicFrame()",
                 "val applymapping1 = datasource0.applyMapping(mappings = Seq((\"id\", \
                  \"int\", \"id\", \"int\")), caseSensitive = false, transformationContext = \
                  \"applymapping1\")",
@@ -721,7 +725,8 @@ async fn the_script_carries_the_annotation_of_every_node() {
         "datasink4 = glueContext.write_dynamic_frame.from_catalog(frame = resolvechoice3, \
          database = \"plan_db\", table_name = \"orders_copy\", transformation_ctx = \
          \"datasink4\")\n",
-        "job.commit()\n",
+        // The script's text ends HERE: the closing statement carries no newline after it.
+        "job.commit()",
     );
     assert_eq!(
         script, expected,

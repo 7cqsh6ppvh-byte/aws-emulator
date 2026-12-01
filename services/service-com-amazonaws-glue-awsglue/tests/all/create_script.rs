@@ -75,9 +75,9 @@ impl Language {
         match self {
             Language::Scala => (
                 "    Job.init(args(\"JOB_NAME\"), glueContext, args.asJava)\n",
-                "    Job.commit()\n  }\n}\n",
+                "    Job.commit()\n  }\n}",
             ),
-            _ => ("job.init(args['JOB_NAME'], args)\n", "job.commit()\n"),
+            _ => ("job.init(args['JOB_NAME'], args)\n", "job.commit()"),
         }
     }
 }

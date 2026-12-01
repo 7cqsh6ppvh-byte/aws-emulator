@@ -112,7 +112,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use ::std::collections::{BTreeMap, HashMap};
+use ::std::collections::HashMap;
 
 use super::get_mapping::{states_a_destination, MAX_MAPPING_ENTRIES, MAX_MAPPING_SINKS};
 
@@ -347,16 +347,16 @@ fn fields_of(source: &Resolved, target: Option<&Resolved>, mapping: &[MappingEnt
 /// A node of the generated pipeline.
 enum NodeKind {
     /// Reads one Data Catalog table.
-    DataSource {
-        database: String,
-        table: String,
-        /// The request's additional plan options, carried into the read's options so the
-        /// generated script reads the source the way those options ask for ("additional
-        /// optional key-value parameters … for the default script generated",
-        /// `GetPlanRequest$AdditionalPlanOptionsMap`). Ordered by key, so one request
-        /// always generates one script.
-        options: BTreeMap<String, String>,
-    },
+    ///
+    /// The arguments the generated read carries are the ones the PLAN states for it — the
+    /// table it reads and the transformation context it reads under. A plan option the
+    /// request carries is none of them: `AdditionalPlanOptionsMap` is "a map to hold
+    /// additional optional key-value parameters" of the GENERATION ("specifies whether to
+    /// set `inferSchema` to true or false for the default script generated" —
+    /// `GetPlanRequest$AdditionalPlanOptionsMap`), so it is a parameter of what is
+    /// generated rather than an argument of the generated call, and the read is written out
+    /// with the arguments of the node and nothing else.
+    DataSource { database: String, table: String },
     /// Maps the fields of the frame it reads.
     ApplyMapping { fields: Vec<Field> },
     /// Keeps the mapped fields alone.
@@ -462,13 +462,11 @@ fn plan(
     sinks: &[Resolved],
     mapping: &[MappingEntry],
     location: Option<&Location>,
-    options: BTreeMap<String, String>,
 ) -> Vec<Node> {
     let mut nodes = vec![Node {
         kind: NodeKind::DataSource {
             database: source.database.clone(),
             table: source.table.clone(),
-            options,
         },
         input: None,
     }];
@@ -571,28 +569,11 @@ fn path_list(paths: &[String]) -> String {
 fn annotated_args(kind: &NodeKind, name: &str) -> String {
     let context = format!("transformation_ctx = {}", quoted(name));
     match kind {
-        NodeKind::DataSource {
-            database,
-            table,
-            options,
-        } => {
-            let mut args = format!(
-                "database = {database}, table_name = {table}, {context}",
-                database = quoted(database),
-                table = quoted(table),
-            );
-            if !options.is_empty() {
-                args.push_str(&format!(
-                    ", additional_options = {}",
-                    option_object(
-                        options
-                            .iter()
-                            .map(|(name, value)| (name.as_str(), value.as_str()))
-                    )
-                ));
-            }
-            args
-        }
+        NodeKind::DataSource { database, table } => format!(
+            "database = {database}, table_name = {table}, {context}",
+            database = quoted(database),
+            table = quoted(table),
+        ),
         NodeKind::ApplyMapping { fields } => {
             format!("mapping = [{}], {context}", field_tuples(fields))
         }
@@ -630,30 +611,12 @@ fn annotated_args(kind: &NodeKind, name: &str) -> String {
 fn python_call(kind: &NodeKind, name: &str, input: &str) -> String {
     let context = format!("transformation_ctx = {}", quoted(name));
     match kind {
-        NodeKind::DataSource {
-            database,
-            table,
-            options,
-        } => {
-            let additional = if options.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    ", additional_options = {}",
-                    option_object(
-                        options
-                            .iter()
-                            .map(|(name, value)| (name.as_str(), value.as_str()))
-                    )
-                )
-            };
-            format!(
-                "glueContext.create_dynamic_frame.from_catalog(database = {database}, \
-                 table_name = {table}, {context}{additional})",
-                database = quoted(database),
-                table = quoted(table),
-            )
-        }
+        NodeKind::DataSource { database, table } => format!(
+            "glueContext.create_dynamic_frame.from_catalog(database = {database}, table_name \
+             = {table}, {context})",
+            database = quoted(database),
+            table = quoted(table),
+        ),
         NodeKind::ApplyMapping { fields } => format!(
             "ApplyMapping.apply(frame = {input}, mappings = [{fields}], {context})",
             fields = field_tuples(fields),
@@ -697,30 +660,12 @@ fn python_call(kind: &NodeKind, name: &str, input: &str) -> String {
 fn scala_call(kind: &NodeKind, name: &str, input: &str) -> String {
     let context = format!("transformationContext = {}", quoted(name));
     match kind {
-        NodeKind::DataSource {
-            database,
-            table,
-            options,
-        } => {
-            let additional = if options.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    ", additionalOptions = JsonOptions(\"\"\"{}\"\"\")",
-                    option_object(
-                        options
-                            .iter()
-                            .map(|(name, value)| (name.as_str(), value.as_str()))
-                    )
-                )
-            };
-            format!(
-                "glueContext.getCatalogSource(database = {database}, tableName = {table}, \
-                 redshiftTmpDir = \"\", {context}{additional}).getDynamicFrame()",
-                database = quoted(database),
-                table = quoted(table),
-            )
-        }
+        NodeKind::DataSource { database, table } => format!(
+            "glueContext.getCatalogSource(database = {database}, tableName = {table}, \
+             redshiftTmpDir = \"\", {context}).getDynamicFrame()",
+            database = quoted(database),
+            table = quoted(table),
+        ),
         NodeKind::ApplyMapping { fields } => format!(
             "{input}.applyMapping(mappings = Seq({fields}), caseSensitive = false, {context})",
             fields = field_tuples(fields),
@@ -787,7 +732,13 @@ job.init(args['JOB_NAME'], args)
 ";
 
 /// What it closes with: the job commit that ends a Glue script.
-pub(crate) const PYTHON_EPILOGUE: &str = "job.commit()\n";
+///
+/// The generated code is TEXT, and its last line is where the text ends: a generated script
+/// terminates on the last character of its closing statement, with no newline after it, so
+/// a caller that compares the answered script against the one it holds compares the same
+/// characters. Every line BEFORE the last still ends in a newline — it is only the
+/// terminator that is not written, because nothing follows it.
+pub(crate) const PYTHON_EPILOGUE: &str = "job.commit()";
 
 /// The same for Scala: the object and `main` the nodes run in.
 pub(crate) const SCALA_PREAMBLE: &str = "\
@@ -808,8 +759,9 @@ object GlueApp {
     Job.init(args(\"JOB_NAME\"), glueContext, args.asJava)
 ";
 
-/// And its close.
-pub(crate) const SCALA_EPILOGUE: &str = "    Job.commit()\n  }\n}\n";
+/// And its close, which ends on its own last character for the same reason
+/// ([`PYTHON_EPILOGUE`]).
+pub(crate) const SCALA_EPILOGUE: &str = "    Job.commit()\n  }\n}";
 
 /// The skeleton a generated script is written in, in one language: how a codegen annotation
 /// is commented, how far a statement is indented, and the preamble and close the nodes stand
@@ -991,22 +943,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (source, resolved_sinks)
         };
 
-        let options: BTreeMap<String, String> = input
-            .additional_plan_options_map
-            .as_ref()
-            .map(|asked| {
-                asked
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        // The plan is generated from the tables it names and the mapping it carries. A plan
+        // option the request states is a parameter of the GENERATION and not an argument of
+        // any generated node ([`NodeKind::DataSource`]), so the script it generates is the
+        // one the plan states and carries no option of the request's own.
         let nodes = plan(
             &source,
             &resolved_sinks,
             &input.mapping,
             input.location.as_ref(),
-            options,
         );
 
         // The answer carries the code in the language the request asked for, and only that

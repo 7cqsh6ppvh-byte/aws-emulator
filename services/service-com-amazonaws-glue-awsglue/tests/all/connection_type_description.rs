@@ -454,7 +454,9 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &["ENDPOINT"],
         authentication_types: &["OAUTH2"],
         data_operations: &["READ"],
-        compute_environments: &["SPARK", "PYTHON"],
+        // A source read through its vendor's own REST API is reached by the Spark connector
+        // Glue ships for it, and from no other runtime.
+        compute_environments: &["SPARK"],
         placement_required: false,
     },
     FamilyRow {
@@ -462,7 +464,7 @@ const FAMILY_ROWS: &[FamilyRow] = &[
         required_properties: &["ENDPOINT"],
         authentication_types: &["OAUTH2"],
         data_operations: &["READ"],
-        compute_environments: &["SPARK", "PYTHON"],
+        compute_environments: &["SPARK"],
         placement_required: false,
     },
     FamilyRow {
