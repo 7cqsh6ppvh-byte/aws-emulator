@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::fleet::{create_fleet, create_fleet_path, customer_managed, get_fleet_path, ROLE_ARN};
-use crate::worker::{create_fleet_with_max, create_worker, get_worker_path};
+use crate::worker::{create_fleet_with_max, create_worker, expected_worker_log, get_worker_path};
 
 /// `UpdateWorker` is a `PATCH` on the worker's own path
 /// (`smithy_query(query="operation", operation="UpdateWorker")`).
@@ -79,7 +79,7 @@ async fn one_registered_worker(emulator: &Emulator, name: &str, body: Value) -> 
 /// are both required, each `len 2..17`, and their names satisfy
 /// `^([a-zA-Z][a-zA-Z0-9]{0,63}:)?amount(\.[a-zA-Z][a-zA-Z0-9]{0,63})+$` and the same with
 /// `attr`).
-fn capabilities(v_cpu: f64) -> Value {
+pub(crate) fn capabilities(v_cpu: f64) -> Value {
     json!({
         "amounts": [
             {"name": "amount.worker.vcpu", "value": v_cpu},
@@ -221,9 +221,10 @@ async fn update_worker_applies_what_it_carries_and_keeps_the_rest() {
                     .is_some_and(|principal| !principal.is_empty()),
             "case {case:?}: expected the update to be recorded as updatedAt/updatedBy, got {worker}"
         );
-        assert!(
-            worker.get("log").is_none(),
-            "case {case:?}: expected no log configuration for a worker nothing logs for, got {worker}"
+        assert_eq!(
+            worker.get("log"),
+            Some(&expected_worker_log(&farm_id, &fleet_id, &worker_id)),
+            "case {case:?}: expected the worker's own log destination, got {worker}"
         );
     }
 }
@@ -385,9 +386,10 @@ async fn update_worker_hands_back_the_fleets_host_configuration() {
             "case {case:?}: expected the fleet's own host configuration, got {answer} for a \
              fleet reporting {fleet}"
         );
-        assert!(
-            answer.get("log").is_none(),
-            "case {case:?}: expected no log configuration for a worker nothing logs for, got {answer}"
+        assert_eq!(
+            answer.get("log"),
+            Some(&expected_worker_log(&farm_id, &fleet_id, &worker_id)),
+            "case {case:?}: expected the answer to tell the worker where to log, got {answer}"
         );
 
         // The same rule after the fleet's script changes: a script set on the fleet reaches

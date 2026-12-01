@@ -157,6 +157,25 @@ fn longest_host_name() -> String {
     "w".repeat(255)
 }
 
+/// Where a worker's own agent writes its logs, as every read of a worker reports it: the
+/// service's own `awslogs` driver, one log group per fleet and one stream per worker.
+///
+/// The group's name has the shape the session log group of a queue carries
+/// (`/aws/deadline/<farmId>/<queueId>`, the `queue_session_log_group` suite's rule), with
+/// the fleet in place of the queue, because it is the same service naming both.
+pub(crate) fn expected_worker_log(farm_id: &str, fleet_id: &str, worker_id: &str) -> Value {
+    json!({
+        "logDriver": "awslogs",
+        "options": {
+            "logGroupName": format!("/aws/deadline/{farm_id}/{fleet_id}"),
+            "logStreamName": worker_id,
+        },
+        // The driver's own parameters, always stated and empty: this service's driver takes
+        // none, the same way a session's configuration states them (`session_log_destination`).
+        "parameters": {},
+    })
+}
+
 #[tokio::test]
 async fn create_worker_then_get_worker_returns_what_was_registered() {
     let emulator = Emulator::new();
@@ -295,9 +314,10 @@ async fn create_worker_then_get_worker_returns_what_was_registered() {
             worker.get("updatedAt").is_none() && worker.get("updatedBy").is_none(),
             "case {case:?}: expected no updatedAt/updatedBy before an update, got {worker}"
         );
-        assert!(
-            worker.get("log").is_none(),
-            "case {case:?}: expected no log configuration for a worker nothing logs for, got {worker}"
+        assert_eq!(
+            worker.get("log"),
+            Some(&expected_worker_log(&farm_id, &fleet_id, &worker_id)),
+            "case {case:?}: expected the worker's own log destination, got {worker}"
         );
 
         // A read does not change what the next reader sees.

@@ -188,10 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             worker_id: worker.worker_id.clone(),
             host_properties: worker.host_properties(),
             status: worker.status.clone(),
-            // `log` is the configuration of the worker's own log destination, which the
-            // worker's session logs are written to. Nothing in this emulator writes those
-            // logs, so there is no destination to report rather than one it made up.
-            log: None,
+            // Where the worker's own agent writes its logs: the group of its fleet and a
+            // stream of its own, derived from the stored ids
+            // (`crate::state::Worker::log_configuration`).
+            log: Some(worker.log_configuration()),
             created_at: crate::state::timestamp(worker.created_at),
             created_by: worker.created_by.clone(),
             updated_at: worker.updated_at.map(crate::state::timestamp),

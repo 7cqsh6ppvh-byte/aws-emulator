@@ -235,6 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this fleet is stored under is reached exactly once.
         let fleet_id = store.mint_id("fleet");
         let created_by = crate::state::caller_principal(&*self.engine, ctx);
+        let created_at = ::std::time::SystemTime::now();
 
         // A fleet lives under its farm, so an unknown farm is a 404 and nothing is
         // created.
@@ -276,7 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Nothing has registered a worker with a fleet this call has just made.
                 workers: ::std::collections::HashMap::new(),
                 tags: input.tags.unwrap_or_default(),
-                created_at: ::std::time::SystemTime::now(),
+                created_at,
                 created_by,
                 updated_at: None,
                 updated_by: None,
@@ -285,6 +286,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         if let Some(key) = token {
             store.remember_resource(key, &fleet_id);
+        }
+
+        // The fleet's workers write their own logs to a log group of this service's
+        // naming, which it reports as a worker's `log`, so the group is opened where
+        // CloudWatch Logs holds every log group the moment the fleet exists — a
+        // destination this service advertises and that service does not hold would fail a
+        // reader at the first step of the path. Decided under this store's guard, beside
+        // the fleet itself; the destination's store is the only other one taken
+        // ([`crate::state::open_fleet_log_group`]).
+        if !crate::state::open_fleet_log_group(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            &input.farm_id,
+            &fleet_id,
+            created_at,
+        ) {
+            ::tracing::warn!(
+                farm_id = %input.farm_id,
+                fleet_id = %fleet_id,
+                "the log group this fleet's workers write to could not be opened in this \
+                 emulator's CloudWatch Logs"
+            );
         }
 
         Ok(CreateFleetOutput { fleet_id })

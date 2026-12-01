@@ -128,6 +128,30 @@ pub fn destination_missing(log: &mut LogConfiguration) {
     log.error = Some(SESSION_LOG_DESTINATION_ERROR.to_string());
 }
 
+/// A CloudWatch Logs destination under [`SESSION_LOG_DRIVER`]: the `group` to write to and
+/// the `stream` within it.
+///
+/// Every destination this service hands a caller is built here — a session's own
+/// ([`Session::log_configuration`]) and a worker's ([`super::Worker::log_configuration`]) —
+/// so the driver, the option keys and the always-stated empty `parameters` have one source.
+pub fn awslogs_destination(group: String, stream: String) -> LogConfiguration {
+    LogConfiguration {
+        log_driver: SESSION_LOG_DRIVER.to_string(),
+        options: Some(
+            [
+                (LOG_OPTION_GROUP_NAME.to_string(), group),
+                (LOG_OPTION_STREAM_NAME.to_string(), stream),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+        // The driver's own parameters, which this service's driver takes none of: a client
+        // reading them needs the empty map rather than an absent member.
+        parameters: Some(::std::collections::HashMap::new()),
+        error: None,
+    }
+}
+
 /// How many actions one session holds at once.
 ///
 /// A session grows by one action per task its worker runs in it, and a task a worker keeps
@@ -317,6 +341,13 @@ pub struct Session {
     pub step_id: Option<String>,
 }
 
+/// The prefix every log group this service names lives under, followed by the farm and the
+/// resource whose logs the group holds.
+///
+/// One constant for both destinations ([`session_log_group_name`] and
+/// [`super::worker_log_group_name`]), so the prefix cannot change on only one of them.
+pub const LOG_GROUP_PREFIX: &str = "/aws/deadline";
+
 /// Where this service's agent writes the logs of the sessions a queue's jobs run in: one log
 /// group per queue.
 ///
@@ -324,7 +355,7 @@ pub struct Session {
 /// session's log destination derives it here, so a session's `logConfiguration` and the
 /// `logGroupName` a worker is told to write its job's logs to are the same group.
 pub fn session_log_group_name(farm_id: &str, queue_id: &str) -> String {
-    format!("/aws/deadline/{farm_id}/{queue_id}")
+    format!("{LOG_GROUP_PREFIX}/{farm_id}/{queue_id}")
 }
 
 impl Session {
@@ -423,22 +454,10 @@ impl Session {
     /// UP and reports the answer through [`destination_missing`]
     /// (`super::session_log_groups`).
     pub fn log_configuration(&self) -> LogConfiguration {
-        LogConfiguration {
-            log_driver: SESSION_LOG_DRIVER.to_string(),
-            options: Some(
-                [
-                    (
-                        LOG_OPTION_GROUP_NAME.to_string(),
-                        session_log_group_name(&self.farm_id, &self.queue_id),
-                    ),
-                    (LOG_OPTION_STREAM_NAME.to_string(), self.session_id.clone()),
-                ]
-                .into_iter()
-                .collect(),
-            ),
-            parameters: Some(::std::collections::HashMap::new()),
-            error: None,
-        }
+        awslogs_destination(
+            session_log_group_name(&self.farm_id, &self.queue_id),
+            self.session_id.clone(),
+        )
     }
 
     /// This session as `UpdateWorkerSchedule` reports it to the worker it belongs to: the

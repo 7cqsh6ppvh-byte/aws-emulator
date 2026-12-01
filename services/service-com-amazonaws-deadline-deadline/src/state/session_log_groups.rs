@@ -87,21 +87,41 @@ pub fn open_queue_log_group<Eng: Send + Sync + 'static>(
     queue_id: &str,
     at: SystemTime,
 ) -> bool {
+    open_log_group(
+        engine,
+        region,
+        &super::session_log_group_name(farm_id, queue_id),
+        at,
+    )
+}
+
+/// Open the log group `name` in this emulator's CloudWatch Logs, in `region`, as of `at`.
+///
+/// The one place a log group this service advertises is created, so every destination it
+/// names — a queue's session group ([`open_queue_log_group`], a fleet's worker group
+/// ([`super::open_fleet_log_group`]) — is held by the service that owns log groups, under
+/// that service's own record constructor and its own per-account ceiling.
+pub fn open_log_group<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    name: &str,
+    at: SystemTime,
+) -> bool {
     let Some(state) = logs::service_state(engine) else {
         return false;
     };
-    let name = super::session_log_group_name(farm_id, queue_id);
     let created_at = epoch_millis(at);
     let mut store = state.lock();
-    if store.log_groups.contains_key(&name) {
+    if store.log_groups.contains_key(name) {
         return true;
     }
     if store.log_groups.len() >= logs::MAX_LOG_GROUPS {
         return false;
     }
-    store
-        .log_groups
-        .insert(name.clone(), logs::LogGroupRecord::new(region, &name, created_at));
+    store.log_groups.insert(
+        name.to_string(),
+        logs::LogGroupRecord::new(region, name, created_at),
+    );
     true
 }
 

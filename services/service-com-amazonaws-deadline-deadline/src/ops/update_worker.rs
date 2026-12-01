@@ -255,13 +255,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         worker.updated_at = Some(::std::time::SystemTime::now());
         worker.updated_by = Some(updated_by);
+        // Where this worker's agent is to write its logs: the group of its own fleet and a
+        // stream of its own, derived from the stored ids
+        // (`crate::state::Worker::log_configuration`) — the same destination `GetWorker`
+        // and `ListWorkers` report for it.
+        let log = worker.log_configuration();
 
         Ok(UpdateWorkerOutput {
-            // `log` is the configuration of the destination a worker's session logs are
-            // written to. Nothing in this emulator writes those logs, so there is no
-            // destination to report rather than one it made up — the same answer
-            // `GetWorker` gives for the same member.
-            log: None,
+            log: Some(log),
             host_configuration,
         })
     }

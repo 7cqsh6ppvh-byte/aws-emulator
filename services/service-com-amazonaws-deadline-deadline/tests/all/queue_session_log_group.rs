@@ -39,7 +39,7 @@ const REGION: &str = "us-east-1";
 const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
 
 /// The prefix every queue's session log group is named under.
-const DEADLINE_LOG_GROUP_PREFIX: &str = "/aws/deadline/";
+pub(crate) const DEADLINE_LOG_GROUP_PREFIX: &str = "/aws/deadline/";
 
 /// One CloudWatch Logs call through the same router, the way a client makes it: awsJson1_1
 /// over `POST /` with the operation in `x-amz-target`, routed by the `logs` signing name
@@ -66,7 +66,12 @@ async fn logs_call(emulator: &Emulator, operation: &str, body: &Value) -> (u16, 
 }
 
 /// [`logs_call`] for a call that must succeed.
-async fn logs_ok(emulator: &Emulator, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn logs_ok(
+    emulator: &Emulator,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let (status, answer) = logs_call(emulator, operation, body).await;
     assert_eq!(
         status, 200,
@@ -76,7 +81,7 @@ async fn logs_ok(emulator: &Emulator, case: &str, operation: &str, body: &Value)
 }
 
 /// The log groups CloudWatch Logs reports under `prefix`, by name.
-async fn group_names(emulator: &Emulator, case: &str, prefix: &str) -> Vec<String> {
+pub(crate) async fn group_names(emulator: &Emulator, case: &str, prefix: &str) -> Vec<String> {
     let answer = logs_ok(
         emulator,
         case,
@@ -99,7 +104,7 @@ async fn group_names(emulator: &Emulator, case: &str, prefix: &str) -> Vec<Strin
 
 /// The one group CloudWatch Logs reports under `prefix`, failing the case when the prefix
 /// matches anything else.
-async fn only_group(emulator: &Emulator, case: &str, prefix: &str) -> Value {
+pub(crate) async fn only_group(emulator: &Emulator, case: &str, prefix: &str) -> Value {
     let answer = logs_ok(
         emulator,
         case,
@@ -120,7 +125,7 @@ async fn only_group(emulator: &Emulator, case: &str, prefix: &str) -> Value {
 
 /// Wall-clock milliseconds since the Unix epoch — the stamp a log event carries, and the
 /// instant that keeps a written batch inside `PutLogEvents`' ingestion window.
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

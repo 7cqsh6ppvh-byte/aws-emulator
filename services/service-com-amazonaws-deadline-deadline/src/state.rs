@@ -44,6 +44,11 @@ pub use sessions::*;
 mod session_log_groups;
 pub use session_log_groups::*;
 
+/// The CloudWatch Logs log group a fleet's workers write their own logs to, which this
+/// service creates with the fleet.
+mod worker_logs;
+pub use worker_logs::*;
+
 /// Giving a worker its next task, and recording what it reports back.
 mod scheduling;
 pub use scheduling::*;
@@ -884,6 +889,26 @@ impl Worker {
             ec2_instance_arn: None,
             ec2_instance_type: None,
         })
+    }
+
+    /// This worker as a listing reports it.
+    ///
+    /// `WorkerSummary` carries exactly the members `GetWorker` answers with
+    /// (`smithy_query(query="shape", shape="WorkerSummary")`), so a summary is built from
+    /// the stored worker here and a list and a read of one worker cannot drift apart.
+    pub fn summary(&self) -> crate::ops::types::WorkerSummary {
+        crate::ops::types::WorkerSummary {
+            farm_id: self.farm_id.clone(),
+            fleet_id: self.fleet_id.clone(),
+            worker_id: self.worker_id.clone(),
+            host_properties: self.host_properties(),
+            status: self.status.clone(),
+            log: Some(self.log_configuration()),
+            created_at: timestamp(self.created_at),
+            created_by: self.created_by.clone(),
+            updated_at: self.updated_at.map(timestamp),
+            updated_by: self.updated_by.clone(),
+        }
     }
 }
 

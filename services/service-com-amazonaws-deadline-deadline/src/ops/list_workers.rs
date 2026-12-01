@@ -203,21 +203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|start| workers.iter().skip(start).take(page.len()))
             .into_iter()
             .flatten()
-            .map(|worker| WorkerSummary {
-                farm_id: worker.farm_id.clone(),
-                fleet_id: worker.fleet_id.clone(),
-                worker_id: worker.worker_id.clone(),
-                host_properties: worker.host_properties(),
-                status: worker.status.clone(),
-                // `log` is the configuration of the WORKER's own log destination, which
-                // nothing in this emulator writes to — the same answer `GetWorker` and
-                // `UpdateWorker` give for the same member.
-                log: None,
-                created_at: crate::state::timestamp(worker.created_at),
-                created_by: worker.created_by.clone(),
-                updated_at: worker.updated_at.map(crate::state::timestamp),
-                updated_by: worker.updated_by.clone(),
-            })
+            // Every member of a summary is the stored worker's, built where the worker is
+            // stored (`crate::state::Worker::summary`), so a listing and a read of one
+            // worker cannot drift apart.
+            .map(|worker| worker.summary())
             .collect();
 
         Ok(ListWorkersOutput {
