@@ -7,10 +7,8 @@
 //! The rule under test: Firehose holds the records a put accepted for the interval the
 //! destination's `BufferingHints` state — "buffer incoming data for the specified period of
 //! time, in seconds, before delivering it to the destination" — counted from the instant that
-//! buffer opened, up to the longest window this endpoint holds a buffer for
-//! (`state::delivery::MAX_BUFFER_WINDOW`, the ceiling an interval longer than it is shortened
-//! to, because the two hints are "treated as hints" the service may deviate from), and writes
-//! them no earlier; only the other condition of the same hints can flush a buffer sooner,
+//! buffer opened, and writes them no earlier, whatever that interval is; only the other
+//! condition of the same hints can flush a buffer sooner,
 //! "Firehose buffers data up to 5 MB or for 5 minutes, whichever condition is satisfied
 //! first" (`CreateDeliveryStream`).
 //!
@@ -49,13 +47,12 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// after its own put, and short enough that the case is not waiting on [`DELIVERY_DEADLINE`].
 const FEW_SECONDS: i64 = 4;
 
-/// A minutes-long interval, in seconds, inside the same published range: past the window
-/// ceiling an interval longer than it is shortened to (`state::delivery::MAX_BUFFER_WINDOW`),
-/// which is itself far longer than the case runs.
+/// A minutes-long interval, in seconds, inside the same published range: far longer than the
+/// case runs, so a row configured with it holds its records for the whole of it.
 const MINUTES: i64 = 120;
 
 /// `BufferingHints$IntervalInSeconds` where the member is left out: "The default value is 300."
-/// Longer than the window ceiling, so such a row is still buffering while the case runs.
+/// Minutes away, so such a row is still buffering while the case runs.
 const DEFAULT_INTERVAL: i64 = 300;
 
 /// Which of the destination's two buffering conditions a row's flush is owed to.

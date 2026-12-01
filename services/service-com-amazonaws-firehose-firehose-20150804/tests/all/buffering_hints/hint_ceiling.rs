@@ -6,9 +6,7 @@
 //! The rule under test: `BufferingHints$IntervalInSeconds` is how long a destination's records
 //! are held before they are written — "buffer incoming data for the specified period of time,
 //! in seconds, before delivering it to the destination" — so the interval a destination
-//! configures is the wait its records get, up to the longest window this endpoint holds a
-//! buffer for (`state::delivery::MAX_BUFFER_WINDOW`, which an interval longer than it is
-//! shortened to, because the two hints are "treated as hints" the service may deviate from).
+//! configures is the WHOLE wait its records get, however long it is.
 //! Only the OTHER buffering condition can flush a buffer earlier ("Firehose buffers data up to
 //! 5 MB or for 5 minutes, whichever condition is satisfied first" — `CreateDeliveryStream`).
 //! So a destination asking for tens of seconds holds its records at the reading taken right
@@ -20,16 +18,16 @@
 //!
 //! The parent suite [`crate::buffering_hints`] pins the same rule on the windows a row asks
 //! for, from the published minimum up. What this child adds is the TOP of the published range
-//! and the SPELLINGS of a window past that ceiling: every one of them is still held once a
+//! and the SPELLINGS of a window of minutes: every one of them is still held once a
 //! window of tens of seconds has been waited out in full, so a long window is neither quietly
 //! collapsed into the put that opened the buffer nor quietly shortened to something a reader
 //! happens to be waiting for. What the destination's own listing then reports about the object is
 //! the sibling suite [`super::delivered_listing_entry`].
 //!
-//! No case here reads the wall clock or waits out the ceiling: every destination is read right
-//! after its own put, where a row whose window is still running must hold nothing, and is then
-//! polled until it holds its object. Where the ceiling itself lands is the window rule's own
-//! unit test, beside the function that decides it.
+//! No case here reads the wall clock or waits out a window of minutes: every destination is read
+//! right after its own put, where a row whose window is still running must hold nothing, and is
+//! then polled until it holds its object. Which interval a set of hints yields is the window
+//! rule's own unit test, beside the function that decides it.
 
 use std::time::{Duration, Instant};
 
@@ -69,9 +67,8 @@ enum Due {
     /// Once the interval the row asked for has elapsed — tens of seconds, which the case waits
     /// out in full.
     AfterItsInterval,
-    /// Not while the case runs: the window the row asked for is past the ceiling an interval
-    /// longer than it is shortened to (`state::delivery::MAX_BUFFER_WINDOW`) and its records are
-    /// far below its size, so it is still buffering when the case ends.
+    /// Not while the case runs: the window the row asked for is minutes away and its records
+    /// are far below its size, so it is still buffering when the case ends.
     StillBuffering,
 }
 
@@ -269,7 +266,7 @@ async fn an_interval_of_minutes_is_not_collapsed_into_the_put_that_opened_the_bu
         let keys = emulator.keys_under(BUCKET, &leg.prefix).await;
         assert!(
             keys.is_empty(),
-            "case {:?}: a window past the ceiling is still running once a window of tens of \
+            "case {:?}: a window of minutes is still running once a window of tens of \
              seconds has elapsed, got {keys:?}",
             leg.case
         );

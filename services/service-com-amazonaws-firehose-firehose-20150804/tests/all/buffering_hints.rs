@@ -57,6 +57,11 @@ mod delivered_listing_entry;
 #[path = "buffering_hints/interval_is_the_wait.rs"]
 mod interval_is_the_wait;
 
+/// That a window LONGER than any this suite's rows wait out is still the whole wait its
+/// records get. A child of THIS suite for the same reason as the modules above.
+#[path = "buffering_hints/window_is_never_shortened.rs"]
+mod window_is_never_shortened;
+
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};

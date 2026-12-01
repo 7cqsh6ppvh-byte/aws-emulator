@@ -16,11 +16,10 @@
 //!
 //! * WHEN — `BufferingHints`, whose `SizeInMBs` and `IntervalInSeconds` decide when a
 //!   buffer is flushed ([`delivery_window`]): the interval a destination asks for is the
-//!   wait its records get, counted from the instant the buffer opened and ceilinged at
-//!   [`MAX_BUFFER_WINDOW`] because the two hints are hints, and a record that
-//!   arrives while the buffer is already filling rides the flush that buffer is waiting for
-//!   ([`due_at`]). A buffer that has reached `SizeInMBs` is flushed before the interval it
-//!   is still inside, because the first of the two conditions satisfied is what flushes a
+//!   WHOLE wait its records get, counted from the instant the buffer opened, and a record
+//!   that arrives while the buffer is already filling rides the flush that buffer is waiting
+//!   for ([`due_at`]). A buffer that has reached `SizeInMBs` is flushed before the interval
+//!   it is still inside, because the first of the two conditions satisfied is what flushes a
 //!   buffer.
 //! * WHERE — the bucket of `BucketARN`, under `Prefix` with the automatic
 //!   `YYYY/MM/DD/HH` expansion ("The \"YYYY/MM/DD/HH\" time format prefix is
@@ -235,27 +234,6 @@ const DEFAULT_BUFFER_SIZE_IN_MIB: usize = 5;
 /// `BufferingHints$IntervalInSeconds` when the configuration names none: "The default
 /// value is 300."
 const DEFAULT_BUFFER_INTERVAL: Duration = Duration::from_secs(300);
-
-/// The longest a buffer is held here, whatever longer interval a destination's
-/// `BufferingHints` ask for.
-///
-/// The two hints are not a contract on the flush instant: `BufferingHints` states that
-/// `SizeInMBs` and `IntervalInSeconds` "are treated as hints, and therefore Firehose might
-/// choose to use different values when it is optimal", and the recorded service writes a
-/// buffer whose hints ask for the documented default interval into its destination inside
-/// the window a producer watching that destination waits, rather than at the five minutes
-/// the hint names. So an interval this long or shorter is the wait its records get, to the
-/// second ([`delivery_window`]), and a longer one is shortened to this.
-///
-/// A CHOSEN span, like [`FULL_BUFFER_DELIVERY_SPAN`] at the other end, and the thing it is
-/// chosen against is the CONSUMER: a producer that puts a record — or wires a vended-log
-/// pipeline through a destination stream — and then reads that stream's own destination back
-/// for it waits tens of seconds, not minutes, so a buffer withheld longer than this is one
-/// no reader of the destination ever observes. Every interval the member's published range
-/// admits up to half a minute is still waited out exactly as configured, and a longer one is
-/// still a wait of tens of seconds rather than a delivery collapsed into the put that opened
-/// the buffer.
-pub const MAX_BUFFER_WINDOW: Duration = Duration::from_secs(30);
 
 /// How long after a stream's buffer opens — the instant the oldest record it holds landed
 /// — the delivery comes due once the buffer holds at least `BufferingHints$SizeInMBs` of
@@ -946,8 +924,9 @@ fn buffer_limits(hints: Option<&BufferingHints>) -> (usize, Duration) {
 /// whichever interval was configured, because the first of the two conditions satisfied is
 /// what flushes a buffer. That span also floors the window: `IntervalInSeconds` admits 0,
 /// and a zero window would hand a caller a delivery its own put had not yet returned from.
-/// [`MAX_BUFFER_WINDOW`] ceilings it at the other end, because the hints are hints the
-/// service may deviate from and the recorded service does: see that span.
+/// Nothing ceilings it: the interval is the wait the destination asked for, so an interval of
+/// minutes holds its records for those minutes and is not shortened to whatever a reader
+/// happens to be waiting for.
 #[must_use]
 pub fn delivery_window(hints: Option<&BufferingHints>, buffered_bytes: usize) -> Duration {
     let (size, interval) = buffer_limits(hints);
@@ -956,7 +935,7 @@ pub fn delivery_window(hints: Option<&BufferingHints>, buffered_bytes: usize) ->
     } else {
         interval
     };
-    window.clamp(FULL_BUFFER_DELIVERY_SPAN, MAX_BUFFER_WINDOW)
+    window.max(FULL_BUFFER_DELIVERY_SPAN)
 }
 
 /// The bucket name a `BucketARN` names, or `None` when the value carries none.
@@ -4299,31 +4278,31 @@ mod tests {
 
     use super::{
         admissible_program, delivery_window, hadoop_snappy, snappy, BufferingHints,
-        BYTES_PER_MIB, DEFAULT_BUFFER_SIZE_IN_MIB,
-        FULL_BUFFER_DELIVERY_SPAN, MAX_BUFFER_WINDOW, MAX_PROGRAM_CONSTRUCTIONS,
+        BYTES_PER_MIB, DEFAULT_BUFFER_INTERVAL, DEFAULT_BUFFER_SIZE_IN_MIB,
+        FULL_BUFFER_DELIVERY_SPAN, MAX_PROGRAM_CONSTRUCTIONS,
         MAX_PROGRAM_ITERATIONS, SNAPPY_STREAM_BLOCK_BYTES, SNAPPY_STREAM_MAGIC,
     };
 
     /// RULE: the window a buffer is held for is the `IntervalInSeconds` its hints ask for, to
-    /// the second, down to the span a buffer that has reached its size is delivered in —
-    /// which is also the floor the shortest interval the member admits gets — and up to
-    /// [`MAX_BUFFER_WINDOW`], the ceiling an interval longer than that (the documented
-    /// default among them) is shortened to, because the hints are hints. A buffer holding at
-    /// least `SizeInMBs` is due in that span whatever interval was asked for, because the
-    /// first of the two conditions satisfied is what flushes a buffer.
+    /// the second, whatever that interval is, down to the span a buffer that has reached its
+    /// size is delivered in — which is also the floor the shortest interval the member admits
+    /// gets — and [`DEFAULT_BUFFER_INTERVAL`] where the hints name no interval at all. A
+    /// buffer holding at least `SizeInMBs` is due in that span whatever interval was asked
+    /// for, because the first of the two conditions satisfied is what flushes a buffer.
     #[test]
     fn the_window_is_the_interval_the_hints_ask_for() {
         // (case, the interval the hints ask for in seconds, the bytes the buffer holds, the
         // window the rule gives it). The rows span what the rule generalises over: no hints
         // at all, an interval at each end of the modelled `@range` 0..900 and values across
-        // it, one at the ceiling itself, and a buffer at and past the size threshold.
+        // it — seconds, tens of seconds and minutes — and a buffer at and past the size
+        // threshold.
         let full = DEFAULT_BUFFER_SIZE_IN_MIB * BYTES_PER_MIB;
         let rows: Vec<(&str, Option<i32>, usize, Duration)> = vec![
             (
-                "no hints at all: the documented default interval, at the ceiling",
+                "no hints at all: the documented default interval",
                 None,
                 1,
-                MAX_BUFFER_WINDOW,
+                DEFAULT_BUFFER_INTERVAL,
             ),
             (
                 "the shortest interval the member admits, floored at the delivery span",
@@ -4332,20 +4311,20 @@ mod tests {
                 FULL_BUFFER_DELIVERY_SPAN,
             ),
             ("one second", Some(1), 1, Duration::from_secs(1)),
-            ("ten seconds, inside the ceiling", Some(10), 1, Duration::from_secs(10)),
-            ("the ceiling itself, asked for", Some(30), 1, MAX_BUFFER_WINDOW),
-            ("a minute, past the ceiling", Some(60), 1, MAX_BUFFER_WINDOW),
+            ("ten seconds", Some(10), 1, Duration::from_secs(10)),
+            ("half a minute", Some(30), 1, Duration::from_secs(30)),
+            ("a minute", Some(60), 1, Duration::from_secs(60)),
             (
-                "the documented default interval stated explicitly, at the ceiling",
+                "the documented default interval stated explicitly",
                 Some(300),
                 1,
-                MAX_BUFFER_WINDOW,
+                DEFAULT_BUFFER_INTERVAL,
             ),
             (
-                "the longest interval the member admits, at the ceiling",
+                "the longest interval the member admits",
                 Some(900),
                 1,
-                MAX_BUFFER_WINDOW,
+                Duration::from_secs(900),
             ),
             (
                 "a buffer at the size threshold, inside the longest interval",
