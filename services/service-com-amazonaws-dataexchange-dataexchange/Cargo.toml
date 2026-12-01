@@ -27,6 +27,10 @@ hex = { workspace = true }
 # The integrity check of content uploaded to a URL this service mints: the `Md5Hash` the
 # job declared and HTTP's own `Content-MD5` are both Base64 MD5 digests of the body.
 md-5 = "0.10"
+# The length a member's modelled `@pattern` admits, which a refusal of a value outside that
+# form names as the bound it missed: the pattern is parsed by the regex crate family's own
+# parser rather than scanned as text (`src/service/pattern_length.rs`).
+regex-syntax = "0.8"
 # `request_path`: the one reading of a request URI's path, which the upload plane's
 # routing goes through rather than splitting a URI of its own; `iam_authorization`: the
 # one evaluation of policy documents, which `StartJob` decides a data access source

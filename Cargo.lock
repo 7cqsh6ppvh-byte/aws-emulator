@@ -14507,6 +14507,7 @@ dependencies = [
  "hex",
  "http",
  "md-5 0.10.6",
+ "regex-syntax",
  "serde_json",
  "service-com-amazonaws-s3-amazons3",
  "service-common",

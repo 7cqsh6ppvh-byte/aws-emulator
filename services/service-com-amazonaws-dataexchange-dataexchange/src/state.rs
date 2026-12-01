@@ -1431,6 +1431,50 @@ pub fn not_an_account_id_message(parameter: &str, value: &str) -> String {
     )])
 }
 
+/// The clause stating that a parameter carries FEWER characters than the fewest its
+/// member's modelled form admits: the parameter named as the model spells the member, and
+/// the bound the value missed.
+///
+/// `min` is that member's own bound, read off the constraint the model declares for it, so
+/// the clause states the contract rather than one request's length. The value itself is NOT
+/// quoted: what the sentence says is how short it is, and the parameter is named.
+pub fn shorter_than_admitted(parameter: &str, min: usize) -> String {
+    format!("{parameter:?} length must be at least {min} characters long")
+}
+
+/// The clause stating that a parameter carries MORE characters than the most its member's
+/// modelled form admits; the counterpart of [`shorter_than_admitted`], with `max` read off
+/// the same constraint.
+pub fn longer_than_admitted(parameter: &str, max: usize) -> String {
+    format!("{parameter:?} length must be less than or equal to {max} characters long")
+}
+
+/// The clause stating that a parameter whose length the member admits still carries
+/// something the member's modelled form does not, where that form admits the ASCII letters
+/// and digits and nothing else.
+///
+/// It names neither the value nor the expression: what the parameter admits is the
+/// alphanumerics, and that is what the sentence says the value carries something other than.
+/// The sibling clause for a form written out instead of named is [`not_of_admitted_form`].
+pub fn not_alphanumeric_only(parameter: &str) -> String {
+    format!("{parameter:?} must only contain alpha-numeric characters")
+}
+
+/// The clause stating that a parameter whose length the member admits still carries
+/// something the member's modelled form does not: the parameter named as the model spells
+/// the member, the value the request sent, and the expression it failed.
+///
+/// `pattern` is the member's own `@pattern`, written between the delimiters an expression is
+/// written between, so the clause states the form the parameter admits. The sibling clause
+/// for a form the service names instead of writing out is
+/// [`not_an_account_id_message`]'s.
+pub fn not_of_admitted_form(parameter: &str, value: &str, pattern: &str) -> String {
+    // The value is the caller's, so it is quoted under the same ceiling every other clause
+    // of this service quotes one at, and the CHECK is made against the value as sent.
+    let echoed = ::service_common::validation::quoted_echo_up_to(value, MAX_ECHOED_VALUE_BYTES);
+    format!("{parameter:?} with value \"{echoed}\" fails to match the required pattern: /{pattern}/")
+}
+
 /// The modelled 400 for a parameter the model constrains to an AWS account id carrying
 /// anything else; the `Message` is [`not_an_account_id_message`].
 pub fn parameter_not_an_account_id(parameter: &str, value: &str) -> ValidationException {

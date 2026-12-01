@@ -22,7 +22,10 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   generated routing table. THIS service takes it, without changing any routing
+//!   decision: the operation the model's own routing table names is served through one
+//!   layer, so a failure's text reaches the caller in the body member this model declares
+//!   for it (see [`error_message_member`]).
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -93,6 +96,8 @@
 //! `tests/all/no_content_wire_probe.rs` pins what a socket then delivers.
 
 mod boundary_refusal;
+mod error_message_member;
+mod pattern_length;
 mod upload_plane;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -252,21 +257,30 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Serve the operation the generated routing table names, through the layer that
+        // reports a failure's text in the body member this service's error shapes declare
+        // (see [`error_message_member`], whose wrapper is
+        // `service_common::restated_refusal`'s): the framework's own refusal renderer writes
+        // that text under the synthetic `message` for every service, while this model
+        // declares `Message` — and REQUIRES it on the `ValidationException` every refusal
+        // about the request's own parameters is answered under. The routing decision itself
+        // is NOT overridden — the key is resolved by the model's own protocol — and a request
+        // the table cannot serve is declined here, so a request to a published upload URL
+        // still reaches [`Service::override_routing_error`] exactly as it did.
+        ::service_common::restated_refusal::routes(self.definition(), req).then_some(
+            &error_message_member::SERVED_OPERATION_LAYER as &dyn ErasedOperation,
+        )
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. A request that omits a parameter the model requires is
+        // service reword it. A request that omits a parameter the model requires, and one
+        // whose value falls outside the form a member's modelled `@pattern` admits, are
         // stated as the one sentence this service states a fault of the request's own
         // parameters with — code and message together — and every other class keeps the
-        // framework's wording; see [`boundary_refusal`].
+        // framework's wording; see [`boundary_refusal`]. The body member that sentence
+        // reaches the caller in is [`error_message_member`]'s.
         boundary_refusal::stated_refusal(refusal)
     }
 

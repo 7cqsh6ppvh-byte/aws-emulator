@@ -7,12 +7,15 @@
 //! following parameter(s) are not valid: ", then one clause per fault, comma-separated,
 //! then the full stop that closes the sentence (once, after the last clause, never
 //! between them) — where a clause is `"<parameter path>" is required` for a parameter
-//! the request has to carry and omits, and the fixed "Unsupported request parameter(s)
+//! the request has to carry and omits, the fixed "Unsupported request parameter(s)
 //! were found" when the request carries a parameter it may not carry here (which names
-//! none of them). The only variable part is the quoted parameter path, which is the path
-//! from the operation's own input in the API's own (PascalCase) member spelling, and
-//! nothing else of the request — no value, no enum member, no count — appears in the
-//! sentence.
+//! none of them), and, for a value outside the form its parameter's modelled `@pattern`
+//! admits, the bound the value missed (`length must be at least <min> characters long`,
+//! `length must be less than or equal to <max> characters long`) or the character set it
+//! strayed out of (`must only contain alpha-numeric characters`). The only variable parts
+//! are the quoted parameter path, which is the path from the operation's own input in the
+//! API's own (PascalCase) member spelling, and the bound, which is the member's own modelled
+//! one; the submitted value appears in no clause above.
 //!
 //! The rows span what the rule generalises over: every operation that cross-checks a
 //! nested member set against the request's own discriminator (`CreateJob`'s
@@ -25,7 +28,11 @@
 //! outside a parameter's modelled value set, a parameter the model constrains to an AWS
 //! account id carrying something else, and an end a data grant may not name — show the
 //! opening is the same sentence for every parameter fault, and that none of them is
-//! delegated to the framework's own generic constraint prose.
+//! delegated to the framework's own generic constraint prose. For a value outside a
+//! parameter's modelled form, the rows span which part of that form the value broke and by
+//! how much, both published bounds and one character past each, where the parameter sits
+//! (a path label alone on its route, one of several, and a member of the body), and the
+//! method the request is made with.
 //!
 //! Every test drives the service through `MultiServiceRouter::dispatch` with a real
 //! restJson1 request, so the route, the status, the error code and the serialized body
@@ -991,5 +998,310 @@ async fn a_data_grants_own_parameter_faults_open_the_same_way() {
         created,
         "case ListDataGrants after the admitted creates: expected exactly the {created} \
          grants they created, got {summaries:?}"
+    );
+}
+
+/// The published bounds of an identifier of this service, and the characters it admits:
+/// `smithy_query(query="shape", shape="Id")` -> `@pattern ^[a-zA-Z0-9]{30,40}$`, the one
+/// source of every number and every character set stated below.
+const ID_MIN_CHARS: usize = 30;
+const ID_MAX_CHARS: usize = 40;
+
+/// A well-formed identifier of `length` characters: ASCII letters and digits alone, which is
+/// all the form admits.
+fn alphanumeric(length: usize) -> String {
+    "a1b2c3d4e5".chars().cycle().take(length).collect()
+}
+
+/// The clause stated for a value shorter than the fewest characters its parameter admits.
+fn shorter_than_admitted(parameter: &str, min: usize) -> String {
+    format!("{parameter:?} length must be at least {min} characters long")
+}
+
+/// The clause stated for a value longer than the most characters its parameter admits.
+fn longer_than_admitted(parameter: &str, max: usize) -> String {
+    format!("{parameter:?} length must be less than or equal to {max} characters long")
+}
+
+/// The clause stated for a value of an admitted length carrying a character the parameter's
+/// form does not admit, where that form is the alphanumerics.
+fn not_alphanumeric_only(parameter: &str) -> String {
+    format!("{parameter:?} must only contain alpha-numeric characters")
+}
+
+/// Which part of an identifier's modelled form a value broke, and so which clause the
+/// refusal states for it.
+enum IdFault {
+    /// Shorter than the fewest characters the form admits.
+    ShorterThanTheFewest,
+    /// Longer than the most it admits.
+    LongerThanTheMost,
+    /// A length it admits, carrying a character it does not.
+    OutsideTheCharacterSet,
+}
+
+/// One value outside the form the model admits for an identifier, and what it broke.
+struct MalformedId {
+    case: &'static str,
+    value: String,
+    fault: IdFault,
+}
+
+impl MalformedId {
+    /// The whole clause the rule states for this value at `parameter`.
+    fn clause(&self, parameter: &str) -> String {
+        match self.fault {
+            IdFault::ShorterThanTheFewest => shorter_than_admitted(parameter, ID_MIN_CHARS),
+            IdFault::LongerThanTheMost => longer_than_admitted(parameter, ID_MAX_CHARS),
+            IdFault::OutsideTheCharacterSet => not_alphanumeric_only(parameter),
+        }
+    }
+}
+
+/// Every way a value can fall outside the form an identifier admits.
+///
+/// The rows differ along which part of the form the value broke and by how much: one
+/// character short of the fewest admitted and far short of it, one character past the most
+/// and far past it, and three lengths the form admits — the fewest, the most, and one between
+/// them — each carrying a character it does not admit.
+fn malformed_ids() -> Vec<MalformedId> {
+    vec![
+        MalformedId {
+            case: "one character short of the fewest admitted",
+            value: alphanumeric(ID_MIN_CHARS - 1),
+            fault: IdFault::ShorterThanTheFewest,
+        },
+        MalformedId {
+            case: "far short of the fewest admitted",
+            value: alphanumeric(6),
+            fault: IdFault::ShorterThanTheFewest,
+        },
+        MalformedId {
+            case: "one character past the most admitted",
+            value: alphanumeric(ID_MAX_CHARS + 1),
+            fault: IdFault::LongerThanTheMost,
+        },
+        MalformedId {
+            case: "far past the most admitted",
+            value: alphanumeric(ID_MAX_CHARS * 3),
+            fault: IdFault::LongerThanTheMost,
+        },
+        MalformedId {
+            case: "an admitted length carrying a separator",
+            value: format!("{}-{}", alphanumeric(16), alphanumeric(16)),
+            fault: IdFault::OutsideTheCharacterSet,
+        },
+        MalformedId {
+            case: "the fewest characters admitted, one of them an underscore",
+            value: format!("_{}", alphanumeric(ID_MIN_CHARS - 1)),
+            fault: IdFault::OutsideTheCharacterSet,
+        },
+        MalformedId {
+            case: "the most characters admitted, one of them a dot",
+            value: format!("{}.", alphanumeric(ID_MAX_CHARS - 1)),
+            fault: IdFault::OutsideTheCharacterSet,
+        },
+    ]
+}
+
+/// One parameter the model constrains to an identifier, and the request that carries a value
+/// at it.
+struct IdParameter {
+    operation: &'static str,
+    /// The parameter as the API spells it — what the refusal has to name.
+    parameter: &'static str,
+    method: &'static str,
+    /// The URI, with `{id}` standing for the value under test and `{other}` for a
+    /// well-formed identifier at every other label of the route.
+    uri: &'static str,
+    /// The body, under the same substitutions, for a request that carries one.
+    body: Option<&'static str>,
+}
+
+impl IdParameter {
+    /// The request this row sends for `value`: every other identifier of the route is
+    /// well-formed, so the refusal is about this parameter and no other.
+    fn request(&self, value: &str) -> (String, Option<Value>) {
+        let other = alphanumeric(ID_MIN_CHARS);
+        let filled = |text: &str| text.replace("{id}", value).replace("{other}", &other);
+        let body = self
+            .body
+            .map(|template| serde_json::from_str(&filled(template)).expect("a JSON body"));
+        (filled(self.uri), body)
+    }
+}
+
+/// Every parameter the rule is asserted over.
+///
+/// The rows span what the rule generalises over: the method the request is made with, where
+/// the parameter sits (the only label of a route, the first of several, the last, one in the
+/// middle), whether the request also carries a body, and — the last row — a parameter that is
+/// a member of the BODY rather than a label of the path. Each is a member the model targets at
+/// `Id` (`smithy_query(query="shape", shape="StartJobRequest,GetJobRequest,CancelJobRequest,\
+/// GetDataSetRequest,ListDataSetRevisionsRequest,CreateRevisionRequest,GetRevisionRequest,\
+/// GetAssetRequest,UpdateAssetRequest,CreateDataGrantRequest")`).
+const ID_PARAMETERS: &[IdParameter] = &[
+    IdParameter {
+        operation: "StartJob",
+        parameter: "JobId",
+        method: "PATCH",
+        uri: "/v1/jobs/{id}",
+        body: None,
+    },
+    IdParameter {
+        operation: "GetJob",
+        parameter: "JobId",
+        method: "GET",
+        uri: "/v1/jobs/{id}",
+        body: None,
+    },
+    IdParameter {
+        operation: "CancelJob",
+        parameter: "JobId",
+        method: "DELETE",
+        uri: "/v1/jobs/{id}",
+        body: None,
+    },
+    IdParameter {
+        operation: "GetDataSet",
+        parameter: "DataSetId",
+        method: "GET",
+        uri: "/v1/data-sets/{id}",
+        body: None,
+    },
+    IdParameter {
+        operation: "ListDataSetRevisions",
+        parameter: "DataSetId",
+        method: "GET",
+        uri: "/v1/data-sets/{id}/revisions",
+        body: None,
+    },
+    IdParameter {
+        operation: "CreateRevision",
+        parameter: "DataSetId",
+        method: "POST",
+        uri: "/v1/data-sets/{id}/revisions",
+        body: Some("{}"),
+    },
+    IdParameter {
+        operation: "GetRevision",
+        parameter: "RevisionId",
+        method: "GET",
+        uri: "/v1/data-sets/{other}/revisions/{id}",
+        body: None,
+    },
+    IdParameter {
+        operation: "GetAsset",
+        parameter: "AssetId",
+        method: "GET",
+        uri: "/v1/data-sets/{other}/revisions/{other}/assets/{id}",
+        body: None,
+    },
+    IdParameter {
+        operation: "UpdateAsset",
+        parameter: "RevisionId",
+        method: "PATCH",
+        uri: "/v1/data-sets/{other}/revisions/{id}/assets/{other}",
+        body: Some(r#"{"Name":"renamed.csv"}"#),
+    },
+    IdParameter {
+        operation: "CreateDataGrant",
+        parameter: "SourceDataSetId",
+        method: "POST",
+        uri: "/v1/data-grants",
+        body: Some(
+            r#"{"Name":"a grant of a malformed source","GrantDistributionScope":"NONE",
+                "ReceiverPrincipal":"111122223333","SourceDataSetId":"{id}"}"#,
+        ),
+    },
+];
+
+/// RULE: a value outside the form a parameter's modelled `@pattern` admits is a fault of the
+/// request's own parameters, so it is refused as a 400 `ValidationException` carrying the
+/// same sentence every other such fault carries — the fixed opening, then one clause naming
+/// the parameter as the API spells it and stating WHAT the value broke: the fewest or the most
+/// characters the form admits where its length put it outside, and the character set the form
+/// admits where its characters did. The sentence travels in the `Message` member the model
+/// declares and REQUIRES for that shape, never in the lower-case member the framework's own
+/// renderer writes, and never as the framework's generic constraint prose over the lowerCamel
+/// path its walk builds.
+#[tokio::test]
+async fn a_value_outside_a_parameters_modelled_form_is_stated_as_a_parameter_fault() {
+    let (router, engine) = harness();
+
+    for parameter in ID_PARAMETERS {
+        for malformed in malformed_ids() {
+            let label = format!(
+                "{} with a {} {}",
+                parameter.operation, malformed.case, parameter.parameter
+            );
+            let (uri, body) = parameter.request(&malformed.value);
+            let answer = call(&router, parameter.method, &uri, body).await;
+            assert_eq!(
+                answer.status, 400,
+                "case {label}: expected 400, got {} body {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error.as_deref(),
+                Some("ValidationException"),
+                "case {label}: expected ValidationException, got {:?}",
+                answer.error
+            );
+            // The modelled member, read without the tolerant fallback: `Message` is where
+            // this service's `ValidationException` carries its text, and the model requires
+            // it.
+            assert_modelled_message_member(&answer, &label);
+            let message = answer.string("Message");
+            let expected = expected_message(&[malformed.clause(parameter.parameter)]);
+            assert_eq!(
+                message, expected,
+                "case {label}: expected {expected:?}, got {message:?}"
+            );
+            for prose in GENERIC_CONSTRAINT_PROSE {
+                assert!(
+                    !message.contains(prose),
+                    "case {label}: expected none of the framework's generic constraint prose, \
+                     got {prose:?} in {message:?}"
+                );
+            }
+        }
+
+        // Both published bounds of the form are ADMITTED: a request carrying one is answered
+        // about the resource it names (nothing was created, so that is the modelled 404) and
+        // never refused about this parameter. The bound belongs to the member's own
+        // constraint, so the refusals above are about the values past it.
+        for admitted in [ID_MIN_CHARS, ID_MAX_CHARS] {
+            let label = format!(
+                "{} with a {admitted}-character {}",
+                parameter.operation, parameter.parameter
+            );
+            let (uri, body) = parameter.request(&alphanumeric(admitted));
+            let answer = call(&router, parameter.method, &uri, body).await;
+            assert_ne!(
+                answer.status, 400,
+                "case {label}: expected a published bound to be admitted, got 400 body {:?}",
+                answer.body
+            );
+        }
+    }
+
+    // None of those requests was served: a request refused for its parameters does nothing
+    // else, and the ones at an admitted bound named nothing that exists.
+    assert_eq!(
+        stored_jobs(&engine),
+        0,
+        "case the store after the refusals: expected no job, got {}",
+        stored_jobs(&engine)
+    );
+    let listed = call(&router, "GET", "/v1/data-sets", None).await;
+    let sets = listed
+        .member("DataSets")
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        sets.is_empty(),
+        "case ListDataSets after the refusals: expected no data set, got {sets:?}"
     );
 }
