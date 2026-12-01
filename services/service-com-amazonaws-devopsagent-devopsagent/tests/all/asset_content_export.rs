@@ -133,6 +133,10 @@ fn zip_content(entries: &[(&str, &[u8])]) -> Value {
 }
 
 /// Create an asset whose content is `content` and return its id.
+///
+/// A `skill` is a BUNDLE type — it holds a SET of files — so the file plane can add
+/// a file to one; which files an asset of a single-document type holds is the
+/// subject of `asset_files`, not of an export.
 async fn create_asset(
     router: &MultiServiceRouter,
     space: &str,
@@ -144,8 +148,8 @@ async fn create_asset(
         "POST",
         &format!("/asset/agent-space/{space}/assets"),
         Some(json!({
-            "assetType": "artifact",
-            "metadata": {"title": case},
+            "assetType": "skill",
+            "metadata": {"name": case},
             "content": content,
         })),
     )

@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    AgentSpace, Asset, AssetFile, AssetFileBody, AssetFileSummary, AssetIdentity,
+    AgentSpace, Asset, AssetContent, AssetFile, AssetFileBody, AssetFileSummary, AssetIdentity,
     AssetVersionMetadata, ChatExecution, IamAuthConfiguration, IdcAuthConfiguration,
     IdpAuthConfiguration, Recommendation, RecommendationContent, Recurrence, ReferenceOutput,
     ScheduleCondition, ScheduleSpec, Task, Trigger, TriggerCondition,
@@ -25,6 +25,10 @@ use crate::ops::types::{
 /// records this service writes about an execution, kept with that execution.
 mod journal;
 
+/// What a bundle an asset's content arrives as says about the asset itself.
+mod bundle;
+
+pub use bundle::*;
 pub use journal::*;
 
 /// The most AgentSpaces this emulator stores for the account before
@@ -94,6 +98,14 @@ pub struct AssetTypeRule {
     pub display_name: &'static str,
     /// The metadata fields an asset of this type must carry.
     pub required_metadata: &'static [&'static str],
+    /// The metadata fields an item of this type DESCRIBES, i.e. the members the
+    /// service's schema for the type defines and therefore persists.
+    ///
+    /// An item of a type the service models is a typed document, so only these
+    /// members survive being stored: a member the schema does not define describes
+    /// nothing about an item of this type and is dropped rather than kept
+    /// ([`stored_asset_metadata`]).
+    pub described_metadata: &'static [&'static str],
     /// Whether an item of this type is ONE file, so the asset holds exactly the
     /// file it was created with and no further file can be created in it.
     ///
@@ -122,18 +134,27 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
         asset_type: "skill",
         display_name: "Skill knowledge",
         required_metadata: &["name"],
+        // What a recorded create of a skill describes it with: the name the skill
+        // is known by and the kinds of agent it is offered to.
+        described_metadata: &["name", "agent_types"],
         holds_one_file: false,
     },
     AssetTypeRule {
         asset_type: "artifact",
         display_name: "Artifact knowledge",
         required_metadata: &["title"],
+        // What a recorded create of an artifact describes it with: the title it is
+        // listed under. A description the caller sends with one is not stored.
+        described_metadata: &["title"],
         holds_one_file: true,
     },
     AssetTypeRule {
         asset_type: "attachment",
         display_name: "Attachment knowledge",
         required_metadata: &["filename"],
+        // What a recorded create of an attachment describes it with: the name of
+        // the file attached.
+        described_metadata: &["filename"],
         holds_one_file: true,
     },
 ];
@@ -144,6 +165,46 @@ pub fn asset_type_rule(asset_type: &str) -> Option<&'static AssetTypeRule> {
         .iter()
         .find(|rule| rule.asset_type == asset_type)
 }
+
+/// The metadata this service PERSISTS for an asset of `asset_type`, given the
+/// document the caller described it with.
+///
+/// An item of a type the service models is a typed document
+/// ([`AssetTypeRule::described_metadata`]), so storing it keeps the members that
+/// schema defines and drops every other one: a member the schema does not define
+/// describes nothing about an item of that type, so a read of the asset does not
+/// report it back. A type the service models no item schema for has nothing to
+/// reduce the document to, so what the caller described is stored as it arrived.
+///
+/// The one place this reduction lives, so a create and an update cannot disagree
+/// about which members an asset keeps.
+pub fn stored_asset_metadata(
+    metadata: ::aws_smithy_types::Document,
+    asset_type: &str,
+) -> ::aws_smithy_types::Document {
+    let Some(rule) = asset_type_rule(asset_type) else {
+        return metadata;
+    };
+    let ::aws_smithy_types::Document::Object(members) = metadata else {
+        return metadata;
+    };
+    ::aws_smithy_types::Document::Object(
+        members
+            .into_iter()
+            .filter(|(field, _)| rule.described_metadata.contains(&field.as_str()))
+            .collect(),
+    )
+}
+
+/// The refusal message a reused `@idempotencyToken` answers with.
+///
+/// Wholly FIXED text, with no variable part: the sentence states that the token
+/// already stands for another request, and names nothing of either one — the token
+/// is the caller's own, and what it already stands for is not disclosed by a
+/// refusal of a request that was never applied. One wording for every operation
+/// that takes a token, so a client reads the same refusal wherever it reuses one.
+pub const CLIENT_TOKEN_REUSED_MESSAGE: &str =
+    "A different request was already submitted with this clientToken.";
 
 /// Whether an asset of `asset_type` holds exactly one file
 /// ([`AssetTypeRule::holds_one_file`]).
@@ -309,6 +370,73 @@ pub fn pattern_validation_message(path: &str, pattern: &str) -> String {
 /// value fails a regular-expression constraint: the same clause the message states.
 pub fn pattern_constraint_message(pattern: &str) -> String {
     format!("Member must satisfy regular expression pattern: {pattern}")
+}
+
+/// The refusal message a member whose value is longer than the modelled `@length`
+/// maximum carries, when this service enforces that maximum itself.
+///
+/// The same envelope [`pattern_validation_message`] states, over the clause the
+/// length class states ([`length_constraint_message`]): one sentence, with no echo
+/// of the rejected value — a value past a length bound is reported by its LENGTH,
+/// which is the one thing about it a caller cannot read off the request.
+pub fn length_validation_message(path: &str, length: usize, max: usize) -> String {
+    format!(
+        "1 validation error detected. {}",
+        length_constraint_message(path, length, max)
+    )
+}
+
+/// The constraint clause a `ValidationExceptionField` carries for a member whose
+/// value is longer than a modelled `@length` maximum: the same clause the message
+/// states.
+///
+/// The member is bounded on ONE side only — the models this states are
+/// `@length(max: …)` with no minimum — so the requirement names that bound, the way
+/// this service's boundary refusal words a one-sided bound
+/// (`crate::service::validation`).
+pub fn length_constraint_message(path: &str, length: usize, max: usize) -> String {
+    format!(
+        "Value with length {length} at '{path}' failed to satisfy constraint: \
+         Member must have length less than or equal to {max}"
+    )
+}
+
+/// The modelled-length violation one file body carries, when it carries one: the
+/// JSON pointer of the member the body arrived in and the length that member's
+/// value has.
+///
+/// `AssetFileBody`'s own members are bounded by the model — `AssetFileText` and
+/// `AssetFileBytes` at `@length(max: 6291456)`, [`MAX_ASSET_CONTENT_BYTES`] — but a
+/// member of a UNION is not reached by the constraint walk that refuses a request
+/// before a handler runs, so every operation that stores a body holds it to that
+/// bound itself, through this one reading of it. `@length` counts a string's
+/// characters and a blob's bytes, which is what each arm measures.
+///
+/// `member` is the JSON pointer of the member the BODY arrived in, so the pointer
+/// this answers names the union arm inside it.
+pub fn body_length_violation(body: &AssetFileBody, member: &str) -> Option<(String, usize)> {
+    let (arm, length) = match body {
+        AssetFileBody::Text(text) => ("text", text.chars().count()),
+        AssetFileBody::Bytes(bytes) => ("bytes", bytes.len()),
+    };
+    (length > MAX_ASSET_CONTENT_BYTES).then(|| (format!("{member}/{arm}"), length))
+}
+
+/// The modelled-length violation one `AssetContent` carries, when it carries one;
+/// see [`body_length_violation`], whose bound the content's own members share
+/// (`AssetZipBytes` is bounded at the same `@length(max: 6291456)`).
+///
+/// A source URL names content outside this emulator and carries none of it, so it
+/// has no length to bound.
+pub fn content_length_violation(content: &AssetContent, member: &str) -> Option<(String, usize)> {
+    match content {
+        AssetContent::File(file) => {
+            body_length_violation(&file.body, &format!("{member}/file/body"))
+        }
+        AssetContent::Zip(zip) => (zip.zip_file.len() > MAX_ASSET_CONTENT_BYTES)
+            .then(|| (format!("{member}/zip/zipFile"), zip.zip_file.len())),
+        AssetContent::sourceUrl(_) => None,
+    }
 }
 
 /// The refusal message an operation in the goal plane answers with when the
@@ -576,11 +704,27 @@ pub fn asset_not_found_message(asset_id: &str) -> String {
 /// without naming either the asset or the version asked for.
 pub const ASSET_DOES_NOT_EXIST_MESSAGE: &str = "Asset does not exist";
 
-/// The refusal message a file operation answers with when the asset holds no file
-/// at the path the request names: the same form as [`asset_not_found_message`],
-/// naming the path that was asked for.
+/// The refusal message a file READ answers with when the asset holds no file at the
+/// path the request names.
+///
+/// The fixed text is "Resource not found: " and the only variable part is the path
+/// taken verbatim from the request: a file of an asset is named by its path, so the
+/// path is the resource the refusal names and the asset that holds it — already
+/// known to the caller — is not repeated.
 pub fn asset_file_not_found_message(path: &str) -> String {
-    format!("Asset file not found: {path}")
+    format!("Resource not found: {path}")
+}
+
+/// The refusal message a file DELETE answers with when the asset holds no file at
+/// the path the request names.
+///
+/// The file plane words a path it cannot act ON as the path it was given and the
+/// operation it was given for: the sentence opens with the path in quotes, states
+/// what is wrong with it, and closes with the operation that named it. Its only
+/// variable part is the path, taken verbatim from the request; the asset is already
+/// known to the caller, so it is not named.
+pub fn asset_file_path_absent_message(path: &str) -> String {
+    format!("Path '{path}' not found in the asset for DELETE")
 }
 
 /// The refusal message a create answers with when a value cannot name a file of
@@ -606,8 +750,14 @@ pub fn asset_type_holds_one_file_message(asset_type: &str) -> String {
 
 /// The refusal message a file create answers with when the asset already holds a
 /// file at the path the request names.
-pub fn asset_file_exists_message(asset_id: &str, path: &str) -> String {
-    format!("A file already exists at {path} in asset {asset_id}")
+///
+/// The same form as [`asset_file_path_absent_message`], because it is the same kind
+/// of fact about the same member: the path the request named, in quotes, the state
+/// it is in, and the operation it was named for. Its only variable part is the
+/// path, taken verbatim from the request; it names neither the asset nor the
+/// content either side holds.
+pub fn asset_file_exists_message(path: &str) -> String {
+    format!("Path '{path}' already exists for CREATE")
 }
 
 /// The refusal message an asset operation answers with when the content it would
@@ -1188,6 +1338,8 @@ pub struct AssetRecord {
     /// of files a bundle or an import materialises. Which of the two an asset is,
     /// is settled by the content the create carried, so it is persisted with the
     /// asset rather than guessed at later from how many files it happens to hold.
+    /// Whether the asset holds exactly one file follows from that AND from its
+    /// type ([`AssetRecord::holds_one_file`]).
     pub content_is_one_file: bool,
     /// The identity that created this asset, recorded from the request that did.
     pub creator: AssetIdentity,
@@ -1224,6 +1376,19 @@ impl AssetRecord {
     pub fn mark_edited_by(&mut self, editor: AssetIdentity, now: SystemTime) {
         self.updated_at = now;
         self.editor = Some(editor);
+    }
+
+    /// Whether this asset holds exactly ONE file, so no further file can be
+    /// created in it and a write under a path it holds no file at replaces the
+    /// file it has.
+    ///
+    /// Two things settle it, and both must hold: the content the create carried IS
+    /// one file ([`Self::content_is_one_file`]), and the asset's TYPE is one whose
+    /// item is a single document ([`asset_type_holds_one_file`]). The one reading
+    /// of that, so every operation of the file plane answers the same question the
+    /// same way.
+    pub fn holds_one_file(&self) -> bool {
+        self.content_is_one_file && asset_type_holds_one_file(&self.asset_type)
     }
 
     /// The bytes of content this asset currently holds, across all of its files.
@@ -2072,12 +2237,32 @@ fn token_key(scope: &str, client_token: &str) -> String {
 /// did not issue is rejected instead of being read as a resume point.
 const PAGE_TOKEN_PREFIX: &str = "v1:";
 
-/// The refusal message a listing answers with when the `nextToken` it was given is
-/// not one this service issued.
+/// The refusal message the listing of one asset's REVISIONS answers with when the
+/// `nextToken` it was given is not one it issued.
+///
+/// Wholly FIXED text, with no variable part: it states that the token the request
+/// carried cannot be read, and echoes neither the token nor the member it arrived
+/// in. The asset plane's two listings each word this refusal their own way — the
+/// file listing's is [`INVALID_ASSET_FILE_TOKEN_MESSAGE`] — while every other
+/// listing of this service answers in the words
+/// [`INVALID_PAGINATION_TOKEN_MESSAGE`] carries, so each is stated where it
+/// belongs rather than shared across all of them.
+pub const INVALID_ASSET_VERSION_TOKEN_MESSAGE: &str =
+    "The provided NextToken is invalid or corrupted.";
+
+/// The refusal message the listing of one asset's FILES answers with when the
+/// `nextToken` it was given is not one it issued; see
+/// [`INVALID_ASSET_VERSION_TOKEN_MESSAGE`].
+pub const INVALID_ASSET_FILE_TOKEN_MESSAGE: &str = "Invalid pagination token";
+
+/// The refusal message every OTHER listing of this service answers with when the
+/// `nextToken` it was given is not one this service issued.
 ///
 /// Wholly FIXED text, with no variable part: it is how this service words this
-/// class of refusal on every listing, so the token is not echoed back and no member
-/// is named. The recorded refusal of a made-up token carries exactly these words.
+/// class of refusal outside the asset plane, so the token is not echoed back and no
+/// member is named. The recorded refusal of a made-up token on those listings
+/// carries exactly these words; the asset plane's own two are recorded with the
+/// words their constants above carry.
 pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token format";
 
 /// The hex width of the sequence a minted id carries, which is what tells a

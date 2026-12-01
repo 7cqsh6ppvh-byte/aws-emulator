@@ -214,15 +214,15 @@ async fn served_file_metadata_carries_the_media_type_of_its_content() {
 
     let router = new_router();
     let space = create_space(&router, "file-media-type-space").await;
-    // An asset whose content is a BUNDLE holds a set of files, so the file plane
-    // can add each case's file to it.
+    // An asset of a BUNDLE type holds a set of files, so the file plane can add
+    // each case's file to it.
     let (status, created) = call(
         &router,
         "POST",
         &format!("/asset/agent-space/{space}/assets"),
         Some(json!({
-            "assetType": "artifact",
-            "metadata": {"title": "file media types"},
+            "assetType": "skill",
+            "metadata": {"name": "file media types"},
             "content": {
                 "zip": {
                     "zipFile": aws_smithy_types::base64::encode(

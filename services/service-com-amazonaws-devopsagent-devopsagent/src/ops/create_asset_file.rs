@@ -167,6 +167,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The model bounds the content a file carries — `AssetFileText` and
+        // `AssetFileBytes` at `@length(max: 6291456)` — but a member of a UNION is
+        // not reached by the constraint walk that refuses a request before this
+        // handler runs, so the bound is stated here, and FIRST: a value past a
+        // modelled bound is a request this service never accepted, whatever the
+        // state of the space or the asset it names.
+        if let Some((pointer, length)) =
+            crate::state::body_length_violation(&input.content, CONTENT_MEMBER)
+        {
+            return Err(over_modelled_length(&pointer, length));
+        }
+
         // Adding a file changes the asset, so the identity this request speaks for is
         // the identity the asset is attributed its last change to.
         let editor = crate::state::caller_identity(ctx.parts());
@@ -230,18 +242,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
 
-            // A create never replaces content: a path the asset already holds a file at
-            // conflicts with the current state of the asset, and the file plane's own
-            // update is what changes a stored file. This is the most specific thing that
-            // can be wrong with the request, so it is answered before the rules about
-            // what the ASSET can hold.
+            // A create never replaces content: a path the asset already holds a file
+            // at conflicts with the current state of the asset, and the file plane's
+            // own update is what changes a stored file. This is the most specific
+            // thing that can be wrong with the request, so it is answered before the
+            // rules about what the ASSET can hold.
             if asset.files.contains_key(&input.path) {
                 return Err(CreateAssetFileErrorModeled::ConflictException(
                     ConflictException {
-                        message: crate::state::asset_file_exists_message(
-                            &input.asset_id,
-                            &input.path,
-                        ),
+                        message: crate::state::asset_file_exists_message(&input.path),
                         // `ConflictException$reason` is "absent when no specific
                         // reason applies", and the one reason the model declares
                         // (`ConflictExceptionReason`) is about a chat execution,
@@ -252,20 +261,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            // An asset whose content IS one file holds exactly that file when the
-            // asset's TYPE is one whose item is a single document: no path then names
-            // a file that can be created in it, and the caller is pointed at the
-            // operation that replaces the stored file. A type whose item is a SET of
-            // files — a skill, an entry point beside the references it reads — takes
-            // further files whichever way its content arrived, as does an asset whose
-            // content arrived as a set, up to what this service stores for an asset.
+            // An asset that holds exactly ONE file has no room for a second: that
+            // file is the whole of its content, so no path at all names a file that
+            // can be created in it, and the caller is pointed at the operation that
+            // replaces the file the asset already holds. An asset that holds a SET
+            // of files — a skill, an entry point beside the references it reads, or
+            // content that arrived as a set — takes one more, up to what this
+            // service stores for an asset.
             //
-            // How many files an asset of a type holds belongs to the TYPE, so that is
-            // what the refusal reports.
-            if asset.content_is_one_file
-                && crate::state::asset_type_holds_one_file(&asset.asset_type)
-                && !asset.files.is_empty()
-            {
+            // How many files an asset of a type holds belongs to the TYPE, so that
+            // is what the refusal reports.
+            if asset.holds_one_file() && !asset.files.is_empty() {
                 return Err(invalid_path(
                     crate::state::asset_type_holds_one_file_message(&asset.asset_type),
                 ));
@@ -363,6 +369,32 @@ fn invalid_path(message: String) -> CreateAssetFileError {
         field_list: Some(vec![ValidationExceptionField {
             path: "path".to_string(),
             message,
+        }]),
+    })
+    .into()
+}
+
+/// The JSON pointer of the member a file's content arrives in, which a refusal of a
+/// value past its modelled bound names.
+const CONTENT_MEMBER: &str = "/content";
+
+/// Refuse a value longer than the `@length` maximum the model declares for the
+/// member at `pointer`: the 400 `ValidationException` this service states a
+/// modelled-constraint violation in, naming the member and the length it carries.
+fn over_modelled_length(pointer: &str, length: usize) -> CreateAssetFileError {
+    CreateAssetFileErrorModeled::ValidationException(ValidationException {
+        message: crate::state::length_validation_message(
+            pointer,
+            length,
+            crate::state::MAX_ASSET_CONTENT_BYTES,
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: pointer.to_string(),
+            message: crate::state::length_constraint_message(
+                pointer,
+                length,
+                crate::state::MAX_ASSET_CONTENT_BYTES,
+            ),
         }]),
     })
     .into()

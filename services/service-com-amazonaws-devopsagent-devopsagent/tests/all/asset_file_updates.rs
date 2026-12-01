@@ -126,14 +126,18 @@ fn zip_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 /// Create an asset whose content is `content` and return its id.
+///
+/// A `skill` is a BUNDLE type — an asset of it holds a SET of files — so the file
+/// plane can create a file in one beside the file its content named; how many files
+/// an asset of a single-document type holds is the subject of `asset_file_listing`.
 async fn create_asset(router: &MultiServiceRouter, space: &str, case: &str, content: Value) -> String {
     let (status, body) = call(
         router,
         "POST",
         &format!("/asset/agent-space/{space}/assets"),
         Some(json!({
-            "assetType": "artifact",
-            "metadata": {"title": case},
+            "assetType": "skill",
+            "metadata": {"name": case},
             "content": content,
         })),
     )
@@ -521,6 +525,8 @@ async fn each_retained_revision_answers_the_content_it_held() {
         &asset,
         "history",
         path,
+        // Creating the file mints the asset's second revision, so the content it
+        // holds names that revision.
         &json!({"content": {"text": "revision 2"}}),
     )
     .await;
@@ -581,9 +587,11 @@ async fn each_retained_revision_answers_the_content_it_held() {
     }
 }
 
-/// RULE: `clientToken` is an idempotency token — a repeat of one update with the
-/// same token reports what that update stored and mints no further revision, while
-/// a fresh token updates the file again.
+/// RULE: `clientToken` identifies the REQUEST it was first presented with — a
+/// repeat of that same request reports what it stored and mints no further
+/// revision, the same token presented with any other request is refused HTTP 409
+/// `ConflictException` and stores nothing, and a fresh token updates the file
+/// again.
 #[tokio::test]
 async fn repeating_a_client_token_reports_the_first_update() {
     let router = new_router();
@@ -600,6 +608,8 @@ async fn repeating_a_client_token_reports_the_first_update() {
     )
     .await;
 
+    // Creating the file minted the asset's second revision, so the first update
+    // mints its third.
     let uri = asset_file_uri(&space, &asset, path);
     let first = json!({"content": {"text": "first update"}, "clientToken": "token-a"});
     let (status, updated) = call(&router, "PATCH", &uri, Some(first.clone())).await;
@@ -607,18 +617,20 @@ async fn repeating_a_client_token_reports_the_first_update() {
         status, 200,
         "case \"first call\": expected 200, got {status}: {updated}"
     );
+    assert_eq!(
+        updated["file"]["version"],
+        json!(3),
+        "case \"first call\": the update minted revision {:?}",
+        updated["file"]["version"]
+    );
 
-    // The rows differ along the token: the same token replayed unchanged, and the
-    // same token carrying different members.
+    // The same request under the same token is the request the token already
+    // names, so it is replayed.
     for (case, input) in [
         ("same token, same content", first.clone()),
         (
-            "same token, different content",
-            json!({"content": {"text": "ignored"}, "clientToken": "token-a"}),
-        ),
-        (
-            "same token, different metadata",
-            json!({"metadata": {"owner": "ignored"}, "clientToken": "token-a"}),
+            "same token, same content in another member order",
+            json!({"clientToken": "token-a", "content": {"text": "first update"}}),
         ),
     ] {
         let (status, replayed) = call(&router, "PATCH", &uri, Some(input)).await;
@@ -635,6 +647,76 @@ async fn repeating_a_client_token_reports_the_first_update() {
             asset_version(&router, &space, &asset, case).await,
             3,
             "case {case:?}: the replay minted a further revision"
+        );
+    }
+
+    // The rows differ along what the request changes about the one the token
+    // already names: its content, its metadata, and the path it writes.
+    for (case, input, conflict_path) in [
+        (
+            "same token, different content",
+            json!({"content": {"text": "other"}, "clientToken": "token-a"}),
+            path,
+        ),
+        (
+            "same token, content in another body variant",
+            json!({"content": {"bytes": "AAECAw=="}, "clientToken": "token-a"}),
+            path,
+        ),
+        (
+            "same token, metadata the first request did not name",
+            json!({
+                "content": {"text": "first update"},
+                "metadata": {"owner": "team"},
+                "clientToken": "token-a",
+            }),
+            path,
+        ),
+        (
+            "same token, no content at all",
+            json!({"metadata": {"owner": "team"}, "clientToken": "token-a"}),
+            path,
+        ),
+        (
+            "same token, another file of the asset",
+            json!({"content": {"text": "first update"}, "clientToken": "token-a"}),
+            "bundled.md",
+        ),
+    ] {
+        let conflict_uri = asset_file_uri(&space, &asset, conflict_path);
+        let (status, refused) = call(&router, "PATCH", &conflict_uri, Some(input)).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: expected 409 from the reused token, got {status}: {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ConflictException",
+            "case {case:?}: refusal answered {:?}",
+            error_code(&refused)
+        );
+        assert_eq!(
+            error_message(&refused),
+            "A different request was already submitted with this clientToken.",
+            "case {case:?}: refusal message was {:?}",
+            error_message(&refused)
+        );
+        // The refused request stored nothing: the file is as the first update left
+        // it and the asset is still at the revision that update minted.
+        let (status, fetched) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 reading the file back, got {status}: {fetched}"
+        );
+        assert_eq!(
+            fetched["file"], updated["file"],
+            "case {case:?}: the refused request changed the file to {:?}",
+            fetched["file"]
+        );
+        assert_eq!(
+            asset_version(&router, &space, &asset, case).await,
+            3,
+            "case {case:?}: the refused request minted a revision"
         );
     }
 
@@ -799,13 +881,27 @@ async fn update_asset_file_refuses_what_it_cannot_persist() {
             "ValidationException",
         ),
         (
+            // At the modelled maximum for the member, so what refuses it is the
+            // budget the asset's WHOLE content is held to: the asset already holds
+            // the file this replaces and the one its content arrived with.
             "content past the size one asset holds",
             space.clone(),
             asset.clone(),
             path.to_string(),
-            json!({"content": {"text": "y".repeat(MAX_ASSET_CONTENT_BYTES + 1)}}),
+            json!({"content": {"text": "y".repeat(MAX_ASSET_CONTENT_BYTES)}}),
             413,
             "ContentSizeExceededException",
+        ),
+        (
+            // Past the modelled maximum the model declares for the member itself,
+            // which is a request the service never accepted.
+            "content past the modelled maximum for one body",
+            space.clone(),
+            asset.clone(),
+            path.to_string(),
+            json!({"content": {"text": "y".repeat(MAX_ASSET_CONTENT_BYTES + 1)}}),
+            400,
+            "ValidationException",
         ),
         (
             "more metadata fields than one file holds",
@@ -848,7 +944,7 @@ async fn update_asset_file_refuses_what_it_cannot_persist() {
     .await;
     assert_eq!(
         error_message(&missing_file),
-        "Asset file not found: absent.md",
+        "Resource not found: absent.md",
         "the missing-file refusal said {:?}",
         error_message(&missing_file)
     );
@@ -880,6 +976,8 @@ async fn update_asset_file_refuses_what_it_cannot_persist() {
     );
     assert_eq!(
         asset_version(&router, &space, &asset, "refused updates").await,
+        // Creating the file minted the asset's second revision; nothing above
+        // minted a further one.
         2,
         "a refused update minted a revision"
     );

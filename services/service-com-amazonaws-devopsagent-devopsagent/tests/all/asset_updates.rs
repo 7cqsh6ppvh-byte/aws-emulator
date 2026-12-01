@@ -154,12 +154,24 @@ async fn create_asset(
     case: &str,
     content: Value,
 ) -> String {
+    create_asset_of_type(router, space, case, "artifact", content).await
+}
+
+/// Create an asset of `asset_type` whose content is `content`, described by `case`
+/// as its title, and return its id.
+async fn create_asset_of_type(
+    router: &MultiServiceRouter,
+    space: &str,
+    case: &str,
+    asset_type: &str,
+    content: Value,
+) -> String {
     let (status, body) = call(
         router,
         "POST",
         &format!("/asset/agent-space/{space}/assets"),
         Some(json!({
-            "assetType": "artifact",
+            "assetType": asset_type,
             "metadata": {"title": case},
             "content": content,
         })),
@@ -427,7 +439,13 @@ async fn an_update_applies_what_it_names_and_keeps_the_previous_revision_readabl
 
     for case in cases {
         let name = case.name;
-        let asset = create_asset(&router, &space, name, case.initial).await;
+        // A `runbook` is a type this service models no item schema for, so every
+        // metadata member a request names is stored and the CONTENT is what settles
+        // whether the asset holds one file or a set of them: which members an asset
+        // of a type the service does model keeps is the subject of
+        // `asset_metadata_and_deletion`, and how its type settles its file capacity
+        // the subject of `asset_files`.
+        let asset = create_asset_of_type(&router, &space, name, "runbook", case.initial).await;
 
         let (status, updated) = update_asset(&router, &space, &asset, case.update.clone()).await;
         assert_eq!(

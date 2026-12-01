@@ -112,10 +112,26 @@ async fn create_space(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// Create an asset whose content is `content` and return its id.
+///
+/// A `skill` is a BUNDLE type — an asset of it holds a SET of files — so the file
+/// plane can create a file in one; how many files an asset of each type holds is
+/// the subject of [`an_asset_of_a_single_document_type_takes_no_other_file`].
 async fn create_asset(
     router: &MultiServiceRouter,
     space: &str,
     case: &str,
+    content: Value,
+) -> String {
+    create_asset_of_type(router, space, case, "skill", json!({"name": case}), content).await
+}
+
+/// Create an asset of `asset_type` described by `metadata`, and return its id.
+async fn create_asset_of_type(
+    router: &MultiServiceRouter,
+    space: &str,
+    case: &str,
+    asset_type: &str,
+    metadata: Value,
     content: Value,
 ) -> String {
     let (status, body) = call(
@@ -123,8 +139,8 @@ async fn create_asset(
         "POST",
         &format!("/asset/agent-space/{space}/assets"),
         Some(json!({
-            "assetType": "artifact",
-            "metadata": {"title": case},
+            "assetType": asset_type,
+            "metadata": metadata,
             "content": content,
         })),
     )
@@ -350,24 +366,24 @@ async fn created_file_round_trips_through_get() {
 /// files (a bundle, or an import that materialises none) takes a created file. The
 /// types whose item is a set of files are covered by `asset_file_additions`.
 #[tokio::test]
-async fn an_asset_whose_content_is_one_file_takes_no_other_file() {
+async fn an_asset_of_one_file_and_a_single_document_type_takes_no_other_file() {
     let router = new_router();
     let space = create_space(&router, "one-file-space").await;
 
     // The rows differ along the content the asset was created from — the member of
     // `AssetContent` (`smithy_query(query="shape", shape="AssetContent")`: a single
     // `file`, a `zip` bundle, a `sourceUrl` import) and, for a bundle, the number
-    // of entries it carried.
-    let cases: Vec<(&str, Value, Option<&str>)> = vec![
+    // of entries it carried — beside the paths that content materialises.
+    let cases: Vec<(&str, Value, Vec<&str>)> = vec![
         (
             "single text file",
             json!({"file": {"path": "only.md", "body": {"text": "only"}}}),
-            Some("only.md"),
+            vec!["only.md"],
         ),
         (
             "single binary file at a nested path",
             json!({"file": {"path": "dir/only.bin", "body": {"bytes": "AAECAw=="}}}),
-            Some("dir/only.bin"),
+            vec!["dir/only.bin"],
         ),
         (
             "zip bundle of one entry",
@@ -378,7 +394,7 @@ async fn an_asset_whose_content_is_one_file_takes_no_other_file() {
                     )
                 }
             }),
-            None,
+            vec!["only.md"],
         ),
         (
             "zip bundle of several entries",
@@ -390,21 +406,39 @@ async fn an_asset_whose_content_is_one_file_takes_no_other_file() {
                     ]))
                 }
             }),
-            None,
+            vec!["one.md", "two.md"],
         ),
         (
             "source url import",
             json!({"sourceUrl": {"url": "https://example.com/bundle.zip"}}),
-            None,
+            vec![],
         ),
     ];
 
-    for (case, content, holds_one_file_at) in &cases {
-        let asset = create_asset(&router, &space, case, content.clone()).await;
+    // Each content row is run against the `artifact` type, whose item is a single
+    // document, with the metadata member that type is named by — this service's own
+    // asset type table (`ASSET_TYPE_RULES` in `src/state.rs`). What settles whether
+    // a further file can be created is the content AND the type: an asset of this
+    // type whose content arrived as a SET of files still takes one.
+    for (variant, content, holds) in &cases {
+        let case = format!("{variant} as artifact");
+        // The content IS one file when the create named the `file` member of
+        // `AssetContent`.
+        let content_is_one_file = content.get("file").is_some();
+        let asset = create_asset_of_type(
+            &router,
+            &space,
+            &case,
+            "artifact",
+            json!({"title": "an artifact"}),
+            content.clone(),
+        )
+        .await;
 
-        // The same create, against each kind of asset: either the asset's content
-        // is one file and no path at all names a file that can be created in it,
-        // or the asset holds a set of files and takes one more.
+        // The same create, against each kind of asset: one that holds the single
+        // file its content named takes no other, while one whose content is a set
+        // of files takes one more.
+        let mut revision = 1;
         for added in ["added.md", "dir/added.md"] {
             let (status, body) = call(
                 &router,
@@ -413,39 +447,43 @@ async fn an_asset_whose_content_is_one_file_takes_no_other_file() {
                 Some(json!({"content": {"text": "added"}})),
             )
             .await;
-            match holds_one_file_at {
-                Some(_) => {
-                    assert_eq!(
-                        status, 400,
-                        "case {case:?} adding {added:?}: expected 400, got {status}: {body}"
-                    );
-                    assert_eq!(
-                        error_code(&body),
-                        "ValidationException",
-                        "case {case:?} adding {added:?}: refusal answered {:?}",
-                        error_code(&body)
-                    );
-                    assert_eq!(
-                        error_message(&body),
-                        "Assets of type 'artifact' support only one file. \
-                         Use UpdateAssetFile to replace the existing file.",
-                        "case {case:?} adding {added:?}: message was {:?}",
-                        error_message(&body)
-                    );
-                }
-                None => assert_eq!(
+            if content_is_one_file {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?} adding {added:?}: expected 400, got {status}: {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ValidationException",
+                    "case {case:?} adding {added:?}: refusal answered {:?}",
+                    error_code(&body)
+                );
+                assert_eq!(
+                    error_message(&body),
+                    "Assets of type 'artifact' support only one file. \
+                     Use UpdateAssetFile to replace the existing file.",
+                    "case {case:?} adding {added:?}: message was {:?}",
+                    error_message(&body)
+                );
+            } else {
+                revision += 1;
+                assert_eq!(
                     status, 201,
                     "case {case:?} adding {added:?}: expected 201, got {status}: {body}"
-                ),
+                );
+                assert_eq!(
+                    body["file"]["version"],
+                    json!(revision),
+                    "case {case:?} adding {added:?}: the created file reported revision {:?}",
+                    body["file"]["version"]
+                );
             }
         }
 
-        // The file an asset of one file already holds is still readable, and the
-        // refused create persisted nothing under the path it named.
-        if let Some(existing) = holds_one_file_at {
-            // A create that names the path the asset already holds a file at is the
-            // more specific condition, so it conflicts rather than reporting the
-            // asset's shape.
+        // A create that names a path the asset already holds a file at is the
+        // more specific condition, so it conflicts rather than reporting the
+        // asset's shape — whatever its content arrived as.
+        if let Some(existing) = holds.first() {
             let (status, conflict) = call(
                 &router,
                 "POST",
@@ -470,6 +508,10 @@ async fn an_asset_whose_content_is_one_file_takes_no_other_file() {
                 status, 200,
                 "case {case:?}: expected 200 reading {existing:?}, got {status}: {fetched}"
             );
+        }
+
+        // A refused create persisted nothing under the path it named.
+        if content_is_one_file {
             let (status, missing) =
                 call(&router, "GET", &asset_file_uri(&space, &asset, "added.md"), None).await;
             assert_eq!(
@@ -478,7 +520,7 @@ async fn an_asset_whose_content_is_one_file_takes_no_other_file() {
             );
             assert_eq!(
                 error_message(&missing),
-                "Asset file not found: added.md",
+                "Resource not found: added.md",
                 "case {case:?}: read refusal said {:?}",
                 error_message(&missing)
             );
@@ -582,8 +624,8 @@ async fn create_asset_file_refuses_what_it_cannot_persist() {
         );
     }
 
-    // The conflict names the asset and the path, so the caller can tell it from a
-    // path that is merely invalid.
+    // The conflict names the path the asset already holds a file at, so the caller
+    // can tell it from a path that is merely invalid.
     let (_, conflict) = call(
         &router,
         "POST",
@@ -593,7 +635,7 @@ async fn create_asset_file_refuses_what_it_cannot_persist() {
     .await;
     assert_eq!(
         error_message(&conflict),
-        format!("A file already exists at taken.md in asset {asset}"),
+        "Path 'taken.md' already exists for CREATE",
         "the conflict said {:?}",
         error_message(&conflict)
     );
@@ -1207,7 +1249,7 @@ async fn a_file_read_refuses_what_it_cannot_serve() {
             "a path the asset holds no file at",
             "absent.md".to_string(),
             String::new(),
-            "Asset file not found: absent.md".to_string(),
+            "Resource not found: absent.md".to_string(),
         ),
         (
             "a path that walks out of the asset",

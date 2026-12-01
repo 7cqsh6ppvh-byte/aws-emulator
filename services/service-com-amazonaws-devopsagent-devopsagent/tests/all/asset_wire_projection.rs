@@ -190,6 +190,39 @@ async fn create_bundle_asset(
     create_bundle_asset_as(router, AUTHORIZATION, space, case, title, entries).await
 }
 
+/// Create an asset of a BUNDLE type whose content is a bundle of `entries`, and
+/// return the whole `CreateAsset` response.
+///
+/// A `skill` holds a SET of files, so the file plane can create a file in one; the
+/// metadata member it is named by comes from this service's own asset type table
+/// (`ASSET_TYPE_RULES` in `src/state.rs`).
+async fn create_skill_asset(
+    router: &MultiServiceRouter,
+    space: &str,
+    case: &str,
+    name: &str,
+    entries: &[(&str, &[u8])],
+) -> Value {
+    let (status, created) = call(
+        router,
+        "POST",
+        &assets_uri(space),
+        Some(json!({
+            "assetType": "skill",
+            "metadata": {"name": name},
+            "content": {
+                "zip": {"zipFile": aws_smithy_types::base64::encode(zip_bundle(entries))}
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected 201 from CreateAsset, got {status}: {created}"
+    );
+    created
+}
+
 /// The `assetId` of a `CreateAsset` response.
 fn minted_asset(case: &str, created: &Value) -> String {
     created["asset"]["assetId"]
@@ -249,7 +282,7 @@ async fn every_asset_plane_instant_is_reported_as_whole_epoch_seconds() {
     let router = new_router();
     let space = create_space(&router, "asset-instant-form").await;
 
-    let created = create_bundle_asset(
+    let created = create_skill_asset(
         &router,
         &space,
         "instant form",
@@ -478,8 +511,9 @@ async fn an_asset_carries_the_identity_that_created_it_and_the_one_that_last_cha
 
     for row in &rows {
         let case = row.case;
-        // One asset per row, so what each row observes is its own.
-        let created = create_bundle_asset(
+        // One asset per row, so what each row observes is its own. A `skill` holds a
+        // SET of files, so the row that ADDS a file can.
+        let created = create_skill_asset(
             &router,
             &space,
             case,
@@ -637,13 +671,17 @@ async fn an_update_replaces_the_named_metadata_fields_and_mints_the_next_revisio
 
     for row in &rows {
         let case = row.case;
-        // One asset per row, so what each row updates is its own.
+        // One asset per row, so what each row updates is its own. A `runbook` is a
+        // type this service models no item schema for, so every metadata member a
+        // request names is stored and the merge itself is what the rows observe;
+        // which members an asset of a type the service DOES model keeps is the
+        // subject of `asset_metadata_and_deletion`.
         let (status, created) = call(
             &router,
             "POST",
             &assets_uri(&space),
             Some(json!({
-                "assetType": "artifact",
+                "assetType": "runbook",
                 "metadata": {"title": "before update", "owner": "docs"},
                 "content": {
                     "zip": {
@@ -770,10 +808,12 @@ async fn an_update_replaces_the_named_metadata_fields_and_mints_the_next_revisio
         replayed["asset"]["version"]
     );
 
-    // BACKED: what an asset's content IS follows the content it now holds. An asset
-    // created from a SINGLE file holds a SET of files once a bundle replaces its content,
-    // so the file plane takes one more file into it instead of refusing every path, and
-    // removing one leaves the asset behind.
+    // BACKED: what an asset holds follows BOTH its type and the content it now holds.
+    // An asset of a single-document type created from a SINGLE file holds a SET of
+    // files once a bundle replaces its content, so the file plane takes one more file
+    // into it instead of refusing every path, and removing one leaves the asset
+    // behind. (Which types hold one file is the subject of `asset_files` and
+    // `asset_file_additions`.)
     let (status, one_file) = call(
         &router,
         "POST",
@@ -1054,7 +1094,7 @@ async fn a_files_media_type_follows_the_form_it_was_stored_in() {
 
     let router = new_router();
     let space = create_space(&router, "asset-media-types").await;
-    let created = create_bundle_asset(
+    let created = create_skill_asset(
         &router,
         &space,
         "media types",

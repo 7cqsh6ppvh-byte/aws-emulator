@@ -172,6 +172,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The model bounds the content an asset carries — `AssetFileText`,
+        // `AssetFileBytes` and `AssetZipBytes` at `@length(max: 6291456)` — but a
+        // member of a UNION is not reached by the constraint walk that refuses a
+        // request before this handler runs, so the bound is stated here, and FIRST:
+        // a value past a modelled bound is a request this service never accepted,
+        // whatever the state of the space, the asset or the token it names.
+        if let Some((pointer, length)) = input
+            .content
+            .as_ref()
+            .and_then(|content| crate::state::content_length_violation(content, CONTENT_MEMBER))
+        {
+            return Err(over_modelled_length(&pointer, length));
+        }
+
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
         // An update changes the asset, so the identity this request speaks for is the
@@ -205,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if recorded != fingerprint {
                     return Err(UpdateAssetErrorModeled::ConflictException(
                         ConflictException {
-                            message: CLIENT_TOKEN_REUSED_MESSAGE.to_string(),
+                            message: crate::state::CLIENT_TOKEN_REUSED_MESSAGE.to_string(),
                             // `ConflictException$reason` is "absent when no specific
                             // reason applies", and the one reason the model declares
                             // (`ConflictExceptionReason`) is about a chat execution,
@@ -373,15 +387,6 @@ fn content_digest(bytes: &[u8]) -> String {
     ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(bytes))
 }
 
-/// The refusal message a reused idempotency token answers with.
-///
-/// Wholly FIXED text, with no variable part: the sentence states that the token
-/// already stands for another request, and names nothing of either one — the token
-/// is the caller's own, and the asset it already stands for is not disclosed by a
-/// refusal of a request that was never applied.
-const CLIENT_TOKEN_REUSED_MESSAGE: &str =
-    "A different request was already submitted with this clientToken.";
-
 /// What an update does to the content an asset holds, worked out before anything is
 /// written.
 struct ContentUpdate {
@@ -453,6 +458,8 @@ fn content_update(
             ContentUpdate {
                 files: Some(files),
                 source_url: None,
+                // A single-file update adds or replaces one file; it does not change
+                // whether the asset's content IS one file.
                 content_is_one_file: asset.content_is_one_file,
             }
         }
@@ -521,6 +528,9 @@ fn merged_asset_metadata(
     };
     merged.extend(members);
     if merged.len() > crate::state::MAX_ASSET_METADATA_FIELDS {
+        // The bound applies to what the update MERGED, before the reduction below:
+        // an update that names more fields than one asset's metadata holds is refused
+        // rather than silently reduced to the ones its type describes.
         return Err(UpdateAssetErrorModeled::ServiceQuotaExceededException(
             ServiceQuotaExceededException {
                 message: crate::state::asset_metadata_quota_message(),
@@ -528,7 +538,12 @@ fn merged_asset_metadata(
         )
         .into());
     }
-    let merged = ::aws_smithy_types::Document::Object(merged);
+    // Only the members the type's own schema defines are persisted, whether they
+    // arrive on the create or on an update: the same reduction, in one place.
+    let merged = crate::state::stored_asset_metadata(
+        ::aws_smithy_types::Document::Object(merged),
+        &asset.asset_type,
+    );
     if let Some(rule) = crate::state::asset_type_rule(&asset.asset_type) {
         for field in rule.required_metadata {
             if !crate::state::metadata_field_is_provided(&merged, field) {
@@ -599,6 +614,32 @@ const ZIP_MEMBER: &str = "content.zip.zipFile";
 
 /// The member a single file's path arrives in.
 const FILE_PATH_MEMBER: &str = "content.file.path";
+
+/// The JSON pointer of the member an asset's content arrives in, which a refusal of
+/// a value past its modelled bound names.
+const CONTENT_MEMBER: &str = "/content";
+
+/// Refuse a value longer than the `@length` maximum the model declares for the
+/// member at `pointer`: the 400 `ValidationException` this service states a
+/// modelled-constraint violation in, naming the member and the length it carries.
+fn over_modelled_length(pointer: &str, length: usize) -> UpdateAssetError {
+    UpdateAssetErrorModeled::ValidationException(ValidationException {
+        message: crate::state::length_validation_message(
+            pointer,
+            length,
+            crate::state::MAX_ASSET_CONTENT_BYTES,
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: pointer.to_string(),
+            message: crate::state::length_constraint_message(
+                pointer,
+                length,
+                crate::state::MAX_ASSET_CONTENT_BYTES,
+            ),
+        }]),
+    })
+    .into()
+}
 
 /// Refuse the request as invalid: a 400 `ValidationException` naming the member at
 /// fault, so the caller can fix the request from the message alone.

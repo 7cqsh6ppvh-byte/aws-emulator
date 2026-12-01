@@ -152,16 +152,62 @@ fn completed_with(described: Option<&Value>, field: &str, value: &str) -> Value 
     Value::Object(members)
 }
 
+/// The metadata a create of an asset of `asset_type` must describe the item with,
+/// each member its type requires set to `value`.
+///
+/// Source: this service's own asset type table (`ASSET_TYPE_RULES` in
+/// `src/state.rs`), whose `required_metadata` names those members.
+fn required_metadata_for(asset_type: &str, value: &str) -> Value {
+    let members: Map<String, Value> = ASSET_TYPE_RULES
+        .iter()
+        .find(|rule| rule.asset_type == asset_type)
+        .map(|rule| rule.required_metadata)
+        .unwrap_or_default()
+        .iter()
+        .map(|field| ((*field).to_string(), json!(value)))
+        .collect();
+    Value::Object(members)
+}
+
+/// The members of `described` the service STORES for an asset of `asset_type`:
+/// the ones the type's own item schema defines, or every member for a type this
+/// service models no item schema for.
+///
+/// Source: this service's own asset type table (`ASSET_TYPE_RULES` in
+/// `src/state.rs`), whose `described_metadata` is that schema.
+fn stored_for_type(asset_type: &str, described: Option<&Value>) -> Option<Value> {
+    let described = described?;
+    let Some(rule) = ASSET_TYPE_RULES
+        .iter()
+        .find(|rule| rule.asset_type == asset_type)
+    else {
+        return Some(described.clone());
+    };
+    let Some(members) = described.as_object() else {
+        return Some(described.clone());
+    };
+    Some(Value::Object(
+        members
+            .iter()
+            .filter(|(field, _)| rule.described_metadata.contains(&field.as_str()))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect(),
+    ))
+}
+
 /// RULE: the `metadata` document this service serves for an asset carries the
-/// members the caller described it with, completed with the member the SERVICE
-/// maintains — the asset's lifecycle state, under `status` — and a member the
-/// caller described is never replaced.
+/// members its asset TYPE describes an item by — a member the type's own schema
+/// does not define is not stored — completed with the member the SERVICE
+/// maintains, the asset's lifecycle state under `status`; for a type this service
+/// models no item schema for, every member the caller described is stored and one
+/// of them is never replaced.
 #[tokio::test]
 async fn served_asset_metadata_carries_the_lifecycle_state() {
     // The rows differ along what the rule generalises over: whether a metadata
     // document was described at all, how many members it carries, the types of
-    // their values (string, number, boolean, list, nested document) and whether
-    // the caller described the service's own member themselves.
+    // their values (string, number, boolean, list, nested document), whether the
+    // type's own schema defines the members described, and whether the caller
+    // described the service's own member themselves.
     let cases: Vec<(&str, &str, Option<Value>)> = vec![
         ("no metadata described", "runbook", None),
         ("an empty set of members", "runbook", Some(json!({}))),
@@ -182,9 +228,24 @@ async fn served_asset_metadata_carries_the_lifecycle_state() {
             })),
         ),
         (
+            "a member the type's schema does not define",
+            "artifact",
+            Some(json!({"title": "service owners", "description": "who answers"})),
+        ),
+        (
+            "every member the type's schema defines",
+            "skill",
+            Some(json!({"name": "deploy", "agent_types": ["GENERIC"]})),
+        ),
+        (
             "the caller describes the service's own member",
             "artifact",
             Some(json!({"title": "owned", "status": "DRAFT"})),
+        ),
+        (
+            "the service's own member, on a type with no schema",
+            "runbook",
+            Some(json!({"step": "one", "status": "DRAFT"})),
         ),
     ];
 
@@ -206,7 +267,11 @@ async fn served_asset_metadata_carries_the_lifecycle_state() {
             status, 201,
             "case {case:?}: expected 201 from CreateAsset, got {status}: {created}"
         );
-        let expected = completed_with(described.as_ref(), "status", ASSET_STATUS_ACTIVE);
+        let expected = completed_with(
+            stored_for_type(asset_type, described.as_ref()).as_ref(),
+            "status",
+            ASSET_STATUS_ACTIVE,
+        );
         assert_eq!(
             created["asset"]["metadata"], expected,
             "case {case:?}: CreateAsset served metadata {:?}, expected {expected:?}",
@@ -509,37 +574,58 @@ async fn deleted_asset_and_its_files_are_gone() {
     );
 }
 
+/// One file deletion: the asset it is made in, the file it removes, and what the
+/// asset looks like afterwards.
+struct FileDeletion {
+    case: &'static str,
+    /// The asset's type, which is what settles how many files it holds.
+    asset_type: &'static str,
+    /// The content the asset is created from.
+    content: Value,
+    /// The path deleted.
+    deleted_path: &'static str,
+    /// The paths the asset still holds afterwards.
+    kept: Vec<&'static str>,
+    /// Whether the asset is still there once that file is gone.
+    asset_survives: bool,
+}
+
 /// RULE: `DeleteAssetFile` removes one file from an asset's content, which moves
-/// the asset to its next revision; an asset whose content IS a single file is that
-/// file, so deleting it takes the asset with it and every later read of the asset
-/// reports it as missing.
+/// the asset to its next revision; an asset of a single-document TYPE holds exactly
+/// one file and IS that file, so deleting it takes the asset with it and every
+/// later read of the asset reports it as missing, while an asset of a bundle type
+/// survives the deletion of any of its files.
 #[tokio::test]
 async fn deleting_a_file_removes_it_and_takes_a_one_file_asset_with_it() {
     let router = new_router();
     let space = create_space(&router, "file-deletion-space").await;
 
-    // The rows differ along the content form the asset was created from — the
-    // member of `AssetContent` (`smithy_query(query="shape", shape="AssetContent")`:
-    // a single `file`, a `zip` bundle) — and so along whether the asset survives
-    // the deletion of the named file, and along the path and body of that file.
-    let cases: Vec<(&str, Value, &str, Vec<&str>, bool)> = vec![
-        (
-            "the one file an asset's content IS",
-            json!({"file": {"path": "only.md", "body": {"text": "only"}}}),
-            "only.md",
-            vec![],
-            false,
-        ),
-        (
-            "the one binary file an asset's content IS, at a nested path",
-            json!({"file": {"path": "dir/only.bin", "body": {"bytes": "AAECAw=="}}}),
-            "dir/only.bin",
-            vec![],
-            false,
-        ),
-        (
-            "one file of a bundle of several",
-            json!({
+    // The rows differ along the asset's TYPE — which is what settles how many files
+    // an asset holds, and so whether it survives the deletion of the named file —
+    // along the member of `AssetContent` its content arrived in
+    // (`smithy_query(query="shape", shape="AssetContent")`: a single `file`, a `zip`
+    // bundle), and along the path and body of the file deleted.
+    let cases: Vec<FileDeletion> = vec![
+        FileDeletion {
+            case: "the one file an asset of a single-document type holds",
+            asset_type: "artifact",
+            content: json!({"file": {"path": "only.md", "body": {"text": "only"}}}),
+            deleted_path: "only.md",
+            kept: vec![],
+            asset_survives: false,
+        },
+        FileDeletion {
+            case: "the one binary file of a single-document type, at a nested path",
+            asset_type: "attachment",
+            content: json!({"file": {"path": "dir/only.bin", "body": {"bytes": "AAECAw=="}}}),
+            deleted_path: "dir/only.bin",
+            kept: vec![],
+            asset_survives: false,
+        },
+        FileDeletion {
+            case: "one file of a bundle of several",
+            asset_type: "skill",
+            content: json!({
                 "zip": {
                     "zipFile": aws_smithy_types::base64::encode(zip_bundle(&[
                         ("one.md", b"one"),
@@ -547,33 +633,42 @@ async fn deleting_a_file_removes_it_and_takes_a_one_file_asset_with_it() {
                     ]))
                 }
             }),
-            "one.md",
-            vec!["dir/two.bin"],
-            true,
-        ),
-        (
-            "the last file of a bundle of one",
-            json!({
+            deleted_path: "one.md",
+            kept: vec!["dir/two.bin"],
+            asset_survives: true,
+        },
+        FileDeletion {
+            case: "the last file of a bundle of one",
+            asset_type: "skill",
+            content: json!({
                 "zip": {
                     "zipFile": aws_smithy_types::base64::encode(
                         zip_bundle(&[("single.md", b"single")]),
                     )
                 }
             }),
-            "single.md",
-            vec![],
-            true,
-        ),
+            deleted_path: "single.md",
+            kept: vec![],
+            asset_survives: true,
+        },
     ];
 
-    for (case, content, deleted_path, kept, asset_survives) in &cases {
+    for row in &cases {
+        let (case, asset_type, deleted_path, kept, asset_survives) = (
+            row.case,
+            row.asset_type,
+            row.deleted_path,
+            &row.kept,
+            row.asset_survives,
+        );
+        let content = &row.content;
         let (status, created) = call(
             &router,
             "POST",
             &create_asset_uri(&space),
             Some(json!({
-                "assetType": "artifact",
-                "metadata": {"title": case},
+                "assetType": asset_type,
+                "metadata": required_metadata_for(asset_type, case),
                 "content": content,
             })),
         )
@@ -600,7 +695,7 @@ async fn deleting_a_file_removes_it_and_takes_a_one_file_asset_with_it() {
         );
 
         let (status, read_asset) = call(&router, "GET", &asset_uri(&space, &asset), None).await;
-        if *asset_survives {
+        if asset_survives {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected 200 from GetAsset after the delete, got {status}: {read_asset}"
@@ -627,7 +722,7 @@ async fn deleting_a_file_removes_it_and_takes_a_one_file_asset_with_it() {
             );
             assert_eq!(
                 error_message(&gone),
-                format!("Asset file not found: {deleted_path}"),
+                format!("Resource not found: {deleted_path}"),
                 "case {case:?}: read refusal said {:?}",
                 error_message(&gone)
             );
@@ -655,7 +750,8 @@ async fn deleting_a_file_removes_it_and_takes_a_one_file_asset_with_it() {
                 status, 200,
                 "case {case:?}: expected 200 reading revision 1 of {deleted_path:?}, got {status}: {before}"
             );
-            // A repeat deletes nothing a second time.
+            // A repeat deletes nothing a second time: the path now names no file of
+            // the asset, so it is refused as an invalid request.
             let (status, again) = call(
                 &router,
                 "DELETE",
@@ -664,8 +760,14 @@ async fn deleting_a_file_removes_it_and_takes_a_one_file_asset_with_it() {
             )
             .await;
             assert_eq!(
-                status, 404,
+                status, 400,
                 "case {case:?}: deleting {deleted_path:?} again answered {status}: {again}"
+            );
+            assert_eq!(
+                error_code(&again),
+                "ValidationException",
+                "case {case:?}: the second delete answered {:?}",
+                error_code(&again)
             );
         } else {
             assert_eq!(
@@ -739,8 +841,8 @@ async fn deleting_a_file_removes_it_and_takes_a_one_file_asset_with_it() {
         (
             "a path the asset holds no file at",
             "absent.md",
-            404,
-            "ResourceNotFoundException",
+            400,
+            "ValidationException",
         ),
         (
             "a path that walks out of the asset",
@@ -893,7 +995,9 @@ async fn deleting_a_file_refuses_every_path_that_names_no_file_of_the_asset() {
     }
 
     // A path of an admissible form that the asset holds no file at names nothing to
-    // delete. The rows differ along the form of the absent path: a sibling of the
+    // delete, so the delete refuses the request as invalid — the same refusal class
+    // as a path that could name no file of any asset, worded with the fact it
+    // states. The rows differ along the form of the absent path: a sibling of the
     // held file, a file at the asset's root, a deeper path, one built from the rest
     // of the characters the pattern admits, the held path under another directory,
     // and the held path at the length bound.
@@ -920,18 +1024,18 @@ async fn deleting_a_file_refuses_every_path_that_names_no_file_of_the_asset() {
         )
         .await;
         assert_eq!(
-            status, 404,
+            status, 400,
             "case {case:?}: deleting {path:?} answered {status}: {refused}"
         );
         assert_eq!(
             error_code(&refused),
-            "ResourceNotFoundException",
+            "ValidationException",
             "case {case:?}: deleting {path:?} answered {:?}",
             error_code(&refused)
         );
         assert_eq!(
             error_message(&refused),
-            format!("Asset file not found: {path}"),
+            format!("Path '{path}' not found in the asset for DELETE"),
             "case {case:?}: deleting {path:?} said {:?}",
             error_message(&refused)
         );

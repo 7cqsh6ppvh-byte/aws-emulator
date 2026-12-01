@@ -189,12 +189,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A delete removes a file the asset holds, so a path it holds no file at names
-        // nothing to delete — `@idempotent` means a repeat causes no second deletion,
-        // not that a missing file is reported as a success.
+        // nothing to delete: the request names no file OF the asset, which is what the
+        // delete refuses it as — `@idempotent` means a repeat causes no second
+        // deletion, not that a missing file is reported as a success.
         if !asset.files.contains_key(&input.path) {
-            return Err(DeleteAssetFileErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: crate::state::asset_file_not_found_message(&input.path),
+            let message = crate::state::asset_file_path_absent_message(&input.path);
+            return Err(DeleteAssetFileErrorModeled::ValidationException(
+                ValidationException {
+                    message: message.clone(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        path: "/path".to_string(),
+                        message,
+                    }]),
                 },
             )
             .into());
@@ -207,10 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         asset.files.remove(&input.path);
         asset.mark_edited_by(editor, now);
 
-        // An asset created from a SINGLE file IS that file: "Provide a single file, a
-        // zip bundle, or a sourceUrl to import from", so deleting the one file its
-        // content named leaves no asset behind, and the asset goes with it. An asset
-        // whose content is a SET of files keeps the rest of them.
+        // An asset that holds exactly ONE file IS that file: "Provide a single file, a
+        // zip bundle, or a sourceUrl to import from", so deleting the file such an
+        // asset holds leaves no asset behind, and the asset goes with it. An asset
+        // that holds a SET of files keeps the rest of them.
         let asset_is_gone = asset.content_is_one_file && asset.files.is_empty();
         if asset_is_gone {
             space.assets.remove(&input.asset_id);

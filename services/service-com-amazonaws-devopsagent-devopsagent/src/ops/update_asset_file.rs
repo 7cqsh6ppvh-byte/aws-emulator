@@ -175,6 +175,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the identity the asset is attributed its last change to.
         let editor = crate::state::caller_identity(ctx.parts());
 
+        // The model bounds the content a file carries — `AssetFileText` and
+        // `AssetFileBytes` at `@length(max: 6291456)` — but a member of a UNION is
+        // not reached by the constraint walk that refuses a request before this
+        // handler runs, so the bound is stated here, and FIRST: a value past a
+        // modelled bound is a request this service never accepted, whatever the
+        // state of the space, the asset or the token it names.
+        if let Some((pointer, length)) = input
+            .content
+            .as_ref()
+            .and_then(|body| crate::state::body_length_violation(body, CONTENT_MEMBER))
+        {
+            return Err(over_modelled_length(&pointer, length));
+        }
+
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
 
@@ -191,30 +205,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `@idempotencyToken`: a repeat with the same token reports what the update
-        // that first used it stored and applies nothing a second time, so one token
-        // mints one revision however often the request arrives. The record names the
-        // revision that update produced, so a replay answers that revision's file even
-        // once later updates have moved the asset on; once that revision is no longer
-        // retained the file as it stands is reported, which still applies nothing.
+        // `@idempotencyToken`: a token identifies the REQUEST it was first presented
+        // with, so a repeat of that same request applies nothing a second time and
+        // reports what the first one stored, while the same token presented with any
+        // other request — another path, other content, other metadata — is a
+        // different request under an identifier that is already taken and conflicts
+        // with what the token already names. The record carries the digest of the
+        // request beside the revision the update produced, so a replay answers that
+        // revision's file even once later updates have moved the asset on; once that
+        // revision is no longer retained the file as it stands is reported, which
+        // still applies nothing.
         let token_scope = token_scope(&input.agent_space_id, &input.asset_id);
+        let fingerprint = request_fingerprint(&input);
         if let Some(token) = input.client_token.as_deref() {
-            let replayed = store
-                .replayed_id(&token_scope, token, now)
-                .and_then(|record| {
-                    let (path, version) = split_token_record(&record)?;
-                    let asset = store
+            if let Some(record) = store.replayed_id(&token_scope, token, now) {
+                if let Some((recorded, path, version)) = split_token_record(&record) {
+                    if recorded != fingerprint {
+                        return Err(UpdateAssetFileErrorModeled::ConflictException(
+                            ConflictException {
+                                message: crate::state::CLIENT_TOKEN_REUSED_MESSAGE.to_string(),
+                                // `ConflictException$reason` is "absent when no
+                                // specific reason applies", and the one reason the
+                                // model declares (`ConflictExceptionReason`) is
+                                // about a chat execution, not a reused token.
+                                reason: None,
+                            },
+                        )
+                        .into());
+                    }
+                    let replayed = store
                         .agent_spaces
                         .get(&input.agent_space_id)
-                        .and_then(|space| space.assets.get(&input.asset_id))?;
-                    asset
-                        .files_at(version)
-                        .unwrap_or(&asset.files)
-                        .get(path)
-                        .map(crate::state::AssetFileRecord::to_api)
-                });
-            if let Some(file) = replayed {
-                return Ok(UpdateAssetFileOutput { file });
+                        .and_then(|space| space.assets.get(&input.asset_id))
+                        .and_then(|asset| {
+                            asset
+                                .files_at(version)
+                                .unwrap_or(&asset.files)
+                                .get(path)
+                                .map(crate::state::AssetFileRecord::to_api)
+                        });
+                    if let Some(file) = replayed {
+                        return Ok(UpdateAssetFileOutput { file });
+                    }
+                }
             }
         }
 
@@ -241,18 +274,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
             })?;
 
-        // An update changes a file the asset already holds, so a path it holds no file
-        // at names nothing to update: the file plane's own create is what adds one.
-        let current = asset.files.get(&input.path).ok_or_else(|| {
-            UpdateAssetFileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::asset_file_not_found_message(&input.path),
-            })
-        })?;
+        // Which stored file this write lands on. An asset that holds a SET of files is
+        // written file by file, so a path it holds none at names nothing to update and
+        // the file plane's own create is what adds one. An asset that holds exactly ONE
+        // file IS that file, so a write under another path does not add a second one:
+        // it REPLACES the file the asset holds, which is how such an asset's one file
+        // is moved to another path.
+        let moved_from = if asset.files.contains_key(&input.path) {
+            None
+        } else if asset.holds_one_file() {
+            Some(asset.files.keys().next().cloned().ok_or_else(|| {
+                UpdateAssetFileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::asset_file_not_found_message(&input.path),
+                })
+            })?)
+        } else {
+            return Err(UpdateAssetFileErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::asset_file_not_found_message(&input.path),
+                },
+            )
+            .into());
+        };
+
+        // The stored file this write replaces: the one at the path written, or the one
+        // file an asset that holds exactly one holds elsewhere.
+        let current = asset
+            .files
+            .get(moved_from.as_deref().unwrap_or(input.path.as_str()))
+            .ok_or_else(|| {
+                UpdateAssetFileErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::asset_file_not_found_message(&input.path),
+                })
+            })?;
 
         // "If omitted, the existing content is unchanged" and "omitted fields retain
         // their current values": a request that names neither changes nothing, so it
-        // reports the stored file and mints no revision.
-        if input.content.is_none() && metadata_update.is_none() {
+        // reports the stored file and mints no revision. A write that MOVES the one
+        // file an asset holds changes the asset whatever else it names, so it is
+        // applied even when it names neither.
+        if input.content.is_none() && metadata_update.is_none() && moved_from.is_none() {
             return Ok(UpdateAssetFileOutput {
                 file: current.to_api(),
             });
@@ -301,27 +362,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // previous one was read with.
         let version = asset.begin_next_version(now);
         asset.mark_edited_by(editor, now);
-        let file = asset.files.get_mut(&input.path).ok_or_else(|| {
-            UpdateAssetFileErrorModeled::InternalServerException(InternalServerException {
-                message: format!("asset file {} was not persisted", input.path),
-            })
-        })?;
-        if let Some(content) = input.content {
-            file.body = content;
+        if let Some(from) = &moved_from {
+            // The file the asset holds moves to the path written: the revision just
+            // frozen keeps that file at its own path and content, and the revision
+            // this mints holds the asset's one file at the path the request named.
+            // A write that names no content moves the content the file already held.
+            let replaced = asset.files.remove(from).ok_or_else(|| {
+                UpdateAssetFileErrorModeled::InternalServerException(InternalServerException {
+                    message: format!("asset file {from} was not persisted"),
+                })
+            })?;
+            asset.files.insert(
+                input.path.clone(),
+                crate::state::AssetFileRecord {
+                    path: input.path.clone(),
+                    body: input.content.unwrap_or(replaced.body),
+                    metadata: updated_metadata.or(replaced.metadata),
+                    version,
+                    created_at: now,
+                    updated_at: now,
+                },
+            );
+        } else {
+            let file = asset.files.get_mut(&input.path).ok_or_else(|| {
+                UpdateAssetFileErrorModeled::InternalServerException(InternalServerException {
+                    message: format!("asset file {} was not persisted", input.path),
+                })
+            })?;
+            if let Some(content) = input.content {
+                file.body = content;
+            }
+            if let Some(metadata) = updated_metadata {
+                file.metadata = Some(metadata);
+            }
+            file.updated_at = now;
         }
-        if let Some(metadata) = updated_metadata {
-            file.metadata = Some(metadata);
-        }
-        file.updated_at = now;
 
         // Read the response back out of the store, so what the caller sees is what was
         // persisted.
-        let stored = file.to_api();
+        let stored = asset
+            .files
+            .get(&input.path)
+            .ok_or_else(|| {
+                UpdateAssetFileErrorModeled::InternalServerException(InternalServerException {
+                    message: format!("asset file {} was not persisted", input.path),
+                })
+            })?
+            .to_api();
 
         // The token is recorded only once the update IS stored, so a recorded token
         // never names a revision a later replay cannot read.
         if let Some(token) = input.client_token.as_deref() {
-            store.record_client_token(&token_scope, token, &token_record(&input.path, version), now);
+            store.record_client_token(
+                &token_scope,
+                token,
+                &token_record(&fingerprint, &input.path, version),
+                now,
+            );
         }
         Ok(UpdateAssetFileOutput { file: stored })
     }
@@ -334,20 +431,59 @@ fn token_scope(agent_space_id: &str, asset_id: &str) -> String {
     format!("UpdateAssetFile@{agent_space_id}/{asset_id}")
 }
 
-/// What one recorded token remembers: the file an update stored, and the revision of
-/// the asset it was stored as.
+/// What one recorded token remembers: the digest of the request it was presented
+/// with, the file that request stored, and the revision of the asset it was stored
+/// as.
 ///
-/// `AssetFilePath`'s own pattern (`^[a-zA-Z0-9_./ ()-]+$`) admits no `@`, so the
-/// separator can never occur inside the path part of a record.
-fn token_record(path: &str, version: i32) -> String {
-    format!("{path}@{version}")
+/// The digest is hexadecimal and `AssetFilePath`'s own pattern
+/// (`^[a-zA-Z0-9_./ ()-]+$`) admits neither `:` nor `@`, so neither separator can
+/// occur inside the part that precedes it.
+fn token_record(fingerprint: &str, path: &str, version: i32) -> String {
+    format!("{fingerprint}:{path}@{version}")
 }
 
-/// The path and revision a [`token_record`] names, or `None` when the record is not
-/// one this operation wrote.
-fn split_token_record(record: &str) -> Option<(&str, i32)> {
-    let (path, version) = record.rsplit_once('@')?;
-    Some((path, version.parse().ok()?))
+/// The request digest, path and revision a [`token_record`] names, or `None` when
+/// the record is not one this operation wrote.
+fn split_token_record(record: &str) -> Option<(&str, &str, i32)> {
+    let (fingerprint, stored) = record.split_once(':')?;
+    let (path, version) = stored.rsplit_once('@')?;
+    Some((fingerprint, path, version.parse().ok()?))
+}
+
+/// The digest of one `UpdateAssetFile` request: the file it writes and what it
+/// writes there, and nothing else.
+///
+/// What one recorded idempotency token remembers, so a repeat is recognised as the
+/// same request and any other request under that token as a different one. Taken
+/// through this tree's one document digest, which is a function of a document's
+/// VALUE rather than of the order its members arrived in; the content reaches it as
+/// the digest of its bytes, because a digest is what tells two bodies apart without
+/// keeping either.
+fn request_fingerprint(input: &UpdateAssetFileInput) -> String {
+    let mut parts: Vec<String> = vec![input.path.clone()];
+    match &input.content {
+        None => parts.push("no-content".to_string()),
+        Some(body) => {
+            let variant = match body {
+                AssetFileBody::Text(_) => "text",
+                AssetFileBody::Bytes(_) => "bytes",
+            };
+            let digest = ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(
+                crate::state::body_content(body),
+            ));
+            parts.push(format!("{variant}:{digest}"));
+        }
+    }
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    // An omitted `metadata` and an explicitly null one both name no metadata update,
+    // so they are the same request and digest alike.
+    ::service_common::document_fingerprint::document_fingerprint(
+        &parts,
+        input
+            .metadata
+            .as_ref()
+            .unwrap_or(&::aws_smithy_types::Document::Null),
+    )
 }
 
 /// The members an update names, or `None` when it names no metadata update at all.
@@ -403,6 +539,32 @@ fn invalid_member(member: &str, message: String) -> UpdateAssetFileError {
         field_list: Some(vec![ValidationExceptionField {
             path: member.to_string(),
             message,
+        }]),
+    })
+    .into()
+}
+
+/// The JSON pointer of the member a file's content arrives in, which a refusal of a
+/// value past its modelled bound names.
+const CONTENT_MEMBER: &str = "/content";
+
+/// Refuse a value longer than the `@length` maximum the model declares for the
+/// member at `pointer`: the 400 `ValidationException` this service states a
+/// modelled-constraint violation in, naming the member and the length it carries.
+fn over_modelled_length(pointer: &str, length: usize) -> UpdateAssetFileError {
+    UpdateAssetFileErrorModeled::ValidationException(ValidationException {
+        message: crate::state::length_validation_message(
+            pointer,
+            length,
+            crate::state::MAX_ASSET_CONTENT_BYTES,
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: pointer.to_string(),
+            message: crate::state::length_constraint_message(
+                pointer,
+                length,
+                crate::state::MAX_ASSET_CONTENT_BYTES,
+            ),
         }]),
     })
     .into()

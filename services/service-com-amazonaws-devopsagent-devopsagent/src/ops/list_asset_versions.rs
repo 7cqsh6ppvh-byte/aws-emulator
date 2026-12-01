@@ -184,7 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => None,
             Some(token) => Some(crate::state::decode_version_token(token).ok_or_else(|| {
                 ListAssetVersionsErrorModeled::ValidationException(ValidationException {
-                    message: crate::state::INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+                    message: crate::state::INVALID_ASSET_VERSION_TOKEN_MESSAGE.to_string(),
                     field_list: None,
                 })
             })?),

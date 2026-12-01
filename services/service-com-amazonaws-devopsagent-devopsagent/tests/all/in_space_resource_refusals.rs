@@ -180,9 +180,15 @@ struct Inner {
 }
 
 /// The create request the asset plane serves, holding one file.
+///
+/// A `skill` is a BUNDLE type, so the asset holds a SET of files: a path it holds no
+/// file at names nothing to read, update or delete, which is what these rows are
+/// about. An asset of a single-document type has its own rule — a write under
+/// another path replaces the one file it holds — covered by `asset_file_updates`.
 fn asset_request(path: &str) -> Value {
     json!({
-        "assetType": "runbook",
+        "assetType": "skill",
+        "metadata": {"name": "in-space refusals"},
         "content": {"file": {"path": path, "body": {"text": "step 1"}}},
     })
 }
@@ -607,15 +613,18 @@ async fn a_missing_resource_in_a_reachable_space_names_only_what_was_asked_for()
         }
     }
     for (wire_path, named) in absent_paths() {
-        let expected = format!("Asset file not found: {named}");
+        let expected = format!("Resource not found: {named}");
         let file = format!(
             "/asset/agent-space/{space}/assets/{}/files/{wire_path}",
             held.asset
         );
+        // A DELETE of such a path is refused too, but as a request naming no file of
+        // the asset (HTTP 400 `ValidationException`) rather than as a missing
+        // resource — the rows here are the 404 family, and the delete's own arm is
+        // owned by `asset_metadata_and_deletion`.
         for (op, method, body) in [
             ("GetAssetFile", "GET", None),
             ("UpdateAssetFile", "PATCH", Some(file_body.clone())),
-            ("DeleteAssetFile", "DELETE", None),
         ] {
             rows.push(MissingRow {
                 case: format!("{op} {wire_path:?}"),

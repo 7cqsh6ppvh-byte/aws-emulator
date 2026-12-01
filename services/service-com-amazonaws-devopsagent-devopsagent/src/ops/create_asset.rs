@@ -163,6 +163,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The model bounds the content an asset carries — `AssetFileText`,
+        // `AssetFileBytes` and `AssetZipBytes` at `@length(max: 6291456)` — but a
+        // member of a UNION is not reached by the constraint walk that refuses a
+        // request before this handler runs, so the bound is stated here, and FIRST:
+        // a value past a modelled bound is a request this service never accepted,
+        // whatever the state of the space it names.
+        if let Some((pointer, length)) =
+            crate::state::content_length_violation(&input.content, CONTENT_MEMBER)
+        {
+            return Err(over_modelled_length(&pointer, length));
+        }
+
         let mut store = state.lock();
         let now = ::std::time::SystemTime::now();
 
@@ -200,16 +212,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let metadata = asset_metadata(input.metadata, &input.asset_type)?;
         let files = content_files(&input.content, now)?;
-        let source_url = match &input.content {
-            AssetContent::sourceUrl(source) => Some(source.url.clone()),
-            AssetContent::File(_) | AssetContent::Zip(_) => None,
-        };
         // Whether this asset's content IS one file is settled by the variant the
         // create carried, not by how many files it happened to materialise: a
         // bundle of one entry is still a set of files.
         let content_is_one_file = matches!(&input.content, AssetContent::File(_));
+        // What the content itself says about the asset: a bundle carries the item's
+        // own description, so the create need not repeat it.
+        let description = ContentDescription {
+            is_a_bundle: matches!(&input.content, AssetContent::Zip(_)),
+            described_name: crate::state::bundle_described_name(&files),
+        };
+        let metadata = asset_metadata(input.metadata, &input.asset_type, &description)?;
+        let source_url = match &input.content {
+            AssetContent::sourceUrl(source) => Some(source.url.clone()),
+            AssetContent::File(_) | AssetContent::Zip(_) => None,
+        };
 
         // Every asset is a stored record under its agent space, so the number of them
         // one space can hold is bounded: past the quota this operation answers the
@@ -290,6 +308,20 @@ fn token_scope(agent_space_id: &str) -> String {
     format!("CreateAsset@{agent_space_id}")
 }
 
+/// What the CONTENT of a create says about the asset itself.
+///
+/// `AssetContent` is "a single file, a zip bundle, or a source URL to import from",
+/// and a bundle is the item itself — its entry point carries the item's own
+/// description — so a create that supplies one has already described what a create
+/// that supplies a single file has to describe in `metadata`.
+struct ContentDescription {
+    /// Whether the content is a bundle, i.e. describes the item itself.
+    is_a_bundle: bool,
+    /// The name the bundle describes the item by, when it carries one
+    /// ([`crate::state::bundle_described_name`]).
+    described_name: Option<String>,
+}
+
 /// The metadata to persist for a new asset.
 ///
 /// `CreateAssetInput$metadata` is "the metadata describing this asset", i.e. the
@@ -298,13 +330,21 @@ fn token_scope(agent_space_id: &str) -> String {
 /// a type that requires no field and was created without metadata holds an empty
 /// set of members rather than nothing.
 ///
+/// What an asset of a type the service models DESCRIBES is that type's own schema
+/// ([`crate::state::stored_asset_metadata`]), so only the members that schema
+/// defines are persisted; a member it does not define describes nothing about an
+/// item of that type and is not stored. A bundle's entry point describes the item
+/// too, so what it names is stored beside what the request described.
+///
 /// What metadata an asset MUST carry belongs to its asset type
 /// ([`crate::state::ASSET_TYPE_RULES`]): a create that omits a field the type
 /// requires is refused with HTTP 400 `ValidationException` naming that field and
-/// the type that requires it.
+/// the type that requires it — unless the content IS a bundle, which already
+/// describes the item, so nothing of the description is asked for twice.
 fn asset_metadata(
     metadata: Option<::aws_smithy_types::Document>,
     asset_type: &str,
+    description: &ContentDescription,
 ) -> Result<::aws_smithy_types::Document, CreateAssetError> {
     let metadata = match metadata {
         None | Some(::aws_smithy_types::Document::Null) => crate::state::empty_metadata(),
@@ -343,26 +383,42 @@ fn asset_metadata(
     // A type with no rule imposes no metadata requirement of its own, so its
     // metadata is persisted as the caller described it.
     if let Some(rule) = crate::state::asset_type_rule(asset_type) {
-        for field in rule.required_metadata {
-            if !crate::state::metadata_field_is_provided(&metadata, field) {
-                return Err(CreateAssetErrorModeled::ValidationException(
-                    ValidationException {
-                        message: crate::state::missing_metadata_field_message(
-                            field,
-                            rule.display_name,
-                        ),
-                        field_list: Some(vec![ValidationExceptionField {
-                            path: format!("metadata.{field}"),
+        // The content of a bundle create describes the item, so the request is not
+        // asked to describe it a second time.
+        if !description.is_a_bundle {
+            for field in rule.required_metadata {
+                if !crate::state::metadata_field_is_provided(&metadata, field) {
+                    return Err(CreateAssetErrorModeled::ValidationException(
+                        ValidationException {
                             message: crate::state::missing_metadata_field_message(
                                 field,
                                 rule.display_name,
                             ),
-                        }]),
-                    },
-                )
-                .into());
+                            field_list: Some(vec![ValidationExceptionField {
+                                path: format!("metadata.{field}"),
+                                message: crate::state::missing_metadata_field_message(
+                                    field,
+                                    rule.display_name,
+                                ),
+                            }]),
+                        },
+                    )
+                    .into());
+                }
             }
         }
+    }
+
+    // Only the members the type's own schema defines are persisted, and the name the
+    // bundle describes the item by is one of them: a create that supplied the bundle
+    // described the item through it, so the asset is stored carrying that name.
+    let mut metadata = crate::state::stored_asset_metadata(metadata, asset_type);
+    if let (Some(name), ::aws_smithy_types::Document::Object(members)) =
+        (&description.described_name, &mut metadata)
+    {
+        members
+            .entry(crate::state::BUNDLE_NAME_MEMBER.to_string())
+            .or_insert_with(|| ::aws_smithy_types::Document::String(name.clone()));
     }
     Ok(metadata)
 }
@@ -461,6 +517,32 @@ fn zip_content_rejected(rejection: crate::state::AssetContentRejection) -> Creat
 /// The member a zip bundle arrives in, named by a refusal of one so the caller can
 /// fix the request from the message alone.
 const ZIP_MEMBER: &str = "content.zip.zipFile";
+
+/// The JSON pointer of the member an asset's content arrives in, which a refusal of
+/// a value past its modelled bound names.
+const CONTENT_MEMBER: &str = "/content";
+
+/// Refuse a value longer than the `@length` maximum the model declares for the
+/// member at `pointer`: the 400 `ValidationException` this service states a
+/// modelled-constraint violation in, naming the member and the length it carries.
+fn over_modelled_length(pointer: &str, length: usize) -> CreateAssetError {
+    CreateAssetErrorModeled::ValidationException(ValidationException {
+        message: crate::state::length_validation_message(
+            pointer,
+            length,
+            crate::state::MAX_ASSET_CONTENT_BYTES,
+        ),
+        field_list: Some(vec![ValidationExceptionField {
+            path: pointer.to_string(),
+            message: crate::state::length_constraint_message(
+                pointer,
+                length,
+                crate::state::MAX_ASSET_CONTENT_BYTES,
+            ),
+        }]),
+    })
+    .into()
+}
 
 /// Refuse the content as invalid: a 400 `ValidationException` naming the member the
 /// content arrived in, so the caller can fix the request from the message alone.

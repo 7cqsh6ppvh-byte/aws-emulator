@@ -138,6 +138,34 @@ fn zip_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
     buffer.into_inner()
 }
 
+/// The members of `described` the service STORES for an asset of `asset_type`: the
+/// ones the type's own item schema defines, or every member for a type this service
+/// models no item schema for.
+///
+/// Source: this service's own asset type table (`ASSET_TYPE_RULES` in
+/// `src/state.rs`), whose `described_metadata` is that schema.
+fn stored_metadata_for(asset_type: &str, described: Option<&Value>) -> Value {
+    let Some(described) = described else {
+        return json!({});
+    };
+    let Some(rule) = ASSET_TYPE_RULES
+        .iter()
+        .find(|rule| rule.asset_type == asset_type)
+    else {
+        return described.clone();
+    };
+    let Some(members) = described.as_object() else {
+        return described.clone();
+    };
+    Value::Object(
+        members
+            .iter()
+            .filter(|(field, _)| rule.described_metadata.contains(&field.as_str()))
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect(),
+    )
+}
+
 /// RULE: a create persists the asset and a read answers exactly what was
 /// persisted — for every shape of `content` and `metadata` the model allows.
 #[tokio::test]
@@ -278,10 +306,14 @@ async fn created_asset_is_returned_unchanged_by_get() {
             "case {case:?}: assetType came back as {:?}",
             asset["assetType"]
         );
-        // `Asset$metadata` is required: the members the request described, or none
-        // at all, completed with the lifecycle state the SERVICE maintains in that
-        // document — see the `status` rule in `asset_metadata_and_deletion`.
-        let mut expected_metadata = input.get("metadata").cloned().unwrap_or_else(|| json!({}));
+        // `Asset$metadata` is required: the members its asset TYPE describes an item
+        // by out of the ones the request described, or none at all, completed with
+        // the lifecycle state the SERVICE maintains in that document — see the
+        // `status` and schema rules in `asset_metadata_and_deletion`.
+        let mut expected_metadata = stored_metadata_for(
+            input["assetType"].as_str().unwrap_or_default(),
+            input.get("metadata"),
+        );
         expected_metadata["status"] = json!(
             service_com_amazonaws_devopsagent_devopsagent::state::ASSET_STATUS_ACTIVE
         );

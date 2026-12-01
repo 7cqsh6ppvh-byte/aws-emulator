@@ -138,22 +138,19 @@ pub(crate) async fn create_asset_of_type(
         .to_string()
 }
 
-/// Create an `artifact` asset whose content is `content`, and return its id.
+/// Create a `skill` asset whose content is `content`, and return its id.
+///
+/// A `skill` is a BUNDLE type — an asset of it holds a SET of files — so the file
+/// plane can create a file in one; how many files an asset of a single-document
+/// type holds is the subject of
+/// [`the_refused_second_file_leaves_the_single_file_asset_as_it_was`].
 pub(crate) async fn create_asset(
     router: &MultiServiceRouter,
     space: &str,
     case: &str,
     content: Value,
 ) -> String {
-    create_asset_of_type(
-        router,
-        space,
-        case,
-        "artifact",
-        json!({"title": case}),
-        content,
-    )
-    .await
+    create_asset_of_type(router, space, case, "skill", json!({"name": case}), content).await
 }
 
 /// A zip archive carrying `entries`, built with the same crate the handler reads

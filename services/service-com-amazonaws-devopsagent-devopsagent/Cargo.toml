@@ -32,6 +32,11 @@ sha2 = { workspace = true }
 # Reads the zip bundle an asset's content can arrive as, so its entries become the
 # asset's files, and writes the bundle an asset's content is exported as.
 zip = { version = "9", default-features = false, features = ["deflate"] }
+# `yaml-rust2`: a skill bundle's entry point carries the skill's own description as a
+# YAML front-matter block, which is where the skill's name comes from when the create
+# supplies the bundle instead of describing it; yaml-rust2 is the pure-Rust YAML 1.2
+# reader the other services that read caller YAML in this tree use.
+yaml-rust2 = { version = "0.10", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

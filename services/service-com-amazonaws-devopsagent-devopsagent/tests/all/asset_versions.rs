@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_devopsagent_devopsagent::state::{
-    ACCESS_DENIED_MESSAGE, INVALID_PAGINATION_TOKEN_MESSAGE, MAX_ASSET_VERSIONS_RETAINED,
+    ACCESS_DENIED_MESSAGE, INVALID_ASSET_VERSION_TOKEN_MESSAGE, MAX_ASSET_VERSIONS_RETAINED,
 };
 
 /// A SigV4 credential scope naming this service's signing name (`aidevops`), which
@@ -141,7 +141,8 @@ const EXTRA: &str = "extra.md";
 ///
 /// Every file comes from the create, so the asset is at its FIRST revision when a
 /// case starts: adding a file is itself a change to the asset's content, which
-/// would mint a revision of its own.
+/// would mint a revision of its own. A `skill` is a BUNDLE type, so the asset holds
+/// the set of files its bundle materialised.
 async fn create_asset(router: &MultiServiceRouter, space: &str, case: &str) -> String {
     let zip = aws_smithy_types::base64::encode(zip_bundle(&[
         (BUNDLED, b"bundled"),
@@ -152,8 +153,8 @@ async fn create_asset(router: &MultiServiceRouter, space: &str, case: &str) -> S
         "POST",
         &format!("/asset/agent-space/{space}/assets"),
         Some(json!({
-            "assetType": "artifact",
-            "metadata": {"title": case},
+            "assetType": "skill",
+            "metadata": {"name": case},
             "content": {"zip": {"zipFile": zip}},
         })),
     )
@@ -362,11 +363,18 @@ async fn the_listing_reports_every_retained_revision_of_the_asset() {
         let current = asset_now["version"]
             .as_i64()
             .unwrap_or_else(|| panic!("case {case:?}: no asset version in {asset_now}"));
+        // The revision the row's changes start from: the asset's content arrived as
+        // a bundle and the setup created one more file in it, and each of those is a
+        // change to the asset's content, so the baseline is read off the asset
+        // rather than assumed.
+        let seeded = created["version"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("case {case:?}: no asset version in {created}"));
         assert_eq!(
             current,
-            1 + minted as i64,
+            seeded + minted as i64,
             "case {case:?}: expected the asset at revision {}, got {current}",
-            1 + minted
+            seeded + minted as i64
         );
 
         let body = list_versions(&router, &space, &asset, case, "").await;
@@ -489,6 +497,8 @@ async fn pagination_walks_the_whole_history_once() {
         .await;
     }
 
+    // The asset's content arrived as a bundle of both files (revision 1) and five
+    // content updates follow.
     let whole = items(case, &list_versions(&router, &space, &asset, case, "").await);
     assert_eq!(
         whole.len(),
@@ -605,7 +615,7 @@ async fn an_unreachable_space_or_a_foreign_token_is_refused() {
             query: "?nextToken=not-a-token".to_string(),
             status: 400,
             code: "ValidationException",
-            message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+            message: INVALID_ASSET_VERSION_TOKEN_MESSAGE.to_string(),
         },
         Refusal {
             case: "a nextToken with the right prefix but no cursor",
@@ -614,7 +624,7 @@ async fn an_unreachable_space_or_a_foreign_token_is_refused() {
             query: "?nextToken=v1:zzzz".to_string(),
             status: 400,
             code: "ValidationException",
-            message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+            message: INVALID_ASSET_VERSION_TOKEN_MESSAGE.to_string(),
         },
         Refusal {
             case: "a nextToken issued for another listing",
@@ -628,7 +638,7 @@ async fn an_unreachable_space_or_a_foreign_token_is_refused() {
             ),
             status: 400,
             code: "ValidationException",
-            message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+            message: INVALID_ASSET_VERSION_TOKEN_MESSAGE.to_string(),
         },
     ];
 
@@ -676,6 +686,8 @@ async fn an_unreachable_space_or_a_foreign_token_is_refused() {
     );
     assert_eq!(
         listed.len(),
+        // Every file came from the create, so the asset holds its first revision
+        // alone.
         1,
         "case \"after the refusals\": expected the asset's one revision, got {listed:?}"
     );
