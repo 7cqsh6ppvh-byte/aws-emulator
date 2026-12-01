@@ -110,6 +110,7 @@
 use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel, LocaleUnavailable};
+use crate::state::code_hook::CodeHookFailed;
 use crate::state::{AttributesRefused, SessionKey, SessionStoreFull, TurnRefused};
 use std::time::SystemTime;
 
@@ -180,6 +181,28 @@ fn turn_refused(error: TurnRefused) -> RecognizeTextError {
         TurnRefused::Seed(seed) => seed_refused(seed),
         TurnRefused::StoreFull(full) => store_full(full),
     }
+}
+
+/// The Lambda code hook this turn had to run answered nothing this service can
+/// read, or nothing at all.
+///
+/// A failure of the DEPENDENCY the turn reached rather than of the request, so it
+/// is the modelled `DependencyFailedException` (HTTP 424): what the function was
+/// to decide — the dialog state, the messages, the fulfilment — is unknown, and
+/// answering the engine's own half-finished turn would report a conversation
+/// Amazon Lex V2 never settled. A failure of THIS service — the event it owes the
+/// function could not be written — is its own modelled server error instead,
+/// since nothing about the request or the function is wrong with it.
+fn code_hook_failed(error: CodeHookFailed) -> RecognizeTextError {
+    let message = error.message();
+    if error.is_internal() {
+        return RecognizeTextErrorModeled::InternalServerException(InternalServerException {
+            message,
+        })
+        .into();
+    }
+    RecognizeTextErrorModeled::DependencyFailedException(DependencyFailedException { message })
+        .into()
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -257,8 +280,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
-
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RecognizeTextErrorModeled::InternalServerException(InternalServerException {
                 message: "the Lex V2 runtime session store is unavailable".to_string(),
@@ -296,7 +317,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // second copy of it.
         let turn = crate::state::take_turn(
             &state,
-            key,
+            key.clone(),
             now,
             &input.text,
             &model,
@@ -304,6 +325,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.request_attributes.as_ref(),
         )
         .map_err(turn_refused)?;
+
+        // The LAMBDA CODE HOOK the turn owes, which the bot alias this request
+        // was addressed to names for this locale: where the matched intent
+        // enables one, the function runs inside the turn and what it returned —
+        // the dialog state and the messages — is what the turn reports, rather
+        // than the step the dialog engine settled on with no hook
+        // ([`crate::state::code_hook`], which the sibling `RecognizeUtterance`
+        // drives the same way).
+        let turn = crate::state::code_hook::run_code_hooks(
+            &*self.engine,
+            &state,
+            ctx,
+            &key,
+            now,
+            &model,
+            &input.text,
+            // "If the value is `text/plain;charset=utf-8`, Amazon Lex V2 returns
+            // text in the response": this operation answers with text alone, so
+            // that is the format the event reports the turn will be answered in.
+            crate::state::TEXT_CONTENT_TYPE,
+            input.request_attributes.as_ref(),
+            turn,
+        )
+        .await
+        .map_err(code_hook_failed)?;
 
         Ok(RecognizeTextOutput {
             messages: Some(turn.messages),

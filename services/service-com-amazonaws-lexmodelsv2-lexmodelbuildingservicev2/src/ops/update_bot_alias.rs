@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateBotAlias
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateBotAlias`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateBotAlias::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Updates the configuration of an existing bot alias: the version it points at, the
+//! per-locale settings that name the Lambda code hook of each locale, its logging and
+//! its sentiment analysis — the record the Lex V2 runtime resolves every turn against.
 //!
 //! ## Shape of an operation
 //!
@@ -186,18 +181,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateBotAlias` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateBotAliasErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateBotAlias"))
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateBotAliasErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the Lex Models V2 store is unavailable".to_string()),
+            })
+        })?;
+
+        let mut store = state.lock();
+
+        // An alias is an alias OF a bot, and the one this call updates has to be there to
+        // update: both are the sentence this service states when a resource the request
+        // names does not resolve.
+        if store.settled_bot(&input.bot_id).is_none()
+            || store
+                .settled_bot_alias(&input.bot_id, &input.bot_alias_id)
+                .is_none()
+        {
+            return Err(parent_not_found());
+        }
+
+        // "The new bot version to assign to the bot alias" has to be a version the bot
+        // really has, exactly as `CreateBotAlias` requires of the version it points at: an
+        // alias routing to a version nothing holds would route nowhere. The member is
+        // optional, and an update naming none leaves the alias on the bot's working copy,
+        // which every bot has — the version a create naming none points at.
+        let bot_version = input
+            .bot_version
+            .unwrap_or_else(|| crate::state::DRAFT_BOT_VERSION.to_string());
+        if bot_version != crate::state::DRAFT_BOT_VERSION
+            && !store.bot_version_exists(&input.bot_id, &bot_version)
+        {
+            return Err(parent_not_found());
+        }
+
+        // "The name must be unique for the bot" (`CreateBotAlias$botAliasName`), so a
+        // rename onto a name ANOTHER alias of the bot holds conflicts with that alias —
+        // while an update that keeps the alias's own name is not a conflict with itself.
+        let renaming_to_a_taken_name = store.bot_aliases_of_bot(&input.bot_id).any(|alias| {
+            alias.bot_alias_name == input.bot_alias_name && alias.bot_alias_id != input.bot_alias_id
+        });
+        if renaming_to_a_taken_name {
+            return Err(UpdateBotAliasErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::name_already_exists(
+                    crate::state::BOT_ALIAS_RESOURCE_LABEL,
+                    &input.bot_alias_name,
+                )),
+            })
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let Some(alias) = store
+            .bot_aliases
+            .get_mut(&crate::state::bot_alias_key(&input.bot_id, &input.bot_alias_id))
+        else {
+            return Err(parent_not_found());
+        };
+
+        // An update REPLACES the alias's configuration — every member is "the new …" or
+        // "the updated …" of its own documentation — so an omitted optional member clears
+        // what was stored rather than leaving the old value in place, the same way
+        // `UpdateBot` replaces a bot's definition. That is what lets a client repoint an
+        // alias's code hook: the settings this call carries are the ones the runtime reads
+        // on the next turn.
+        alias.bot_alias_name = input.bot_alias_name;
+        alias.description = input.description;
+        alias.bot_alias_locale_settings = input.bot_alias_locale_settings;
+        alias.conversation_log_settings = input.conversation_log_settings;
+        alias.sentiment_analysis_settings = input.sentiment_analysis_settings;
+        // This call is the one that pointed the alias at that version, so it closes the
+        // episode in force and opens one on the new version — and a call naming the version
+        // already in force leaves the history exactly as it is
+        // ([`crate::state::BotAlias::point_at_version`]).
+        alias.point_at_version(&bot_version, now);
+        alias.last_updated_date_time = now;
+
+        Ok(UpdateBotAliasOutput {
+            bot_alias_id: Some(alias.bot_alias_id.clone()),
+            bot_alias_name: Some(alias.bot_alias_name.clone()),
+            description: alias.description.clone(),
+            bot_version: Some(alias.bot_version.clone()),
+            bot_alias_locale_settings: alias.bot_alias_locale_settings.clone(),
+            conversation_log_settings: alias.conversation_log_settings.clone(),
+            sentiment_analysis_settings: alias.sentiment_analysis_settings.clone(),
+            // "The current status of the bot alias": the status the alias holds, which an
+            // update of its configuration does not move — an alias that was ready for use
+            // stays ready for use.
+            bot_alias_status: Some(alias.bot_alias_status.clone()),
+            bot_id: Some(alias.bot_id.clone()),
+            creation_date_time: Some(crate::state::to_date_time(alias.creation_date_time)),
+            last_updated_date_time: Some(crate::state::to_date_time(
+                alias.last_updated_date_time,
+            )),
+        })
     }
+}
+
+/// The refusal for a bot, an alias or a bot version the request names that does not
+/// resolve.
+///
+/// `PreconditionFailedException` (HTTP 412) and not `ResourceNotFoundException`: this
+/// operation does not declare the latter
+/// (`smithy_query(query="operation",operation="UpdateBotAlias")`), and the sentence is the
+/// one this service states for every parent a request names that is not there — the same
+/// one `CreateBotAlias` answers for a bot or a version it cannot resolve.
+fn parent_not_found() -> UpdateBotAliasError {
+    UpdateBotAliasErrorModeled::PreconditionFailedException(PreconditionFailedException {
+        message: Some(crate::state::PARENT_RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+    })
+    .into()
 }

@@ -167,6 +167,7 @@
 use super::types::*;
 use crate::state::bot_definition::SeedRefused;
 use crate::state::bot_model::{built_locale, AddressRefused, BotLocaleModel, LocaleUnavailable};
+use crate::state::code_hook::CodeHookFailed;
 use crate::state::headers::{
     decode_string_map, decode_struct, encode_list_member, encode_map_member, encode_struct_member,
     encode_text, member_schema, HeaderRejected,
@@ -344,6 +345,23 @@ fn content_type_refused(refused: ResponseContentTypeRefused) -> RecognizeUtteran
     }
 }
 
+/// The Lambda code hook this turn had to run answered nothing this service can
+/// read, or nothing at all: the modelled dependency failure, worded by
+/// [`CodeHookFailed`] — the same refusal the sibling `RecognizeText` gives, since
+/// the reason belongs to the hook and not to the encoding that carried the turn.
+/// A failure of THIS service — the event it owes the function could not be
+/// written — is its own modelled server error instead.
+fn code_hook_failed(error: CodeHookFailed) -> RecognizeUtteranceError {
+    let message = error.message();
+    if error.is_internal() {
+        return internal(message);
+    }
+    RecognizeUtteranceErrorModeled::DependencyFailedException(DependencyFailedException {
+        message,
+    })
+    .into()
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -419,8 +437,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
-
         // --- what the request carries, and whether this emulator can read it ---
 
         // The format of the input stream decides what can be recognized from
@@ -539,7 +555,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // messages and interpretations for the same input.
         let turn = crate::state::take_turn(
             &state,
-            key,
+            key.clone(),
             now,
             &transcript,
             &model,
@@ -547,6 +563,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             request_attributes.as_ref(),
         )
         .map_err(turn_refused)?;
+
+        // The LAMBDA CODE HOOK the turn owes, read off the alias this request
+        // addressed: the same leg of the same turn the sibling `RecognizeText`
+        // runs ([`crate::state::code_hook`]), so a bot whose intent enables a
+        // code hook is served the same way whichever encoding carried the
+        // utterance.
+        let turn = crate::state::code_hook::run_code_hooks(
+            &*self.engine,
+            &state,
+            ctx,
+            &key,
+            now,
+            &model,
+            &transcript,
+            &content_type,
+            request_attributes.as_ref(),
+            turn,
+        )
+        .await
+        .map_err(code_hook_failed)?;
 
         // --- the response, encoded as the model documents ---
 

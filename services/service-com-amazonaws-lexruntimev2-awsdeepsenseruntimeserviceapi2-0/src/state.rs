@@ -14,10 +14,12 @@
 //! the structured `x-amz-lex-*` headers `PutSession` and `RecognizeUtterance`
 //! answer with, [`bot_model`], the built bot locale a call is served against,
 //! [`bot_definition`], what that bot says about a dialog state a caller seeds,
-//! and [`nlu`], the interpretation and dialog of one turn.
+//! [`code_hook`], the Lambda function the addressed alias runs for a turn, and
+//! [`nlu`], the interpretation and dialog of one turn.
 
 pub mod bot_definition;
 pub mod bot_model;
+pub mod code_hook;
 pub mod headers;
 pub mod nlu;
 

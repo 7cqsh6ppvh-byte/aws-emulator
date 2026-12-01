@@ -145,6 +145,12 @@ pub struct ModelIntent {
     /// the intent is ready for fulfillment"? An intent that names no such hook
     /// is fulfilled by the bot itself.
     pub fulfillment_by_code_hook: bool,
+    /// Is a Lambda function invoked while the DIALOG of this intent is being
+    /// conducted — an enabled `dialogCodeHook`, which "determines whether Amazon
+    /// Lex V2 invokes a Lambda function during each turn of a conversation"? The
+    /// setting says only WHETHER one runs: which function it is belongs to the
+    /// alias the turn is addressed through ([`crate::state::code_hook`]).
+    pub dialog_by_code_hook: bool,
 }
 
 impl ModelIntent {
@@ -410,6 +416,13 @@ pub fn built_locale<Eng: Send + Sync + 'static>(
                 .fulfillment_code_hook
                 .as_ref()
                 .is_some_and(|hook| hook.enabled && hook.active.unwrap_or(true)),
+            // "enabled — Enables the dialog code hook so that it processes user
+            // requests" (`DialogCodeHookSettings`), the only member that shape
+            // carries.
+            dialog_by_code_hook: intent
+                .dialog_code_hook
+                .as_ref()
+                .is_some_and(|hook| hook.enabled),
         })
         .collect();
 

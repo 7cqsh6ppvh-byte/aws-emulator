@@ -377,6 +377,7 @@ mod tests {
                 confirmation_messages: vec![plain("Shall I order it?")],
                 closing_messages: vec![plain("Your order is placed")],
                 fulfillment_by_code_hook: false,
+                dialog_by_code_hook: false,
             }],
         }
     }

@@ -14,6 +14,12 @@ service-common = { path = "../common" }
 # the runtime reads that store rather than inventing a bot of its own.
 service-com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2 = { path = "../service-com-amazonaws-lexmodelsv2-lexmodelbuildingservicev2" }
 engine = { workspace = true }
+# The AWS SDK for AWS Lambda, driven over the in-process callback
+# (`OperationContext::callback`): the code hook a bot alias names for a locale is a
+# Lambda function of this emulator, so `state::code_hook` invokes it there rather
+# than deciding a turn without it. Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-lambda = { version = "1", default-features = false }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }

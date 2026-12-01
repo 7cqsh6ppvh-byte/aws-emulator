@@ -849,8 +849,10 @@ async fn an_alias_reports_the_version_episode_it_was_created_in() {
 /// naming the version of the episode in force is no event at all.
 ///
 /// The rows drive the stored record directly, with the instants written into the test
-/// rather than read off the host clock, because the version of an alias is re-pointed by
-/// `UpdateBotAlias`, which this emulator does not serve yet.
+/// rather than read off the host clock, so the episodes a sequence of pointers leaves
+/// behind are asserted without a clock: the call that re-points an alias
+/// (`UpdateBotAlias`) is driven end to end in
+/// `core/router/tests/all/lexv2_runtime_alias_code_hook.rs`.
 #[test]
 fn re_pointing_an_alias_closes_the_episode_in_force_and_opens_the_next() {
     let base = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
@@ -1012,4 +1014,318 @@ async fn a_version_an_alias_points_at_is_in_use_until_the_check_is_skipped() {
             "case {case:?}: expected {expected}, got {status} {response:?}"
         );
     }
+}
+
+// The alias a caller UPDATES
+// ---------------------------------------------------------------------------
+
+/// Update one alias: `UpdateBotAlias` is `PUT /bots/{botId}/botaliases/{botAliasId}`, the
+/// same URI `DescribeBotAlias` reads under `GET`.
+async fn update_alias(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    bot_alias_id: &str,
+    body: Value,
+) -> (u16, Value) {
+    call(router, "PUT", &alias_uri(bot_id, bot_alias_id), Some(body)).await
+}
+
+/// A function ARN inside the modelled `LambdaARN` pattern
+/// (`^arn:aws:lambda:[a-z]+-[a-z]+-[0-9]:[0-9]{12}:function:[a-zA-Z0-9-_]+…$`), which is
+/// what a locale's `codeHookSpecification` names.
+fn lambda_arn(name: &str) -> String {
+    format!("arn:aws:lambda:us-east-1:000000000000:function:{name}")
+}
+
+/// The `lambdaARN` the alias `described` names for `en_US`, or the empty string where its
+/// settings name no function at all.
+fn locale_code_hook(described: &Value) -> String {
+    described
+        .pointer("/botAliasLocaleSettings/en_US/codeHookSpecification/lambdaCodeHook/lambdaARN")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// RULE: an update REPLACES the alias's configuration — every member of it is "the new …" or
+/// "the updated …" of its own documentation — so the next read reports exactly what the
+/// update carried: the version the alias points at, the per-locale settings that name each
+/// locale's Lambda code hook, its logging and its description, with an omitted optional
+/// member cleared rather than left in place.
+///
+/// The rows differ along what the rule generalises over: whether the update names a VERSION
+/// or leaves the alias on the bot's working copy, whether its locale settings name a code
+/// hook, name a DIFFERENT one, or name none, and whether it carries a description.
+#[tokio::test]
+async fn an_update_replaces_the_aliass_configuration() {
+    let router = emulator();
+    let (bot_id, bot_version) = bot_with_a_version(&router, "AliasUpdateBot").await;
+    let (status, created) = create_alias(
+        &router,
+        &bot_id,
+        json!({
+            "botAliasName": "Prod",
+            "botVersion": bot_version,
+            "description": "the alias as it was created",
+            "botAliasLocaleSettings": {
+                "en_US": {
+                    "enabled": true,
+                    "codeHookSpecification": {
+                        "lambdaCodeHook": {
+                            "lambdaARN": lambda_arn("north-hook"),
+                            "codeHookInterfaceVersion": "1.0",
+                        },
+                    },
+                },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "setup: expected CreateBotAlias to answer 202, got {status} {created:?}"
+    );
+    let bot_alias_id = text(&created, "botAliasId");
+    // The create schedules the alias's own `Available`, so the rows below run against an
+    // alias that has reached it: what they assert is that an UPDATE leaves it there.
+    let settled = settled_alias(&router, &bot_id, &bot_alias_id).await;
+    assert_eq!(
+        text(&settled, "botAliasStatus"),
+        state::BOT_ALIAS_STATUS_AVAILABLE,
+        "setup: the created alias must reach Available, got {settled:?}"
+    );
+
+    // (case, the update's body beyond its required name, the version it must leave the
+    // alias on, the function its en_US settings must name, the description it must hold)
+    let rows: Vec<(&str, Value, String, String, &str)> = vec![
+        (
+            "a repointing of the locale's code hook at another function",
+            json!({
+                "botVersion": bot_version,
+                "botAliasLocaleSettings": {
+                    "en_US": {
+                        "enabled": true,
+                        "codeHookSpecification": {
+                            "lambdaCodeHook": {
+                                "lambdaARN": lambda_arn("south-hook"),
+                                "codeHookInterfaceVersion": "1.0",
+                            },
+                        },
+                    },
+                },
+                "description": "the alias after the repointing",
+            }),
+            bot_version.clone(),
+            lambda_arn("south-hook"),
+            "the alias after the repointing",
+        ),
+        (
+            "settings that enable the locale and name no function",
+            json!({
+                "botVersion": bot_version,
+                "botAliasLocaleSettings": { "en_US": { "enabled": true } },
+            }),
+            bot_version.clone(),
+            String::new(),
+            "",
+        ),
+        (
+            "an update carrying nothing but the name, which points it at the working copy",
+            json!({}),
+            state::DRAFT_BOT_VERSION.to_string(),
+            String::new(),
+            "",
+        ),
+        (
+            "a repointing back at the numbered version, with the hook again",
+            json!({
+                "botVersion": bot_version,
+                "botAliasLocaleSettings": {
+                    "en_US": {
+                        "enabled": true,
+                        "codeHookSpecification": {
+                            "lambdaCodeHook": {
+                                "lambdaARN": lambda_arn("north-hook"),
+                                "codeHookInterfaceVersion": "1.0",
+                            },
+                        },
+                    },
+                },
+            }),
+            bot_version.clone(),
+            lambda_arn("north-hook"),
+            "",
+        ),
+    ];
+
+    for (case, extra, expected_version, expected_hook, expected_description) in &rows {
+        let mut body = json!({ "botAliasName": "Prod" });
+        let object = body.as_object_mut().expect("the body is a JSON object");
+        for (key, value) in extra.as_object().expect("extras are a JSON object") {
+            object.insert(key.clone(), value.clone());
+        }
+        let (status, updated) = update_alias(&router, &bot_id, &bot_alias_id, body).await;
+        assert_eq!(
+            status, 202,
+            "case {case:?}: expected UpdateBotAlias to answer the 202 its model declares, \
+             got {status} {updated:?}"
+        );
+        // The update reports what it stored, and a read of the alias reports the same: the
+        // configuration is the one the update carried, not a merge with what was there.
+        let (status, described) = describe_alias(&router, &bot_id, &bot_alias_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the updated alias to read back, got {status} {described:?}"
+        );
+        for (source, reported) in [("the update", &updated), ("the read", &described)] {
+            assert_eq!(
+                (
+                    text(reported, "botAliasId"),
+                    text(reported, "botVersion"),
+                    locale_code_hook(reported),
+                    text(reported, "description"),
+                ),
+                (
+                    bot_alias_id.clone(),
+                    expected_version.clone(),
+                    expected_hook.clone(),
+                    (*expected_description).to_string(),
+                ),
+                "case {case:?}: {source} must report the configuration the update carried, \
+                 got {reported:?}"
+            );
+        }
+        // An update of the configuration does not move the alias's status: one that was
+        // ready for use stays ready for use.
+        assert_eq!(
+            (
+                text(&updated, "botAliasStatus"),
+                text(&described, "botAliasStatus"),
+            ),
+            (
+                state::BOT_ALIAS_STATUS_AVAILABLE.to_string(),
+                state::BOT_ALIAS_STATUS_AVAILABLE.to_string(),
+            ),
+            "case {case:?}: expected the update to leave the alias ready for use, got \
+             {described:?}"
+        );
+    }
+
+    // The version history records one episode per RUN of pointers: the create pointed the
+    // alias at the numbered version, and the rows above moved it to the working copy and
+    // back, so the episodes are those three and the open one is the last.
+    let (_, described) = describe_alias(&router, &bot_id, &bot_alias_id).await;
+    let episodes: Vec<(String, bool)> = member(&described, "botAliasHistoryEvents")
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|event| (text(event, "botVersion"), event.get("endDate").is_some()))
+        .collect();
+    assert_eq!(
+        episodes,
+        vec![
+            (bot_version.clone(), true),
+            (state::DRAFT_BOT_VERSION.to_string(), true),
+            (bot_version.clone(), false),
+        ],
+        "expected one closed episode per repointing and the last one open, got {described:?}"
+    );
+}
+
+/// RULE's refusals: an update is a write of an alias that is THERE, pointing it at a version
+/// the bot HAS, under a name no other alias of the bot holds — so each of those naming
+/// something that does not resolve is the modelled precondition failure, a rename onto a
+/// taken name is the modelled conflict, and neither changes the stored alias.
+#[tokio::test]
+async fn an_update_naming_something_unresolvable_changes_nothing() {
+    let router = emulator();
+    let (bot_id, bot_version) = bot_with_a_version(&router, "AliasUpdateRefusalBot").await;
+    let (_, created) = create_alias(
+        &router,
+        &bot_id,
+        json!({ "botAliasName": "Prod", "botVersion": bot_version }),
+    )
+    .await;
+    let bot_alias_id = text(&created, "botAliasId");
+    // A second alias, so a rename has a taken name to collide with.
+    let (_, other) = create_alias(&router, &bot_id, json!({ "botAliasName": "Staging" })).await;
+    let other_alias_id = text(&other, "botAliasId");
+
+    // (case, botId, botAliasId, body beyond the name, expected status, expected error)
+    let rows: Vec<(&str, String, String, Value, u16, &str)> = vec![
+        (
+            "an alias id the bot does not hold",
+            bot_id.clone(),
+            "ZZZZZZZZZZ".to_string(),
+            json!({}),
+            412,
+            "PreconditionFailedException",
+        ),
+        (
+            "a bot nothing created",
+            "BOT0000000".to_string(),
+            bot_alias_id.clone(),
+            json!({}),
+            412,
+            "PreconditionFailedException",
+        ),
+        (
+            "a version number nothing published",
+            bot_id.clone(),
+            bot_alias_id.clone(),
+            json!({ "botVersion": "99" }),
+            412,
+            "PreconditionFailedException",
+        ),
+        (
+            "a rename onto the name another alias of the bot holds",
+            bot_id.clone(),
+            bot_alias_id.clone(),
+            json!({ "botAliasName": "Staging" }),
+            409,
+            "ConflictException",
+        ),
+        (
+            "an alias keeping its OWN name, which collides with nothing",
+            bot_id.clone(),
+            bot_alias_id.clone(),
+            json!({ "botVersion": bot_version }),
+            202,
+            "",
+        ),
+    ];
+
+    for (case, bot, alias, extra, expected_status, expected_error) in &rows {
+        let mut body = json!({ "botAliasName": "Prod" });
+        let object = body.as_object_mut().expect("the body is a JSON object");
+        for (key, value) in extra.as_object().expect("extras are a JSON object") {
+            object.insert(key.clone(), value.clone());
+        }
+        let (status, answer) = update_alias(&router, bot, alias, body).await;
+        assert_eq!(
+            (status, error_code(&answer)),
+            (*expected_status, *expected_error),
+            "case {case:?}: expected HTTP {expected_status} {expected_error:?}, got {status} \
+             {answer:?}"
+        );
+    }
+
+    // Nothing a refused update named was written: the alias still points at the version the
+    // create gave it, still carries its own name, and the other alias still carries its own.
+    let (_, described) = describe_alias(&router, &bot_id, &bot_alias_id).await;
+    assert_eq!(
+        (
+            text(&described, "botAliasName"),
+            text(&described, "botVersion"),
+        ),
+        ("Prod".to_string(), bot_version.clone()),
+        "expected the refused updates to have changed nothing, got {described:?}"
+    );
+    let (_, other) = describe_alias(&router, &bot_id, &other_alias_id).await;
+    assert_eq!(
+        text(&other, "botAliasName"),
+        "Staging",
+        "expected the other alias to keep its name, got {other:?}"
+    );
 }
