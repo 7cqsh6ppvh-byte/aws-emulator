@@ -69,6 +69,20 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             &["Pattern", "DomainName", "DomainOwner"]
         }
         IAM_ACCESS_KEY => &["Serial", "UserName"],
+        // An Amazon SNS SUBSCRIPTION IS the delivery of one topic's notifications to one
+        // endpoint over one protocol: `Subscribe` fixes the topic, the protocol, the endpoint
+        // and the Region the topic resides in, and the one call that changes a subscription
+        // afterwards (`SetSubscriptionAttributes`) takes a single ATTRIBUTE of it — Amazon SNS
+        // publishes no call that moves a subscription to another topic, protocol or endpoint.
+        // So a declaration restating any of them asks for a DIFFERENT subscription, which
+        // CloudFormation replaces by subscribing the new one and unsubscribing the one it
+        // replaced; every other property of the type is one of those attributes, so a change
+        // to it reaches the subscription in place
+        // (`crate::state::provisioner::SUBSCRIPTION_ATTRIBUTE_PROPERTIES`). The list is that
+        // arm's own, so the preview and the deployment cannot disagree about which change
+        // replaces a subscription. (The type declares no name of its own, so
+        // [`name_is_create_only`] has nothing to catch here.)
+        SNS_SUBSCRIPTION => crate::state::provisioner::SUBSCRIPTION_IDENTITY_PROPERTIES,
         // A pull through cache rule keeps the UPSTREAM it caches from: `upstreamRegistry`,
         // `upstreamRegistryUrl` and `upstreamRepositoryPrefix` are members of
         // `CreatePullThroughCacheRule` and of no member of `UpdatePullThroughCacheRule` — which

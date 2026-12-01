@@ -3226,7 +3226,12 @@ pub(super) const SUBSCRIPTION_ATTRIBUTE_PROPERTIES: &[&str] = &[
 /// it is delivered over, the endpoint it reaches and the Region its topic lives in. Amazon
 /// SNS has no call that moves an existing subscription to another of them, so a declaration
 /// that changes one describes a different subscription.
-pub(super) const SUBSCRIPTION_IDENTITY_PROPERTIES: &[&str] =
+///
+/// Visible to the rest of this service's state because this is the list the REPLACEMENT
+/// catalogue publishes for the type (`crate::state::template::replacement_properties`): the
+/// deployment, the plan a change set previews and [`replaces_the_subscription`] all read one
+/// list, so none of them can decide differently what asks for a new subscription.
+pub(crate) const SUBSCRIPTION_IDENTITY_PROPERTIES: &[&str] =
     &["TopicArn", "Protocol", "Endpoint", "Region"];
 
 /// What a subscription attribute goes back to when the declaration stops carrying it: the
@@ -3336,20 +3341,23 @@ pub(super) async fn subscribe(
 /// changes an attribute of a live subscription, and one the declaration stopped carrying
 /// goes back to its documented absent value ([`SUBSCRIPTION_ATTRIBUTE_CLEARED`]).
 ///
-/// `Ok(None)` for a change to what the subscription IS
-/// ([`SUBSCRIPTION_IDENTITY_PROPERTIES`]): SNS has no call that moves a subscription to
-/// another topic, protocol or endpoint, so nothing is asked of it and the deployment reports
-/// the change as not applied rather than as a success that dropped it.
+/// A declaration that states what the subscription IS differently
+/// ([`SUBSCRIPTION_IDENTITY_PROPERTIES`]) asks for a subscription the one that exists cannot
+/// BECOME: Amazon SNS publishes no call that moves a subscription to another topic, protocol
+/// or endpoint, so such a change is deployed by SUBSCRIBING the declaration anew
+/// ([`replacement_subscription`]) — which is a REPLACEMENT, the old subscription being
+/// unsubscribed, or kept where its `UpdateReplacePolicy` asks for that, by the walk that
+/// takes down what a deployment replaced.
 pub(super) async fn update_subscription(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
     declared: &Value,
 ) -> Result<Option<Created>, Refusal> {
-    for property in SUBSCRIPTION_IDENTITY_PROPERTIES {
-        if declared.get(*property) != resource.properties.get(*property) {
-            return Ok(None);
-        }
+    if replaces_the_subscription(resource, declared) {
+        return replacement_subscription(ctx, region, resource, declared)
+            .await
+            .map(Some);
     }
     let region = subscription_region(&resource.properties, region);
     let held = subscription_attributes(&resource.properties);
@@ -3383,6 +3391,37 @@ pub(super) async fn update_subscription(
         physical_resource_id: None,
         attributes: BTreeMap::new(),
     }))
+}
+
+/// Whether `declared` asks for a subscription the one `resource` records cannot BECOME: it
+/// states one of the properties `Subscribe` fixes differently.
+///
+/// The catalogue is the one a change set's plan reads
+/// (`crate::state::template::replacement_properties`, which publishes
+/// [`SUBSCRIPTION_IDENTITY_PROPERTIES`] for this type), so the preview and the deployment
+/// decide a replacement from one list. Each value is compared as the DECLARATION writes it,
+/// which is how every other arm of this crate compares two revisions of a property.
+fn replaces_the_subscription(resource: &StoredResource, declared: &Value) -> bool {
+    crate::state::template::replacement_properties(crate::state::template::SNS_SUBSCRIPTION)
+        .iter()
+        .any(|property| declared.get(*property) != resource.properties.get(*property))
+}
+
+/// Deploy the declaration as a NEW subscription, which is what a changed create-only property
+/// asks for: the `Subscribe` is the same one a first deployment makes ([`subscribe`]) over the
+/// properties this deployment declares, and the ARN Amazon SNS minted for it is reported as
+/// the resource's physical id — so the stack publishes the subscription that really carries
+/// the declared configuration, and the one it replaced is taken down by the walk that reads
+/// its `UpdateReplacePolicy`.
+async fn replacement_subscription(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Created, Refusal> {
+    let mut replacement = resource.clone();
+    replacement.properties = declared.clone();
+    subscribe(ctx, region, &replacement).await
 }
 
 /// One `SetSubscriptionAttributes` writing `name` on the subscription `subscription_arn`
