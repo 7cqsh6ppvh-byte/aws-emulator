@@ -1820,6 +1820,22 @@ async fn create_stack_refuses_a_stack_past_the_stores_stack_quota() {
 async fn one_stacks_event_log_is_bounded_and_read_back_one_page_at_a_time() {
     let (router, engine) = router_with_engine();
     create_stack(&router, "bounded-events", "{}", &[]).await;
+    // The create's terminal status is due at an INSTANT this service records, and
+    // materialising it APPENDS the event that reports it. This case pages the log by
+    // cursor, and a cursor is a position in that log: an event landing between the two
+    // reads would shift what the second resumes at. So the case waits for the condition
+    // — the stack reporting a status with no operation in flight, polled through the
+    // shared waiter ([`crate::harness::settled_stack_status`]) — before it seeds the log
+    // and pages it, rather than racing the clock with whatever the host happens to run
+    // in half a second.
+    let settled =
+        crate::harness::settled_stack_status("a long event log", &router, REGION, "bounded-events")
+            .await;
+    assert_eq!(
+        settled,
+        status::CREATE_COMPLETE,
+        "case \"a long event log\": the create settles before the log is paged, got {settled}"
+    );
 
     let appended = MAX_EVENTS_PER_STACK + 25;
     {
@@ -1892,6 +1908,76 @@ async fn one_stacks_event_log_is_bounded_and_read_back_one_page_at_a_time() {
             .iter()
             .all(|id| !first_ids.contains(id)),
         "case \"a long event log\": the pages do not repeat an event"
+    );
+
+    // ...and the rule holds for the WHOLE walk, not only its first two pages: a cursor
+    // resumes the read just past the page that handed it out, so following them to the end
+    // enumerates every retained event exactly once, newest first, each page bounded.
+    let mut walked: Vec<String> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut pages = 0usize;
+    loop {
+        let mut members = vec![member("StackName", "bounded-events")];
+        if let Some(token) = cursor.as_deref() {
+            members.push(member("NextToken", token));
+        }
+        let (status_code, body) = call(&router, "DescribeStackEvents", &members).await;
+        assert_eq!(
+            status_code, 200,
+            "case \"the whole walk\": page {pages} is served, got {status_code} {body}"
+        );
+        let ids = xml_texts(&body, "EventId");
+        assert!(
+            !ids.is_empty() && ids.len() <= PAGE_SIZE,
+            "case \"the whole walk\": page {pages} carries 1..={PAGE_SIZE} events, got {}",
+            ids.len()
+        );
+        walked.extend(ids);
+        pages += 1;
+        assert!(
+            pages <= MAX_EVENTS_PER_STACK,
+            "case \"the whole walk\": the cursor walk terminates, took {pages} pages"
+        );
+        match xml_text(&body, "NextToken") {
+            Some(token) => cursor = Some(token),
+            None => break,
+        }
+    }
+    let distinct: std::collections::BTreeSet<&String> = walked.iter().collect();
+    assert_eq!(
+        distinct.len(),
+        walked.len(),
+        "case \"the whole walk\": no event is reported twice, got {} of {} distinct",
+        distinct.len(),
+        walked.len()
+    );
+    assert_eq!(
+        walked.len(),
+        MAX_EVENTS_PER_STACK,
+        "case \"the whole walk\": the walk enumerates the whole retained log, got {}",
+        walked.len()
+    );
+    assert_eq!(
+        walked[..PAGE_SIZE],
+        first_ids[..],
+        "case \"the whole walk\": the walk opens on the same first page, got {:?}",
+        &walked[..PAGE_SIZE]
+    );
+    // "in reverse chronological order": the store appends an event at an instant strictly
+    // later than the one before it, so the retained log read BACKWARDS is the order the
+    // pages must report it in.
+    let newest_first: Vec<String> = store(&engine)
+        .lock()
+        .resolve(REGION, "bounded-events")
+        .expect("the stack the walk paged")
+        .events
+        .iter()
+        .rev()
+        .map(|event| event.event_id.clone())
+        .collect();
+    assert_eq!(
+        walked, newest_first,
+        "case \"the whole walk\": the pages report the retained log newest first"
     );
 }
 
