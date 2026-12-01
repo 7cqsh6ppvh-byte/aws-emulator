@@ -551,6 +551,7 @@ fn searched(
         // The monitor's own input is searched AS the principal whose request drove the
         // run, so the authentication that admitted that request admits this search too.
         internal_user: request.internal_user,
+        anonymous: request.anonymous,
     };
     let answer = super::search(domain, &searching, pattern, &CrossCluster::default(), files);
     // The searches a run performed are work the domain's log publishing has a record of, and

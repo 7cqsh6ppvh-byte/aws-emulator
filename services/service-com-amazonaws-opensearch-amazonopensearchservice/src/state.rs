@@ -136,6 +136,10 @@ pub mod alerting;
 /// action sends.
 pub mod notifications;
 
+/// The bounded engine the caller's own scripts run in: the QuickJS interpreter embedded in
+/// this process, with the ceilings one request's scripts share.
+pub mod scripting;
+
 /// Whether a monitor's trigger fires: the caller's own condition, evaluated over the results
 /// of that monitor's run by the engine embedded in this process.
 pub mod trigger_condition;

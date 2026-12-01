@@ -101,18 +101,23 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # compiles a `@pattern` with has no support for.
 fancy-regex = "0.16"
 # `rquickjs` is the QuickJS JavaScript engine, embedded in this process, which is what
-# EVALUATES the condition of an alerting monitor's trigger
-# (`state::trigger_condition`): whether a trigger fires is decided by the caller's own
-# condition over the run's results, so that source is executed rather than read. An
-# EXECUTION SUBSTRATE, which is why that module states and enforces the ceilings that
-# confine it (a fresh engine per evaluation, the engine's own memory and stack limits, a
-# wall clock and a step budget checked by its interrupt handler, and a latched stop the
-# evaluated source cannot reach). `dyn-load` is left OUT, so no host library can be
-# loaded; plain QuickJS registers no filesystem, process, environment, network or thread
-# API, and nothing here adds one. It is also a NATIVE component: `rquickjs-sys` compiles
-# the QuickJS C sources with `cc` inside this build, so nothing is fetched or started
-# outside this process. Already in this workspace's build and lockfile (five services run
-# caller-supplied JavaScript in it), so no new capability class arrives with it.
+# RUNS the two kinds of script a caller of this service writes: the condition of an
+# alerting monitor's trigger, which decides whether the trigger fires over the run's
+# results, and the `script_fields` of a `_search`, which compute the values each hit is
+# answered with beside its source. Both are executed rather than read, so the engine and
+# the ceilings that confine it live in ONE module (`state::scripting`), and both callers
+# go through it (`state::trigger_condition`,
+# `service::domain_rest::script_fields`). An EXECUTION SUBSTRATE, which is why that
+# module states and enforces the ceilings that confine it (a fresh engine per compiled
+# script, the engine's own memory and stack limits, a wall clock and a step budget
+# checked by its interrupt handler and shared by the whole request, a source and a value
+# ceiling, and a latched stop the executed source cannot reach). `dyn-load` is left OUT,
+# so no host library can be loaded; plain QuickJS registers no filesystem, process,
+# environment, network or thread API, and nothing here adds one. It is also a NATIVE
+# component: `rquickjs-sys` compiles the QuickJS C sources with `cc` inside this build,
+# so nothing is fetched or started outside this process. Already in this workspace's
+# build and lockfile (five services run caller-supplied JavaScript in it), so no new
+# capability class arrives with it.
 rquickjs = "0.14"
 # The maintained Handlebars implementation, which RENDERS the Mustache templates an
 # alerting action's subject and message are written as, and the two values the plugin

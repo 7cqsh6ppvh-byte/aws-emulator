@@ -388,6 +388,17 @@ fn authorize(
     )
 }
 
+/// The principal IAM decides a request that presents NO credential for, and the one AWS names
+/// in the refusal of such a request.
+///
+/// A data-plane request of this service reaches AWS signed, or authenticated by the cluster's
+/// own internal user database. One that presents neither speaks for nobody: there is no
+/// identity side whose policies could be read, so nothing can be delegated to it and nothing
+/// about it is unknown — only a policy that ALLOWS an anonymous principal serves it (the open
+/// access policy a domain can carry, `"Principal": "*"`), and nothing stating anything about
+/// the request refuses it ([`iam_decision`]).
+pub const ANONYMOUS_PRINCIPAL: &str = "anonymous";
+
 /// Whether IAM lets `principal_arn` perform this service's data-plane `action_name`
 /// (`ESHttpPost`, `ESHttpGet`, …) on `resource` of `domain`.
 ///
@@ -483,7 +494,15 @@ pub fn iam_decision(
     // the condition and the resource side can state none where there is no access policy —
     // and a domain that DOES carry an access policy states a boundary this request has to be
     // inside, so neither reaches this.
-    if access_policy.is_none() && identity_decision == Decision::NotStated {
+    //
+    // The ANONYMOUS caller is not this case either ([`ANONYMOUS_PRINCIPAL`]): a request that
+    // presents no credential has no identity side for the decision to belong to, and no
+    // cluster user either, so there is nothing to leave it to — what serves it is a policy
+    // that ALLOWS an anonymous principal, and nothing else does.
+    if access_policy.is_none()
+        && identity_decision == Decision::NotStated
+        && principal_arn != ANONYMOUS_PRINCIPAL
+    {
         return Ok(());
     }
     Err(WriteRefusal::Rejected {
@@ -507,6 +526,13 @@ pub fn iam_decision(
                 &action,
                 EXPLICIT_DENY_IN_AN_IDENTITY_POLICY,
             ),
+            // The ANONYMOUS caller: the sentence names the principal and the action it asked
+            // for and nothing else, because neither clause below is about it — there are no
+            // identity-based policies for an anonymous caller to hold, and the access policy
+            // that would have served it is one it is simply not named by.
+            _ if principal_arn == ANONYMOUS_PRINCIPAL => {
+                format!("User: {ANONYMOUS_PRINCIPAL} is not authorized to perform: {action}")
+            }
             _ if access_policy.is_some() && !said.delegated => not_authorized(
                 principal_arn,
                 &action,

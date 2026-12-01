@@ -769,6 +769,27 @@ pub fn dynamic_keyword_values(held: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+/// The scalar values a document holds at the dotted path `field`, which may address a member
+/// of a nested object and may hold an array of values.
+///
+/// The path is read as the document's own members, which is what every reader of a document's
+/// values addresses it by ([`IndexAnalysis::held`] reads a MAPPED field's path through the
+/// mappings first and then lands here).
+#[must_use]
+pub fn values_at(source: &Value, field: &str) -> Vec<Value> {
+    let mut node = source;
+    for segment in field.split('.') {
+        match node.get(segment) {
+            Some(next) => node = next,
+            None => return Vec::new(),
+        }
+    }
+    match node {
+        Value::Array(elements) => elements.clone(),
+        other => vec![other.clone()],
+    }
+}
+
 /// The analyzers, filters and tokenizers an index's `analysis` settings DEFINE, plus its
 /// field mappings — everything a chain for one of its fields is built from.
 ///
@@ -1171,9 +1192,35 @@ impl IndexAnalysis {
         path.join(".")
     }
 
-    /// The path whose values the IMPLICIT `keyword` sub-field `field` names indexes, or
-    /// `None` where `field` names no such sub-field.
+    /// The values the document `source` holds for `field`, as scalars.
     ///
+    /// Addressed through these mappings, so a MULTI-FIELD reads the values of the field above
+    /// it — a write stores nothing at a multi-field's own path, because a multi-field is
+    /// another analysis of its parent's value ([`Self::source_field`]). That holds for the
+    /// IMPLICIT `keyword` sub-field dynamic mapping gives a string field no mapping covers
+    /// exactly as it does for a declared one ([`Self::dynamic_keyword_source`]): the document
+    /// holds nothing at `<field>.keyword`, so the values that sub-field indexes are the ones
+    /// its parent holds ([`dynamic_keyword_values`]). A path the document DOES hold a value at
+    /// is that value, so a document carrying a member literally named `keyword` is read as the
+    /// member it is.
+    ///
+    /// The ONE statement of what a document holds for a mapped field: a clause, a sort key, an
+    /// aggregation, a fragment and a script field all read a field's per-document values, and
+    /// all of them read them through this.
+    #[must_use]
+    pub fn held(&self, source: &Value, field: &str) -> Vec<Value> {
+        let held = values_at(source, &self.source_field(field));
+        if !held.is_empty() {
+            return held;
+        }
+        match self.dynamic_keyword_source(field) {
+            Some(parent) => dynamic_keyword_values(values_at(source, parent)),
+            None => held,
+        }
+    }
+
+    /// The path whose values the IMPLICIT `keyword` sub-field `field` names indexes, or
+    /// `None` where `field` names no such sub-field.    ///
     /// A string field no mapping and no template covers is mapped by the WRITE that
     /// introduced it: dynamic mapping maps it as `text` with a `keyword` sub-field named
     /// [`DYNAMIC_KEYWORD_FIELD`], which is what holds the field's exact unanalysed value.

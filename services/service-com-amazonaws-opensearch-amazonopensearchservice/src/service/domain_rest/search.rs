@@ -688,7 +688,7 @@ fn default_order(field: &str) -> Order {
 /// number before the first would order no sequence at all. Comparing two kinds by their
 /// rendered text is exactly that mistake — `10 < "5"` as text while `9 < 10` as numbers — so
 /// the kind decides first and the values are compared only within one kind.
-fn value_order(left: &Value, right: &Value) -> Ordering {
+pub(super) fn value_order(left: &Value, right: &Value) -> Ordering {
     match (left, right) {
         (Value::Number(one), Value::Number(two)) => number_order(one, two),
         (Value::String(one), Value::String(two)) => one.cmp(two),
@@ -1365,7 +1365,7 @@ pub(super) fn unreadable_member(body: &Value) -> Option<Box<RtResponse>> {
 }
 
 /// The name the engine's reader gives the token a value begins with.
-fn token_of(value: &Value) -> &'static str {
+pub(super) fn token_of(value: &Value) -> &'static str {
     match value {
         Value::Object(_) => "START_OBJECT",
         Value::Array(_) => "START_ARRAY",

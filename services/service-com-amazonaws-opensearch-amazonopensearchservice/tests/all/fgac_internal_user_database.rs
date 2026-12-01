@@ -355,15 +355,29 @@ async fn the_endpoint_admits_only_a_credential_the_internal_database_authenticat
     );
 
     // A domain the boundary is NOT switched on for runs no security plugin, so it
-    // authenticates nobody and refuses nobody for presenting no credential.
+    // authenticates nobody and challenges nobody for presenting no credential — the 401 above
+    // is the security plugin's and such a domain has none. What decides the request instead is
+    // IAM, and a caller presenting no credential at all is the ANONYMOUS principal: a domain
+    // carrying no access policy names it in no statement, so nothing allows it and the data
+    // plane refuses it with the sentence AWS refuses an unsigned request with.
     super::data_source_registry::created_domain(&emulator, "open-authn").await;
     let open_host = endpoint_of(&emulator, "open-authn");
-    let served = rest(&emulator, &open_host, None, "GET", "/", None).await;
+    let anonymous = rest(&emulator, &open_host, None, "GET", "/", None).await;
     assert_eq!(
-        served.status, 200,
+        (
+            anonymous.status,
+            anonymous.body["Message"].as_str().unwrap_or_default(),
+            anonymous.headers.get(CHALLENGE).cloned(),
+        ),
+        (
+            403,
+            "User: anonymous is not authorized to perform: es:ESHttpGet",
+            None,
+        ),
         "case \"a domain without fine-grained access control, asked anonymously\": expected \
-         200, got {} with {:?}",
-        served.status, served.body
+         IAM's refusal of the anonymous caller and no Basic challenge, got {} with {:?}",
+        anonymous.status,
+        anonymous.body
     );
 }
 

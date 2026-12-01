@@ -372,22 +372,6 @@ impl Selector {
     }
 }
 
-/// The scalar values a document holds at `field`, which may be a dotted path into nested
-/// objects and may hold an array of values.
-pub(super) fn held_values(source: &Value, field: &str) -> Vec<Value> {
-    let mut node = source;
-    for segment in field.split('.') {
-        match node.get(segment) {
-            Some(next) => node = next,
-            None => return Vec::new(),
-        }
-    }
-    match node {
-        Value::Array(elements) => elements.clone(),
-        other => vec![other.clone()],
-    }
-}
-
 /// A scalar's text, which is what a term is compared against.
 pub(super) fn scalar_text(value: &Value) -> String {
     match value {

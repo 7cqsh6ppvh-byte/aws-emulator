@@ -227,12 +227,16 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for CredentialedDataPlane<Eng> 
         Box::pin(async move {
             if domain_rest::claims_request(&*self.engine, req) {
                 // Serving is synchronous because this plane answers out of one store it
-                // holds for the read or the write it performs. The one step that is neither —
-                // the CPU-bound evaluation of the caller's own trigger conditions and message
-                // templates — is driven by `served` with that store released and off this
-                // async worker (`domain_rest::monitor_run::off_the_async_worker`), so no
-                // caller-supplied source runs while the worker owes the runtime its health
-                // checks, its timeouts and its part in a graceful shutdown.
+                // holds for the read or the write it performs. Every step that performs the
+                // CALLER's own source runs off this async worker
+                // (`domain_rest::monitor_run::off_the_async_worker`), so no caller-supplied
+                // source runs while the worker owes the runtime its health checks, its
+                // timeouts and its part in a graceful shutdown: a monitor run's trigger
+                // conditions and message templates, which `served` drives with the store
+                // RELEASED, and a search's `script_fields`, which are computed over the page
+                // the scan produced and therefore while that store is still held — bounded
+                // for the whole request by the engine's own ceilings
+                // (`crate::state::scripting`).
                 let answered = domain_rest::served(&*self.engine, req, Some(ctx));
                 // The notifications the work this request did owes a channel are handed over
                 // HERE: this service's store has been released by now, and the request has
