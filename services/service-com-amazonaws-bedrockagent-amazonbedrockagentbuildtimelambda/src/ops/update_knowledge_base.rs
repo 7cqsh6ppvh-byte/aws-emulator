@@ -17,7 +17,8 @@
 //! `metadataConfigurations` — the custom metadata field configurations the modelled
 //! `KnowledgeBase` reports — is one of the overwritten members: this is the operation
 //! that supplies them, and an update that carries none leaves the knowledge base
-//! carrying none.
+//! carrying none. `userContextModeForRetrieval` and `trustedIdentitySources` are
+//! overwritten on the same terms.
 //!
 //! ## Shape of an operation
 //!
@@ -87,6 +88,14 @@
 //! * `storageConfiguration` (StorageConfiguration) — Specifies the configuration for the
 //!   vector store used for the knowledge base. You must use the same configuration as when
 //!   the knowledge base was created.
+//! * `trustedIdentitySources` (TrustedIdentitySources, len ..5) — The identity sources that
+//!   your knowledge base trusts for identity-enhanced sessions, in addition to identity
+//!   sources in your account. Each entry is a `TrustedIdentitySource` union carrying exactly
+//!   one of `identityStoreArn` or `identityProviderArn`.
+//! * `userContextModeForRetrieval` (UserContextModeForRetrieval: API_INPUT_ONLY,
+//!   IDENTITY_ENHANCED_SESSION_ELSE_API_INPUT, IDENTITY_ENHANCED_SESSION) — The end-user
+//!   identity that your knowledge base uses to filter retrieval results by document access
+//!   controls.
 //!
 //! ## Output
 //!
@@ -393,6 +402,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `MetadataConfigurations` list and its members, so a value outside one
         // of them is refused at the request boundary rather than here.
         record.metadata_configurations = input.metadata_configurations;
+        // `userContextModeForRetrieval` and `trustedIdentitySources` are
+        // overwritten members on the same terms: both are members of this
+        // request and of the modelled `KnowledgeBase` it answers with, so a
+        // request that carries one leaves the knowledge base carrying it and a
+        // request that carries none leaves it carrying none. The admissible mode
+        // values and the shape, count and ARN form of a trusted identity source
+        // are the constraints of the modelled `UserContextModeForRetrieval` enum
+        // and the `TrustedIdentitySources` list, so a value outside one of them
+        // is refused at the request boundary rather than here.
+        record.user_context_mode_for_retrieval = input.user_context_mode_for_retrieval;
+        record.trusted_identity_sources = input.trusted_identity_sources;
         // The resource changed at this instant, so this is its last-updated one.
         record.updated_at = now;
         // This operation answers 202, i.e. the change is ACCEPTED here and

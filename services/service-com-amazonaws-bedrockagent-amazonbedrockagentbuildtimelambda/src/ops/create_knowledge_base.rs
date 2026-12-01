@@ -96,6 +96,14 @@
 //!   of the vector database used for the knowledge base.
 //! * `tags` (TagsMap) — Specify the key-value pairs for the tags that you want to attach to
 //!   your knowledge base in this object.
+//! * `trustedIdentitySources` (TrustedIdentitySources, len ..5) — The identity sources that
+//!   your knowledge base trusts for identity-enhanced sessions, in addition to identity
+//!   sources in your account. Each entry is a `TrustedIdentitySource` union carrying exactly
+//!   one of `identityStoreArn` or `identityProviderArn`.
+//! * `userContextModeForRetrieval` (UserContextModeForRetrieval: API_INPUT_ONLY,
+//!   IDENTITY_ENHANCED_SESSION_ELSE_API_INPUT, IDENTITY_ENHANCED_SESSION) — The end-user
+//!   identity that your knowledge base uses to filter retrieval results by document access
+//!   controls.
 //!
 //! ## Output
 //!
@@ -395,6 +403,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // so a created knowledge base carries no custom metadata field
             // configurations until a write that takes them supplies some.
             metadata_configurations: None,
+            // `userContextModeForRetrieval` and `trustedIdentitySources` are
+            // members of this request
+            // (`smithy_query(query="operation",operation="CreateKnowledgeBase")`)
+            // and of the modelled `KnowledgeBase` it answers with, so the
+            // knowledge base is stored carrying exactly what the request
+            // supplied for them and a request that supplies neither leaves the
+            // knowledge base carrying neither. The admissible mode values and
+            // the shape, count and ARN form of a trusted identity source are the
+            // constraints of the modelled `UserContextModeForRetrieval` enum and
+            // the `TrustedIdentitySources` list, so a value outside one of them
+            // is refused at the request boundary rather than here.
+            user_context_mode_for_retrieval: input.user_context_mode_for_retrieval,
+            trusted_identity_sources: input.trusted_identity_sources,
             // A knowledge base is created carrying no resource-based policy: one
             // exists only once a write attaches it (`crate::state::resource_policies`).
             resource_policy: None,

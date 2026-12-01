@@ -20,6 +20,8 @@ pub struct CreateKnowledgeBaseInput {
     pub role_arn: String,
     pub knowledge_base_configuration: KnowledgeBaseConfiguration,
     pub storage_configuration: Option<StorageConfiguration>,
+    pub user_context_mode_for_retrieval: Option<String>,
+    pub trusted_identity_sources: Option<Vec<TrustedIdentitySource>>,
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

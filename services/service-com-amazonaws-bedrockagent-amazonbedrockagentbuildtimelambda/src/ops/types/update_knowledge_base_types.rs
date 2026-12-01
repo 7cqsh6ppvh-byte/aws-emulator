@@ -21,6 +21,8 @@ pub struct UpdateKnowledgeBaseInput {
     pub knowledge_base_configuration: KnowledgeBaseConfiguration,
     pub storage_configuration: Option<StorageConfiguration>,
     pub metadata_configurations: Option<Vec<MetadataConfiguration>>,
+    pub user_context_mode_for_retrieval: Option<String>,
+    pub trusted_identity_sources: Option<Vec<TrustedIdentitySource>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.bedrockagent#UpdateKnowledgeBaseResponse")]

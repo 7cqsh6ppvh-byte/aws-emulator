@@ -1477,8 +1477,8 @@ pub struct EnrichmentStrategyConfiguration {
 }
 
 /// `DataSource`. Its schema and codec come from [`bedrock_agent_schema_and_codec!`]
-/// rather than `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and
-/// `updatedAt` target `DateTimestamp`, which carries `@timestampFormat("date-time")`
+/// rather than `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and `updatedAt`
+/// target `DateTimestamp`, which carries `@timestampFormat("date-time")`
 /// (`smithy_query(query="shape", shape="DataSource")`), and the derive does not put that
 /// trait on a member schema — see `types/date_time_wire.rs` for that whole story.
 ///
@@ -1584,10 +1584,9 @@ pub struct FlowAliasConcurrencyConfiguration {
 
 /// `IngestionJob`. Its schema and codec come from [`bedrock_agent_schema_and_codec!`]
 /// rather than `#[smithy_macros::smithy(shape = ...)]` because `startedAt`, `updatedAt`
-/// and `textReadyAt` target `DateTimestamp`, which carries
-/// `@timestampFormat("date-time")` (`smithy_query(query="shape", shape="IngestionJob")`),
-/// and the derive does not put that trait on a member schema — see
-/// `types/date_time_wire.rs` for that whole story.
+/// and `textReadyAt` target `DateTimestamp`, which carries `@timestampFormat("date-time")`
+/// (`smithy_query(query="shape", shape="IngestionJob")`), and the derive does not put that
+/// trait on a member schema — see `types/date_time_wire.rs` for that whole story.
 ///
 /// The member list below is the model's, member for member: same shape ids, same wire
 /// names, same order, same shape types.
@@ -2106,9 +2105,17 @@ pub struct S3VectorsConfiguration {
     pub index_name: Option<String>,
 }
 
+#[smithy_macros::smithy(union_for = "com.amazonaws.bedrockagent#TrustedIdentitySource")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum TrustedIdentitySource {
+    identityStoreArn(String),
+    identityProviderArn(String),
+}
+
 /// `KnowledgeBase`. Its schema and codec come from [`bedrock_agent_schema_and_codec!`]
-/// rather than `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and
-/// `updatedAt` target `DateTimestamp`, which carries `@timestampFormat("date-time")`
+/// rather than `#[smithy_macros::smithy(shape = ...)]` because `createdAt` and `updatedAt`
+/// target `DateTimestamp`, which carries `@timestampFormat("date-time")`
 /// (`smithy_query(query="shape", shape="KnowledgeBase")`), and the derive does not put
 /// that trait on a member schema — see `types/date_time_wire.rs` for that whole story.
 ///
@@ -2128,6 +2135,8 @@ pub struct KnowledgeBase {
     pub updated_at: ::aws_smithy_types::DateTime,
     pub failure_reasons: Option<Vec<String>>,
     pub metadata_configurations: Option<Vec<MetadataConfiguration>>,
+    pub user_context_mode_for_retrieval: Option<String>,
+    pub trusted_identity_sources: Option<Vec<TrustedIdentitySource>>,
 }
 
 bedrock_agent_schema_and_codec!(
@@ -2189,6 +2198,25 @@ bedrock_agent_schema_and_codec!(
         11,
         opt,
         list_of_struct(MetadataConfiguration)
+    ),
+    (
+        M_USER_CONTEXT_MODE_FOR_RETRIEVAL,
+        user_context_mode_for_retrieval,
+        "userContextModeForRetrieval",
+        12,
+        opt,
+        string
+    ),
+    // A list of UNIONS takes the same element path as a list of structures: the vendored
+    // codegen writes `ShapeKind::Structure | ShapeKind::Union` alike, and a union's own
+    // generated `SerializableStruct` writes the one member that is set.
+    (
+        M_TRUSTED_IDENTITY_SOURCES,
+        trusted_identity_sources,
+        "trustedIdentitySources",
+        13,
+        opt,
+        list_of_struct(TrustedIdentitySource)
     ),
 );
 
@@ -2560,6 +2588,10 @@ pub const SUPPORTED_LANGUAGES_VALUES: &[&str] = &["Python_3"];
 
 /// The values `Type` accepts on the wire.
 pub const TYPE_VALUES: &[&str] = &["array", "boolean", "integer", "number", "string"];
+
+
+/// The values `UserContextModeForRetrieval` accepts on the wire.
+pub const USER_CONTEXT_MODE_FOR_RETRIEVAL_VALUES: &[&str] = &["API_INPUT_ONLY", "IDENTITY_ENHANCED_SESSION", "IDENTITY_ENHANCED_SESSION_ELSE_API_INPUT"];
 
 
 /// The values `VectorSearchRerankingConfigurationType` accepts on the wire.

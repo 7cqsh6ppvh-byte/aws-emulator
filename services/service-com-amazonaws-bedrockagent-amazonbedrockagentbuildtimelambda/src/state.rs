@@ -282,8 +282,8 @@ use crate::ops::types::{
     KnowledgeBase, KnowledgeBaseConfiguration, KnowledgeBaseDocumentDetail, KnowledgeBaseSummary,
     MediaExtractionConfiguration, MemoryConfiguration, MetadataConfiguration,
     PromptOverrideConfiguration, S3Content,
-    S3Location, ServerSideEncryptionConfiguration, StorageConfiguration, UpdateFlowOutput,
-    VectorIngestionConfiguration,
+    S3Location, ServerSideEncryptionConfiguration, StorageConfiguration, TrustedIdentitySource,
+    UpdateFlowOutput, VectorIngestionConfiguration,
 };
 
 /// The region an ARN carries when the request is unsigned, so it names no
@@ -1300,6 +1300,20 @@ pub struct KnowledgeBaseRecord {
     /// has supplied configurations for carries none, and one a write supplied an
     /// empty list for carries an empty list.
     pub metadata_configurations: Option<Vec<MetadataConfiguration>>,
+    /// The end-user identity this knowledge base filters retrieval results by,
+    /// as the modelled `UserContextModeForRetrieval` enum names it on the wire,
+    /// and `None` while no write has supplied one.
+    ///
+    /// Held exactly as the last write supplied it — the model puts no `@default`
+    /// on the member, so a knowledge base no write has supplied a mode for
+    /// reports none rather than a mode this emulator picked for it.
+    pub user_context_mode_for_retrieval: Option<String>,
+    /// The identity sources this knowledge base trusts for identity-enhanced
+    /// sessions, and `None` while no write has supplied any.
+    ///
+    /// Held as the modelled list itself, so a read reports back exactly what the
+    /// last write stored, in the order it stored it.
+    pub trusted_identity_sources: Option<Vec<TrustedIdentitySource>>,
     /// The resource-based POLICY this knowledge base carries, and `None` while it
     /// carries none.
     ///
@@ -1340,6 +1354,8 @@ impl KnowledgeBaseRecord {
             failure_reasons: (!self.failure_reasons.is_empty())
                 .then(|| self.failure_reasons.clone()),
             metadata_configurations: self.metadata_configurations.clone(),
+            user_context_mode_for_retrieval: self.user_context_mode_for_retrieval.clone(),
+            trusted_identity_sources: self.trusted_identity_sources.clone(),
         }
     }
 

@@ -489,7 +489,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /knowledgebases/ -> 202`
 - **Traits:** @idempotent
-- **Input:** `clientToken` (string, len 33..256, pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$, @idempotencyToken), `name` (string, pattern ^([0-9a-zA-Z][_-]?){1,100}$, required), `description` (string, len 1..200), `roleArn` (string, len ..2048, pattern ^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$, required), `knowledgeBaseConfiguration` (KnowledgeBaseConfiguration, required), `storageConfiguration` (StorageConfiguration), `tags` (map<string,string>)
+- **Input:** `clientToken` (string, len 33..256, pattern ^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$, @idempotencyToken), `name` (string, pattern ^([0-9a-zA-Z][_-]?){1,100}$, required), `description` (string, len 1..200), `roleArn` (string, len ..2048, pattern ^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$, required), `knowledgeBaseConfiguration` (KnowledgeBaseConfiguration, required), `storageConfiguration` (StorageConfiguration), `userContextModeForRetrieval` (UserContextModeForRetrieval, one of: API_INPUT_ONLY | IDENTITY_ENHANCED_SESSION | IDENTITY_ENHANCED_SESSION_ELSE_API_INPUT), `trustedIdentitySources` (list<TrustedIdentitySource>, len ..5), `tags` (map<string,string>)
 - **Output:** `knowledgeBase` (KnowledgeBase, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ServiceQuotaExceededException (HTTP 402)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
@@ -553,7 +553,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Route:** `PUT /knowledgebases/{knowledgeBaseId} -> 202`
 - **Traits:** @idempotent
-- **Input:** `knowledgeBaseId` (string, pattern ^[0-9a-zA-Z]{10}$, @httpLabel, required), `name` (string, pattern ^([0-9a-zA-Z][_-]?){1,100}$, required), `description` (string, len 1..200), `roleArn` (string, len ..2048, pattern ^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$, required), `knowledgeBaseConfiguration` (KnowledgeBaseConfiguration, required), `storageConfiguration` (StorageConfiguration), `metadataConfigurations` (list<MetadataConfiguration>, len ..30)
+- **Input:** `knowledgeBaseId` (string, pattern ^[0-9a-zA-Z]{10}$, @httpLabel, required), `name` (string, pattern ^([0-9a-zA-Z][_-]?){1,100}$, required), `description` (string, len 1..200), `roleArn` (string, len ..2048, pattern ^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$, required), `knowledgeBaseConfiguration` (KnowledgeBaseConfiguration, required), `storageConfiguration` (StorageConfiguration), `metadataConfigurations` (list<MetadataConfiguration>, len ..30), `userContextModeForRetrieval` (UserContextModeForRetrieval, one of: API_INPUT_ONLY | IDENTITY_ENHANCED_SESSION | IDENTITY_ENHANCED_SESSION_ELSE_API_INPUT), `trustedIdentitySources` (list<TrustedIdentitySource>, len ..5)
 - **Output:** `knowledgeBase` (KnowledgeBase, required)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ConflictException (HTTP 409)`, `InternalServerException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
