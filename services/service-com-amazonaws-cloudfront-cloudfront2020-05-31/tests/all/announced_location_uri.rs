@@ -78,7 +78,11 @@ pub(crate) struct AddressedHosts {
 ///
 /// Bound on the loopback interface, which is the interface every listener this emulator opens
 /// binds too, so the port is withheld from them.
-fn held_loopback_port() -> (::std::net::TcpListener, u16) {
+///
+/// `pub(crate)` so the sibling suite that drives the same rule on a SERVED router
+/// ([`crate::announced_location_on_a_served_endpoint`]) holds its ports the same way rather
+/// than growing a second copy of this.
+pub(crate) fn held_loopback_port() -> (::std::net::TcpListener, u16) {
     let socket = ::std::net::TcpListener::bind((::std::net::Ipv4Addr::LOCALHOST, 0))
         .expect("a loopback port to address the emulator's own endpoint on");
     let port = socket

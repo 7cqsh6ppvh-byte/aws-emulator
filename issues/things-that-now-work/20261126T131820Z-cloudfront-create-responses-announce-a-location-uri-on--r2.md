@@ -77,3 +77,32 @@ Fixed vs variable parts of the value: the fixed text is the scheme, the '/2020-0
 3. Cause 2: replay fixture cloudfront-connection-function-publish-lifecycle and observe step task#1 -- POST /2020-05-31/connection-function; the Location header has the same IP-literal:port authority ahead of the correct '/2020-05-31/connection-function/<ARN>' path.
 4. Cause 3: replay fixture cloudfront-distribution-tenant-create-and-invalidate and observe step task#5 -- POST /2020-05-31/distribution-tenant/{Id}/invalidation; same authority fault, with the tenant id segment matching the recording exactly.
 5. For each, compare only the authority of $headers.location: the status, payload and path template already match, so the fix is in the Location-URI authority derivation. Confirm by taking the Location the emulator returns and issuing the corresponding GET against it -- it must be an address the emulator serves the resource on.
+
+## Resolution
+
+All three causes DECLINED as per-run server-generated values. The shared authority claim the
+three rest on was tested in BOTH directions on this issue's own recorded units and refuted;
+no response changed, and the rule the three values follow is now pinned in the configuration
+this report says is broken (an emulator SERVED on a port of its own):
+`tests/all/announced_location_on_a_served_endpoint.rs`.
+
+- Rooting the authority at this service's published endpoint (`https://cloudfront.amazonaws.com`,
+  the recorded authority): the three keys STILL diverged and two passing keys REGRESSED —
+  `cloudfront|CreateDistribution|2xx->2xx|$headers.location` and
+  `cloudfront|CreateDistributionWithTags|2xx->2xx|$headers.location` became new divergences
+  (15 diverged steps -> 19). The resolved
+  20261109T120741Z-cloudfront-create-responses-announce-a-location-uri-on.md records the same
+  thing: its cause 10 is a step where the recorded production-host URI was reproduced byte for
+  byte and still diverged (`host_not_own`).
+- Rooting it at the address this process is SERVED at (`OperationContext::endpoint`) ahead of
+  the address the request reached: the replayed `Location` values did not change at all (the
+  same 15 mismatches, the three keys failing identically). So what the emulator announces IS
+  the address the request reached AND the port this process is served on; "the announced port
+  is not even the port the emulator is reached on" (:36211 against :36245/:40865/:35749)
+  compares one fixture's port with another's.
+- With the authority as it is, the only remaining difference in all three values is the
+  identifier the create MINTED for the resource it just made — the invalidation id in causes 1
+  and 3, the function id inside the ARN in cause 2 — a per-run server-generated value that
+  already carries CloudFront's form, is unique, is stable across reads and is the same value
+  the payload publishes (`tests/all/minted_invalidation_identifier.rs`,
+  `tests/all/announced_location_identifier.rs`, and the new suite above).
