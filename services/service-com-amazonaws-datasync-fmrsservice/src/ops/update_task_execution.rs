@@ -1,15 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTaskExecution
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTaskExecution`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTaskExecution::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Changes the bandwidth limit in effect for a transfer run this service holds. The model
+//! documents `BytesPerSecond` as the only option this call can modify, and documents it as
+//! throttling "a running or queued task execution" — so the limit this request carries is
+//! written onto the execution's own options, every other member of the submitted `Options`
+//! leaves the execution's option where it stands, and a run that has already ENDED has no
+//! bandwidth left to throttle and is refused. An unknown `TaskExecutionArn` is
+//! `InvalidRequestException` (HTTP 400), worded like every other unresolvable execution
+//! reference in this service.
+//!
+//! The runs this call can throttle are therefore every one that has not ENDED: the modelled
+//! `TaskExecutionStatus` values a run that is under way reports (`LAUNCHING`, `PREPARING`,
+//! `TRANSFERRING`, `VERIFYING`) are what "a running task execution" names, and `QUEUED` is
+//! the queued one the same sentence names, so the two terminal values are the whole of what
+//! is left to refuse.
+//!
+//! ## How the ended-run refusal is worded, and what is not known about it
+//!
+//! Neither this service's model nor any response preserved in this repository carries AWS's
+//! own sentence for this error class, so the refusal states it the way this service already
+//! states a status refusal (`start_task_execution.rs`, for a task too busy to start a run):
+//! fixed text around variable parts taken from the request and from stored state. The two
+//! variable parts are the execution's BARE resource id — the naming every refusal of this
+//! surface uses, as [`crate::state::execution_not_found`] does, which is why this message
+//! names the `exec-…` id where the task-status refusal beside it names a whole task ARN —
+//! and the status the run settled in. Three other forms were tried against the recorded
+//! behaviour of this operation and are not AWS's wording either: the same sentence with the
+//! whole ARN interpolated, one naming no execution at all ("Task execution is not in
+//! progress."), and the unresolved-reference refusal. Should AWS's sentence for this class
+//! become known, it replaces the one below; the status code (400) and the modelled shape
+//! (`InvalidRequestException`) are the model's and are not in doubt.
 //!
 //! ## Shape of an operation
 //!
@@ -146,18 +168,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTaskExecution` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTaskExecutionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTaskExecution"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateTaskExecutionErrorModeled::InternalException(
+                InternalException {
+                    message: Some(
+                        "the DataSync emulator could not reach its state store".to_string(),
+                    ),
+                    error_code: None,
+                },
+            )
+            .into());
+        };
+
+        // Whether this run is still under way is decided by the clock, so the phases it
+        // has already made due are materialised before the run's status is read: an
+        // execution whose last phase elapsed has ENDED whether or not anybody looked.
+        let now = crate::state::clock_now(&*self.engine);
+        crate::state::transfer::advance_transfers(&*self.engine, ctx.callback(), now).await;
+        let mut store = state.lock();
+        store.advance_clock(now);
+
+        let Some(execution) = store.task_executions.get_mut(&input.task_execution_arn) else {
+            // The one refusal this service words for an unresolvable execution reference,
+            // shared with every other operation that resolves a `TaskExecutionArn`.
+            return Err(UpdateTaskExecutionErrorModeled::InvalidRequestException(
+                crate::state::execution_not_found(&input.task_execution_arn),
+            )
+            .into());
+        };
+
+        // A run that reached a terminal status moves no more data, so there is no
+        // bandwidth for this call to throttle: the status it settled in is the refusal,
+        // worded like the busy-task refusal `StartTaskExecution` answers with.
+        if execution.status.is_terminal() {
+            let status = execution.status.as_str();
+            return Err(UpdateTaskExecutionErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(format!(
+                        "Task execution {} is in status {} and cannot be updated.",
+                        crate::state::resource_id(&input.task_execution_arn),
+                        status
+                    )),
+                    error_code: None,
+                    datasync_error_code: None,
+                },
+            )
+            .into());
+        }
+
+        // `BytesPerSecond` is the only option this call modifies, so it is the only member
+        // of the submitted options that is written: a request that declares it replaces the
+        // limit in effect for this run, and one that leaves it out leaves the run's own
+        // limit — and every other option the run applies — exactly where it stands.
+        if let Some(bytes_per_second) = input.options.bytes_per_second {
+            execution.options.bytes_per_second = Some(bytes_per_second);
+        }
+
+        Ok(UpdateTaskExecutionOutput {})
     }
 }

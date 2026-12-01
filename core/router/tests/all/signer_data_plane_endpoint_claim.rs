@@ -352,16 +352,28 @@ async fn every_claimed_request_is_served_and_an_unclaimed_one_is_the_routers_own
         );
     }
 
-    // And the request no service claims is the router's own 404, not either service's.
-    let (status, body) = answer(
-        &router,
-        request(DATA_PLANE_KEY, UNPUBLISHED_PATH, Some(DATA_PLANE_KEY)),
-    )
-    .await;
-    assert_eq!(
-        (status, body["__type"].as_str().unwrap_or_default()),
-        (404, "UnknownService"),
-        "case \"the data plane's key on a path its model does not publish\": expected the \
-         router's 404 UnknownService, got {status} with {body}"
-    );
+    // And a request neither service claims is the router's own refusal, not either
+    // service's: the data plane's key on a path its model does not publish, on the root
+    // path, and the modelled path signed for a service neither of them is.
+    for (case, path_and_query, signed_for) in [
+        (
+            "the data plane's key on a path its model does not publish",
+            UNPUBLISHED_PATH,
+            Some(DATA_PLANE_KEY),
+        ),
+        ("the data plane's key on the root path", "/", None),
+        (
+            "the modelled path signed for another service entirely",
+            query.as_str(),
+            Some("s3"),
+        ),
+    ] {
+        let (status, body) =
+            answer(&router, request(DATA_PLANE_KEY, path_and_query, signed_for)).await;
+        assert_eq!(
+            (status, body["__type"].as_str().unwrap_or_default()),
+            (404, "UnknownService"),
+            "case {case:?}: expected the router's 404 UnknownService, got {status} with {body}"
+        );
+    }
 }
