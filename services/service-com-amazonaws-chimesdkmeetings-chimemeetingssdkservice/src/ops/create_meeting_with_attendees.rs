@@ -299,48 +299,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let meeting_id = store.mint_meeting_id();
-        // Bound once and used both for the record and for the tag directory's key, so a
-        // create-time tag can never be written under a different ARN than the one the
-        // meeting carries — nor be dropped for want of one.
-        let meeting_arn = crate::state::meeting_arn(&meeting_id, &endpoint_region);
-        let meeting = Meeting {
-            // Server-owned: the ARN is DERIVED from the minted id, never taken from the
-            // request. `MediaPlacement` is NOT stored: every one of its members is an
-            // address a client dials, so it is composed for the request that reads the
-            // meeting (`StoredMeeting::announced_meeting`) and names the address that
-            // request reached this emulator at.
-            media_placement: None,
-            meeting_arn: Some(meeting_arn.clone()),
-            meeting_id: Some(meeting_id.clone()),
-            // Caller-owned: stored as supplied, so a reader reports what was asked for.
-            meeting_host_id: input.meeting_host_id,
-            external_meeting_id: Some(input.external_meeting_id),
-            media_region: Some(input.media_region),
-            meeting_features: input.meeting_features,
-            primary_meeting_id: input.primary_meeting_id,
-            // The projection always carries `TenantIds`: a create that named none stores
-            // the empty list, so every reader of this meeting reports a list.
-            tenant_ids: Some(crate::state::tenant_ids(input.tenant_ids)),
-        };
-
-        store.remember_meeting_create(
-            crate::state::MeetingCreateCall::MeetingWithAttendees,
-            &input.client_request_token,
-            &meeting_id,
-        );
-        store.meetings.insert(
-            meeting_id.clone(),
-            crate::state::StoredMeeting {
-                meeting,
-                attendees: ::std::collections::BTreeMap::new(),
+        // The meeting itself, minted and stored exactly as `CreateMeeting` mints and
+        // stores one — one statement of that rule, so neither create can carry a member
+        // the other drops or lose the tags it was given. The attendees this call was asked
+        // for are added to it below.
+        let meeting_id = crate::state::create_meeting(
+            &mut store,
+            &mut tags,
+            &endpoint_region,
+            crate::state::MeetingCreate {
+                call: crate::state::MeetingCreateCall::MeetingWithAttendees,
+                client_request_token: input.client_request_token,
+                external_meeting_id: input.external_meeting_id,
+                media_region: input.media_region,
+                meeting_host_id: input.meeting_host_id,
+                meeting_features: input.meeting_features,
+                primary_meeting_id: input.primary_meeting_id,
+                tenant_ids: input.tenant_ids,
                 notifications_configuration: input.notifications_configuration,
                 media_placement_network_type: input.media_placement_network_type,
-                client_request_token: input.client_request_token,
-                created_by: crate::state::MeetingCreateCall::MeetingWithAttendees,
-                // A meeting is created with no transcription running; starting one is a
-                // call of its own.
-                transcription: None,
+                tags: input.tags,
             },
         );
 
@@ -362,87 +340,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut minted: Vec<String> = Vec::new();
         let mut errors: Vec<CreateAttendeeError2> = Vec::new();
         for item in input.attendees {
-            // The documented rules on `ExternalUserId` — its character pattern and the
-            // reserved prefix — read as a per-item failure exactly as a capability
-            // conflict is.
-            if let Some(refusal) = crate::state::external_identifier_refusal(
-                crate::state::EXTERNAL_USER_ID_MEMBER,
-                &item.external_user_id,
+            // The same per-item admission rule, from the one place it is stated
+            // (`crate::state::admit_attendee`), so an item gets one answer whichever
+            // creation route it arrived through. An item the meeting refuses does NOT fail
+            // the call: the modelled `Errors` list reports it, naming the `ExternalUserId`
+            // the caller sent, the error code of the modelled exception that refusal
+            // corresponds to, and why. The meeting's attendee ceiling was judged over the
+            // whole request above, before this meeting was minted.
+            match crate::state::admit_attendee(
+                &mut store,
+                &meeting_id,
+                features.as_ref(),
+                ceiling,
+                item,
             ) {
-                errors.push(CreateAttendeeError2 {
-                    external_user_id: Some(item.external_user_id),
-                    error_code: refusal.code,
-                    error_message: refusal.message,
-                });
-                continue;
-            }
-            // A capability set the ITEM carries is judged against the meeting's features
-            // BEFORE this identity's attendee is resolved, because the refusal is a fact
-            // about the REQUEST and not about what the meeting already holds: the
-            // documented rule refuses every request that includes a forbidden value for a
-            // capability member. The same order `CreateAttendee` and `BatchCreateAttendee`
-            // judge an item in.
-            let capabilities = match item.capabilities {
-                Some(requested) => {
-                    match crate::state::capability_problem(&requested, features.as_ref()) {
-                        Some(problem) => {
-                            // The same payload `CreateAttendee` would have been refused
-                            // with, read as a per-item failure: its `Code` and message,
-                            // built in the one place this service words that refusal.
-                            let refusal = crate::state::bad_request(problem);
-                            errors.push(CreateAttendeeError2 {
-                                external_user_id: Some(item.external_user_id),
-                                error_code: refusal.code,
-                                error_message: refusal.message,
-                            });
-                            continue;
-                        }
-                        None => requested,
-                    }
+                crate::state::AttendeeAdmission::Admitted { attendee, minted: id } => {
+                    created.push(attendee);
+                    // An identity named twice in this request got ONE attendee, reported
+                    // for both items: the second minted nobody, so it owes no event.
+                    minted.extend(id);
                 }
-                None => crate::state::default_capabilities(features.as_ref()),
-            };
-
-            // `ExternalUserId` is an idempotency token: an identity named twice in the
-            // same request gets ONE attendee, reported for both items — and an admissible
-            // set a later item carried does not replace the one that attendee holds.
-            let existing = store
-                .meetings
-                .get(&meeting_id)
-                .and_then(|stored| stored.attendee_with_external_user_id(&item.external_user_id))
-                .cloned();
-            if let Some(existing) = existing {
-                created.push(existing);
-                continue;
+                crate::state::AttendeeAdmission::Refused(refused) => {
+                    errors.push(refused.reported());
+                }
+                // The meeting was stored above, under the guard this loop still holds.
+                crate::state::AttendeeAdmission::MeetingAbsent => {
+                    return Err(
+                        CreateMeetingWithAttendeesErrorModeled::ServiceFailureException(
+                            crate::state::store_unavailable(),
+                        )
+                        .into(),
+                    );
+                }
             }
-
-            let attendee_id = store.mint_attendee_id(&meeting_id);
-            let join_token = store.mint_join_token(&meeting_id, &attendee_id);
-            let attendee = Attendee {
-                // Server-owned: the id and the join token are minted here.
-                attendee_id: Some(attendee_id.clone()),
-                join_token: Some(join_token),
-                // Caller-owned, or the documented default.
-                external_user_id: Some(item.external_user_id),
-                capabilities: Some(capabilities),
-            };
-            let Some(stored) = store.meetings.get_mut(&meeting_id) else {
-                return Err(CreateMeetingWithAttendeesErrorModeled::ServiceFailureException(
-                    crate::state::store_unavailable(),
-                )
-                .into());
-            };
-            stored.attendees.insert(attendee_id.clone(), attendee);
-            // Read back what was stored, never the value that was handed to the store, so
-            // this response cannot report an attendee the store does not hold.
-            let Some(stored_attendee) = stored.attendees.get(&attendee_id) else {
-                return Err(CreateMeetingWithAttendeesErrorModeled::ServiceFailureException(
-                    crate::state::store_unavailable(),
-                )
-                .into());
-            };
-            created.push(stored_attendee.clone());
-            minted.push(attendee_id);
         }
 
         // The meeting, too, is projected from the STORED record, so what the caller sees
@@ -467,17 +397,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let notifications = crate::state::meeting_notifications(stored, events, &endpoint_region);
 
-        // The pairs go to the family's shared directory, which is the one place any
-        // tagging call reads them from.
-        let pairs: Vec<(String, String)> = input
-            .tags
-            .unwrap_or_default()
-            .into_iter()
-            .map(|tag| (tag.key, tag.value))
-            .collect();
-        if !pairs.is_empty() {
-            tags.tag(&meeting_arn, pairs);
-        }
         // Both guards are released here, together: the first caller to reach either store
         // after this call sees the meeting AND the tags it was created with.
         drop(tags);

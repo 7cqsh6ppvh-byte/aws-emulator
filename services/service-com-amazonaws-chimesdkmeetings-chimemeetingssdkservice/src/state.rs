@@ -40,10 +40,11 @@ use sha2::{Digest as _, Sha256};
 use ::service_common::page_tokens::{scope_digest, PageTokenKey};
 
 use crate::ops::types::{
-    Attendee, AttendeeCapabilities, BadRequestException, ForbiddenException,
-    LimitExceededException, MediaPlacement, Meeting, MeetingFeaturesConfiguration,
-    NotFoundException, NotificationsConfiguration, ResourceNotFoundException,
-    ServiceFailureException, TooManyTagsException, TranscriptionConfiguration,
+    Attendee, AttendeeCapabilities, BadRequestException, CreateAttendeeError2,
+    CreateAttendeeRequestItem, ForbiddenException, LimitExceededException, MediaPlacement, Meeting,
+    MeetingFeaturesConfiguration, NotFoundException, NotificationsConfiguration,
+    ResourceNotFoundException, ServiceFailureException, Tag, TooManyTagsException,
+    TranscriptionConfiguration,
 };
 
 /// The addresses a meeting's `MediaPlacement` announces, which every projection of a
@@ -60,6 +61,16 @@ pub use tagging::*;
 /// and the one place this crate delivers them.
 mod meeting_notifications;
 pub use meeting_notifications::*;
+
+/// The per-item rule a meeting admits ONE attendee by, which the three operations that
+/// create attendees share.
+mod attendee_admission;
+pub use attendee_admission::*;
+
+/// The meeting record a create mints and persists, which the two operations that create a
+/// meeting share.
+mod meeting_creation;
+pub use meeting_creation::*;
 
 /// The `arnNamespace` this service's ARNs carry (`OPERATIONS.md`, `## Wire protocol`).
 pub const ARN_NAMESPACE: &str = "chime";

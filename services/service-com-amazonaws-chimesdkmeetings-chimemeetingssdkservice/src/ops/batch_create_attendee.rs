@@ -226,91 +226,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut minted: Vec<String> = Vec::new();
         let mut errors: Vec<CreateAttendeeError2> = Vec::new();
         for item in input.attendees {
-            // The documented rules on `ExternalUserId` — its character pattern and the
-            // reserved prefix — read as a per-item failure exactly as a capability
-            // conflict is: the item is refused and nothing is minted for it, while the
-            // rest of the batch is served.
-            if let Some(refusal) = crate::state::external_identifier_refusal(
-                crate::state::EXTERNAL_USER_ID_MEMBER,
-                &item.external_user_id,
+            // The per-item admission rule, stated once for the three operations that
+            // create attendees (`crate::state::admit_attendee`): the documented
+            // `ExternalUserId` rules, then the item's capability set against the MEETING's
+            // features, then this identity's stored attendee, then the ceiling, then the
+            // mint. An item the meeting refuses does NOT fail the call: the modelled
+            // `Errors` list is what reports it, naming the `ExternalUserId` the caller
+            // sent, the error code of the modelled exception that refusal corresponds to,
+            // and why — while the rest of the batch is served.
+            match crate::state::admit_attendee(
+                &mut store,
+                &input.meeting_id,
+                features.as_ref(),
+                ceiling,
+                item,
             ) {
-                errors.push(CreateAttendeeError2 {
-                    external_user_id: Some(item.external_user_id),
-                    error_code: refusal.code,
-                    error_message: refusal.message,
-                });
-                continue;
-            }
-            // A capability set the ITEM carries is judged against the meeting's features
-            // BEFORE this identity's stored attendee is resolved, because the refusal is a
-            // fact about the REQUEST and not about what the meeting already holds: the
-            // documented rule refuses every request that includes a forbidden value for a
-            // capability member, whatever the store would otherwise have answered — which
-            // is why the reserved-prefix rule above is read the same way. A single
-            // `CreateAttendee` carrying this item judges it in exactly this order.
-            let capabilities = match item.capabilities {
-                Some(requested) => {
-                    match crate::state::capability_problem(&requested, features.as_ref()) {
-                        Some(problem) => {
-                            // The payload a single `CreateAttendee` would have been refused
-                            // with, read as a per-item failure: its `Code` and message,
-                            // worded in the one place this service words that refusal.
-                            let refusal = crate::state::bad_request(problem);
-                            errors.push(CreateAttendeeError2 {
-                                external_user_id: Some(item.external_user_id),
-                                error_code: refusal.code,
-                                error_message: refusal.message,
-                            });
-                            continue;
-                        }
-                        None => requested,
-                    }
+                crate::state::AttendeeAdmission::Admitted { attendee, minted: id } => {
+                    created.push(attendee);
+                    // An item that resolved to an attendee the meeting already held minted
+                    // nothing, so it owes no attendee event.
+                    minted.extend(id);
                 }
-                None => crate::state::default_capabilities(features.as_ref()),
-            };
-
-            // `ExternalUserId` is an idempotency token, so an identity that already has an
-            // attendee in this meeting is reported with THAT attendee and nothing is
-            // minted — and an admissible set this item carried does not replace the one the
-            // attendee holds, since changing those is `UpdateAttendeeCapabilities`. The
-            // same resolution a single `CreateAttendee` makes.
-            let existing = store
-                .meetings
-                .get(&input.meeting_id)
-                .and_then(|stored| stored.attendee_with_external_user_id(&item.external_user_id))
-                .cloned();
-            if let Some(existing) = existing {
-                created.push(existing);
-                continue;
+                crate::state::AttendeeAdmission::Refused(refused) => {
+                    errors.push(refused.reported());
+                }
+                // The meeting was resolved above, under the guard this loop still holds.
+                crate::state::AttendeeAdmission::MeetingAbsent => {
+                    return Err(BatchCreateAttendeeErrorModeled::ServiceFailureException(
+                        crate::state::store_unavailable(),
+                    )
+                    .into());
+                }
             }
-
-            let attendee_id = store.mint_attendee_id(&input.meeting_id);
-            let join_token = store.mint_join_token(&input.meeting_id, &attendee_id);
-            let attendee = Attendee {
-                // Server-owned: the id and the join token are minted here.
-                attendee_id: Some(attendee_id.clone()),
-                join_token: Some(join_token),
-                // Caller-owned, or the documented default.
-                external_user_id: Some(item.external_user_id),
-                capabilities: Some(capabilities),
-            };
-            let Some(stored) = store.meetings.get_mut(&input.meeting_id) else {
-                return Err(BatchCreateAttendeeErrorModeled::ServiceFailureException(
-                    crate::state::store_unavailable(),
-                )
-                .into());
-            };
-            stored.attendees.insert(attendee_id.clone(), attendee);
-            // Read back what was stored, never the value handed to the store, so this
-            // response cannot report an attendee the store does not hold.
-            let Some(stored_attendee) = stored.attendees.get(&attendee_id) else {
-                return Err(BatchCreateAttendeeErrorModeled::ServiceFailureException(
-                    crate::state::store_unavailable(),
-                )
-                .into());
-            };
-            created.push(stored_attendee.clone());
-            minted.push(attendee_id);
         }
 
         // Every attendee this call minted has been ADDED, which is one of the "meeting and

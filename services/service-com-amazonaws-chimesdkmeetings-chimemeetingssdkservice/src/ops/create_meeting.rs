@@ -242,52 +242,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let meeting_id = store.mint_meeting_id();
-        // Bound once and used both for the record and for the tag directory's key, so a
-        // create-time tag can never be written under a different ARN than the one the
-        // meeting carries — nor be dropped for want of one.
-        let meeting_arn = crate::state::meeting_arn(&meeting_id, &endpoint_region);
-        let meeting = Meeting {
-            // Server-owned: the ARN is DERIVED from the minted id, never taken from the
-            // request. `MediaPlacement` is NOT stored: every one of its members is an
-            // address a client dials, so it is composed for the request that reads the
-            // meeting (`StoredMeeting::announced_meeting`) and names the address that
-            // request reached this emulator at.
-            media_placement: None,
-            meeting_arn: Some(meeting_arn.clone()),
-            meeting_id: Some(meeting_id.clone()),
-            // Caller-owned: stored as supplied, so a reader reports what was asked for.
-            // `MeetingFeatures` is NOT filled in with the resolution defaults the model
-            // documents — those are what an ABSENT member MEANS (see
-            // `crate::state::video_max_resolution`), and echoing a configuration the
-            // caller never sent would claim the meeting carries one.
-            meeting_host_id: input.meeting_host_id,
-            external_meeting_id: Some(input.external_meeting_id),
-            media_region: Some(input.media_region),
-            meeting_features: input.meeting_features,
-            primary_meeting_id: input.primary_meeting_id,
-            // The projection always carries `TenantIds`: a create that named none stores
-            // the empty list, so every reader of this meeting reports a list.
-            tenant_ids: Some(crate::state::tenant_ids(input.tenant_ids)),
-        };
-
-        store.remember_meeting_create(
-            crate::state::MeetingCreateCall::Meeting,
-            &input.client_request_token,
-            &meeting_id,
-        );
-        store.meetings.insert(
-            meeting_id.clone(),
-            crate::state::StoredMeeting {
-                meeting,
-                attendees: ::std::collections::BTreeMap::new(),
+        // The meeting, minted and stored exactly as `CreateMeetingWithAttendees` mints and
+        // stores one — one statement of that rule, so neither create can carry a member
+        // the other drops or lose the tags it was given. This operation creates the
+        // meeting with no initial attendees, which is what the model documents for it.
+        let meeting_id = crate::state::create_meeting(
+            &mut store,
+            &mut tags,
+            &endpoint_region,
+            crate::state::MeetingCreate {
+                call: crate::state::MeetingCreateCall::Meeting,
+                client_request_token: input.client_request_token,
+                external_meeting_id: input.external_meeting_id,
+                media_region: input.media_region,
+                meeting_host_id: input.meeting_host_id,
+                meeting_features: input.meeting_features,
+                primary_meeting_id: input.primary_meeting_id,
+                tenant_ids: input.tenant_ids,
                 notifications_configuration: input.notifications_configuration,
                 media_placement_network_type: input.media_placement_network_type,
-                client_request_token: input.client_request_token,
-                created_by: crate::state::MeetingCreateCall::Meeting,
-                // A meeting is created with no transcription running; starting one is a
-                // call of its own.
-                transcription: None,
+                tags: input.tags,
             },
         );
 
@@ -310,18 +284,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &endpoint_region,
         );
 
-        // The pairs go to the family's shared directory, which is the one place any
-        // tagging call reads them from. `Tag$Value` may be empty but a tag always has
-        // both members, so the pairs are stored exactly as supplied.
-        let pairs: Vec<(String, String)> = input
-            .tags
-            .unwrap_or_default()
-            .into_iter()
-            .map(|tag| (tag.key, tag.value))
-            .collect();
-        if !pairs.is_empty() {
-            tags.tag(&meeting_arn, pairs);
-        }
         // Both guards are released here, together: the first caller to reach either store
         // after this call sees the meeting AND the tags it was created with.
         drop(tags);

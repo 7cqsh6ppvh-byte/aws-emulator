@@ -183,7 +183,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The documented rules on this member — its character pattern and the reserved
         // prefix — applied BEFORE anything is resolved or minted, so a refused request
-        // leaves the store as it was.
+        // leaves the store as it was. The value is a fact about the REQUEST, so it is
+        // judged before the `MeetingId` is resolved: a call naming both a value this
+        // member may not hold and a meeting that does not exist is refused for the value.
+        // The admission rule below reads the same verdict, from the one place it is
+        // stated; this is only where the whole call's precedence is fixed.
         if let Some(refusal) = crate::state::external_identifier_refusal(
             crate::state::EXTERNAL_USER_ID_MEMBER,
             &input.external_user_id,
@@ -202,103 +206,67 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The meeting's own features decide both the capability rules and the attendee
         // ceiling, so they are read from the STORED meeting, not from this request.
         let features = meeting.meeting.meeting_features.clone();
-        let attendee_count = meeting.attendees.len();
-        // `ExternalUserId` is an IDEMPOTENCY TOKEN: this identity's attendee in this
-        // meeting, when it already has one. Resolved from the stored meeting so a retried
-        // create answers with the attendee — and the `JoinToken` — the first one minted.
-        let existing = meeting
-            .attendee_with_external_user_id(&input.external_user_id)
-            .cloned();
-
-        // A capability set the REQUEST carries is judged against the meeting's features
-        // BEFORE the replay above is answered, because the refusal is a fact about the
-        // request and not about what the meeting already holds: the documented rule refuses
-        // every request that includes a forbidden value for a capability member, whatever
-        // the store would otherwise have answered — which is why the reserved-prefix rule
-        // is read the same way. The two batch creation paths judge an item in this order
-        // too, so one item gets one answer whichever of the three it is sent through.
-        let capabilities = match input.capabilities {
-            Some(requested) => {
-                if let Some(problem) =
-                    crate::state::capability_problem(&requested, features.as_ref())
-                {
-                    return Err(CreateAttendeeErrorModeled::BadRequestException(
-                        crate::state::bad_request(problem),
-                    )
-                    .into());
-                }
-                requested
-            }
-            None => crate::state::default_capabilities(features.as_ref()),
-        };
-
-        // The repeat of a create this meeting already served: the stored attendee is
-        // answered as it stands, nothing is minted, and an admissible set this call carried
-        // does not replace the one the attendee holds — changing them is
-        // `UpdateAttendeeCapabilities`.
-        if let Some(existing) = existing {
-            return Ok(CreateAttendeeOutput {
-                attendee: Some(existing),
-            });
-        }
-
-        // This call would add ONE attendee, and the ceiling counts the attendees the
-        // meeting already holds: the same verdict every creation path reads, so a single
-        // create and a batch cannot disagree about which call a meeting's quota admits.
         let ceiling = crate::state::attendee_ceiling(features.as_ref());
-        if let Some(refusal) = crate::state::attendee_capacity_refusal(attendee_count, 1, ceiling) {
-            return Err(CreateAttendeeErrorModeled::LimitExceededException(refusal).into());
-        }
 
-        let attendee_id = store.mint_attendee_id(&input.meeting_id);
-        let join_token = store.mint_join_token(&input.meeting_id, &attendee_id);
-        let attendee = Attendee {
-            // Server-owned: the id and the join token are minted here.
-            attendee_id: Some(attendee_id.clone()),
-            join_token: Some(join_token),
-            // Caller-owned, or the documented default.
-            external_user_id: Some(input.external_user_id),
-            capabilities: Some(capabilities),
+        // The per-item admission rule, stated once for the three operations that create
+        // attendees (`crate::state::admit_attendee`): the documented `ExternalUserId`
+        // rules, then this request's capability set against the meeting's features, then
+        // this identity's stored attendee — `ExternalUserId` is an IDEMPOTENCY TOKEN, so a
+        // retried create answers with the attendee, and the `JoinToken`, the first one
+        // minted — then the ceiling, then the mint. This route carries ONE item, so a
+        // refusal fails the whole call instead of being reported in an `Errors` list; the
+        // verdict itself is the one the two batch routes read, so one item gets one answer
+        // whichever of the three it is sent through.
+        let admitted = crate::state::admit_attendee(
+            &mut store,
+            &input.meeting_id,
+            features.as_ref(),
+            ceiling,
+            CreateAttendeeRequestItem {
+                external_user_id: input.external_user_id,
+                capabilities: input.capabilities,
+            },
+        );
+        let (attendee, minted) = match admitted {
+            crate::state::AttendeeAdmission::Admitted { attendee, minted } => (attendee, minted),
+            crate::state::AttendeeAdmission::Refused(refused) => {
+                return Err(match refused.refusal() {
+                    crate::state::AttendeeRefusal::BadRequest(payload) => {
+                        CreateAttendeeErrorModeled::BadRequestException(payload).into()
+                    }
+                    crate::state::AttendeeRefusal::LimitExceeded(payload) => {
+                        CreateAttendeeErrorModeled::LimitExceededException(payload).into()
+                    }
+                });
+            }
+            // The meeting was resolved above, under the guard this call still holds.
+            crate::state::AttendeeAdmission::MeetingAbsent => {
+                return Err(CreateAttendeeErrorModeled::NotFoundException(
+                    store.meeting_absent(&input.meeting_id),
+                )
+                .into());
+            }
         };
-
-        let Some(meeting) = store.meetings.get_mut(&input.meeting_id) else {
-            return Err(CreateAttendeeErrorModeled::NotFoundException(
-                store.meeting_absent(&input.meeting_id),
-            )
-            .into());
-        };
-        meeting.attendees.insert(attendee_id.clone(), attendee);
-
-        // Project the response from the STORED record, so what the caller sees is exactly
-        // what a later `GetAttendee` reads back.
-        let created = store
-            .meetings
-            .get(&input.meeting_id)
-            .and_then(|meeting| meeting.attendees.get(&attendee_id));
-        let Some(created) = created else {
-            return Err(CreateAttendeeErrorModeled::ServiceFailureException(
-                crate::state::store_unavailable(),
-            )
-            .into());
-        };
-        let attendee = created.clone();
 
         // The attendee has been ADDED, which is one of the "meeting and attendee events" the
         // targets of the meeting's `NotificationsConfiguration` receive: the record is
         // rendered from the STORED meeting while the guard is held and delivered once it is
         // released. A create that answered with the attendee this identity already had
-        // returned above, having added nobody, so it owes no event.
-        let notifications = store
-            .meetings
-            .get(&input.meeting_id)
-            .map(|meeting| {
-                crate::state::meeting_notifications(
-                    meeting,
-                    [crate::state::MeetingEvent::AttendeeAdded(&attendee)],
-                    &crate::state::request_region(ctx.parts()),
-                )
-            })
-            .unwrap_or_default();
+        // minted nobody, so it owes no event.
+        let notifications = match minted {
+            Some(_) => store
+                .meetings
+                .get(&input.meeting_id)
+                .map(|meeting| {
+                    crate::state::meeting_notifications(
+                        meeting,
+                        [crate::state::MeetingEvent::AttendeeAdded(&attendee)],
+                        &crate::state::request_region(ctx.parts()),
+                    )
+                })
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
         drop(store);
 
         // With no guard held: the delivery reaches the service that owns each target, which
