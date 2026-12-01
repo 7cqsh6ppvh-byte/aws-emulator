@@ -8,6 +8,13 @@
 //! A mutating operation — except under `DryRun`, which validates the request exactly as
 //! a real one and then refuses it with `DryRunOperationException`, deleting nothing.
 //!
+//! Who may retire the grant is the GRANT's business first: "permission to retire a grant
+//! is determined primarily by the grant"
+//! (`smithy_query(query="doc",shape="RetireGrant")`), so the principal the grant nominates
+//! to retire it may, while every other caller needs `kms:RetireGrant` from the authorities
+//! in force on the grant's key — the grantee's own grant (which permits this operation only
+//! when the grant lists it), the account's key policy, or an identity-based delegation.
+//!
 //! Two things about the refusals are the operation's own. Its `KeyId` is "the key ARN KMS
 //! key associated with the grant"
 //! (`smithy_query(query="doc",shape="RetireGrantRequest",member="KeyId")`) — the key ARN
@@ -365,6 +372,64 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
         };
+
+        // WHO may retire the grant this call identified. "Permission to retire a grant is
+        // determined primarily by the grant"
+        // (`smithy_query(query="doc",shape="RetireGrant")`): "this operation can be called
+        // by the retiring principal for a grant, by the grantee principal if the grant
+        // allows the RetireGrant operation, and by the Amazon Web Services account in which
+        // the grant is created. It can also be called by principals to whom permission for
+        // retiring a grant is delegated" (the operation doc).
+        //
+        // The first two are THE GRANT's own: the principal it nominates to retire it
+        // ([`crate::state::authorization::Caller::retires`]), which carries no policy with
+        // it, and its grantee when the grant itself lists this operation. They are read off
+        // THAT grant alone — another grant on the same key permits nothing about it,
+        // however many operations that other grant lists — which is why the grant-based
+        // half of the decision is taken here rather than by the shared authorization gate.
+        // What is left is the gate without any grant
+        // (`crate::state::authorization::authorize_by_policy`): the key's own key policy,
+        // the account's delegation to its identity-based policies, and any identity-based
+        // `kms:RetireGrant` delegated to the caller. A caller holding none of them may not
+        // retire the grant, and the refusal names it, the action and the key.
+        //
+        // The grant tokens of the request are no authority here: a `GrantToken` IDENTIFIES
+        // the grant this call is about, which is what it has already been used for above.
+        let retire_refusal = match state.grant(&region, &grant_id) {
+            Some(grant)
+                if caller.retires(grant)
+                    || (caller.holds(grant)
+                        && grant.permits(&grant.key_id, Self::NAME, None)) =>
+            {
+                None
+            }
+            Some(grant) => match state.key_in(&region, &grant.key_id) {
+                Some(key) => crate::state::authorization::authorize_by_policy(
+                    &caller,
+                    &state,
+                    &region,
+                    key,
+                    Self::NAME,
+                )
+                .err(),
+                // A grant whose key this endpoint does not hold has no key policy to ask,
+                // so nothing authorizes retiring it and the refusal reports nothing about
+                // the grant — the answer a grant that is not held meets.
+                None => Some(crate::state::retire_grant_access_denied_message(
+                    &caller.arn,
+                    Self::NAME,
+                )),
+            },
+            // Resolution above served only a grant this endpoint holds, so there is always
+            // one here; a grant that has gone is refused the way an unheld one is.
+            None => Some(crate::state::retire_grant_access_denied_message(
+                &caller.arn,
+                Self::NAME,
+            )),
+        };
+        if let Some(message) = retire_refusal {
+            return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
 
         // "The KMS key that you use for this operation must be in a compatible key
         // state": a key whose deletion is scheduled is not. A disabled key still has

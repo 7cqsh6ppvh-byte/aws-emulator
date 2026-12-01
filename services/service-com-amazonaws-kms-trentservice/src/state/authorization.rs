@@ -241,6 +241,21 @@ impl Caller {
         })
     }
 
+    /// Whether `grant` NOMINATES this caller as a principal that may retire it: "permission
+    /// to retire a grant is determined primarily by the grant"
+    /// (`smithy_query(query="doc",shape="RetireGrant")`), and the retiring principal is the
+    /// identity a grant names for exactly that, so it needs no policy and no permission of
+    /// its own. A session of a role is the role it is a session of, the same reading
+    /// [`Self::holds`] makes of a grantee.
+    #[must_use]
+    pub fn retires(&self, grant: &super::Grant) -> bool {
+        grant.retiring_identity().is_some_and(|retiring| {
+            self.principals
+                .iter()
+                .any(|principal| principal == retiring)
+        })
+    }
+
     /// What this caller is asking of a key: `operation`, as it ARRIVED — through the service
     /// a request made on this caller's behalf came through ([`Self::via_service`]), and
     /// directly for every other request.
@@ -375,6 +390,67 @@ pub fn authorize_use(
     context: Option<&HashMap<String, String>>,
     presented: Option<&[&super::Grant]>,
 ) -> Result<(), String> {
+    decide(
+        caller,
+        state,
+        region,
+        key,
+        requested,
+        context,
+        GrantAuthority::OfTheRequest(presented),
+    )
+}
+
+/// [`authorize`] for an operation whose GRANT-based authority is ONE named grant, which the
+/// asker judges itself — so this is the decision over the remaining authorities alone: the
+/// key's own policy, the caller's identity-based policies and the account's delegation.
+///
+/// `RetireGrant` is that operation. "Permission to retire a grant is determined primarily
+/// by the grant" (`smithy_query(query="doc",shape="RetireGrant")`) and the grant that
+/// carries that permission is THE grant being retired — "by the grantee principal if the
+/// grant allows the RetireGrant operation" — so another grant on the same key carries no
+/// permission over it, however many operations that other grant lists. Every other
+/// operation draws on every grant the caller holds on the key, which is what [`authorize`]
+/// decides.
+pub fn authorize_by_policy(
+    caller: &Caller,
+    state: &super::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+    key: &super::Cmk,
+    operation: &str,
+) -> Result<(), String> {
+    decide(
+        caller,
+        state,
+        region,
+        key,
+        caller.asking(operation),
+        None,
+        GrantAuthority::None,
+    )
+}
+
+/// Which GRANTS a decision may draw permission from.
+enum GrantAuthority<'a> {
+    /// The grants the REQUEST brings: those its own grant tokens name, or — for a request
+    /// that presents none — every grant on the key the caller holds.
+    OfTheRequest(Option<&'a [&'a super::Grant]>),
+    /// None at all: the asker judged the one grant its operation is about
+    /// ([`authorize_by_policy`]).
+    None,
+}
+
+/// The one decision [`authorize_use`] and [`authorize_by_policy`] both are, with `grants`
+/// saying which grants it may draw permission from.
+fn decide(
+    caller: &Caller,
+    state: &super::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+    key: &super::Cmk,
+    requested: RequestedUse<'_>,
+    context: Option<&HashMap<String, String>>,
+    grants: GrantAuthority<'_>,
+) -> Result<(), String> {
     let RequestedUse {
         operation,
         via_service,
@@ -457,19 +533,28 @@ pub fn authorize_use(
     // (`smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`) makes a
     // token an ADDITIONAL source of permission, so a token that names nothing takes none of
     // the permission already in force away.
-    if let Some(presented) = presented.filter(|presented| !presented.is_empty()) {
-        return presented
-            .iter()
-            .any(|grant| grant.permits(&key.key_id, operation, context))
-            .then_some(())
-            .ok_or_else(|| no_allow_message(delegates_to_account()));
-    }
-    let by_grant = state
-        .grants_for_key(region, &key.key_id)
-        .into_iter()
-        .any(|grant| caller.holds(grant) && grant.permits(&key.key_id, operation, context));
-    if by_grant {
-        return Ok(());
+    match grants {
+        GrantAuthority::OfTheRequest(presented) => {
+            if let Some(presented) = presented.filter(|presented| !presented.is_empty()) {
+                return presented
+                    .iter()
+                    .any(|grant| grant.permits(&key.key_id, operation, context))
+                    .then_some(())
+                    .ok_or_else(|| no_allow_message(delegates_to_account()));
+            }
+            let by_grant = state
+                .grants_for_key(region, &key.key_id)
+                .into_iter()
+                .any(|grant| {
+                    caller.holds(grant) && grant.permits(&key.key_id, operation, context)
+                });
+            if by_grant {
+                return Ok(());
+            }
+        }
+        // The asker judged the one grant its operation is about, so no grant is consulted
+        // here (see [`authorize_by_policy`]).
+        GrantAuthority::None => {}
     }
 
     // A key-policy statement naming the principal itself grants outright; one naming the

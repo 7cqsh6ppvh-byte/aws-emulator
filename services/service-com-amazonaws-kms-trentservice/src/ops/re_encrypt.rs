@@ -6,13 +6,20 @@
 //! touch for this operation.
 //!
 //! The operation is exactly `Decrypt` followed by `Encrypt`, performed entirely inside
-//! the service: [`crate::state::parse_envelope`] reads which key sealed the blob,
-//! [`crate::state::unseal`] recovers the plaintext under the SOURCE encryption context
-//! (trying every retained material version, so a ciphertext sealed before a rotation
-//! still opens), and [`crate::state::seal`] builds a fresh envelope under the
-//! destination key's CURRENT material and the DESTINATION encryption context. The
-//! plaintext never leaves the handler, and the two reported key material ids are read
-//! from the material that actually did each half.
+//! the service, with each half running under the scheme ITS key performs. For a
+//! symmetric encryption key [`crate::state::parse_envelope`] reads which key sealed the
+//! blob and [`crate::state::unseal`] recovers the plaintext under the SOURCE encryption
+//! context (trying every retained material version, so a ciphertext sealed before a
+//! rotation still opens), while a ciphertext made under an asymmetric key's published
+//! public half — the one the request names through `SourceKeyId` and
+//! `SourceEncryptionAlgorithm` — is opened by [`crate::state::decrypt_asymmetric`] with
+//! the private half this store holds. The destination half is the mirror image:
+//! [`crate::state::seal`] builds a fresh envelope under a symmetric key's CURRENT
+//! material and the DESTINATION encryption context, and
+//! [`crate::state::encrypt_asymmetric`] seals to an asymmetric destination key's public
+//! half under `DestinationEncryptionAlgorithm`. The plaintext never leaves the handler,
+//! and a reported key material id is read from the material that actually did that half —
+//! which a key pair has none of.
 //!
 //! Permission is the service's one authorization decision
 //! ([`crate::state::authorization`]), taken SEPARATELY for the two halves — the source
@@ -344,12 +351,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .any(|modifier| modifier == DRY_RUN_MODIFIER_IGNORE_CIPHERTEXT);
 
-        // The envelope of a symmetric ciphertext names the key whose material sealed it,
-        // which is why `SourceKeyId` is optional: "KMS can get this information from
-        // metadata that it adds to the symmetric ciphertext blob". Waiving ciphertext
-        // validation is the one case with no envelope to read, so there the request has
-        // to name the source key itself.
-        let envelope = if ignore_ciphertext {
+        // WHICH SCHEME produced the source ciphertext follows from the SOURCE KEY, not
+        // from the bytes — the reading `Decrypt` makes of the same question. A ciphertext
+        // an ASYMMETRIC key opens was produced under the public half `GetPublicKey`
+        // publishes and carries no metadata at all, so nothing in it names a key and the
+        // request has to: that is what `SourceKeyId` is "required … when the ciphertext
+        // was encrypted under an asymmetric KMS key"
+        // (`smithy_query(query="doc",shape="ReEncryptRequest",member="SourceKeyId")`) for.
+        // A ciphertext a SYMMETRIC encryption key sealed carries "metadata that it adds to
+        // the symmetric ciphertext blob" — this service's envelope, which names its own
+        // key — which is why the member is optional for one of those.
+        let asymmetric_source = match input.source_key_id.as_deref() {
+            Some(requested) => matches!(
+                state.resolve(&region, requested),
+                crate::state::KeyRef::Found(key) if key.is_asymmetric()
+            ),
+            None => false,
+        };
+
+        // The bytes the source half opens. Waiving ciphertext validation is the one case
+        // with none to open, so there the request has to name the source key itself.
+        let blob = if ignore_ciphertext {
             None
         } else {
             let Some(blob) = input.ciphertext_blob.as_deref() else {
@@ -357,10 +379,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "CiphertextBlob is required and was not provided",
                 ));
             };
-            match crate::state::parse_envelope(blob) {
+            Some(blob)
+        };
+
+        // Parsed only for a ciphertext this service's own `Encrypt` sealed: a ciphertext an
+        // asymmetric key opens is no envelope at all, so there is nothing in it to read.
+        let envelope = match blob.filter(|_| !asymmetric_source) {
+            Some(blob) => match crate::state::parse_envelope(blob) {
                 Some(envelope) => Some(envelope),
                 None => return Err(invalid_ciphertext()),
-            }
+            },
+            None => None,
         };
 
         // Every read of the store happens inside this block, so the shared borrow it
@@ -443,9 +472,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     sealed_under
                 }
                 None => {
-                    // "This parameter is required … when DryRun is true and
+                    // "This parameter is required … when the ciphertext was encrypted
+                    // under an asymmetric KMS key" and "when DryRun is true and
                     // DryRunModifiers is set to IGNORE_CIPHERTEXT"
-                    // (`smithy_query(query="doc",shape="ReEncryptRequest",member="SourceKeyId")`).
+                    // (`smithy_query(query="doc",shape="ReEncryptRequest",member="SourceKeyId")`)
+                    // — the two cases with no envelope to read the source key out of. The
+                    // first always carries the member (it is what made this the asymmetric
+                    // path), so a request reaching this refusal is the second.
                     let Some(requested) = input.source_key_id.as_deref() else {
                         return Err(crate::scaffolded::Scaffolded::validation(
                             "SourceKeyId is required when DryRunModifiers is \
@@ -481,9 +514,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
 
-            // Both halves run on a key that has to be usable right now, and the
-            // destination is judged even though nothing is written to it: a dry run and
-            // a real call refuse the same requests.
+            // Each half runs under its OWN encryption algorithm: "the default value,
+            // SYMMETRIC_DEFAULT, represents the algorithm used for symmetric encryption
+            // KMS keys"
+            // (`smithy_query(query="doc",shape="ReEncryptRequest",member="DestinationEncryptionAlgorithm")`),
+            // so a key whose spec advertises other algorithms is reached only by a request
+            // that names one of them.
             let source_algorithm = input
                 .source_encryption_algorithm
                 .clone()
@@ -497,24 +533,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::ENCRYPTION_ALGORITHM_SYMMETRIC_DEFAULT.to_string()
                 });
 
-            for (key, algorithm, asymmetric) in [
+            // Both halves run on a key that has to be usable right now and that has to
+            // support the algorithm and the encryption context its half was given. The
+            // destination is judged even though nothing is written to it: a dry run and a
+            // real call refuse the same requests.
+            for (key, algorithm, context) in [
                 (
                     source_key,
                     source_algorithm.as_str(),
-                    "ReEncrypt with an asymmetric source KMS key",
+                    input.source_encryption_context.as_ref(),
                 ),
                 (
                     destination_key,
                     destination_algorithm.as_str(),
-                    "ReEncrypt with an asymmetric destination KMS key",
+                    input.destination_encryption_context.as_ref(),
                 ),
             ] {
                 if let Some(refusal) = key_state_refusal(key) {
                     return Err(refusal);
                 }
-                if let Some(refusal) =
-                    capability_refusal(key, algorithm, Self::NAME, asymmetric)
-                {
+                if let Some(refusal) = capability_refusal(key, algorithm, Self::NAME, context) {
                     return Err(refusal);
                 }
             }
@@ -546,22 +584,89 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
 
-            let Some(envelope) = &envelope else {
+            // The source half opens the ciphertext with the scheme the SOURCE key performs
+            // — "KMS uses only the KMS key you specify" — so a key pair's ciphertext is
+            // opened with the private half this store holds and a symmetric key's with the
+            // material that sealed its envelope.
+            let (plaintext, source_key_material_id) = match (&envelope, blob) {
+                // A ciphertext this service's `Encrypt` sealed. The source encryption
+                // context is authenticated, not stored: a context that differs from the
+                // one the ciphertext was sealed with fails the tag, exactly as a tampered
+                // ciphertext does. Which VERSION of the key's material sealed it is read
+                // from the same tag, so after a rotation it need not be the current one.
+                (Some(envelope), _) => {
+                    let Some(opened) = crate::state::unseal(
+                        source_key,
+                        envelope,
+                        input.source_encryption_context.as_ref(),
+                    ) else {
+                        return Err(invalid_ciphertext());
+                    };
+                    (opened.plaintext, opened.key_material_id)
+                }
+                // A ciphertext produced under the PUBLIC half of an asymmetric source
+                // key's pair, which is what `SourceKeyId` and `SourceEncryptionAlgorithm`
+                // are there to name: it is opened with the private half this store holds,
+                // under the parameters the declared algorithm names — so a ciphertext made
+                // under another of the key's advertised algorithms does not open, which is
+                // what makes the algorithm a cryptographic parameter and not a label. No
+                // `KeyMaterialId` accompanies it: that member is reported only for a
+                // symmetric encryption KMS key.
+                (None, Some(blob)) => {
+                    match crate::state::decrypt_asymmetric(source_key, &source_algorithm, blob) {
+                        Ok(plaintext) => (plaintext, None),
+                        Err(crate::state::AsymmetricRefusal::NotThisCiphertext) => {
+                            return Err(invalid_ciphertext());
+                        }
+                        // No library reachable from here performs the scheme, so there is
+                        // no plaintext to move rather than a ciphertext to reject.
+                        Err(crate::state::AsymmetricRefusal::Unsupported) => {
+                            return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                                "ReEncrypt of a ciphertext of the {source_algorithm} \
+                                 encryption algorithm"
+                            )));
+                        }
+                        Err(crate::state::AsymmetricRefusal::Failed) => {
+                            return Err(ReEncryptErrorModeled::KMSInternalException(
+                                KMSInternalException {
+                                    message: Some(
+                                        "the ciphertext could not be decrypted".to_string(),
+                                    ),
+                                },
+                            )
+                            .into());
+                        }
+                    }
+                }
                 // Only a dry run that waived ciphertext validation gets here, and a dry
                 // run never produces a ciphertext.
-                return Err(dry_run_refusal());
+                (None, None) => return Err(dry_run_refusal()),
             };
 
-            // The source encryption context is authenticated, not stored: a context that
-            // differs from the one the ciphertext was sealed with fails the tag, exactly
-            // as a tampered ciphertext does.
-            let Some(opened) = crate::state::unseal(
-                source_key,
-                envelope,
-                input.source_encryption_context.as_ref(),
-            ) else {
-                return Err(invalid_ciphertext());
-            };
+            // What the destination half can carry is bounded by the scheme it seals under,
+            // and for an asymmetric destination key that bound follows from its key spec
+            // and the algorithm (`crate::state::max_asymmetric_plaintext_len`) — the same
+            // ceiling `Encrypt` enforces. It is judged before the dry run, so a dry run
+            // reports the refusal a real call would.
+            let destination_symmetric =
+                destination_algorithm == crate::state::ENCRYPTION_ALGORITHM_SYMMETRIC_DEFAULT;
+            if !destination_symmetric {
+                let Some(ceiling) = crate::state::max_asymmetric_plaintext_len(
+                    &destination_key.key_spec,
+                    &destination_algorithm,
+                ) else {
+                    return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                        "ReEncrypt under the {destination_algorithm} encryption algorithm"
+                    )));
+                };
+                if plaintext.len() > ceiling {
+                    return Err(crate::scaffolded::Scaffolded::validation(format!(
+                        "Algorithm {destination_algorithm} and key spec {} cannot encrypt \
+                         data larger than {ceiling} bytes.",
+                        destination_key.key_spec
+                    )));
+                }
+            }
 
             // A dry run that did validate the ciphertext is refused here: every check
             // has run and nothing has been produced.
@@ -569,15 +674,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(dry_run_refusal());
             }
 
-            let Some(ciphertext_blob) = crate::state::seal(
-                destination_key,
-                &opened.plaintext,
-                input.destination_encryption_context.as_ref(),
-            ) else {
-                return Err(ReEncryptErrorModeled::KMSInternalException(KMSInternalException {
-                    message: Some("the plaintext could not be reencrypted".to_string()),
-                })
-                .into());
+            // The destination half seals the plaintext under the scheme the DESTINATION
+            // key performs: the AES-256-GCM envelope of a symmetric encryption key, or the
+            // public half of a key pair, under the algorithm the request named.
+            let ciphertext_blob = if destination_symmetric {
+                let Some(ciphertext_blob) = crate::state::seal(
+                    destination_key,
+                    &plaintext,
+                    input.destination_encryption_context.as_ref(),
+                ) else {
+                    return Err(ReEncryptErrorModeled::KMSInternalException(
+                        KMSInternalException {
+                            message: Some("the plaintext could not be reencrypted".to_string()),
+                        },
+                    )
+                    .into());
+                };
+                ciphertext_blob
+            } else {
+                match crate::state::encrypt_asymmetric(
+                    destination_key,
+                    &destination_algorithm,
+                    &plaintext,
+                ) {
+                    Ok(ciphertext_blob) => ciphertext_blob,
+                    Err(crate::state::AsymmetricRefusal::Unsupported) => {
+                        return Err(crate::scaffolded::Scaffolded::not_implemented(&format!(
+                            "ReEncrypt under the {destination_algorithm} encryption algorithm"
+                        )));
+                    }
+                    // Nothing about the request explains either of these: the encrypting
+                    // direction has no ciphertext to reject, and the ceiling is judged
+                    // above.
+                    Err(crate::state::AsymmetricRefusal::NotThisCiphertext)
+                    | Err(crate::state::AsymmetricRefusal::Failed) => {
+                        return Err(ReEncryptErrorModeled::KMSInternalException(
+                            KMSInternalException {
+                                message: Some(
+                                    "the plaintext could not be reencrypted".to_string(),
+                                ),
+                            },
+                        )
+                        .into());
+                    }
+                }
             };
 
             Rewrapped {
@@ -585,13 +725,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 source_key_id: source_key.key_id.clone(),
                 source_arn: source_key.arn.clone(),
                 // The material that actually opened the ciphertext, which after a
-                // rotation need not be the source key's current one.
-                source_key_material_id: opened.key_material_id,
+                // rotation need not be the source key's current one, and which an
+                // asymmetric key reports none of.
+                source_key_material_id,
                 source_algorithm,
                 destination_key_id: destination_key.key_id.clone(),
                 destination_arn: destination_key.arn.clone(),
                 // The material that sealed the new ciphertext, which is the destination
-                // key's current one.
+                // key's current one — reported for a symmetric encryption key alone.
                 destination_key_material_id: destination_key.reported_key_material_id(),
                 destination_algorithm,
             }
@@ -667,35 +808,46 @@ fn key_state_refusal(key: &crate::state::Cmk) -> Option<ReEncryptError> {
     )
 }
 
-/// Refuse a key whose usage does not permit `operation`, or an algorithm its key spec
-/// does not support: "for encrypting, decrypting, re-encrypting, and generating data
-/// keys, the KeyUsage must be ENCRYPT_DECRYPT"
-/// (`smithy_query(query="doc",shape="InvalidKeyUsageException")`). Both halves of this
-/// operation are refused under the OPERATION's name, which is what a KeyUsage refusal
-/// names ([`crate::state::wrong_key_usage_message`]) — the caller called one operation,
-/// whichever of its two keys cannot serve it.
+/// Refuse a key whose usage does not permit `operation`, an algorithm its key spec does
+/// not support, or an encryption context that algorithm cannot bind: "for encrypting,
+/// decrypting, re-encrypting, and generating data keys, the KeyUsage must be
+/// ENCRYPT_DECRYPT" (`smithy_query(query="doc",shape="InvalidKeyUsageException")`). Both
+/// halves of this operation are refused under the OPERATION's name, which is what a
+/// KeyUsage refusal names ([`crate::state::wrong_key_usage_message`]) — the caller called
+/// one operation, whichever of its two keys cannot serve it.
 ///
-/// An asymmetric ENCRYPT_DECRYPT key is a valid key for this operation, but it has no
-/// key pair here and the RSAES-OAEP / SM2PKE scheme it calls for is not implemented, so
-/// `asymmetric` reports that rather than answering with a ciphertext another scheme
-/// produced — the same treatment `Encrypt` gives it.
+/// Which algorithms a key performs is exactly its own `EncryptionAlgorithms` — the list
+/// `DescribeKey` and `GetPublicKey` report for it, which follows from its key spec — so
+/// this is the judgement `Encrypt` and `Decrypt` make of the same pair, and a symmetric
+/// key reached under an asymmetric algorithm (or the other way round) is refused by it.
+///
+/// `context` is the encryption context this half was given: "an encryption context is
+/// valid only for cryptographic operations with a symmetric encryption KMS key. The
+/// standard asymmetric encryption algorithms … that KMS uses do not support an encryption
+/// context"
+/// (`smithy_query(query="doc",shape="EncryptRequest",member="EncryptionContext")`), so a
+/// context an asymmetric scheme cannot bind is refused rather than accepted and dropped.
 fn capability_refusal(
     key: &crate::state::Cmk,
     algorithm: &str,
     operation: &str,
-    asymmetric: &str,
+    context: Option<&::std::collections::HashMap<String, String>>,
 ) -> Option<ReEncryptError> {
-    if key.key_usage != crate::state::KEY_USAGE_ENCRYPT_DECRYPT {
+    let Some(supported) = key.algorithms_under(crate::state::KEY_USAGE_ENCRYPT_DECRYPT) else {
         return Some(invalid_key_usage(crate::state::wrong_key_usage_message(
             key, operation,
         )));
-    }
-    if key.key_spec != crate::state::KEY_SPEC_SYMMETRIC_DEFAULT {
-        return Some(crate::scaffolded::Scaffolded::not_implemented(asymmetric));
-    }
-    if algorithm != crate::state::ENCRYPTION_ALGORITHM_SYMMETRIC_DEFAULT {
+    };
+    if !supported.iter().any(|candidate| candidate == algorithm) {
         return Some(invalid_key_usage(
             crate::state::incompatible_algorithm_message(algorithm, &key.key_spec),
+        ));
+    }
+    if algorithm != crate::state::ENCRYPTION_ALGORITHM_SYMMETRIC_DEFAULT
+        && context.is_some_and(|context| !context.is_empty())
+    {
+        return Some(invalid_key_usage(
+            crate::state::unsupported_encryption_context_message(algorithm),
         ));
     }
     None

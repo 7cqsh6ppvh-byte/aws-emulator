@@ -157,6 +157,19 @@ impl Grant {
             .or(self.grantee_service_principal.as_deref())
     }
 
+    /// The identity a grant NOMINATES to retire it: the retiring principal the creating
+    /// request named, or the retiring SERVICE principal for a grant whose retiring
+    /// principal is a service — the two members `CreateGrant` accepts one of, so this is
+    /// the one reading of which identity the nomination is about.
+    ///
+    /// `None` for a grant created without one, which nominates nobody: permission to retire
+    /// it comes from the policies alone.
+    pub fn retiring_identity(&self) -> Option<&str> {
+        self.retiring_principal
+            .as_deref()
+            .or(self.retiring_service_principal.as_deref())
+    }
+
     /// Everything about this grant that came from the request that created it,
     /// digested into 64 hex characters.
     ///
@@ -381,9 +394,15 @@ pub fn issuing_account_arn() -> String {
     ::engine::emulator_arn("iam", "", "root")
 }
 
-/// How KMS words `DryRunOperationException`, "the request was rejected because the
-/// DryRun parameter was specified"
-/// (`smithy_query(query="doc",shape="DryRunOperationException")`).
+/// How KMS words `DryRunOperationException` on the wire: the request it checked would
+/// have been served, and the dry-run switch is what refused it. Fixed text with no
+/// variable parts.
+///
+/// The exception shape's own documentation — "the request was rejected because the DryRun
+/// parameter was specified"
+/// (`smithy_query(query="doc",shape="DryRunOperationException")`) — is API-reference prose
+/// about the error class and is NOT the message a dry run is answered with, so every
+/// operation that takes `DryRun` refuses with this constant instead.
 ///
 /// One constant for the whole service, so no two operations word the same refusal
 /// differently.

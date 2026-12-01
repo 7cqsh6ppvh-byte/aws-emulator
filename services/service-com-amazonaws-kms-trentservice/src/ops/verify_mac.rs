@@ -345,17 +345,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "The request was rejected because the DryRun parameter was specified"
-        // (`smithy_query(query="doc",shape="DryRunOperationException")`): a dry run
-        // checks the request and then always fails, so it is answered AFTER every check
-        // above and BEFORE the HMAC is compared.
+        // A dry run checks the request and then always fails, so it is answered AFTER
+        // every check above and BEFORE the HMAC is compared. What it is refused WITH is
+        // the one sentence this service words that refusal with
+        // (`crate::state::DRY_RUN_MESSAGE`), which is the message KMS answers rather than
+        // the exception shape's own documentation.
         if input.dry_run == Some(true) {
             return Err(VerifyMacErrorModeled::DryRunOperationException(
                 DryRunOperationException {
-                    message: Some(
-                        "The request was rejected because the DryRun parameter was specified."
-                            .to_string(),
-                    ),
+                    message: Some(crate::state::DRY_RUN_MESSAGE.to_string()),
                 },
             )
             .into());

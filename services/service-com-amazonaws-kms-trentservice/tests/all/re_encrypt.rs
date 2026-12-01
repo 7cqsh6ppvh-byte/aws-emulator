@@ -561,6 +561,12 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
     )
     .await;
     let asymmetric_id = text("setup", &asymmetric, "KeyId");
+    let sm2 = create_key(
+        &router,
+        &json!({"KeySpec": "SM2", "KeyUsage": "ENCRYPT_DECRYPT"}),
+    )
+    .await;
+    let sm2_id = text("setup", &sm2, "KeyId");
 
     let bytes = plaintext(64);
     let sealed = encrypt(&router, "setup", &source_id, &bytes, &[("k", "v")]).await;
@@ -740,12 +746,33 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
             "NotFoundException",
         ),
         (
-            // The same answer `Encrypt` gives an asymmetric KMS key: the RSAES-OAEP
-            // scheme it calls for is not implemented here, so the request is reported as
-            // not implemented rather than answered with a ciphertext another scheme
-            // produced.
-            "an asymmetric destination key, whose encryption scheme is not implemented",
+            // An asymmetric destination key performs no SYMMETRIC_DEFAULT, which is the
+            // default `DestinationEncryptionAlgorithm`, so a request that does not name
+            // one of the key's own algorithms asks it for a scheme it does not perform.
+            "an asymmetric destination key under the default algorithm",
             json!({"CiphertextBlob": blob, "DestinationKeyId": asymmetric_id,
+                   "SourceEncryptionContext": context(&[("k", "v")])}),
+            400,
+            "InvalidKeyUsageException",
+        ),
+        (
+            // An asymmetric scheme binds no encryption context, so a destination context
+            // is refused rather than accepted and dropped.
+            "a DestinationEncryptionContext under an asymmetric destination algorithm",
+            json!({"CiphertextBlob": blob, "DestinationKeyId": asymmetric_id,
+                   "DestinationEncryptionAlgorithm": "RSAES_OAEP_SHA_256",
+                   "SourceEncryptionContext": context(&[("k", "v")]),
+                   "DestinationEncryptionContext": context(&[("to", "ledger")])}),
+            400,
+            "InvalidKeyUsageException",
+        ),
+        (
+            // SM2PKE is the one encryption scheme no library reachable from here
+            // performs, so the request is reported as not implemented rather than
+            // answered with a ciphertext another scheme produced.
+            "an SM2 destination key, whose encryption scheme is not implemented",
+            json!({"CiphertextBlob": blob, "DestinationKeyId": sm2_id,
+                   "DestinationEncryptionAlgorithm": "SM2PKE",
                    "SourceEncryptionContext": context(&[("k", "v")])}),
             501,
             "NotImplemented",
