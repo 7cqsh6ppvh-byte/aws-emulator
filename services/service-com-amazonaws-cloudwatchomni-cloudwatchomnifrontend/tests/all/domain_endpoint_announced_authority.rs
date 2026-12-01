@@ -6,22 +6,25 @@
 //! derived from the domain name") (`smithy_query(query="shape",shape="Domain")`). The model
 //! fixes no hostname, so what is required of these members is that a caller can OPEN them.
 //!
-//! The RULE this suite asserts: a URL an operation hands a caller to fetch later is rooted on
-//! an authority THIS emulator answers on — the `host[:port]` the request arrived at, byte for
-//! byte — and on nothing else: not a host in a zone AWS publishes its own endpoints in, and
-//! not a name of this emulator's own invention beneath the address it was reached at, neither
-//! of which resolves to this process. WHICH resource the URL addresses is carried in the path
-//! this emulator serves that resource under, so the announced address and the served address
-//! are the same address.
+//! The RULE this suite asserts: a URL an operation hands a caller to fetch later carries the
+//! resource identity as the LEFTMOST host label over a suffix that leads back to THIS
+//! emulator — the zone of the address the request arrived at, which is the loopback zone RFC
+//! 6761 reserves for the interface the core binds its listeners on wherever that address is an
+//! IP literal, on the port the request arrived on — and on nothing else: never a zone AWS
+//! publishes its own endpoints in, which resolves nowhere near this process. Both members of
+//! one domain share that one suffix, and the announced address is the address this emulator
+//! answers that domain at.
 //!
 //! The rows span what the rule generalises over: the address shapes a client reaches this
 //! emulator at (an IPv4 literal with a port, the loopback name on another port, a bracketed
 //! IPv6 literal, an address with no port, a second address of the interface), the form the
 //! request carried its host in (a `Host` header, an absolute-form target, neither), a caller
-//! that addressed one of AWS's own hosts, and all three operations that report a domain. Every
+//! that addressed a named host instead, and all three operations that report a domain. Every
 //! assertion names its case and the actual value.
 
-use crate::domain_endpoint_addressing::{signed_parts, Omni, MODELLED_TARGET, REGION};
+use crate::domain_endpoint_addressing::{
+    reached_addresses, signed_parts, unserved_authority, Omni, MODELLED_TARGET, REGION,
+};
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 
@@ -37,26 +40,20 @@ const AWS_ENDPOINT_SUFFIXES: [&str; 4] =
 /// off the URL as written rather than through a parser that normalises the default port away,
 /// because the published value is exactly what a client dials.
 fn authority_and_path(case: &str, url: &str) -> (String, String) {
-    let parsed = ::url::Url::parse(url)
-        .unwrap_or_else(|error| panic!("case {case:?}: {url:?} is not a URL: {error}"));
-    assert_eq!(
-        parsed.scheme(),
-        "https",
-        "case {case:?}: both members are documented HTTPS endpoints, got {url:?}"
-    );
     let rest = url
         .strip_prefix("https://")
-        .unwrap_or_else(|| panic!("case {case:?}: {url:?} carries no https authority"));
+        .unwrap_or_else(|| panic!("case {case:?}: both members are documented HTTPS endpoints, got {url:?}"));
     let (authority, path) = match rest.find('/') {
         Some(end) => (&rest[..end], &rest[end..]),
-        None => (rest, "/"),
+        None => (rest, ""),
     };
     (authority.to_string(), path.to_string())
 }
 
-/// Assert the rule over one reported `domain`: both members are rooted on `reached` — the
-/// address the request was answered at — and each names its own identity in its path.
-fn assert_rooted_on_the_reached_address(case: &str, domain: &Domain, reached: &str) {
+/// Assert the rule over one reported `domain`: each member carries its own identity as the
+/// leftmost label over `suffix` — the authority this emulator answers that request on — and
+/// names nothing of AWS's own.
+fn assert_rooted_on_the_announced_suffix(case: &str, domain: &Domain, suffix: &str) {
     let name = domain
         .name
         .clone()
@@ -68,120 +65,91 @@ fn assert_rooted_on_the_reached_address(case: &str, domain: &Domain, reached: &s
         "case {case:?}: a domain carrying a name publishes exactly one custom endpoint, got \
          {custom:?}"
     );
-    for (member, url, expected_path) in [
+    for (member, url, identity) in [
         (
             "domainEndpointUrl",
             domain.domain_endpoint_url.clone(),
-            omni::state::domain_endpoint_path(&domain.domain_id),
+            domain.domain_id.clone(),
         ),
-        (
-            "customEndpointUrls[0]",
-            custom[0].clone(),
-            omni::state::domain_name_endpoint_path(&name),
-        ),
+        ("customEndpointUrls[0]", custom[0].clone(), name.clone()),
     ] {
         let (authority, path) = authority_and_path(case, &url);
+        let expected = format!("{identity}.{suffix}");
         assert_eq!(
-            authority, reached,
-            "case {case:?}: {member} must be dialled at the address this emulator was reached \
-             at ({reached:?}), got {authority:?} in {url:?}"
+            authority, expected,
+            "case {case:?}: {member} must be dialled at {expected:?} — the identity as the \
+             leftmost label over the authority this emulator answers on — got {authority:?} \
+             in {url:?}"
         );
-        assert_eq!(
-            path, expected_path,
-            "case {case:?}: {member} must address the path this emulator serves the domain \
-             under ({expected_path:?}), got {path:?} in {url:?}"
+        assert!(
+            matches!(path.as_str(), "" | "/"),
+            "case {case:?}: {member} addresses the root of its own host, got {path:?} in \
+             {url:?}"
         );
-        for suffix in AWS_ENDPOINT_SUFFIXES {
+        for aws_suffix in AWS_ENDPOINT_SUFFIXES {
             assert!(
-                !authority.contains(suffix),
+                !authority.contains(aws_suffix),
                 "case {case:?}: {member} must name no host AWS publishes its own endpoints at, \
                  got {url:?}"
-            );
-        }
-        // Nothing of the resource may reach the authority: a label in front of the address
-        // this emulator was reached at is a name nothing here answers for.
-        for identity in [domain.domain_id.as_str(), name.as_str()] {
-            assert!(
-                !authority.contains(identity),
-                "case {case:?}: {member}'s authority must name no resource identity \
-                 ({identity:?}), got {url:?}"
             );
         }
     }
 }
 
-/// RULE: the create, the read and the patch all announce both endpoint members on the address
-/// the request they answer arrived at, whatever shape that address has and whichever way the
-/// request carried it.
+/// RULE: the create, the read and the patch all announce both endpoint members as the
+/// identity over the authority this emulator answers the request on, whatever shape the
+/// address it was reached at has and whichever way the request carried it.
 #[tokio::test]
-async fn every_announced_endpoint_is_rooted_on_the_address_the_request_arrived_at() {
-    let unserved = smithy_server_runtime::UNSERVED_URL_BASE
-        .split_once("://")
-        .map_or(smithy_server_runtime::UNSERVED_URL_BASE, |(_, rest)| rest)
-        .to_string();
+async fn every_announced_endpoint_is_rooted_on_an_authority_this_emulator_answers_on() {
     // Rows pair the request's host (as a header, in an absolute-form target, or absent) with
-    // the address the answer must therefore be rooted on.
-    let rows: Vec<(&str, Option<&str>, &str, String)> = vec![
-        (
-            "an IPv4 literal with a port",
-            Some("127.0.0.1:9297"),
-            MODELLED_TARGET,
-            "127.0.0.1:9297".to_string(),
-        ),
-        (
-            "the loopback name on another port",
-            Some("localhost:19297"),
-            MODELLED_TARGET,
-            "localhost:19297".to_string(),
-        ),
-        (
-            "a bracketed IPv6 literal",
-            Some("[::1]:443"),
-            MODELLED_TARGET,
-            "[::1]:443".to_string(),
-        ),
-        (
-            "an address with no port",
-            Some("127.0.0.1"),
-            MODELLED_TARGET,
-            "127.0.0.1".to_string(),
-        ),
-        (
-            "another loopback address of the interface",
-            Some("127.0.0.2:19297"),
-            MODELLED_TARGET,
-            "127.0.0.2:19297".to_string(),
-        ),
-        (
-            "an absolute-form target and no header",
-            None,
-            "https://192.0.2.10:8443/service/CloudWatchOmniFrontend/operation/Unused",
-            "192.0.2.10:8443".to_string(),
-        ),
-        (
-            "a caller that addressed one of AWS's own hosts",
-            Some("cloudwatch-omni.us-west-2.amazonaws.com"),
-            MODELLED_TARGET,
-            unserved.clone(),
-        ),
-        ("no host at all", None, MODELLED_TARGET, unserved.clone()),
-    ];
-
-    for (case, host, uri, reached) in rows {
+    // the suffix its answer must therefore sit on — see [`reached_addresses`].
+    for (case, host, uri, suffix) in reached_addresses() {
         // One emulator per row: an account holds at most one domain, so each row creates its
         // own.
         let omni = Omni::new();
         let parts = signed_parts(host, uri);
         let created = omni.create_domain(&parts, "omni-reached-address").await;
-        assert_rooted_on_the_reached_address(&format!("{case} (CreateDomain)"), &created, &reached);
+        assert_rooted_on_the_announced_suffix(&format!("{case} (CreateDomain)"), &created, &suffix);
 
         let fetched = omni.get_domain(&parts, &created.domain_id).await;
-        assert_rooted_on_the_reached_address(&format!("{case} (GetDomain)"), &fetched, &reached);
+        assert_rooted_on_the_announced_suffix(&format!("{case} (GetDomain)"), &fetched, &suffix);
 
         let renamed = omni
             .rename_domain(&parts, &created.domain_id, "omni-reached-renamed")
             .await;
-        assert_rooted_on_the_reached_address(&format!("{case} (UpdateDomain)"), &renamed, &reached);
+        assert_rooted_on_the_announced_suffix(&format!("{case} (UpdateDomain)"), &renamed, &suffix);
+    }
+}
+
+/// RULE: the suffix an announced endpoint sits on leads back to this emulator — it names the
+/// interface the core binds its listeners on for every address a client reaches this emulator
+/// at, and the name itself where this emulator is served at one.
+#[tokio::test]
+async fn the_announced_suffix_leads_back_to_this_emulator() {
+    let unserved = unserved_authority();
+    for (case, host, uri, suffix) in reached_addresses() {
+        let omni = Omni::new();
+        let parts = signed_parts(host, uri);
+        let created = omni.create_domain(&parts, "omni-suffix-reaches").await;
+        let (authority, _path) = authority_and_path(case, &created.domain_endpoint_url);
+        let announced = authority
+            .split_once('.')
+            .map(|(_label, suffix)| suffix.to_string())
+            .unwrap_or_default();
+        assert_eq!(
+            announced, suffix,
+            "case {case:?}: expected the suffix {suffix:?}, got {announced:?} in {authority:?}"
+        );
+        // Either the suffix names the loopback interface the core binds on — which RFC 6761
+        // reserves the loopback zone and every name under it for — or this emulator is served
+        // at a name of its own and that name is the suffix.
+        let names_the_interface =
+            ::service_common::data_plane_addressing::names_the_loopback_interface(&announced);
+        assert!(
+            names_the_interface || announced == unserved,
+            "case {case:?}: the announced suffix must lead back to this emulator, got \
+             {announced:?}"
+        );
     }
 }
 

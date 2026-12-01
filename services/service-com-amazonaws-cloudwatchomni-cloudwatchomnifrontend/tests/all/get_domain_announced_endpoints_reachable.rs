@@ -7,13 +7,13 @@
 //! (`smithy_query(query="shape",shape="Domain")`). The model fixes no hostname, so what is
 //! required of these members is that the caller holding them can OPEN them.
 //!
-//! The RULE this suite asserts: a URL an operation hands a caller to fetch later is rooted on
-//! an authority THIS emulator answers on — exactly the `host[:port]` the request that reported
-//! it was reached at, with nothing prepended and no name invented beneath it — and a fetch of
-//! that URL, byte for byte as it was handed out, reaches the resource it names. The sibling
-//! suites assert the composition of the members; this one closes the loop the read opens:
-//! whatever `GetDomain` reports is dialled back, by the reader's own address, through the
-//! inverse reader and through an actual fetch.
+//! The RULE this suite asserts: a URL an operation hands a caller to fetch later carries the
+//! resource identity as the leftmost host label over a suffix that leads back to THIS
+//! emulator — the zone and port of the address the request that reported it arrived at — and a
+//! fetch of that URL, byte for byte as it was handed out, reaches the resource it names. The
+//! sibling suites assert the composition of the members; this one closes the loop the read
+//! opens: whatever `GetDomain` reports is dialled back, by the reader's own address, through
+//! the inverse reader and through an actual fetch.
 //!
 //! The rows span what the rule generalises over: the address shapes a client reaches this
 //! emulator at (an IPv4 literal with a port, the loopback name on another port, a bracketed
@@ -22,7 +22,9 @@
 //! addressed a named host instead (one of AWS's own, or any other name), and both members of
 //! the reported envelope. Every assertion names its case and the actual value.
 
-use crate::domain_endpoint_addressing::{signed_parts, Omni, MODELLED_TARGET, REGION};
+use crate::domain_endpoint_addressing::{
+    reached_addresses, signed_parts, Omni, MODELLED_TARGET, REGION,
+};
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 
@@ -33,15 +35,6 @@ use omni::state::DomainEndpointRoute;
 /// the create.
 const CREATING_ADDRESS: &str = "127.0.0.9:19297";
 
-/// The address an emulator served on no port at all reports, which is what a caller that
-/// addressed a NAMED host rather than this emulator's own endpoint is answered.
-fn unserved_authority() -> String {
-    smithy_server_runtime::UNSERVED_URL_BASE
-        .split_once("://")
-        .map_or(smithy_server_runtime::UNSERVED_URL_BASE, |(_, rest)| rest)
-        .to_string()
-}
-
 /// The `host[:port]` and the path `url` carries, as a client dialling it reads them — taken off
 /// the URL as written, because the published value is exactly what a client dials.
 fn authority_and_path(case: &str, url: &str) -> (String, String) {
@@ -50,74 +43,18 @@ fn authority_and_path(case: &str, url: &str) -> (String, String) {
         .unwrap_or_else(|| panic!("case {case:?}: {url:?} is not an https URL"));
     match rest.find('/') {
         Some(end) => (rest[..end].to_string(), rest[end..].to_string()),
-        None => (rest.to_string(), "/".to_string()),
+        None => (rest.to_string(), String::new()),
     }
 }
 
-/// RULE: every endpoint URL `GetDomain` reports is rooted on the authority the READ was
-/// reached at — not a name beneath it, not a host AWS publishes — reads back to the domain it
-/// names, and is answered when fetched exactly as it was handed out.
+/// RULE: every endpoint URL `GetDomain` reports carries its identity as the leftmost host
+/// label over the suffix the READ was reached at, reads back to the domain it names, and is
+/// answered when fetched exactly as it was handed out.
 #[tokio::test]
 async fn every_endpoint_the_read_hands_out_is_fetchable_at_the_readers_own_address() {
-    let unserved = unserved_authority();
     // Rows pair the address the READ arrived on — in a header or in an absolute-form target —
-    // with the authority its answer must therefore be dialled at.
-    let rows: Vec<(&str, Option<&str>, &str, String)> = vec![
-        (
-            "an IPv4 literal with a port",
-            Some("127.0.0.1:9297"),
-            MODELLED_TARGET,
-            "127.0.0.1:9297".to_string(),
-        ),
-        (
-            "the loopback name on another port",
-            Some("localhost:38975"),
-            MODELLED_TARGET,
-            "localhost:38975".to_string(),
-        ),
-        (
-            "a bracketed IPv6 literal",
-            Some("[::1]:443"),
-            MODELLED_TARGET,
-            "[::1]:443".to_string(),
-        ),
-        (
-            "an address with no port",
-            Some("127.0.0.1"),
-            MODELLED_TARGET,
-            "127.0.0.1".to_string(),
-        ),
-        (
-            "another loopback address of the interface",
-            Some("127.0.0.2:19297"),
-            MODELLED_TARGET,
-            "127.0.0.2:19297".to_string(),
-        ),
-        (
-            "an absolute-form target and no header",
-            None,
-            "https://192.0.2.10:8443/service/CloudWatchOmniFrontend/operation/Unused",
-            "192.0.2.10:8443".to_string(),
-        ),
-        // A request that addressed a NAMED host — one of AWS's own endpoints, or any other
-        // name whose first label the front door reads a service out of — did not address this
-        // emulator's own endpoint, so it is answered the one address this process answers on
-        // rather than a host belonging to someone else.
-        (
-            "a caller that addressed one of AWS's own hosts",
-            Some("cloudwatch-omni.us-west-2.amazonaws.com"),
-            MODELLED_TARGET,
-            unserved.clone(),
-        ),
-        (
-            "a caller that addressed some other named host",
-            Some("omni.endpoint.example.test:8443"),
-            MODELLED_TARGET,
-            unserved.clone(),
-        ),
-    ];
-
-    for (case, host, uri, reached) in rows {
+    // with the suffix its answer must therefore be dialled at (see [`reached_addresses`]).
+    for (case, host, uri, suffix) in reached_addresses() {
         // One emulator per row: an account holds at most one domain, so each row creates its
         // own — through an address no row reads at.
         let omni = Omni::new();
@@ -143,43 +80,37 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_at_the_readers_own_addre
              {custom:?}"
         );
 
-        for (member, url, expected_route) in [
+        for (member, url, identity) in [
             (
                 "domainEndpointUrl",
                 read.domain_endpoint_url.clone(),
-                DomainEndpointRoute::ById(read.domain_id.as_str()),
+                read.domain_id.clone(),
             ),
-            (
-                "customEndpointUrls[0]",
-                custom[0].clone(),
-                DomainEndpointRoute::ByName(name.as_str()),
-            ),
+            ("customEndpointUrls[0]", custom[0].clone(), name.clone()),
         ] {
-            let (authority, _path) = authority_and_path(case, &url);
-            // The announced authority is the one the READ was reached at, byte for byte: a
-            // label in front of that address, or any other host, is a name nothing here
-            // answers for.
+            let (authority, path) = authority_and_path(case, &url);
+            // The announced authority is the identity over the suffix the READ was reached
+            // at: the label says which domain, and the suffix leads back to this emulator.
+            let expected = format!("{identity}.{suffix}");
             assert_eq!(
-                authority, reached,
-                "case {case:?}: {member} must be dialled at the address this read was reached \
-                 at ({reached:?}), got {authority:?} in {url:?}"
+                authority, expected,
+                "case {case:?}: {member} must be dialled at {expected:?}, got {authority:?} in \
+                 {url:?}"
             );
-            for identity in [read.domain_id.as_str(), name.as_str()] {
-                assert!(
-                    !authority.contains(identity),
-                    "case {case:?}: {member}'s authority must name no resource identity \
-                     ({identity:?}), got {url:?}"
-                );
-            }
+            assert!(
+                matches!(path.as_str(), "" | "/"),
+                "case {case:?}: {member} addresses the root of its own host, got {path:?} in \
+                 {url:?}"
+            );
 
-            // What is advertised is what is answered: the URL reads back to the domain it
-            // names, and a fetch of it as handed out renders that domain's page.
-            let route = omni::state::domain_endpoint_route(&url);
+            // What is advertised is what is answered: the URL's host reads back to the
+            // identity it names, and a fetch of it as handed out renders that domain's page.
+            let route = omni::state::domain_endpoint_host_route(&authority);
             assert_eq!(
                 route,
-                Some(expected_route),
-                "case {case:?}: {member} must read back to {expected_route:?}, got {route:?} \
-                 for {url:?}"
+                Some(DomainEndpointRoute::ByIdentityLabel(identity.as_str())),
+                "case {case:?}: {member} must read back to the identity {identity:?}, got \
+                 {route:?} for {url:?}"
             );
             let (status, media_type, body) = omni.fetch("GET", &url).await;
             assert_eq!(
@@ -199,13 +130,14 @@ async fn every_endpoint_the_read_hands_out_is_fetchable_at_the_readers_own_addre
             }
         }
 
-        // Both members are one domain's two addresses, so they share the one authority the
-        // read was reached at.
+        // Both members are one domain's two addresses, so they share the one suffix the read
+        // was reached at.
         let (id_authority, _) = authority_and_path(case, &read.domain_endpoint_url);
         let (custom_authority, _) = authority_and_path(case, &custom[0]);
         assert_eq!(
-            custom_authority, id_authority,
-            "case {case:?}: both members must share one authority, got {id_authority:?} and \
+            custom_authority.split_once('.').map(|(_, suffix)| suffix),
+            id_authority.split_once('.').map(|(_, suffix)| suffix),
+            "case {case:?}: both members must share one suffix, got {id_authority:?} and \
              {custom_authority:?}"
         );
     }
@@ -225,21 +157,23 @@ async fn re_reading_through_several_addresses_keeps_every_handed_out_address_rea
         .await;
 
     // Rows differ along the address the reader is reached at, including the create's own and a
-    // repeat, so no read can be answered from a value another one left behind.
+    // repeat, so no read can be answered from a value another one left behind. Each is paired
+    // with the suffix its zone and port make.
     let mut handed_out: Vec<(String, String)> = Vec::new();
-    for (case, reader) in [
-        ("another address of the interface", "127.0.0.2:9297"),
-        ("the loopback name on another port", "localhost:38975"),
-        ("the create's own address", CREATING_ADDRESS),
-        ("the first reader's address again", "127.0.0.2:9297"),
+    for (case, reader, suffix) in [
+        ("another address of the interface", "127.0.0.2:9297", "localhost:9297"),
+        ("the loopback name on another port", "localhost:38975", "localhost:38975"),
+        ("the create's own address", CREATING_ADDRESS, "localhost:19297"),
+        ("the first reader's address again", "127.0.0.2:9297", "localhost:9297"),
     ] {
         let read = omni
             .get_domain(&signed_parts(Some(reader), MODELLED_TARGET), &created.domain_id)
             .await;
         let (authority, _path) = authority_and_path(case, &read.domain_endpoint_url);
+        let expected = format!("{}.{suffix}", read.domain_id);
         assert_eq!(
-            authority, reader,
-            "case {case:?}: the read must announce its own address ({reader:?}), got \
+            authority, expected,
+            "case {case:?}: the read must announce its own address ({expected:?}), got \
              {authority:?} in {:?}",
             read.domain_endpoint_url
         );

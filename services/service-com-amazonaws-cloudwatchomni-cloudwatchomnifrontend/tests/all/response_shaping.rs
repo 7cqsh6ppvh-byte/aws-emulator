@@ -882,30 +882,22 @@ async fn a_resources_own_aggregate_members_are_reported_empty_rather_than_omitte
             "case {case:?}: the reported configuration is {reported:?}"
         );
 
-        // The endpoint URLs a domain publishes are addresses on THIS emulator: both are
-        // rooted on the one authority this emulator answered the request at, the id naming the
-        // path of one and the name the path of the other, and neither carrying a region.
+        // The endpoint URLs a domain publishes are addresses on THIS emulator: each carries
+        // its own identity as the leftmost host label — the id for one, the name for the
+        // other — over the one suffix the address this emulator was reached at decides, and
+        // neither carries a region.
         let unserved_authority = smithy_server_runtime::UNSERVED_URL_BASE
             .split_once("://")
             .map_or(smithy_server_runtime::UNSERVED_URL_BASE, |(_, rest)| rest);
         assert_eq!(
             fetched.domain_endpoint_url,
-            format!(
-                "https://{unserved_authority}{}",
-                omni::state::domain_endpoint_path(&fetched.domain_id)
-            ),
+            format!("https://{}.{unserved_authority}", fetched.domain_id),
             "case {case:?}: domainEndpointUrl is {:?}",
             fetched.domain_endpoint_url
         );
         assert_eq!(
             fetched.custom_endpoint_urls.as_deref(),
-            Some(
-                [format!(
-                    "https://{unserved_authority}{}",
-                    omni::state::domain_name_endpoint_path(&name)
-                )]
-                .as_slice()
-            ),
+            Some([format!("https://{name}.{unserved_authority}")].as_slice()),
             "case {case:?}: customEndpointUrls are {:?}",
             fetched.custom_endpoint_urls
         );

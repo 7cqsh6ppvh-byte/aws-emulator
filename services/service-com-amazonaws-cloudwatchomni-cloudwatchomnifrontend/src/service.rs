@@ -41,7 +41,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, BoxFuture, ErasedOperation, OperationContext, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -51,8 +51,11 @@ use std::sync::Arc;
 mod validation;
 
 /// The route that answers at a domain's announced endpoint — the addresses
-/// `domainEndpointUrl` and `customEndpointUrls` publish on this emulator's own endpoint.
-/// Private: it is reached through `can_handle` and `override_routing_error` below.
+/// `domainEndpointUrl` and `customEndpointUrls` publish, whose leftmost host label is the
+/// domain's own identity, served to a caller that presents a credential and challenged for one
+/// otherwise.
+/// Private: it is reached through `can_handle`, `override_operation` and
+/// `override_routing_error` below.
 mod domain_endpoint;
 
 /// The `com-amazonaws-cloudwatchomni-cloudwatchomnifrontend` emulated service: the generated [`ServiceDefinition`] plus
@@ -66,6 +69,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// that no modelled operation describes: a domain's announced endpoint, served from the
     /// stored domain ([`domain_endpoint`]).
     engine: Arc<Eng>,
+    /// A fetch of a domain's announced endpoint that PRESENTS a credential, as an
+    /// [`ErasedOperation`], so the router verifies that credential before any stored domain is
+    /// read ([`CredentialedDomainEndpoint`]). Held in a field, built once, because
+    /// `override_operation` hands back a reference borrowed from `&self`.
+    credentialed_domain_endpoint: CredentialedDomainEndpoint<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -75,8 +83,56 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            credentialed_domain_endpoint: CredentialedDomainEndpoint {
+                engine: Arc::clone(&engine),
+            },
             engine,
         }
+    }
+}
+
+/// The auth schemes a credentialed fetch of a domain's announced endpoint is verified under.
+///
+/// SigV4 is the only scheme this service's model declares, so a fetch of an announced address
+/// arrives either presenting one — which this names so the router's own authenticator verifies
+/// it — or presenting none, which the routing-error seam answers without the router
+/// authenticating anything.
+const DOMAIN_ENDPOINT_AUTH_SCHEMES: &[&str] = &[::emulator_server::aws_credentials::SIGV4_SCHEME];
+
+/// A fetch of a domain's announced endpoint that PRESENTS a credential.
+///
+/// The router verifies a presented credential only for what it names an OPERATION for, and
+/// this address serves a stored domain, so naming it here is what makes a presented signature
+/// VERIFIED rather than merely present. A fetch presenting none is answered the challenge from
+/// the routing-error seam, which the router reaches before it authenticates anything.
+///
+/// It holds the SAME shared engine the generated entry threads into every operation, and
+/// serves the request through the one function that serves this address
+/// ([`domain_endpoint::answer`]).
+struct CredentialedDomainEndpoint<Eng> {
+    engine: Arc<Eng>,
+}
+
+impl<Eng: Send + Sync + 'static> ErasedOperation for CredentialedDomainEndpoint<Eng> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+        Box::pin(async move {
+            let _ = ctx;
+            domain_endpoint::answer(&*self.engine, req)
+                // Unreachable: `override_operation` names this only for a fetch this address
+                // claims.
+                .unwrap_or_else(|| svc.definition().routing_error_response(req))
+        })
+    }
+
+    /// SigV4, the only scheme this service's model declares: naming it is what makes the
+    /// router verify the credential this fetch carries, as it does for a modelled operation.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        Some(DOMAIN_ENDPOINT_AUTH_SCHEMES)
     }
 }
 
@@ -90,12 +146,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn can_handle(&self, parts: &http::request::Parts) -> bool {
         // The endpoint a domain reports (`domainEndpointUrl`, and every `customEndpointUrls`
-        // entry) is opened by whatever browser, probe or test holds that URL: anonymously,
-        // with no credential scope and no target header naming this service — only the
-        // address this service itself minted, whose path sits under the plane segment that is
-        // this service's alone. A fetch of such an address is therefore claimed here, so the
-        // domain is reachable at the address it was advertised on. See [`domain_endpoint`].
-        if domain_endpoint::claimed(parts) {
+        // entry) is opened by whatever browser, probe or test holds that URL, naming no
+        // modelled operation and no target header of this service — only the address this
+        // service itself minted, whose leftmost host label is a domain this store holds (or
+        // whose path sits under the plane segment that is this service's alone). A fetch of
+        // such an address is therefore claimed here, so the domain is reachable at the address
+        // it was advertised on. Claiming is ADDRESSING only: what the fetch is then answered
+        // depends on the credential it presents (`override_operation` and
+        // `override_routing_error` below). See [`domain_endpoint`].
+        if domain_endpoint::claims_parts(&*self.engine, parts) {
             return true;
         }
         // Claim a request whose resolved route key is this service's signing
@@ -115,7 +174,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
+        //
+        // A fetch of a domain's announced endpoint that PRESENTS a credential is named as an
+        // operation, so the router verifies that credential's signature before any stored
+        // domain is read — the router authenticates only what it names an operation for. One
+        // presenting none is left unnamed on purpose: it is answered the challenge by
+        // `override_routing_error` below, which the router reaches before authentication.
+        if domain_endpoint::claims_request(&*self.engine, req)
+            && domain_endpoint::carries_sigv4_credential(req)
+        {
+            return Some(&self.credentialed_domain_endpoint);
+        }
         None
     }
 
@@ -147,12 +216,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The ONE address this service serves that the Smithy model does not describe: a
         // domain's announced endpoint, which `domainEndpointUrl` and `customEndpointUrls`
-        // publish for a client to open. It is answered here because the router consults this
-        // seam before it authenticates anything, which is how AWS serves its own domain
-        // host — unauthenticated, and as a web page rather than a modelled API call. Every
-        // other unrouted request keeps the generated entry's protocol-correct answer, which
-        // is what `None` renders.
-        domain_endpoint::answer(&*self.engine, req)
+        // publish for a client to open. What reaches this seam is the fetch that presented NO
+        // credential — one that presented a credential is named as an operation above and
+        // verified — so what is answered here is the challenge, as a web page rather than a
+        // modelled API envelope and carrying nothing of the store. Every other unrouted
+        // request keeps the generated entry's protocol-correct answer, which is what `None`
+        // renders.
+        domain_endpoint::refusal(&*self.engine, req)
     }
 
     fn override_framework_error(

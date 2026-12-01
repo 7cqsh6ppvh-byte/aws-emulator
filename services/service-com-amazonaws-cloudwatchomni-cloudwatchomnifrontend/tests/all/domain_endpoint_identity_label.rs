@@ -1,37 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end cover for WHERE a CloudWatchOmni domain's identity label sits in the endpoint
-//! URLs it publishes — `Domain.domainEndpointUrl` ("The HTTPS endpoint URL for accessing the
-//! domain", required) and `Domain.customEndpointUrls` ("Additional endpoint URLs derived from
-//! the domain name"), with `Domain.domainId` patterned `^d-[0-9a-z]{1,25}$` and `Domain.name`
+//! End-to-end cover for WHERE a CloudWatchOmni domain's identity sits in the endpoint URLs it
+//! publishes — `Domain.domainEndpointUrl` ("The HTTPS endpoint URL for accessing the domain",
+//! required) and `Domain.customEndpointUrls` ("Additional endpoint URLs derived from the
+//! domain name"), with `Domain.domainId` patterned `^d-[0-9a-z]{1,25}$` and `Domain.name`
 //! patterned `^[a-z0-9]+(-[a-z0-9]+)*$` at 3-63 characters
-//! (`smithy_query(query="shape",shape="Domain")`).
+//! (`smithy_query(query="shape",shape="Domain")`) — i.e. each identity is one DNS label
+//! already.
 //!
-//! The RULE this suite asserts: each of those members is an `https` URL whose AUTHORITY is
-//! the address this emulator answered the request on — nothing added in front of it and no
-//! name invented beneath it — and whose PATH names the resource it belongs to: the domain's
-//! id for `domainEndpointUrl`, the domain's name for each `customEndpointUrls` entry. A
-//! domain carrying a name publishes exactly one custom endpoint, and both members share that
-//! one authority. It follows that a rename moves only the name-derived address: the
-//! id-addressed `domainEndpointUrl`, `domainArn` and `createdAt` are unchanged, and the
-//! renamed domain's custom endpoint carries the new name while its authority stays the one
-//! the id endpoint uses.
+//! The RULE this suite asserts: each of those members is an `https` URL whose LEFTMOST HOST
+//! LABEL is the identity it belongs to — the domain's id for `domainEndpointUrl`, the domain's
+//! name for each `customEndpointUrls` entry — over ONE host suffix shared by both members,
+//! with no identity in the path. A domain carrying a name publishes exactly one custom
+//! endpoint. It follows that a rename moves only the name-labelled address: the id-labelled
+//! `domainEndpointUrl`, `domainArn` and `createdAt` are unchanged, and the renamed domain's
+//! custom endpoint carries the new name over the suffix the id endpoint uses.
 //!
 //! The rows of each table differ along what the rule generalises over: the address this
 //! emulator was reached at (an IPv4 address with a port, a loopback name, a bracketed IPv6
-//! literal, an address with no port, a DNS name, no host at all), the name shapes a domain
+//! literal, an address with no port, a named host, no host at all), the name shapes a domain
 //! carries (the shortest the model admits, a multi-segment hyphenated name, one of the
 //! longest it admits) and which of the two members is read. Every assertion names its case
 //! and the actual value.
 
-use crate::domain_endpoint_addressing::{signed_parts, Omni, MODELLED_TARGET, REGION};
+use crate::domain_endpoint_addressing::{reached_addresses, signed_parts, Omni, MODELLED_TARGET, REGION};
 
 use service_com_amazonaws_cloudwatchomni_cloudwatchomnifrontend as omni;
 
 use omni::ops::types::Domain;
 
-/// How this suite READS an announced endpoint URL — the same reading a client does: the
-/// scheme, the authority it dials, and the path it addresses there.
+/// How this suite READS an announced endpoint URL — the same reading a client dialling it
+/// does, taken off the URL as written rather than through a parser that normalises the
+/// default port away, because the published value is exactly what a client dials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AnnouncedEndpoint {
     scheme: String,
@@ -39,22 +39,33 @@ struct AnnouncedEndpoint {
     path: String,
 }
 
-/// `url` read as an announced endpoint, through the URL parser this crate already depends on.
+impl AnnouncedEndpoint {
+    /// The leftmost label of the host — where an announced endpoint carries the identity it
+    /// belongs to — and the `host[:port]` suffix that label sits on.
+    fn label_and_suffix(&self) -> (&str, &str) {
+        self.authority
+            .split_once('.')
+            .unwrap_or((&self.authority, ""))
+    }
+}
+
+/// `url` read as an announced endpoint.
 fn announced_endpoint(case: &str, url: &str) -> AnnouncedEndpoint {
-    let parsed = ::url::Url::parse(url)
-        .unwrap_or_else(|error| panic!("case {case:?}: {url:?} is not a URL: {error}"));
-    let host = parsed
-        .host_str()
-        .unwrap_or_else(|| panic!("case {case:?}: {url:?} names no host"))
-        .to_string();
-    let authority = match parsed.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
+    let (scheme, rest) = url
+        .split_once("://")
+        .unwrap_or_else(|| panic!("case {case:?}: {url:?} carries no scheme"));
+    let (authority, path) = match rest.find('/') {
+        Some(end) => (&rest[..end], &rest[end..]),
+        None => (rest, ""),
     };
+    assert!(
+        !authority.is_empty(),
+        "case {case:?}: {url:?} names no host"
+    );
     AnnouncedEndpoint {
-        scheme: parsed.scheme().to_string(),
-        authority,
-        path: parsed.path().to_string(),
+        scheme: scheme.to_string(),
+        authority: authority.to_string(),
+        path: path.to_string(),
     }
 }
 
@@ -71,9 +82,10 @@ fn the_custom_endpoint(case: &str, domain: &Domain) -> String {
     urls.into_iter().next().unwrap_or_default()
 }
 
-/// Assert the whole rule over one reported `domain`: the id names the path of one endpoint,
-/// the name the path of the other, and both are dialled at one authority.
-fn assert_identity_is_in_the_path(case: &str, domain: &Domain) {
+/// Assert the whole rule over one reported `domain`: the id is the leftmost label of one
+/// endpoint's host, the name the leftmost label of the other's, both over one suffix, and
+/// neither carries the identity in its path.
+fn assert_identity_is_the_leftmost_host_label(case: &str, domain: &Domain) {
     let id_endpoint = announced_endpoint(case, &domain.domain_endpoint_url);
     let name = domain
         .name
@@ -82,23 +94,28 @@ fn assert_identity_is_in_the_path(case: &str, domain: &Domain) {
     let custom = the_custom_endpoint(case, domain);
     let name_endpoint = announced_endpoint(case, &custom);
 
+    let (id_label, id_suffix) = id_endpoint.label_and_suffix();
+    let (name_label, name_suffix) = name_endpoint.label_and_suffix();
     assert_eq!(
-        id_endpoint.path,
-        omni::state::domain_endpoint_path(&domain.domain_id),
-        "case {case:?}: the domain endpoint's path must name the domain id {:?}, got {:?}",
-        domain.domain_id,
+        id_label, domain.domain_id,
+        "case {case:?}: the domain endpoint's leftmost host label must be the domain id \
+         {:?}, got {id_label:?} in {:?}",
+        domain.domain_id, domain.domain_endpoint_url
+    );
+    assert_eq!(
+        name_label, name,
+        "case {case:?}: the custom endpoint's leftmost host label must be the domain name \
+         {name:?}, got {name_label:?} in {custom:?}"
+    );
+    assert_eq!(
+        name_suffix, id_suffix,
+        "case {case:?}: both endpoints must share one suffix, got {:?} and {custom:?}",
         domain.domain_endpoint_url
     );
-    assert_eq!(
-        name_endpoint.path,
-        omni::state::domain_name_endpoint_path(&name),
-        "case {case:?}: the custom endpoint's path must name the domain name {name:?}, got \
-         {custom:?}"
-    );
-    assert_eq!(
-        name_endpoint.authority, id_endpoint.authority,
-        "case {case:?}: both endpoints must be dialled at one authority, got {:?} and {:?}",
-        id_endpoint.authority, name_endpoint.authority
+    assert!(
+        !id_suffix.is_empty(),
+        "case {case:?}: the identity label must sit on a suffix, got {:?}",
+        domain.domain_endpoint_url
     );
     for (member, endpoint, url) in [
         ("domainEndpointUrl", &id_endpoint, &domain.domain_endpoint_url),
@@ -110,77 +127,55 @@ fn assert_identity_is_in_the_path(case: &str, domain: &Domain) {
         );
         for identity in [domain.domain_id.as_str(), name.as_str()] {
             assert!(
-                !endpoint.authority.contains(identity),
-                "case {case:?}: {member}'s authority must name no resource identity \
+                !endpoint.path.contains(identity),
+                "case {case:?}: {member}'s path must name no resource identity \
                  ({identity:?}), got {url:?}"
             );
         }
+        assert!(
+            matches!(endpoint.path.as_str(), "" | "/"),
+            "case {case:?}: {member} addresses the root of its own host, got {url:?}"
+        );
     }
 }
 
-/// RULE: every operation that reports a domain announces both endpoint members at the one
-/// authority this emulator answered the request on, with the identity in the path, whatever
-/// address the request reached this emulator at and whatever name the domain carries.
+/// RULE: every operation that reports a domain announces each endpoint member with its own
+/// identity as the leftmost host label over one shared suffix, whatever address the request
+/// reached this emulator at and whatever name the domain carries.
 #[tokio::test]
-async fn an_announced_endpoint_names_its_identity_in_its_path() {
+async fn an_announced_endpoint_carries_its_identity_as_the_leftmost_host_label() {
     // The longest name the model admits is 63 characters; the shortest is 3.
     let longest_name = format!("omni-{}", "x".repeat(58));
-    // Rows pair an address this emulator is reached at with a name shape the domain carries.
-    let rows: Vec<(&str, Option<&str>, &str, String)> = vec![
-        (
-            "an IPv4 address with a port, shortest name",
-            Some("127.0.0.1:9297"),
-            MODELLED_TARGET,
-            "omn".to_string(),
-        ),
-        (
-            "a loopback name with a port, hyphenated name",
-            Some("localhost:9297"),
-            MODELLED_TARGET,
-            "omni-first-domain".to_string(),
-        ),
-        (
-            "a bracketed IPv6 literal, longest name",
-            Some("[::1]:9297"),
-            MODELLED_TARGET,
-            longest_name.clone(),
-        ),
-        (
-            "an address with no port",
-            Some("127.0.0.1"),
-            MODELLED_TARGET,
-            "omni-no-port".to_string(),
-        ),
-        (
-            "a DNS host with a port",
-            Some("omni.endpoint.example.test:8443"),
-            MODELLED_TARGET,
-            "omni-dns-host".to_string(),
-        ),
-        (
-            "an absolute-form target and no header",
-            None,
-            "https://192.0.2.10:8443/service/CloudWatchOmniFrontend/operation/Unused",
-            "omni-absolute-form".to_string(),
-        ),
-        (
-            "no host at all",
-            None,
-            MODELLED_TARGET,
-            "omni-unserved".to_string(),
-        ),
+    // Rows pair an address this emulator is reached at (every form `reached_addresses` lists)
+    // with a name shape the domain carries, so the rule is asserted over both at once.
+    let names = [
+        "omn".to_string(),
+        "omni-first-domain".to_string(),
+        longest_name,
     ];
-
-    for (case, host, uri, name) in rows {
+    for (index, (case, host, uri, suffix)) in reached_addresses().into_iter().enumerate() {
+        let name = names[index % names.len()].clone();
         // One emulator per row: an account holds at most one domain.
         let omni = Omni::new();
         let parts = signed_parts(host, uri);
         let created = omni.create_domain(&parts, &name).await;
-        assert_identity_is_in_the_path(&format!("{case} (CreateDomain)"), &created);
+        let case = format!("{case} as {name:?}");
+        assert_identity_is_the_leftmost_host_label(&format!("{case} (CreateDomain)"), &created);
+
+        // The suffix is the one the address this emulator was reached at decides, so the
+        // label sits on an address this emulator answers on rather than on a zone of its own
+        // invention.
+        let endpoint = announced_endpoint(&case, &created.domain_endpoint_url);
+        let (_label, announced_suffix) = endpoint.label_and_suffix();
+        assert_eq!(
+            announced_suffix, suffix,
+            "case {case:?}: expected the suffix {suffix:?}, got {announced_suffix:?} in {:?}",
+            created.domain_endpoint_url
+        );
 
         // The read and the patch project the same envelope, so the rule holds through both.
         let fetched = omni.get_domain(&parts, &created.domain_id).await;
-        assert_identity_is_in_the_path(&format!("{case} (GetDomain)"), &fetched);
+        assert_identity_is_the_leftmost_host_label(&format!("{case} (GetDomain)"), &fetched);
         assert_eq!(
             (
                 fetched.domain_endpoint_url.as_str(),
@@ -196,15 +191,15 @@ async fn an_announced_endpoint_names_its_identity_in_its_path() {
     }
 }
 
-/// RULE: a rename moves ONLY the name-derived address — the id-addressed endpoint, the ARN and
-/// the creation instant are unchanged, and the custom endpoint keeps the authority the id
-/// endpoint is dialled at.
+/// RULE: a rename moves ONLY the name-derived address — the id-labelled endpoint, the ARN and
+/// the creation instant are unchanged, and the custom endpoint keeps the suffix the id
+/// endpoint sits on.
 #[tokio::test]
 async fn a_rename_moves_only_the_name_derived_endpoint() {
     let omni = Omni::new();
     let parts = signed_parts(Some("127.0.0.1:9297"), MODELLED_TARGET);
     let created = omni.create_domain(&parts, "omni-rename-first").await;
-    assert_identity_is_in_the_path("the created domain", &created);
+    assert_identity_is_the_leftmost_host_label("the created domain", &created);
 
     // Rows differ along the shape of the name the domain is renamed to: a short one, a
     // multi-segment hyphenated one, one of the longest the model admits, and back to a short
@@ -221,7 +216,7 @@ async fn a_rename_moves_only_the_name_derived_endpoint() {
         let renamed = omni
             .rename_domain(&parts, &created.domain_id, &new_name)
             .await;
-        assert_identity_is_in_the_path(case, &renamed);
+        assert_identity_is_the_leftmost_host_label(case, &renamed);
         assert_eq!(
             renamed.name.as_deref(),
             Some(new_name.as_str()),
@@ -231,17 +226,17 @@ async fn a_rename_moves_only_the_name_derived_endpoint() {
 
         let custom = announced_endpoint(case, &the_custom_endpoint(case, &renamed));
         let id_endpoint = announced_endpoint(case, &renamed.domain_endpoint_url);
+        let (custom_label, custom_suffix) = custom.label_and_suffix();
+        let (_id_label, id_suffix) = id_endpoint.label_and_suffix();
         assert_eq!(
-            custom.path,
-            omni::state::domain_name_endpoint_path(&new_name),
-            "case {case:?}: the custom endpoint's path must name the new name, got {:?}",
-            custom.path
+            custom_label, new_name,
+            "case {case:?}: the custom endpoint's leftmost label must be the new name, got \
+             {custom_label:?}"
         );
         assert_eq!(
-            custom.authority, id_endpoint.authority,
+            custom_suffix, id_suffix,
             "case {case:?}: the renamed domain's custom endpoint must keep the id endpoint's \
-             authority {:?}, got {:?}",
-            id_endpoint.authority, custom.authority
+             suffix, got {custom:?} and {id_endpoint:?}"
         );
         assert_eq!(
             (
@@ -278,9 +273,10 @@ async fn a_rename_moves_only_the_name_derived_endpoint() {
 }
 
 /// RULE: an announced endpoint is one this emulator SERVES at the address it announced — a
-/// fetch of either member renders the stored domain, an address of the same shape naming no
-/// domain of this emulator renders none, and after a rename the new address is served where
-/// the old one no longer is.
+/// credentialed fetch of either member renders the stored domain, an address of the same shape
+/// naming no domain of this emulator renders none, a fetch presenting no credential is answered
+/// the challenge instead, and after a rename the new address is served where the old one no
+/// longer is.
 #[tokio::test]
 async fn an_announced_endpoint_is_served_from_the_stored_domain() {
     let omni = Omni::new();
@@ -288,11 +284,11 @@ async fn an_announced_endpoint_is_served_from_the_stored_domain() {
     let created = omni.create_domain(&parts, "omni-host-served").await;
     let first_custom = the_custom_endpoint("the created domain", &created);
 
-    // Rows differ along which announced endpoint is opened: the id-addressed one and the
-    // name-addressed one.
+    // Rows differ along which announced endpoint is opened: the id-labelled one and the
+    // name-labelled one.
     for (case, url) in [
-        ("the id-addressed endpoint", created.domain_endpoint_url.clone()),
-        ("the name-addressed endpoint", first_custom.clone()),
+        ("the id-labelled endpoint", created.domain_endpoint_url.clone()),
+        ("the name-labelled endpoint", first_custom.clone()),
     ] {
         let (status, media_type, body) = omni.fetch("GET", &url).await;
         assert_eq!(
@@ -324,6 +320,27 @@ async fn an_announced_endpoint_is_served_from_the_stored_domain() {
         !body.contains(REGION),
         "case \"an id naming no domain\": expected no domain page, got {body:?}"
     );
+
+    // The same addresses fetched with NO credential are answered the challenge instead: a
+    // domain is reached through an authenticated session, so holding the address is not
+    // admission to the domain.
+    for (case, url) in [
+        ("the id-labelled endpoint", created.domain_endpoint_url.clone()),
+        ("the name-labelled endpoint", first_custom.clone()),
+    ] {
+        let (status, _media_type, body) = omni.fetch_unsigned("GET", &url).await;
+        assert_eq!(
+            status, 403,
+            "case {case:?}: an unsigned fetch of {url:?} answered {status}: {body:?}"
+        );
+        for stated in [created.domain_id.as_str(), REGION] {
+            assert!(
+                !body.contains(stated),
+                "case {case:?}: the challenge must state nothing of the store ({stated:?}), got \
+                 {body:?}"
+            );
+        }
+    }
 
     // After a rename the NEW name's address is served and the old one is not: the custom
     // endpoint really moved, rather than both addresses answering.
