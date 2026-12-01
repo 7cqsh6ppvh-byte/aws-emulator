@@ -140,7 +140,7 @@ async fn cleanrooms_call(
 
 /// A collaboration and a membership in it, both created through Clean Rooms in `region`.
 /// Answers `(collaboration identifier, membership identifier)`.
-async fn collaboration_with_membership(
+pub(crate) async fn collaboration_with_membership(
     router: &MultiServiceRouter,
     region: &str,
     name: &str,
@@ -1515,8 +1515,12 @@ async fn an_output_location_nothing_can_be_asked_about_is_assigned() {
 }
 
 /// One emulator carrying both services over one shared engine, with the handle to that
-/// engine: the store the handlers read is the store the case below fills to its bound.
-fn ml_configuration_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+/// engine: the store the handlers read is the store a case fills or seeds.
+///
+/// `pub(crate)` because the sibling suites of this integration-test crate address
+/// membership-scoped resources through the same two-service fixture rather than copying
+/// it.
+pub(crate) fn two_service_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -1546,7 +1550,7 @@ fn held_ml_configurations(engine: &engine::InMemoryEngine) -> usize {
 /// releasing one frees room for exactly one more.
 #[tokio::test]
 async fn the_ml_configuration_store_is_bounded() {
-    let (router, engine) = ml_configuration_emulator();
+    let (router, engine) = two_service_emulator();
     let (_, first) = collaboration_with_membership(&router, REGION, "ml-quota-first").await;
     let (_, second) = collaboration_with_membership(&router, REGION, "ml-quota-second").await;
 

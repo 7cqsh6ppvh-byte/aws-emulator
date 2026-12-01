@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelTrainedModelInferenceJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelTrainedModelInferenceJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelTrainedModelInferenceJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What this operation does
+//!
+//! It stops the run one trained model inference job records. The job is addressed by BOTH
+//! labels of the route: the membership it was started under and its own ARN, so a job this
+//! regional endpoint holds under another membership is not the one the request addresses,
+//! and neither is an ARN the endpoint holds no job for — both are refused
+//! `ResourceNotFoundException` (404), as is a membership Clean Rooms holds none of. A job
+//! that IS addressed carries `CANCEL_PENDING` from the call on, and the clock owes it
+//! `INACTIVE` once the cancellation span has passed; a job whose run has already stopped,
+//! or whose cancellation is already under way, is left exactly as it was, because the
+//! operation is modelled `@idempotent`.
 //!
 //! ## Shape of an operation
 //!
@@ -171,18 +174,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelTrainedModelInferenceJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelTrainedModelInferenceJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelTrainedModelInferenceJob"))
+        // The region the request was signed for is the endpoint it reached, and a Clean
+        // Rooms ML endpoint is regional: it addresses the jobs started under its own
+        // region and no others.
+        let region = crate::state::request_region(ctx.parts());
+        // See `CreateTrainingDataset` for why an engine with no store for this service
+        // answers the scaffold's 501.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+
+        // The job is started under a membership, which is a Clean Rooms resource, so the
+        // membership is read from the service that owns it: a membership this endpoint
+        // does not hold addresses no job at all, and nothing is cancelled for it. The read
+        // is taken before this service's store is locked, so only one store is ever held
+        // at a time.
+        if crate::state::membership_collaboration(
+            &*self.engine,
+            &input.membership_identifier,
+            &region,
+        )
+        .is_none()
+        {
+            return Err(
+                CancelTrainedModelInferenceJobErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::KIND_MEMBERSHIP,
+                        &input.membership_identifier,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // A job is a sub-resource of ONE membership, so the membership in the path is part
+        // of the address: a job held under another membership is not the one this request
+        // addresses, even though its ARN is well formed and the store holds it. The read
+        // materialises the status change the clock already owed the job, which is what
+        // decides whether its run is still going.
+        let addressed = store
+            .settled_trained_model_inference_job_mut(
+                &input.trained_model_inference_job_arn,
+                &region,
+                now,
+            )
+            .filter(|job| job.membership_identifier == input.membership_identifier);
+        let Some(job) = addressed else {
+            // The membership the request names holds no such job, so there is nothing to
+            // cancel: the refusal is the modelled `ResourceNotFoundException` (404), in
+            // the sentence this service states a resource it cannot resolve in
+            // ([`crate::state::resource_not_found`]).
+            return Err(
+                CancelTrainedModelInferenceJobErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::KIND_TRAINED_MODEL_INFERENCE_JOB,
+                        &input.trained_model_inference_job_arn,
+                    ),
+                )
+                .into(),
+            );
+        };
+
+        // The cancellation itself: the job carries `CANCEL_PENDING` from now on and the
+        // clock owes it `INACTIVE`. A job whose run has already stopped, and one already
+        // being cancelled, is left exactly as it was — the operation is `@idempotent`.
+        job.cancel(now);
+
+        Ok(CancelTrainedModelInferenceJobOutput)
     }
 }

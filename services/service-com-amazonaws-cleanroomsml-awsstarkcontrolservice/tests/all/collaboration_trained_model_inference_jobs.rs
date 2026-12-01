@@ -1,14 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ListCollaborationTrainedModelInferenceJobs`, end to end over HTTP.
+//! `ListCollaborationTrainedModelInferenceJobs` and `CancelTrainedModelInferenceJob`, end
+//! to end over HTTP.
 //!
-//! The rule under test: the call reports exactly the persisted trained model inference
+//! The rule under test for the LIST: the call reports exactly the persisted trained model
+//! inference
 //! jobs whose collaboration is the one the request names, whose region is the endpoint
 //! the request reached, and which ran the trained model and the model version the
 //! request filters on — each projected from the stored record as a
 //! `CollaborationTrainedModelInferenceJobSummary`, in the one stable order the store's
 //! ARN keys give, paged by `maxResults` with `nextToken` resuming. So a collaboration
 //! holding none is reported as an empty list rather than refused.
+//!
+//! The rule under test for the CANCEL (at the end of this file): a job is addressed by
+//! BOTH labels of its route — the membership it was started under and its own ARN — so the
+//! cancel stops the run of the one job this regional endpoint holds under that membership
+//! for that ARN, and refuses anything else as not found; the job it stops carries
+//! `CANCEL_PENDING` from the call on and the clock owes it `INACTIVE`, while a job whose
+//! run has already stopped is left exactly as it was, because the operation is modelled
+//! `@idempotent`. The cancel's cases live beside the list's because both read and write
+//! the one persisted job record and the list is how a cancelled job is read back
+//! (`GetTrainedModelInferenceJob` is still a scaffold stub with its own issue); this crate
+//! still declares its suites by hand in `tests/all.rs`, which a fix may not edit.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
@@ -34,7 +47,16 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The HTTP harness every suite in this crate drives the router through, defined once in
 // the sibling suite rather than copied here.
-use crate::training_dataset_audience_model_lifecycle::{signed_call, timestamp_seconds, Answer};
+use crate::training_dataset_audience_model_lifecycle::{
+    label, signed_call, timestamp_seconds, Answer,
+};
+// The two-service fixture a membership is created through, both defined once in the suite
+// that owns the membership-scoped cases rather than copied here: a Clean Rooms ML job is
+// addressed under a Clean Rooms membership, so the cancel cases below address jobs under
+// memberships Clean Rooms' own create persisted.
+use crate::configured_model_algorithm_associations::{
+    collaboration_with_membership, two_service_emulator,
+};
 
 /// The region the requests in this suite are signed for, unless a case signs for another.
 const REGION: &str = "us-east-2";
@@ -964,5 +986,371 @@ async fn the_reported_status_is_the_one_the_clock_owes() {
                 );
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `CancelTrainedModelInferenceJob`
+// ---------------------------------------------------------------------------
+
+/// Every status of `TrainedModelInferenceJobStatus` a job's RUN is still going in, from
+/// `smithy_query(query="shape", shape="TrainedModelInferenceJobStatus")`. A cancel that
+/// arrives while a job carries one of these stops the run; the rows of the cancel cases
+/// below differ along which of them the job was in.
+const RUNNING_STATUSES: &[&str] = &["CREATE_PENDING", "CREATE_IN_PROGRESS", "ACTIVE"];
+
+/// Every status of the same enum in which there is nothing left for a cancel to stop:
+/// the one a cancellation reaches, the two a job ends a failure in, and the two a
+/// cancellation is already under way in.
+const NOT_RUNNING_STATUSES: &[&str] = &[
+    "INACTIVE",
+    "CREATE_FAILED",
+    "CANCEL_FAILED",
+    "CANCEL_PENDING",
+    "CANCEL_IN_PROGRESS",
+];
+
+/// The status a cancelled job carries until the cancellation has run its course, and the
+/// one it carries from then on. Spelled out rather than imported from the crate, so a
+/// wrong status in the handler fails here.
+const CANCELLING: &str = "CANCEL_PENDING";
+const CANCELLED: &str = "INACTIVE";
+
+/// How long a cancelled job may take to reach [`CANCELLED`] before this suite calls it
+/// stuck. It is NOT the span the emulator chose — the cases poll for the condition and
+/// this is only the generous ceiling that keeps a broken handler from hanging the suite.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a poll waits before reading the job again.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
+/// One emulator carrying Clean Rooms ML AND Clean Rooms over one shared engine, with the
+/// handle to that engine.
+///
+/// Both services are registered because a job is addressed under a Clean Rooms membership:
+/// the memberships the cancel cases address under are the ones Clean Rooms' own create
+/// persisted, not records written behind the handler's back. The fixture is the sibling
+/// suite's [`two_service_emulator`], so this crate's tests build that router once.
+fn emulator_with_memberships() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    two_service_emulator()
+}
+
+/// `CancelTrainedModelInferenceJob` on `arn`, under `membership`, through `region`'s
+/// endpoint.
+async fn cancel(router: &MultiServiceRouter, region: &str, membership: &str, arn: &str) -> Answer {
+    signed_call(
+        router,
+        region,
+        "PATCH",
+        &format!(
+            "/memberships/{membership}/trained-model-inference-jobs/{}",
+            label(arn)
+        ),
+        None,
+    )
+    .await
+}
+
+/// The summary the collaboration-scoped read reports for `arn`, through `region`'s
+/// endpoint — the implemented read a cancelled job is read back through.
+async fn reported_job(
+    router: &MultiServiceRouter,
+    region: &str,
+    collaboration: &str,
+    arn: &str,
+) -> Value {
+    let answer = list(router, region, collaboration, "").await;
+    assert_eq!(
+        answer.status, 200,
+        "reading {arn} back must answer HTTP 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    summaries(&answer)
+        .into_iter()
+        .find(|summary| summary["trainedModelInferenceJobArn"].as_str() == Some(arn))
+        .unwrap_or_else(|| panic!("{arn} is missing from {collaboration}'s jobs: {:?}", answer.body))
+}
+
+/// The status `arn` reports, read through the same collaboration-scoped read.
+async fn reported_status(
+    router: &MultiServiceRouter,
+    region: &str,
+    collaboration: &str,
+    arn: &str,
+) -> String {
+    reported_job(router, region, collaboration, arn)
+        .await
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Read `arn` back until it reports `want`, or [`SETTLE_DEADLINE`] passes.
+///
+/// The cancellation's terminal status is owed by the CLOCK, so the case waits for that
+/// CONDITION rather than for a span: nothing here depends on how fast the host runs.
+async fn poll_until_status(
+    router: &MultiServiceRouter,
+    region: &str,
+    collaboration: &str,
+    arn: &str,
+    want: &str,
+    case: &str,
+) {
+    let deadline = SystemTime::now() + SETTLE_DEADLINE;
+    loop {
+        let status = reported_status(router, region, collaboration, arn).await;
+        if status == want {
+            return;
+        }
+        assert!(
+            SystemTime::now() < deadline,
+            "case {case:?}: {arn} never reached {want:?}, it still reports {status:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Cancelling a job whose run is still going stops that run: the call is accepted, the job
+/// reports `CANCEL_PENDING` straight after it, its `updateTime` is the cancel's rather than
+/// the one the record carried, and the clock owes it `INACTIVE`.
+///
+/// The rows differ along the status the run was in when the cancel arrived — every status
+/// of [`RUNNING_STATUSES`], including the two the issue never cited.
+#[tokio::test]
+async fn cancelling_a_running_job_stops_it_and_the_clock_owes_it_inactive() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "cancel-running").await;
+
+    for (index, status) in RUNNING_STATUSES.iter().copied().enumerate() {
+        let mut record = inference_job(
+            &collaboration,
+            &membership,
+            REGION,
+            &format!("running-{index}"),
+        );
+        record.status = status.to_string();
+        let stored_update = epoch_seconds(record.update_time) as f64;
+        let arn = seed(&engine, record);
+
+        let answer = cancel(&router, REGION, &membership, &arn).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {status:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+
+        let summary = reported_job(&router, REGION, &collaboration, &arn).await;
+        let reported_status = summary["status"].as_str().unwrap_or_default();
+        // The cancel put the job on its way to stopping: it reports the transient status,
+        // or — on a host slow enough for the clock-owed transition to have fallen due
+        // between the cancel and this read — the one that transition materialises. What it
+        // may never report is the status its run was going in.
+        assert!(
+            reported_status == CANCELLING || reported_status == CANCELLED,
+            "case {status:?}: expected the cancelled job to report {CANCELLING:?} or \
+             {CANCELLED:?}, got {summary:?}"
+        );
+        let reported_update = timestamp_seconds(&summary["updateTime"]);
+        assert!(
+            (reported_update - stored_update).abs() >= 0.001,
+            "case {status:?}: the cancel is a write, so the job's updateTime must move off \
+             the stored {stored_update:?}, got {reported_update:?}"
+        );
+
+        poll_until_status(&router, REGION, &collaboration, &arn, CANCELLED, status).await;
+    }
+}
+
+/// A second cancel of a job already being cancelled changes nothing a later caller sees:
+/// the operation is modelled `@idempotent`, so the repeat is accepted and the instant of
+/// the first cancel does not move — the stop the first one started is neither re-armed nor
+/// postponed.
+#[tokio::test]
+async fn a_repeated_cancel_changes_nothing() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "cancel-repeat").await;
+    let arn = seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "repeat-0"),
+    );
+
+    let first = cancel(&router, REGION, &membership, &arn).await;
+    assert_eq!(
+        first.status, 200,
+        "the first cancel must answer HTTP 200, got {} with {:?}",
+        first.status, first.body
+    );
+    let after_first = reported_job(&router, REGION, &collaboration, &arn).await;
+
+    for repeat in 1..=2 {
+        let again = cancel(&router, REGION, &membership, &arn).await;
+        assert_eq!(
+            again.status, 200,
+            "case {repeat:?}: a repeated cancel must answer HTTP 200, got {} with {:?}",
+            again.status, again.body
+        );
+        let after_repeat = reported_job(&router, REGION, &collaboration, &arn).await;
+        let reported_status = after_repeat["status"].as_str().unwrap_or_default();
+        // The job is on its way to stopping, or has stopped because the clock-owed
+        // transition fell due between the reads; what a repeat may never do is put it back
+        // on a status its run is going in.
+        assert!(
+            reported_status == CANCELLING || reported_status == CANCELLED,
+            "case {repeat:?}: a repeated cancel must leave the job stopping or stopped, got \
+             {after_repeat:?}"
+        );
+        assert!(
+            (timestamp_seconds(&after_repeat["updateTime"])
+                - timestamp_seconds(&after_first["updateTime"]))
+            .abs()
+                < 0.001,
+            "case {repeat:?}: a repeated cancel must leave the first cancel's updateTime \
+             {:?}, got {:?}",
+            after_first["updateTime"],
+            after_repeat["updateTime"]
+        );
+    }
+}
+
+/// Cancelling a job whose run has already stopped, or whose cancellation is already under
+/// way, is accepted and leaves the record exactly as it was: there is nothing left to
+/// stop, and the stop the first cancel started is not postponed.
+///
+/// The rows differ along the status the job carried — every status of
+/// [`NOT_RUNNING_STATUSES`].
+#[tokio::test]
+async fn cancelling_a_job_that_is_not_running_leaves_it_as_it_was() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "cancel-stopped").await;
+
+    for (index, status) in NOT_RUNNING_STATUSES.iter().copied().enumerate() {
+        let mut record = inference_job(
+            &collaboration,
+            &membership,
+            REGION,
+            &format!("stopped-{index}"),
+        );
+        record.status = status.to_string();
+        let stored_update = epoch_seconds(record.update_time) as f64;
+        let arn = seed(&engine, record);
+
+        let answer = cancel(&router, REGION, &membership, &arn).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {status:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+
+        let summary = reported_job(&router, REGION, &collaboration, &arn).await;
+        assert_eq!(
+            summary["status"].as_str(),
+            Some(status),
+            "case {status:?}: expected the job to keep its status, got {summary:?}"
+        );
+        let reported_update = timestamp_seconds(&summary["updateTime"]);
+        assert!(
+            (reported_update - stored_update).abs() < 0.001,
+            "case {status:?}: nothing was cancelled, so the job's updateTime must stay \
+             {stored_update:?}, got {reported_update:?}"
+        );
+    }
+}
+
+/// A job is cancellable only where it is ADDRESSED: through the region it was started in,
+/// under the membership it was started under, by the ARN that names it. Every other
+/// address is refused `ResourceNotFoundException` (404), naming what could not be
+/// resolved — the membership, when this endpoint holds none, else the job — and the job
+/// the refused call named is left running.
+///
+/// The rows differ along which part of the address is wrong: the membership in the path,
+/// the ARN in the path, and the endpoint's region.
+#[tokio::test]
+async fn a_job_is_cancellable_only_under_its_own_address() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "cancel-address").await;
+    let (_, sibling_membership) =
+        collaboration_with_membership(&router, REGION, "cancel-address-sibling").await;
+    let (_, membership_elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "cancel-address-elsewhere").await;
+
+    let arn = seed(
+        &engine,
+        inference_job(&collaboration, &membership, REGION, "addressed-0"),
+    );
+    // A `TrainedModelInferenceJobArn` under this suite's membership that no job was ever
+    // started for, and a membership identifier (a modelled `UUID`) no create ever minted.
+    let never_started = trained_model_inference_job_arn(&membership, "never-started", REGION);
+    let absent_membership = uuid(900);
+
+    // (case, the endpoint's region, the membership in the path, the ARN in the path, the
+    //  sentence the refusal states)
+    let cases: &[(&str, &str, &String, &String, String)] = &[
+        (
+            "another membership of this endpoint",
+            REGION,
+            &sibling_membership,
+            &arn,
+            format!("Trained Model Inference Job {arn} does not exist."),
+        ),
+        (
+            "an ARN this endpoint holds no job for",
+            REGION,
+            &membership,
+            &never_started,
+            format!("Trained Model Inference Job {never_started} does not exist."),
+        ),
+        (
+            "a membership this endpoint holds none of",
+            REGION,
+            &absent_membership,
+            &arn,
+            format!("Membership {absent_membership} does not exist."),
+        ),
+        (
+            "another region's endpoint, where the membership is not held",
+            OTHER_REGION,
+            &membership,
+            &arn,
+            format!("Membership {membership} does not exist."),
+        ),
+        (
+            "another region's endpoint, under a membership that region does hold",
+            OTHER_REGION,
+            &membership_elsewhere,
+            &arn,
+            format!("Trained Model Inference Job {arn} does not exist."),
+        ),
+    ];
+
+    for (case, region, path_membership, path_arn, sentence) in cases {
+        let answer = cancel(&router, region, path_membership, path_arn).await;
+        assert_eq!(
+            answer.status, 404,
+            "case {case:?}: expected HTTP 404, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {:?}",
+            answer.body
+        );
+        let message = answer.at("message").as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            &message, sentence,
+            "case {case:?}: expected the refusal to say {sentence:?}, got {message:?}"
+        );
+        let status = reported_status(&router, REGION, &collaboration, &arn).await;
+        assert_eq!(
+            status, "ACTIVE",
+            "case {case:?}: a refused cancel must leave the job running, it reports \
+             {status:?}"
+        );
     }
 }

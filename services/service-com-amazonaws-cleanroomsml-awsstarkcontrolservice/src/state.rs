@@ -118,6 +118,45 @@ pub const AUDIENCE_MODEL_CREATING: &str = "CREATE_PENDING";
 /// and the only status `TrainingDatasetStatus` models at all.
 pub const STATUS_ACTIVE: &str = "ACTIVE";
 
+/// How long a trained model inference job stays in the status
+/// `CancelTrainedModelInferenceJob` moved it to before the clock owes it
+/// [`INFERENCE_JOB_CANCELLED`].
+///
+/// Clean Rooms ML stops the run asynchronously, so
+/// `TrainedModelInferenceJobStatus` carries `CANCEL_PENDING` /
+/// `CANCEL_IN_PROGRESS` before `INACTIVE`; real cancellation takes as long as
+/// the run takes to wind down, and the emulator chooses this span. It is
+/// deliberately NOT zero, so a caller reading the job straight after the cancel
+/// still observes the transient status. The instant is stored on the record and
+/// materialised by whichever later call reads it — nothing sleeps.
+pub const INFERENCE_JOB_CANCELLING_SPAN: Duration = Duration::from_secs(3);
+
+/// The status a trained model inference job carries from the moment
+/// `CancelTrainedModelInferenceJob` accepted the cancellation until
+/// [`INFERENCE_JOB_CANCELLING_SPAN`] has passed, one of
+/// `TrainedModelInferenceJobStatus`'s values.
+pub const INFERENCE_JOB_CANCELLING: &str = "CANCEL_PENDING";
+
+/// The status a trained model inference job carries once it has stopped running,
+/// the terminal value of `TrainedModelInferenceJobStatus` a cancellation reaches.
+pub const INFERENCE_JOB_CANCELLED: &str = "INACTIVE";
+
+/// The statuses of `TrainedModelInferenceJobStatus` a job's run has already
+/// stopped in: the cancellation it reached, and the two failures a job ends in.
+///
+/// A job in one of these is not running, so there is nothing left for a cancel to
+/// stop; the ones left out (`CREATE_PENDING`, `CREATE_IN_PROGRESS`, `ACTIVE`) are
+/// the statuses a run is still going in, and `CANCEL_PENDING` /
+/// `CANCEL_IN_PROGRESS` are the ones a cancellation is already under way in.
+pub const INFERENCE_JOB_STOPPED_STATUSES: [&str; 3] =
+    [INFERENCE_JOB_CANCELLED, "CREATE_FAILED", "CANCEL_FAILED"];
+
+/// The statuses a cancellation of a trained model inference job is already under
+/// way in, so a repeated cancel leaves the job exactly as it found it —
+/// `CancelTrainedModelInferenceJob` is modelled `@idempotent`.
+pub const INFERENCE_JOB_CANCELLING_STATUSES: [&str; 2] =
+    [INFERENCE_JOB_CANCELLING, "CANCEL_IN_PROGRESS"];
+
 /// The largest page `ListCollaborationMLInputChannels` serves, and the page size
 /// it uses when the request names no `maxResults`:
 /// `ListCollaborationMLInputChannelsRequest$maxResults` is modelled
@@ -481,6 +520,32 @@ impl TrainedModelInferenceJob {
     /// its due instant.
     pub fn settle(&mut self, now: SystemTime) {
         settle_pending(&mut self.status, &mut self.pending, now);
+    }
+
+    /// Stop the run this job records, as `CancelTrainedModelInferenceJob` does:
+    /// the job carries [`INFERENCE_JOB_CANCELLING`] from `now` on, and the clock
+    /// owes it [`INFERENCE_JOB_CANCELLED`] once
+    /// [`INFERENCE_JOB_CANCELLING_SPAN`] has passed.
+    ///
+    /// A job whose run has already stopped
+    /// ([`INFERENCE_JOB_STOPPED_STATUSES`]), and one whose cancellation is
+    /// already under way ([`INFERENCE_JOB_CANCELLING_STATUSES`]), is left
+    /// exactly as it was, due instant included: the operation is modelled
+    /// `@idempotent`, so a second cancel neither reports a different answer nor
+    /// postpones the stop the first one started.
+    pub fn cancel(&mut self, now: SystemTime) {
+        let status = self.status.as_str();
+        if INFERENCE_JOB_STOPPED_STATUSES.contains(&status)
+            || INFERENCE_JOB_CANCELLING_STATUSES.contains(&status)
+        {
+            return;
+        }
+        self.status = INFERENCE_JOB_CANCELLING.to_string();
+        self.pending = Some(PendingTransition {
+            due: now + INFERENCE_JOB_CANCELLING_SPAN,
+            status: INFERENCE_JOB_CANCELLED.to_string(),
+        });
+        self.update_time = now;
     }
 
     /// The `CollaborationTrainedModelInferenceJobSummary` projection
@@ -1255,6 +1320,23 @@ impl ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState {
             .remove(&ml_configuration_key(region, membership_identifier))
     }
 
+    /// The trained model inference job `arn` names, if the endpoint `region`
+    /// serves it, with any status change the clock owes it already materialised
+    /// — the read `CancelTrainedModelInferenceJob` addresses one job through.
+    pub fn settled_trained_model_inference_job_mut(
+        &mut self,
+        arn: &str,
+        region: &str,
+        now: SystemTime,
+    ) -> Option<&mut TrainedModelInferenceJob> {
+        let job = self.trained_model_inference_jobs.get_mut(arn)?;
+        if job.region != region {
+            return None;
+        }
+        job.settle(now);
+        Some(job)
+    }
+
     /// The audience model `arn` names, if the endpoint `region` serves it, with
     /// any status change the clock owes it already materialised.
     pub fn settled_audience_model_mut(
@@ -1559,6 +1641,10 @@ pub const KIND_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION: &str =
     "Configured Model Algorithm Association";
 /// See [`KIND_TRAINING_DATASET`].
 pub const KIND_TRAINED_MODEL: &str = "Trained Model";
+/// See [`KIND_TRAINING_DATASET`]. A trained model inference job is addressed under the
+/// membership it was started under, so this is the kind a call that addresses one —
+/// `CancelTrainedModelInferenceJob` — states when that membership holds no such job.
+pub const KIND_TRAINED_MODEL_INFERENCE_JOB: &str = "Trained Model Inference Job";
 /// See [`KIND_TRAINING_DATASET`].
 pub const KIND_MEMBERSHIP: &str = "Membership";
 /// See [`KIND_TRAINING_DATASET`]. The ML configuration of a membership is addressed by
