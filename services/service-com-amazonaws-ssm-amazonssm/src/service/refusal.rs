@@ -89,7 +89,10 @@
 //! ([`service_worded_refusal`]). `CreateAssociationBatch` is the one such operation
 //! recorded here — a batch entry's document NAME is judged by State Manager rather than
 //! reported as a shape-level constraint failure — so the whole refusal is that sentence,
-//! never half in one voice and half in the other.
+//! never half in one voice and half in the other. The SHAPE-level counterpart of that rule
+//! is [`target_map_value_refusal`]: a value of a `TargetMap` is judged by its shape
+//! wherever that map is carried, so one sentence naming the shape and its whole band stands
+//! for every operation that takes one.
 
 pub(crate) mod stated_constraints;
 mod unapplied_patterns;
@@ -357,6 +360,17 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   (`ssm-update-document-default-version-number-grammar` step `task#6`). The sibling tag
 ///   WRITE is not among them: nothing records `AddTagsToResource` withholding a value, so it
 ///   keeps the quoting every other operation of this service does.
+/// * The three AUTOMATION entry points below, each recorded in corpus
+///   `simparity-wire-aws-v1` and each over a member of its own: the idempotency token a
+///   `StartAutomationExecution` carries (`ssm-automation-client-token-fixed-length` step
+///   `task#3`, where a token short of the length its shape fixes and outside the UUID
+///   expression is refused with BOTH clauses stated `Value at 'clientToken' …`), the stop
+///   `Type` a `StopAutomationExecution` names (`ssm-automation-stop-type-enum` step
+///   `task#4`, a value outside its enumerated type stated `Value at 'type' …`) and the
+///   filter `Key` a `DescribeAutomationExecutions` narrows by
+///   (`ssm-automation-executions-filter-key-enum` step `task#3`, stated
+///   `Value at 'filters.1.member.key' …`), so the execution report withholds the value the
+///   sibling step report (`DescribeAutomationStepExecutions`, above) withholds too.
 ///
 /// So the decision belongs to the OPERATION rather than to one member, one list position
 /// or one constraint class — and every OTHER operation quotes the value the framework
@@ -366,6 +380,9 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 /// too, and so is the `ResourceType` the REGISTER of a window's target refuses, beside the
 /// read of windows for a target that withholds it.
 const VALUELESS_OPERATIONS: &[&str] = &[
+    "StartAutomationExecution",
+    "StopAutomationExecution",
+    "DescribeAutomationExecutions",
     "DescribeSessions",
     "DescribeInstanceInformation",
     "DescribeInstanceProperties",
@@ -509,6 +526,11 @@ pub(super) fn validation_refusal(
     submitted: &Submitted,
 ) -> Option<Refused> {
     let valueless = states_no_value(operation);
+    // A member the SERVICE judges itself is refused in its own sentence, ahead of the
+    // clause envelope ([`target_map_value_refusal`]).
+    if let Some(stated) = target_map_value_refusal(violations) {
+        return Some(stated);
+    }
     // The member whose whole stated set a clause names is restated FIRST, so what follows
     // states the contents of each clause of that set exactly as it states any other.
     let restated = stated_constraints::restating_the_stated_sets(
@@ -540,6 +562,86 @@ pub(super) fn validation_refusal(
 /// the one the framework's own default picks for a broken constraint, restated here because
 /// a refusal this module words itself carries its own code.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The member a `TargetMap` is carried under, as a violation path spells it (lowerCamel,
+/// `aws_smithy_schema_server::constraints::path`): the list of maps an automation start and
+/// an execution preview each bind their runbook's parameters through
+/// (`smithy_query(query="shape",shape="TargetMaps")`).
+const TARGET_MAPS_MEMBER: &str = "targetMaps";
+
+/// `com.amazonaws.ssm#TargetMapValue`'s length band
+/// (`smithy_query(query="shape",shape="TargetMapValue")`: `length 1..50`), which the live
+/// service states as ONE sentence about the shape — both bounds at once, with the floor
+/// stated as the value a member has to exceed.
+const TARGET_MAP_VALUE_LENGTH: (usize, usize) = (1, 50);
+
+/// Whether `path` names one VALUE of one `TargetMap`: the list of maps, the map inside it,
+/// the entry the caller keyed and the element of that entry's value list.
+///
+/// A list element is `<list>.<1-based position>.member`
+/// (`service_common::validation::list_of_element`) and a map entry is the key the caller
+/// chose, so the tail of such a path is
+/// `<map position>.member.<key>.member.<value position>.member` — matched as that structure
+/// rather than by its last segment, which says nothing about which modelled member it
+/// belongs to, and from the `targetMaps` segment rather than from the head, so the one rule
+/// holds wherever the member is carried: at the top level of an automation start, and nested
+/// inside the execution inputs of a preview.
+fn names_a_target_map_value(path: &str) -> bool {
+    let is_position =
+        |segment: &str| !segment.is_empty() && segment.bytes().all(|byte| byte.is_ascii_digit());
+    let segments: Vec<&str> = path.split('.').collect();
+    let Some(maps) = segments.iter().position(|segment| *segment == TARGET_MAPS_MEMBER) else {
+        return false;
+    };
+    match &segments[maps + 1..] {
+        [entry, "member", key, "member", value, "member"] => {
+            is_position(entry) && !key.is_empty() && is_position(value)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `kind` is a requirement on the LENGTH of a value — the band its shape holds one
+/// to — as opposed to a requirement about its presence or its form.
+fn states_a_length_requirement(kind: &ViolationKind) -> bool {
+    matches!(
+        kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    )
+}
+
+/// The refusal the SERVICE words itself for a `TargetMap` value outside the band its shape
+/// holds one to, or `None` when no violation is about one.
+///
+/// A value of a target map is judged by the SHAPE rather than by the operation carrying it:
+/// the sentence names the shape and both of its bounds and names neither the member path nor
+/// the position of the offending value, so one target map broken in several places is one
+/// sentence, and the same sentence stands wherever a `TargetMap` is carried
+/// ([`names_a_target_map_value`]).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-execution-preview-target-map-value-length` step `task#4`): a `StartExecutionPreview`
+/// whose target map carries a value one character past the band is refused 400 with this
+/// sentence alone, where the clause envelope would have stated the member path of the
+/// offending element and the one bound it broke.
+///
+/// The sentence is the WHOLE message when it applies, so a refusal is never half in this
+/// voice and half in the clause envelope's; the code is the one every refusal of this
+/// service travels with ([`VALIDATION_EXCEPTION`]).
+fn target_map_value_refusal(violations: &[Violation]) -> Option<Refused> {
+    violations.iter().find(|violation| {
+        names_a_target_map_value(&violation.path) && states_a_length_requirement(&violation.kind)
+    })?;
+    let (min, max) = TARGET_MAP_VALUE_LENGTH;
+    Some(Refused {
+        code: VALIDATION_EXCEPTION.to_string(),
+        message: format!(
+            "Member of TargetMap value must have length less than or equal to {max} and \
+             greater than {}",
+            min.saturating_sub(1)
+        ),
+    })
+}
 
 /// The operation that judges a member ITSELF, ahead of the schema clause that would
 /// otherwise report it.

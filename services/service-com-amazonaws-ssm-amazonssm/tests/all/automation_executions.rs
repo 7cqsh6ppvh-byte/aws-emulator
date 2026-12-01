@@ -1234,10 +1234,23 @@ async fn a_rate_controlled_start_runs_one_execution_per_target_value() {
             json!(values),
             "case {case:?}: expected the values the targets resolved to, got {parent}"
         );
-        assert!(
-            parent["StepExecutions"].is_null(),
-            "case {case:?}: expected a rate-controlled parent to run no step of its own, got \
-             {parent}"
+        // A rate-controlled parent walks no step itself, and yet it reports the runbook's
+        // steps as its own: one entry per declared step, in the runbook's order, each
+        // carrying what the children did with that step.
+        assert_eq!(
+            parent["StepExecutions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .map(|step| text(step, "StepName"))
+                .collect::<Vec<String>>(),
+            vec![
+                "decide".to_string(),
+                "wait".to_string(),
+                "unrunnable".to_string()
+            ],
+            "case {case:?}: expected the parent to report the runbook's steps, got {parent}"
         );
 
         // The children: one per value, each naming its parent and bound to its own value.

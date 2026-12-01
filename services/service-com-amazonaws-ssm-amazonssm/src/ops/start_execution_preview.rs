@@ -276,10 +276,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(invalid(why).into());
         }
-        let mut named = supplied.clone();
-        if let Some(name) = target_parameter_name {
-            named.entry(name.to_string()).or_default();
-        }
+        let named = crate::state::automation::named_parameters(
+            &supplied,
+            target_parameter_name,
+            &target_maps,
+        );
         if let Some(why) = crate::state::commands::parameter_rejection(
             &document.name,
             &version.parsed,

@@ -1247,7 +1247,12 @@ pub const ATTACHMENTS_SOURCE_KEY_VALUES: &[&str] = &["AttachmentReference", "S3F
 
 
 /// The values `AutomationExecutionFilterKey` accepts on the wire.
-pub const AUTOMATION_EXECUTION_FILTER_KEY_VALUES: &[&str] = &["AutomationSubtype", "AutomationType", "CurrentAction", "DocumentNamePrefix", "ExecutionId", "ExecutionStatus", "OpsItemId", "ParentExecutionId", "StartTimeAfter", "StartTimeBefore", "TagKey", "TargetResourceGroup"];
+///
+/// The two SCHEDULED-TIME keys are the service's beyond this checkout's snapshot, declared
+/// with the rest of the type in the overlay model beside it
+/// (`smithy-model/LOCAL-ADDITIONS.md`), so what a filter ADMITS and what a refusal of one
+/// LISTS move together.
+pub const AUTOMATION_EXECUTION_FILTER_KEY_VALUES: &[&str] = &["AutomationSubtype", "AutomationType", "CurrentAction", "DocumentNamePrefix", "ExecutionId", "ExecutionStatus", "OpsItemId", "ParentExecutionId", "ScheduledTimeAfter", "ScheduledTimeBefore", "StartTimeAfter", "StartTimeBefore", "TagKey", "TargetResourceGroup"];
 
 
 /// The values `AutomationExecutionStatus` accepts on the wire.

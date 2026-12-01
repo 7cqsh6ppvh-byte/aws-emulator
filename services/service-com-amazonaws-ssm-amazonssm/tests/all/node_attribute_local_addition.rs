@@ -98,10 +98,12 @@ const RESTATED_HERE: &[&str] = &[
     "com.amazonaws.ssm#NodeAttributeName",
 ];
 
-/// The rest of the overlay, pinned by the suite that owns it
-/// (`all/command_filter_local_additions.rs`): the two Run Command history reads' inputs and
-/// the shapes their members target. Named here so a shape added to the overlay that NO suite
-/// pins fails this check instead of drifting from the snapshot unnoticed.
+/// The rest of the overlay, pinned by the suites that own it
+/// (`all/command_filter_local_additions.rs` and
+/// `all/automation_execution_filter_local_addition.rs`): the two Run Command history reads'
+/// inputs, the execution report's input and the shapes their members target. Named here so a
+/// shape added to the overlay that NO suite pins fails this check instead of drifting from
+/// the snapshot unnoticed.
 const RESTATED_ELSEWHERE: &[&str] = &[
     "com.amazonaws.ssm#ListCommandsRequest",
     "com.amazonaws.ssm#ListCommandInvocationsRequest",
@@ -114,6 +116,13 @@ const RESTATED_ELSEWHERE: &[&str] = &[
     "com.amazonaws.ssm#CommandMaxResults",
     "com.amazonaws.ssm#NextToken",
     "com.amazonaws.ssm#Boolean",
+    "com.amazonaws.ssm#DescribeAutomationExecutionsRequest",
+    "com.amazonaws.ssm#AutomationExecutionFilterList",
+    "com.amazonaws.ssm#AutomationExecutionFilter",
+    "com.amazonaws.ssm#AutomationExecutionFilterKey",
+    "com.amazonaws.ssm#AutomationExecutionFilterValueList",
+    "com.amazonaws.ssm#AutomationExecutionFilterValue",
+    "com.amazonaws.ssm#MaxResults",
 ];
 
 /// The only `AggregatorType` either model declares (`smithy_query(query="shape",

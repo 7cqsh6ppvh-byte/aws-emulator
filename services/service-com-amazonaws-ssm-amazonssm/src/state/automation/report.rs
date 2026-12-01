@@ -66,6 +66,15 @@ pub const FILTER_KEY_AUTOMATION_SUBTYPE: &str = "AutomationSubtype";
 /// change request that OpsItem represents.
 pub const FILTER_KEY_OPS_ITEM_ID: &str = "OpsItemId";
 
+/// The `AutomationExecutionFilterKey` that selects the executions SCHEDULED to run before
+/// an instant — `AutomationExecutionMetadata$ScheduledTime`, the member only a Change
+/// Manager change request carries.
+pub const FILTER_KEY_SCHEDULED_TIME_BEFORE: &str = "ScheduledTimeBefore";
+
+/// The `AutomationExecutionFilterKey` that selects the executions scheduled to run after an
+/// instant (same member).
+pub const FILTER_KEY_SCHEDULED_TIME_AFTER: &str = "ScheduledTimeAfter";
+
 /// The `AutomationType` of an execution that runs in the one account and Region it was
 /// started in: "Specify either Local or CrossAccount" (`AutomationExecutionMetadata$AutomationType`).
 /// From the modelled `AutomationType` enum (`crate::ops::types::AUTOMATION_TYPE_VALUES`).
@@ -104,7 +113,7 @@ pub fn is_automation_execution_filter_key(key: &str) -> bool {
 /// Why `value` is not a value the execution filter key `key` may carry, or `None` when it
 /// is one.
 ///
-/// A filter value has to be a legal value of what it filters: a timestamp for the two
+/// A filter value has to be a legal value of what it filters: a timestamp for the four
 /// instant keys, an `AutomationExecutionStatus` for the status key, an `AutomationType` for
 /// the type key and an `AutomationSubtype` for the subtype key — each the modelled enum of
 /// the member that key filters. A document-name prefix, an id, an action, a tag key and a
@@ -114,7 +123,10 @@ pub fn automation_execution_filter_value_rejection(key: &str, value: &str) -> Op
     let takes = |what: String| Some(invalid_filter_value_message(key, value, &what));
     let one_of = |values: &[&str]| format!("one of [{}]", values.join(", "));
     match key {
-        FILTER_KEY_START_TIME_BEFORE | FILTER_KEY_START_TIME_AFTER
+        FILTER_KEY_START_TIME_BEFORE
+        | FILTER_KEY_START_TIME_AFTER
+        | FILTER_KEY_SCHEDULED_TIME_BEFORE
+        | FILTER_KEY_SCHEDULED_TIME_AFTER
             if parse_filter_instant(value).is_none() =>
         {
             takes("a timestamp, for example 2024-07-07T00:00:00Z".to_string())
@@ -167,10 +179,10 @@ impl AutomationExecutionRecord {
 
     /// Whether this execution meets the filter key `key` at the single value `value`.
     ///
-    /// The Change Manager keys filter members only a change request carries — its subtype
-    /// and the OpsItem that represents it — and an automation started through
-    /// `StartAutomationExecution` is not one, so no execution here carries them and such a
-    /// filter selects no execution.
+    /// The Change Manager keys filter members only a change request carries — its subtype,
+    /// the instant it is scheduled for and the OpsItem that represents it — and an
+    /// automation started through `StartAutomationExecution` is not one, so no execution
+    /// here carries them and such a filter selects no execution.
     fn matches_filter_value(&self, key: &str, value: &str) -> bool {
         let started_at_satisfies = |ordering: ::std::cmp::Ordering| {
             parse_filter_instant(value).is_some_and(|bound| self.started_at.cmp(&bound) == ordering)
@@ -212,6 +224,15 @@ impl AutomationExecutionRecord {
     /// received, resolved by the start, or written by the walk. A member nothing has
     /// produced is left unset rather than invented, so this report and
     /// `GetAutomationExecution` agree member for member about the one stored execution.
+    ///
+    /// The exception is the four members an execution ALWAYS carries — its `LogFile`, its
+    /// `Outputs`, its `Targets` and its `ResolvedTargets` — which are on the wire for every
+    /// execution this report lists, holding nothing for an execution no file was written
+    /// for, a runbook that declares no output and a start that named no target, rather than
+    /// being left out: a client that reads any of them finds the documented empty value on
+    /// every row instead of a null. The same four the execution READ always carries
+    /// ([`AutomationExecutionRecord::to_automation_execution`]), so one execution reads
+    /// alike through either.
     pub fn to_automation_execution_metadata(&self) -> AutomationExecutionMetadata {
         let running: Option<&StepExecutionRecord> = self.running_step();
         AutomationExecutionMetadata {
@@ -223,12 +244,14 @@ impl AutomationExecutionRecord {
             execution_end_time: self.ended_at.map(crate::state::wire_instant),
             executed_by: Some(self.executed_by.clone()),
             // "An S3 bucket where execution information is stored": nothing has been
-            // written to a bucket for this execution, so there is no file to name.
-            log_file: None,
-            // "The list of execution outputs as defined in the Automation runbook": an
-            // output is a value a step produced, and the actions this emulator runs produce
-            // none — the same reading `GetAutomationExecution` reports.
-            outputs: None,
+            // written to a bucket for this execution, so there is no file to name — the
+            // member is on the wire holding no name at all.
+            log_file: Some(String::new()),
+            // "The list of execution outputs as defined in the Automation runbook": the
+            // outputs the runbook declares, carrying what the steps that produced them
+            // selected out of their own actions' answers — the same projection the
+            // execution read reports, empty for a runbook that declares none.
+            outputs: Some(self.projected_outputs().into_iter().collect()),
             mode: Some(self.mode.clone()),
             parent_automation_execution_id: self.parent_execution_id.clone(),
             current_step_name: running.map(|step| step.definition.name.clone()),
@@ -236,9 +259,9 @@ impl AutomationExecutionRecord {
             failure_message: self.failure_message.clone(),
             warning_message: None,
             target_parameter_name: self.target_parameter_name.clone(),
-            targets: (!self.targets.is_empty()).then(|| self.targets.clone()),
+            targets: Some(self.targets.clone()),
             target_maps: (!self.target_maps.is_empty()).then(|| self.target_maps.clone()),
-            resolved_targets: (!self.resolved_target_values.is_empty()).then(|| ResolvedTargets {
+            resolved_targets: Some(ResolvedTargets {
                 parameter_values: Some(self.resolved_target_values.clone()),
                 truncated: false,
             }),

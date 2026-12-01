@@ -7,7 +7,8 @@ edit there would be invisible to a reader of the crate's source and lost on the
 next refresh.
 
 What the live service enforces for some members is not what the snapshot
-declares: the `Filters` of the two Run Command history reads, and the attribute
+declares: the `Filters` of the two Run Command history reads, the `Filters` of
+the automation execution report, and the attribute
 and the data type name a node summary groups its counts by. Those shapes are
 declared in this crate's
 own source instead, from the small overlay model `local-additions.json` beside
@@ -97,6 +98,36 @@ with the struct's own `SCHEMA`), so restating that one structure is what moves
 both halves of the member's behaviour: which values it admits, and which values
 a refusal of it states.
 
+## `AutomationExecutionFilter$Key` — the value set the service accepts
+
+- **What AWS does**: `DescribeAutomationExecutions` accepts a filter key naming
+  the instant a Change Manager change request is SCHEDULED for —
+  `ScheduledTimeAfter` and `ScheduledTimeBefore` — beside the twelve the
+  snapshot declares, and a request naming a key outside the type is refused with
+  the constraint clause `Member must satisfy enum value set: [OpsItemId,
+  TargetResourceGroup, ScheduledTimeAfter, AutomationSubtype, TagKey,
+  ParentExecutionId, ExecutionStatus, StartTimeAfter, StartTimeBefore,
+  CurrentAction, AutomationType, ExecutionId, DocumentNamePrefix,
+  ScheduledTimeBefore]`, which is the service's own statement of the fourteen
+  values its filter-key type admits. RECORDED BEHAVIOUR: corpus
+  `simparity-wire-aws-v1`, fixture `ssm-automation-executions-filter-key-enum`
+  step `task#3`, where a `Key` outside the set is refused with that fourteen-value
+  set.
+- **What the snapshot declares**: `com.amazonaws.ssm#AutomationExecutionFilterKey`
+  with the twelve other keys only, so a request filtering by either scheduled-time
+  key would be refused as a value outside the type and the refusal of any other
+  value would state a set short of what the service admits.
+- **Where it is declared**: `src/ops/types/describe_automation_executions_types.rs`
+  (the report's input and the `AutomationExecutionFilter` it carries, whose `Key`
+  targets the type). What each key NARROWS BY is the store's own
+  (`src/state/automation/report.rs`: `AutomationExecutionRecord::matches_filter`
+  and `automation_execution_filter_value_rejection`, which holds a scheduled-time
+  value to the timestamp its member carries); the ORDER a refusal states the set
+  in is not a property of the model and lives where every other value-set order of
+  this service does, in `src/service/refusal.rs`.
+
+## What else is in the overlay
+
 ## `NodeAggregator$TypeName` — the value set the service accepts
 
 - **What AWS does**: `ListNodesSummary` counts a node data type, and the types it
@@ -123,19 +154,26 @@ a refusal of it states.
 ## What else is in the overlay
 
 Only the shapes those inputs' and that structure's members target, and only as
-much of each as codegen reads — the filter structure and its two members, the
-filter value's length bound, the command id's, the node id's expression, the
-page size's range, the continuation token, the boolean the invocation listing's
+much of each as codegen reads — the filter structures and their members, the
+filter values' length bounds, the command id's, the node id's expression, the
+page sizes' ranges, the continuation token, the boolean the invocation listing's
 `Details` targets, the two other enumerated types an aggregator's members target
 and the list a nested aggregator sits in with its length bound and its element's
 element name, all restated exactly as the snapshot spells them.
 
-`tests/all/command_filter_local_additions.rs` and
-`tests/all/node_attribute_local_addition.rs` pin both halves of each: the
+`tests/all/command_filter_local_additions.rs`,
+`tests/all/node_attribute_local_addition.rs` and
+`tests/all/automation_execution_filter_local_addition.rs` pin both halves of
+each: the
 overlay against the snapshot, declaration for declaration, so a restatement that
 drops a member, a bound or a value fails and only the divergences above are
 allowed; and the wire, where every accepted value is used and a value outside
-the set is refused stating the whole set. If the snapshot is ever refreshed with
-those keys, that wider list, the three extension attributes or the extension
-type name, the suite that pins it fails — and the local declaration should then
+the set is refused stating the whole set (the execution report's wire half is
+`tests/all/automation_boundary_refusal_wording.rs`). Every shape of the overlay
+is pinned by exactly one of those suites, which each name the shapes the others
+own, so a shape added to the overlay that no suite pins fails. If the snapshot is
+ever refreshed with
+those keys, that wider list, the three extension attributes, the extension
+type name or the two scheduled-time filter keys, the suite that pins it fails —
+and the local declaration should then
 give way to the modelled shape.

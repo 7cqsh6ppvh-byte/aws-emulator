@@ -95,6 +95,107 @@
       "traits": { "smithy.api#range": { "min": 1, "max": 50 } }
     },
     "com.amazonaws.ssm#NextToken": { "type": "string" },
+    "com.amazonaws.ssm#MaxResults": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 50 } }
+    },
+    "com.amazonaws.ssm#DescribeAutomationExecutionsRequest": {
+      "type": "structure",
+      "members": {
+        "Filters": { "target": "com.amazonaws.ssm#AutomationExecutionFilterList" },
+        "MaxResults": { "target": "com.amazonaws.ssm#MaxResults" },
+        "NextToken": { "target": "com.amazonaws.ssm#NextToken" }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.ssm#AutomationExecutionFilterList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.ssm#AutomationExecutionFilter" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 10 } }
+    },
+    "com.amazonaws.ssm#AutomationExecutionFilter": {
+      "type": "structure",
+      "members": {
+        "Key": {
+          "target": "com.amazonaws.ssm#AutomationExecutionFilterKey",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Values": {
+          "target": "com.amazonaws.ssm#AutomationExecutionFilterValueList",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.ssm#AutomationExecutionFilterKey": {
+      "type": "enum",
+      "members": {
+        "DOCUMENT_NAME_PREFIX": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DocumentNamePrefix" }
+        },
+        "EXECUTION_STATUS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ExecutionStatus" }
+        },
+        "EXECUTION_ID": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ExecutionId" }
+        },
+        "PARENT_EXECUTION_ID": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ParentExecutionId" }
+        },
+        "CURRENT_ACTION": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CurrentAction" }
+        },
+        "START_TIME_BEFORE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "StartTimeBefore" }
+        },
+        "START_TIME_AFTER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "StartTimeAfter" }
+        },
+        "AUTOMATION_TYPE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AutomationType" }
+        },
+        "TAG_KEY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TagKey" }
+        },
+        "TARGET_RESOURCE_GROUP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TargetResourceGroup" }
+        },
+        "AUTOMATION_SUBTYPE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AutomationSubtype" }
+        },
+        "OPS_ITEM_ID": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "OpsItemId" }
+        },
+        "SCHEDULED_TIME_BEFORE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ScheduledTimeBefore" }
+        },
+        "SCHEDULED_TIME_AFTER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ScheduledTimeAfter" }
+        }
+      }
+    },
+    "com.amazonaws.ssm#AutomationExecutionFilterValueList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.ssm#AutomationExecutionFilterValue" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 10 } }
+    },
+    "com.amazonaws.ssm#AutomationExecutionFilterValue": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 150 } }
+    },
     "com.amazonaws.ssm#Boolean": {
       "type": "boolean",
       "traits": { "smithy.api#default": false }

@@ -299,13 +299,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(invalid_parameters(why).into());
         }
-        // The target parameter is the one each target's value is BOUND to, so a
-        // rate-controlled start supplies it through its targets rather than through its
-        // own parameters: it counts as named for the declared-parameter reading.
-        let mut named = supplied.clone();
-        if let Some(name) = target_parameter_name {
-            named.entry(name.to_string()).or_default();
-        }
+        // The target parameter is the one each target's value is BOUND to, and a target
+        // map's keys are parameters with values of their own, so a rate-controlled or
+        // target-mapped start supplies those parameters through its targets rather than
+        // through its own `Parameters`: they count as named for the declared-parameter
+        // reading (`crate::state::automation::named_parameters`).
+        let named = crate::state::automation::named_parameters(
+            &supplied,
+            target_parameter_name,
+            &target_maps,
+        );
         if let Some(why) = crate::state::commands::parameter_rejection(
             &document.name,
             &version.parsed,
@@ -442,22 +445,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let execution_id = store.mint_automation_id();
-        // A rate-controlled parent runs its children rather than steps of its own; every
-        // other execution walks the runbook's steps itself.
-        let own_steps = if resolved_target_values.is_empty() {
-            steps
-                .iter()
-                .map(|definition| {
-                    crate::state::automation::StepExecutionRecord::pending(
-                        definition.clone(),
-                        store.mint_automation_id(),
-                    )
-                })
-                .collect()
-        } else {
-            Vec::new()
+        let execution_id = match non_empty(input.client_token.as_deref()) {
+            // "User-provided idempotency token. The token must be unique, is case
+            // insensitive, enforces the UUID format, and can't be reused": the token IS the
+            // identity of the execution it starts, so a start carrying one is answered with
+            // that token's own value as the execution id — a client that retried the start,
+            // or that worked the id out from the token it minted, addresses the one
+            // execution either way. The token's shape is the id's: both are modelled
+            // exactly 36 characters, the hyphenated UUID form. RECORDED BEHAVIOUR (corpus
+            // `simparity-wire-aws-v1`, fixture `ssm-automation-client-token-fixed-length`
+            // step `task#4`).
+            Some(token) => token.to_string(),
+            None => store.mint_automation_id(),
         };
+        // Every execution holds one step record per step the runbook declares, its own —
+        // the parent of a rate-controlled automation included, which reports those steps as
+        // its children perform them ([`crate::state::automation`]) rather than walking them
+        // itself.
+        let own_steps: Vec<crate::state::automation::StepExecutionRecord> = steps
+            .iter()
+            .map(|definition| {
+                crate::state::automation::StepExecutionRecord::pending(
+                    definition.clone(),
+                    store.mint_automation_id(),
+                )
+            })
+            .collect();
         let mut record = crate::state::automation::AutomationExecutionRecord {
             execution_id: execution_id.clone(),
             region: region.clone(),
@@ -497,7 +510,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             runnable_at: Some(now + crate::state::automation::PICKUP_DELAY),
             status: crate::state::automation::STATUS_PENDING.to_string(),
             failure_message: None,
-            current: (!own_steps.is_empty()).then_some(0),
+            // Where the walk stands: at the first step for an execution that walks the
+            // runbook itself, and nowhere for a rate-controlled parent, whose walk is its
+            // children's.
+            current: (resolved_target_values.is_empty() && !own_steps.is_empty()).then_some(0),
             // "The list of execution outputs as defined in the Automation runbook": read out
             // of the content of the version this start resolved, beside the steps that
             // produce them, so the outputs this execution projects are the ones the runbook

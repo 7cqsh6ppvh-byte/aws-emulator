@@ -159,9 +159,14 @@ pub const AUTOMATION_DOCUMENT_TYPE: &str = "Automation";
 /// (`StartAutomationExecutionRequest$MaxConcurrency`).
 pub const DEFAULT_MAX_CONCURRENCY: &str = "10";
 
-/// The `MaxErrors` a start that names none runs with, as the Systems Manager
-/// `start-automation-execution` reference gives it.
-pub const DEFAULT_MAX_ERRORS: &str = "1";
+/// The `MaxErrors` a start that names none runs with: the whole target set, so no number
+/// of failures short of all of them stops an automation nobody set a threshold for.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-automation-target-parameter-name-length-bound` step `task#5`): an execution started
+/// without the member reports `100%` as the `MaxErrors` it runs with, which is the largest
+/// value the member's own pattern admits (`^([1-9][0-9]*|[0]|[1-9][0-9]%|[0-9]%|100%)$`).
+pub const DEFAULT_MAX_ERRORS: &str = "100%";
 
 /// How many tags a start may carry: "When calling the StartAutomationExecution action, you
 /// can specify a maximum of 5 tags" (`StartAutomationExecutionRequest$Tags`).
@@ -647,8 +652,10 @@ pub struct AutomationExecutionRecord {
     /// step's output as `<step>.<output>`, and what the steps produced for them is what
     /// `AutomationExecution$Outputs` reports ([`Self::projected_outputs`]).
     pub declared_outputs: Vec<String>,
-    /// One record per step the runbook declares, in the runbook's own order. Empty for a
-    /// rate-controlled parent, which runs its children rather than steps of its own.
+    /// One record per step the runbook declares, in the runbook's own order. A
+    /// rate-controlled parent holds them too, summarising what its children have done with
+    /// each step rather than walking them itself
+    /// ([`ComAmazonawsSsmAmazonssmState::summarize_parent_steps`]).
     pub steps: Vec<StepExecutionRecord>,
     /// The step the walk is at, by index into [`Self::steps`]; `None` once the walk has
     /// left the last step.
@@ -832,6 +839,13 @@ impl AutomationExecutionRecord {
             self.status = STATUS_IN_PROGRESS.to_string();
         }
         if self.status == STATUS_WAITING || self.steps.is_empty() {
+            return;
+        }
+        // A rate-controlled parent walks nothing itself: the runbook is walked once per
+        // target by the children it started, and this record's own step executions report
+        // what those children have done with each step
+        // ([`ComAmazonawsSsmAmazonssmState::advance_rate_control`]).
+        if !self.children.is_empty() {
             return;
         }
         self.walk(now);
@@ -1604,12 +1618,12 @@ impl AutomationExecutionRecord {
     /// from the start as it was received, resolved by the start, or written by the walk. A
     /// member nothing has produced is left unset rather than invented.
     ///
-    /// The exception is the four members an automation ALWAYS carries — its `Parameters`,
-    /// its `Outputs`, its `Targets` and its `ResolvedTargets` — which are on the wire for
-    /// every execution a read reports, holding nothing for a start that supplied no
-    /// parameter, a runbook that declares no output and a start that named no target,
-    /// rather than being left out: a client that indexes any of them finds it on every
-    /// read.
+    /// The exception is the five members an automation ALWAYS carries — its `Parameters`,
+    /// its `Outputs`, its `Targets`, its `ResolvedTargets` and its `StepExecutions` — which
+    /// are on the wire for every execution a read reports, holding nothing for a start that
+    /// supplied no parameter, a runbook that declares no output, a start that named no
+    /// target and an execution that walks no step of its own, rather than being left out: a
+    /// client that indexes any of them finds it on every read.
     pub fn to_automation_execution(&self, targets_summary: Option<TargetsSummary>) -> AutomationExecution {
         let running = self.running_step();
         AutomationExecution {
@@ -1619,12 +1633,12 @@ impl AutomationExecutionRecord {
             execution_start_time: Some(crate::state::wire_instant(self.started_at)),
             execution_end_time: self.ended_at.map(crate::state::wire_instant),
             automation_execution_status: Some(self.status.clone()),
-            step_executions: (!self.steps.is_empty()).then(|| {
+            step_executions: Some(
                 self.steps
                     .iter()
                     .map(|step| self.step_execution_report(step))
-                    .collect()
-            }),
+                    .collect(),
+            ),
             // Every step this execution holds is reported, so the list is never the
             // truncated one `DescribeAutomationStepExecutions` exists for.
             step_executions_truncated: false,
@@ -1684,6 +1698,54 @@ impl AutomationExecutionRecord {
             targets_summary,
         }
     }
+}
+
+/// What a rate-controlled parent's own record of ONE step reads as, summarised from the
+/// children's records of that step ([`ComAmazonawsSsmAmazonssmState::summarize_parent_steps`]).
+#[derive(Debug)]
+struct SummarizedStep {
+    /// The status the children's records of the step add up to
+    /// ([`summarized_step_status`]).
+    status: String,
+    /// When the FIRST child started the step, and `None` while no child has.
+    started_at: Option<SystemTime>,
+    /// When the LAST child to run the step ended it, and `None` while any child has not
+    /// ended it: the step is finished for the automation only once it is finished for every
+    /// target.
+    ended_at: Option<SystemTime>,
+}
+
+/// The statuses a step of a rate-controlled automation is summarised as, in the order one
+/// is picked: the FIRST of these any child's record of the step carries is the status the
+/// parent reports for it.
+///
+/// A step the children have not all finished is not finished, and one any child failed or
+/// was stopped at is the step the automation failed at — so a terminal failure outranks
+/// work in flight, which outranks work not yet begun, and `Success` is reported only when
+/// every child succeeded at that step.
+const SUMMARIZED_STEP_STATUSES: &[&str] = &[
+    STATUS_FAILED,
+    STATUS_CANCELLED,
+    STATUS_WAITING,
+    STATUS_IN_PROGRESS,
+    STATUS_PENDING,
+    STATUS_SUCCESS,
+];
+
+/// The status a rate-controlled parent reports for the step its children's records are
+/// `peers` of ([`SUMMARIZED_STEP_STATUSES`]).
+///
+/// A status no row names — one a later model gains — is reported as the first child's own,
+/// so an unknown status is carried rather than replaced.
+fn summarized_step_status<'peer>(peers: &[&'peer StepExecutionRecord]) -> &'peer str {
+    for status in SUMMARIZED_STEP_STATUSES {
+        if let Some(carried) = peers.iter().find(|peer| peer.status == *status) {
+            return carried.status.as_str();
+        }
+    }
+    peers
+        .first()
+        .map_or(STATUS_PENDING, |peer| peer.status.as_str())
 }
 
 /// How many of `total` a `MaxConcurrency` or `MaxErrors` value names: "You can specify
@@ -1953,6 +2015,61 @@ impl ComAmazonawsSsmAmazonssmState {
         })
     }
 
+    /// Carry what the children of one rate-controlled execution have done with each step of
+    /// the runbook up to the parent's OWN step executions.
+    ///
+    /// A rate-controlled parent walks nothing itself — the runbook is walked once per
+    /// target, by the children — and yet the parent reports the runbook's steps as its own
+    /// ([`AutomationExecutionRecord::to_automation_execution`]), so each of its step
+    /// records summarises the children's record of the SAME step: the status is the one
+    /// [`summarized_step_status`] reads off them, the step started when the first child
+    /// started it and ended when the last child that ran it ended.
+    ///
+    /// Materialised rather than projected, so the step report
+    /// (`DescribeAutomationStepExecutions`) and the execution read agree about one step,
+    /// and owed by the CLOCK: it is the same transition of the same children that the
+    /// release above is owed for.
+    fn summarize_parent_steps(&mut self, key: &(String, String)) {
+        let Some(parent) = self.automation_executions.get(key) else {
+            return;
+        };
+        if parent.children.is_empty() {
+            return;
+        }
+        let region = parent.region.clone();
+        let children = parent.children.clone();
+        let positions = parent.steps.len();
+        let summarized: Vec<Option<SummarizedStep>> = (0..positions)
+            .map(|at| {
+                let peers: Vec<&StepExecutionRecord> = children
+                    .iter()
+                    .filter_map(|child_id| self.automation_execution(&region, child_id))
+                    .filter_map(|child| child.steps.get(at))
+                    .collect();
+                (!peers.is_empty()).then(|| SummarizedStep {
+                    status: summarized_step_status(&peers).to_string(),
+                    started_at: peers.iter().filter_map(|peer| peer.started_at).min(),
+                    ended_at: peers
+                        .iter()
+                        .all(|peer| peer.ended_at.is_some())
+                        .then(|| peers.iter().filter_map(|peer| peer.ended_at).max())
+                        .flatten(),
+                })
+            })
+            .collect();
+        let Some(parent) = self.automation_executions.get_mut(key) else {
+            return;
+        };
+        for (step, summary) in parent.steps.iter_mut().zip(summarized) {
+            let Some(summary) = summary else {
+                continue;
+            };
+            step.status = summary.status;
+            step.started_at = summary.started_at;
+            step.ended_at = summary.ended_at;
+        }
+    }
+
     /// Release the children of one rate-controlled execution that its `MaxConcurrency`
     /// allows to start, cancel the rest once `MaxErrors` has been reached, and carry the
     /// children's outcome up to the parent.
@@ -2026,6 +2143,9 @@ impl ComAmazonawsSsmAmazonssmState {
             .filter_map(|child_id| self.automation_execution(&region, child_id))
             .filter(|child| child.ended() && child.status != STATUS_SUCCESS)
             .count();
+        // What the children have done with each step of the runbook is what the parent's
+        // own step executions report, whether or not every child has ended yet.
+        self.summarize_parent_steps(key);
         if outstanding > 0 {
             return;
         }
@@ -2359,6 +2479,42 @@ pub fn undeclared_target_parameter_rejection(
     (!declares).then(|| {
         format!("Document {document_name} doesn't support a parameter named {name}")
     })
+}
+
+/// Every parameter of the runbook a start or a preview SUPPLIES a value for: the ones it
+/// named through its own `Parameters`, the one its targets are bound to, and every one a
+/// target map binds.
+///
+/// A runbook's parameters are supplied three ways, and the declared-parameter check is
+/// about all three: `Parameters` is "a key-value map of execution parameters, which match
+/// the declared parameters in the Automation runbook", `TargetParameterName` is "the name
+/// of the parameter used as the target resource for the rate-controlled execution" — the
+/// parameter each target's value is BOUND to — and `TargetMaps` is "a key-value mapping of
+/// document parameters to target resources", whose KEYS are therefore parameters of the
+/// runbook with values of their own. So a parameter named any of those ways is named for
+/// the reading `super::commands::parameter_rejection` applies, and only a parameter named
+/// NO way at all is missing from the user inputs.
+///
+/// One statement of it, because both operations that take automation execution inputs
+/// (`StartAutomationExecution`, `StartExecutionPreview`) read the same three members and so
+/// cannot judge one request two ways.
+pub fn named_parameters(
+    supplied: &BTreeMap<String, Vec<String>>,
+    target_parameter_name: Option<&str>,
+    target_maps: &[::std::collections::HashMap<String, Vec<String>>],
+) -> BTreeMap<String, Vec<String>> {
+    let mut named = supplied.clone();
+    if let Some(name) = target_parameter_name {
+        named.entry(name.to_string()).or_default();
+    }
+    for map in target_maps {
+        for (parameter, values) in map {
+            named
+                .entry(parameter.clone())
+                .or_insert_with(|| values.clone());
+        }
+    }
+    named
 }
 
 /// The step names a runbook's flow members name that the runbook does not declare.

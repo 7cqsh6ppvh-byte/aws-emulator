@@ -1205,6 +1205,27 @@ const STATED_ELEMENTS: &[StatedElements] = &[
         shape: "com.amazonaws.ssm#InstancePropertyFilterValue",
         constraints: NODE_FILTER_VALUE,
     },
+    StatedElements {
+        // `AutomationExecutionFilter$Values`, the execution report's own filter values: a
+        // list nested inside a structure element, so the set its elements have to satisfy is
+        // reachable from no schema here. Named for the one read whose `Filters` carry them;
+        // the other reads of this service spell `filters.member.values` over value shapes of
+        // their own.
+        operations: &["DescribeAutomationExecutions"],
+        collection: "filters.member.values",
+        shape: "com.amazonaws.ssm#AutomationExecutionFilterValue",
+        constraints: AUTOMATION_FILTER_VALUE,
+    },
+    StatedElements {
+        // `StepExecutionFilter$Values`, the step report's filter values: the same band under
+        // a shape of its own (`smithy_query(query="shape",shape="StepExecutionFilterValue")`
+        // and `AutomationExecutionFilterValue` are both `length 1..150`), so the two
+        // automation reports state one set.
+        operations: &["DescribeAutomationStepExecutions"],
+        collection: "filters.member.values",
+        shape: "com.amazonaws.ssm#StepExecutionFilterValue",
+        constraints: AUTOMATION_FILTER_VALUE,
+    },
 ];
 
 /// The set a value of a MANAGED-NODE filter has to satisfy: the band the live service holds
@@ -1256,6 +1277,21 @@ const MAINTENANCE_WINDOW_FILTER_VALUE: &[Constraint] =
 /// whole band nested inside it.
 const CLOUD_CONNECTOR_FILTER_VALUE: &[Constraint] =
     &[Constraint::MaxLength(256), Constraint::MinLength(1)];
+
+/// The band the model declares for the elements of an AUTOMATION report's filter values —
+/// `AutomationExecutionFilterValue` for the execution report and
+/// `StepExecutionFilterValue` for the step report, both `length 1..150`
+/// (`smithy_query(query="shape",shape="AutomationExecutionFilterValue,StepExecutionFilterValue")`)
+/// — stated at the VALUES member that holds them rather than at the element that broke the
+/// band, the ceiling before the floor.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-automation-step-filter-value-length-bound` step `task#5`): a
+/// `DescribeAutomationStepExecutions` whose filter carries a value past the band is refused
+/// with ONE clause, stated at `filters.1.member.values` with the element shape's whole band
+/// nested inside it rather than at the offending element with the one bound it broke.
+const AUTOMATION_FILTER_VALUE: &[Constraint] =
+    &[Constraint::MaxLength(150), Constraint::MinLength(1)];
 
 /// `com.amazonaws.ssm#NotificationEvent`: the values the model declares for the events a
 /// notification configuration may ask for
