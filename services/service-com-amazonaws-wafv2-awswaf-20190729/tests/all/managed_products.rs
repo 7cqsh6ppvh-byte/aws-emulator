@@ -26,8 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    managed_product_id, managed_product_topic_arn, marketplace_managed_product,
-    MarketplaceManagedProduct, AWS_MANAGED_RULE_GROUP_VENDOR, AWS_MANAGED_RULE_NOTIFICATION_TOPIC,
+    managed_product_id, marketplace_managed_product, vendor_notification_topic_arn,
+    MarketplaceManagedProduct, AWS_MANAGED_RULE_GROUP_VENDOR,
+    AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT, AWS_MANAGED_RULE_NOTIFICATION_TOPIC,
     MANAGED_RULE_GROUP_CATALOGUE, MARKETPLACE_MANAGED_PRODUCT_CATALOGUE,
     MARKETPLACE_PRODUCT_PAGE_ADDRESS, SUBSCRIPTION_NOT_FOUND_MESSAGE,
 };
@@ -69,13 +70,13 @@ pub(crate) fn product_of<'a>(
 }
 
 /// The notification topic every change to a published managed rule group is
-/// announced on: ONE topic, in the region its publisher publishes it in, whichever
-/// group is reported and whatever region the caller signed for.
+/// announced on: ONE topic, in the account and region its PUBLISHER publishes it in,
+/// whichever group is reported and whatever region or account the caller signed for.
+/// Written out here rather than imported so the table does not restate the code
+/// under test (the ARN the WAF Developer Guide publishes for AWS Managed Rules
+/// notifications).
 fn expected_topic() -> String {
-    format!(
-        "arn:aws:sns:us-east-1:{}:aws-managed-waf-rule-notifications",
-        ::engine::emulator_account_id()
-    )
+    "arn:aws:sns:us-east-1:248400274283:aws-managed-waf-rule-notifications".to_string()
 }
 
 /// Every group the catalogue publishes is reported as a managed product, in
@@ -160,8 +161,8 @@ async fn every_published_group_is_reported_as_a_managed_product() {
                 "case {case:?}: expected IsAdvancedManagedRuleSet {}, got {product}",
                 group.is_advanced_managed_rule_set
             );
-            // One topic for every announced change, in the emulator's account, like
-            // every other ARN this service answers.
+            // One topic for every announced change, in the account its publisher
+            // publishes it in rather than the caller's or this emulator's.
             let expected_topic = expected_topic();
             assert_eq!(
                 product["SnsTopicArn"],
@@ -343,10 +344,9 @@ async fn both_vendor_families_are_reported_as_managed_products() {
             else {
                 panic!("case {case:?}: the seller's listing must be reported, got {response}");
             };
-            // The listing's own text, in the seller's published words: its title, and
-            // the summary where the catalogue cites one (a listing whose summary no
-            // source states carries no `ProductDescription` rather than text nobody
-            // published).
+            // The listing's own text, in the seller's published words: its title and
+            // the one-line summary its seller publishes it with, both carried by
+            // every entry of the catalogue.
             assert_eq!(
                 product["ProductTitle"],
                 json!(product_title),
@@ -355,10 +355,7 @@ async fn both_vendor_families_are_reported_as_managed_products() {
             );
             assert_eq!(
                 product["ProductDescription"],
-                match product_description {
-                    Some(summary) => json!(summary),
-                    None => Value::Null,
-                },
+                json!(product_description),
                 "case {case:?}: expected the listing's published summary \
                  {product_description:?}, got {product}"
             );
@@ -403,7 +400,8 @@ async fn both_vendor_families_are_reported_as_managed_products() {
             );
             assert_ne!(
                 product["SnsTopicArn"],
-                json!(managed_product_topic_arn(
+                json!(vendor_notification_topic_arn(
+                    AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT,
                     AWS_MANAGED_RULE_NOTIFICATION_TOPIC
                 )),
                 "case {case:?}: a seller announces its own changes, not on the Amazon \
@@ -428,7 +426,10 @@ async fn both_vendor_families_are_reported_as_managed_products() {
                 "case {case:?}: expected IsAdvancedManagedRuleSet {}, got {product}",
                 group.is_advanced_managed_rule_set
             );
-            let expected_topic = managed_product_topic_arn(AWS_MANAGED_RULE_NOTIFICATION_TOPIC);
+            let expected_topic = vendor_notification_topic_arn(
+                AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT,
+                AWS_MANAGED_RULE_NOTIFICATION_TOPIC,
+            );
             assert_eq!(
                 product["SnsTopicArn"],
                 json!(expected_topic),

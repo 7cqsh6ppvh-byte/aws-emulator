@@ -205,14 +205,13 @@ async fn each_marketplace_seller_publishes_its_own_listings_under_its_own_identi
                     "case {case:?}: expected this seller's own notification topic, got \
                      {product}"
                 );
-                if let Some(account) = seller.notification_topic_account {
-                    assert!(
-                        topic.contains(&format!(":{account}:"))
-                            && !topic.contains(&format!(":{}:", ::engine::emulator_account_id())),
-                        "case {case:?}: a seller's topic lives in the seller's own \
-                         account, got {topic:?}"
-                    );
-                }
+                let account = seller.notification_topic_account;
+                assert!(
+                    topic.contains(&format!(":{account}:"))
+                        && !topic.contains(&format!(":{}:", ::engine::emulator_account_id())),
+                    "case {case:?}: a seller's topic lives in the seller's own \
+                     account, got {topic:?}"
+                );
                 let previous = topics.insert(vendor, topic.to_string());
                 assert!(
                     previous.is_none_or(|known| known == topic),

@@ -67,24 +67,22 @@ pub struct MarketplaceSeller {
     /// The name of the topic this seller announces changes to its managed rule
     /// groups on, which `SnsTopicArn` reports the ARN of.
     pub notification_topic: &'static str,
-    /// The account [`Self::notification_topic`] lives in, where this catalogue can
-    /// cite the one the published catalogue states, and `None` where it cannot.
+    /// The account [`Self::notification_topic`] lives in, as the published catalogue
+    /// states it.
     ///
     /// A vendor's notification topic is the VENDOR's resource, published by the
     /// service rather than created by this account, so its ARN names the publishing
     /// vendor's account and not the caller's — citing it is what lets a subscriber
     /// follow that vendor's changes. Cited, never composed, like the rest of a
-    /// listing: a seller whose account no source available here states reports its
-    /// topic in this emulator's own account instead (see
-    /// [`Self::notification_topic_arn`]) rather than under an account number nobody
-    /// published.
-    pub notification_topic_account: Option<&'static str>,
+    /// listing: a seller whose published account no source available here states has
+    /// no entry in this catalogue at all, rather than one whose topic is reported in
+    /// an account that does not publish it.
+    pub notification_topic_account: &'static str,
 }
 
 impl MarketplaceSeller {
     /// The ARN of the topic this seller announces changes to its managed rule
-    /// groups on: the seller's own topic, in the seller's own account where this
-    /// catalogue cites it.
+    /// groups on: the seller's own topic, in the seller's own account.
     pub fn notification_topic_arn(&self) -> String {
         vendor_notification_topic_arn(self.notification_topic_account, self.notification_topic)
     }
@@ -121,14 +119,14 @@ pub struct MarketplaceManagedProduct {
     /// [`PublishedManagedRule::published_label`] takes of a label.
     pub product_title: &'static str,
     /// The listing's one-line summary (`ProductDescription` is "a short description
-    /// of the managed rule group"), in the seller's published words, where this
-    /// catalogue cites it; `None` where it cannot, and then the member is left out of
-    /// the descriptor.
+    /// of the managed rule group"), in the seller's published words.
     ///
-    /// Cited, never composed: a seller's listing text is the seller's, so a summary no
-    /// source available here states is omitted rather than worded by this emulator —
-    /// the same reading [`PublishedManagedRule::published_label`] takes of a label.
-    pub product_description: Option<&'static str>,
+    /// Every published product carries one — it is what a product picker renders
+    /// beside the title — so the summary is carried like the title
+    /// ([`Self::product_title`]): cited, never composed, and a listing whose own
+    /// summary no source available here states is absent from this catalogue rather
+    /// than reported with the member left out or with a text nobody published.
+    pub product_description: &'static str,
     /// The link to this listing's product page on Amazon Web Services Marketplace
     /// (`ProductLink`), exactly as the catalogue publishes it.
     ///
@@ -165,7 +163,7 @@ impl MarketplaceManagedProduct {
             })),
             product_link: Some(self.product_link.to_string()),
             product_title: Some(self.product_title.to_string()),
-            product_description: self.product_description.map(str::to_string),
+            product_description: Some(self.product_description.to_string()),
             sns_topic_arn: Some(self.seller.notification_topic_arn()),
             is_versioning_supported: self.is_versioning_supported,
             is_advanced_managed_rule_set: false,
@@ -185,7 +183,7 @@ impl MarketplaceManagedProduct {
 const CYBER_SECURITY_CLOUD: MarketplaceSeller = MarketplaceSeller {
     vendor_name: "Cyber Security Cloud Inc.",
     notification_topic: "CyberSecurityCloud-ManagedRule",
-    notification_topic_account: Some("343255486711"),
+    notification_topic_account: "343255486711",
 };
 
 /// The seller of the `Fortinet` managed rule groups, with the topic it announces
@@ -197,7 +195,7 @@ const CYBER_SECURITY_CLOUD: MarketplaceSeller = MarketplaceSeller {
 const FORTINET: MarketplaceSeller = MarketplaceSeller {
     vendor_name: "Fortinet",
     notification_topic: "Fortinet_OWASP_Top_10_Notifications",
-    notification_topic_account: Some("040422370703"),
+    notification_topic_account: "040422370703",
 };
 
 /// The Amazon Web Services Marketplace managed rule groups this catalogue
@@ -212,21 +210,19 @@ const FORTINET: MarketplaceSeller = MarketplaceSeller {
 /// rather than composed: the vendor name, the group name, the identifier and the
 /// listing text the seller publishes the product under, the address of its product
 /// page and the seller's notification topic. A listing this
-/// catalogue cannot cite is absent rather than invented, and so is any part of one it
-/// cannot cite (a summary no source states is omitted) — adding a seller's listing
-/// is a data change in this one list. Listed in the order the service's catalogue
-/// publishes them.
+/// catalogue cannot cite is absent rather than invented, and so is any listing one
+/// of whose published members it cannot cite — every entry carries the whole
+/// descriptor its publisher states — so adding a seller's listing is a data change
+/// in this one list. Listed in the order the service's catalogue publishes them.
 pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = &[
     listing(
         &CYBER_SECURITY_CLOUD,
         "CyberSecurityCloud-APIGatewayServerless-",
         Some("8bbf295b-34b3-40c0-bee7-5ba8f602705f"),
         "Cyber Security Cloud Managed Rules for AWS WAF -API Gateway/Serverless-",
-        Some(
-            "The Cyber Security Cloud OWASP ruleset is designed to mitigate and \
-             minimize vulnerabilities, including all those on OWASP API \
-             Security/Serverless Top 10 Threats.",
-        ),
+        "The Cyber Security Cloud OWASP ruleset is designed to mitigate and \
+         minimize vulnerabilities, including all those on OWASP API \
+         Security/Serverless Top 10 Threats.",
         "http://aws.amazon.com/marketplace/pp/B081TKTBQ8",
     ),
     listing(
@@ -234,11 +230,9 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
         "CyberSecurityCloud-HighSecurityOWASPSet-",
         Some("fa8c6ca7-12c3-4e3f-8524-782177f2f2bd"),
         "Cyber Security Cloud Managed Rules for AWS WAF -HighSecurity OWASP Set-",
-        Some(
-            "The Cyber Security Cloud OWASP ruleset is designed to mitigate and \
-             minimize vulnerabilities, including all those on OWASP Top 10 Web \
-             Application Threats list.",
-        ),
+        "The Cyber Security Cloud OWASP ruleset is designed to mitigate and \
+         minimize vulnerabilities, including all those on OWASP Top 10 Web \
+         Application Threats list.",
         "http://aws.amazon.com/marketplace/pp/B081TD6XL1",
     ),
     listing(
@@ -247,7 +241,10 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
         Some("prod-qqlwxtijbjsm2"),
         "Cyber Security Cloud Managed Rules for AWS WAF -Protocol Enforcement by \
          WafCharm-",
-        None,
+        "This ruleset helps protect your website by detecting requests with HTTP \
+         protocol and encoding issues. By using it in conjunction with the \
+         HighSecurity OWASP ruleset, you can expect to further increase the \
+         security of your website.",
         "https://aws.amazon.com/marketplace/pp/prodview-g2dp6u5k5w5jo",
     ),
     listing(
@@ -255,7 +252,10 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
         "all_rules",
         Some("cdd10222-b7e0-466d-a710-6a35cbab6f9a"),
         "OWASP Top 10 - The Complete Ruleset",
-        None,
+        "Based on the FortiWeb web application firewall signatures and updated on a \
+         regular basis to include the latest threat information from FortiGuard \
+         Labs, the ruleset provides a comprehensive package to help address threats \
+         as described in OWASP Top 10",
         "http://aws.amazon.com/marketplace/pp/B081SK32C7",
     ),
 ];
@@ -275,7 +275,7 @@ const fn listing(
     managed_rule_set_name: &'static str,
     product_id: Option<&'static str>,
     product_title: &'static str,
-    product_description: Option<&'static str>,
+    product_description: &'static str,
     product_link: &'static str,
 ) -> MarketplaceManagedProduct {
     MarketplaceManagedProduct {
@@ -387,42 +387,27 @@ fn product_id_of_pair(vendor_name: &str, managed_rule_set_name: &str) -> String 
     uuid_text(bytes)
 }
 
-/// The ARN of the topic a vendor announces changes to its managed rule groups on,
-/// from the topic's name.
+/// The ARN of the topic a vendor announces changes to its managed rule groups on:
+/// the vendor's own topic, in the account and region the published catalogue states
+/// for it.
 ///
 /// `ManagedProductDescriptor$SnsTopicArn` is the ARN of the topic "that's used to
 /// provide notification of changes to the managed rule group. You can subscribe to
 /// the SNS topic to receive notifications when the managed rule group is modified",
 /// and the vendor that publishes the group owns that topic — so the ARN is per
 /// VENDOR, the same for every group one vendor publishes and different for every
-/// vendor. Minted through the emulator's own ARN builder, like every other ARN this
-/// service answers, in the region a notification topic is published in
-/// ([`AWS_MANAGED_RULE_NOTIFICATION_REGION`]).
-pub fn managed_product_topic_arn(topic: &str) -> String {
-    ::engine::emulator_arn("sns", AWS_MANAGED_RULE_NOTIFICATION_REGION, topic)
-}
-
-/// The ARN of the topic a vendor announces changes on, in the vendor's OWN account
-/// where this catalogue cites it (`account`), and in this emulator's account where
-/// it cannot ([`managed_product_topic_arn`]).
+/// vendor.
 ///
-/// A notification topic is not a resource of the calling account: the vendor that
-/// publishes the managed rule group owns it, and a caller subscribes to it to learn
-/// of that vendor's changes. So where the published catalogue states the account the
-/// topic lives in, the ARN reported for it carries THAT account, as catalogue
-/// reference data rather than as an ARN this emulator minted for a resource of its
-/// own. Same region either way: one topic per vendor, in the region that vendor
-/// publishes it in ([`AWS_MANAGED_RULE_NOTIFICATION_REGION`]).
-fn vendor_notification_topic_arn(account: Option<&str>, topic: &str) -> String {
-    match account {
-        // The partition is written out here, rather than taken from the emulator's
-        // own ARN builder, because this is a published catalogue constant rather
-        // than an ARN this emulator mints for a resource of its own.
-        Some(account) => {
-            format!("arn:aws:sns:{AWS_MANAGED_RULE_NOTIFICATION_REGION}:{account}:{topic}")
-        }
-        None => managed_product_topic_arn(topic),
-    }
+/// A notification topic is not a resource of the calling account, and not one this
+/// emulator holds: the vendor that publishes the managed rule group owns it, and a
+/// caller subscribes to it to learn of that vendor's changes. So every segment of
+/// the ARN is cited from the published catalogue — the partition, the account the
+/// topic lives in and the region that vendor publishes it in
+/// ([`AWS_MANAGED_RULE_NOTIFICATION_REGION`]) — rather than minted through the
+/// emulator's own ARN builder, which would name this emulator's account and point a
+/// subscriber at a topic no vendor publishes to.
+pub fn vendor_notification_topic_arn(account: &str, topic: &str) -> String {
+    format!("arn:aws:sns:{AWS_MANAGED_RULE_NOTIFICATION_REGION}:{account}:{topic}")
 }
 
 /// The Marketplace listing the pair `(vendor_name, name)` names, if a seller in

@@ -2616,12 +2616,27 @@ pub const AWS_MANAGED_RULE_GROUP_LABEL_VENDOR: &str = "aws";
 /// the managed rule group. You can subscribe to the SNS topic to receive
 /// notifications when the managed rule group is modified": AWS Managed Rules announce
 /// every such change on ONE topic, which the WAF Developer Guide publishes as
-/// `arn:aws:sns:us-east-1:<AWS's own account>:aws-managed-waf-rule-notifications` —
-/// one address a subscriber uses whatever region it works in, so the ARN varies with
-/// neither the group, the scope nor the caller's region. Minted through the emulator's
-/// own ARN builder, like every other ARN this service answers, so the account segment
-/// is this emulator's.
+/// `arn:aws:sns:us-east-1:248400274283:aws-managed-waf-rule-notifications` — one
+/// address a subscriber uses whatever region it works in, so the ARN varies with
+/// neither the group, the scope nor the caller's region.
+///
+/// Reference data of the vendor that publishes the groups, cited in the three parts
+/// the published ARN states — this name, the account it lives in
+/// ([`AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT`]) and the region
+/// ([`AWS_MANAGED_RULE_NOTIFICATION_REGION`]) — and never minted through this
+/// emulator's own ARN builder: the topic is the PUBLISHER's resource, not one this
+/// account owns, and a subscriber reaches the publisher's changes only at the address
+/// the publisher states.
 pub const AWS_MANAGED_RULE_NOTIFICATION_TOPIC: &str = "aws-managed-waf-rule-notifications";
+
+/// The account [`AWS_MANAGED_RULE_NOTIFICATION_TOPIC`] lives in: the one the WAF
+/// Developer Guide publishes the AWS Managed Rules notification topic's ARN under
+/// (see [`AWS_MANAGED_RULE_NOTIFICATION_TOPIC`] for the published ARN).
+///
+/// The publishing vendor's own account, identical in every account and region a
+/// caller works in, exactly like the account a Marketplace seller's topic is
+/// published in (`MarketplaceSeller::notification_topic_account`).
+pub const AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT: &str = "248400274283";
 
 /// The region [`AWS_MANAGED_RULE_NOTIFICATION_TOPIC`] lives in: the one the guide
 /// publishes it in, which is [`DEFAULT_REGION`].

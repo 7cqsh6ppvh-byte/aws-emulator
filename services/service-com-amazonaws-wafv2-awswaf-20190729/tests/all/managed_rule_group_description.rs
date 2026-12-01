@@ -41,14 +41,13 @@ fn request(scope: &str, vendor: &str, name: &str) -> Value {
 }
 
 /// The notification topic every change to an AWS-published managed rule group is
-/// announced on: ONE topic, in the region its publisher publishes it in, whatever
-/// group is asked about and whatever region the caller signed for. Written out here
-/// rather than imported so the table does not restate the code under test.
+/// announced on: ONE topic, in the account and region its publisher publishes it in,
+/// whatever group is asked about and whatever region or account the caller signed
+/// for. Written out here rather than imported so the table does not restate the code
+/// under test (the ARN the WAF Developer Guide publishes for AWS Managed Rules
+/// notifications).
 fn expected_topic() -> String {
-    format!(
-        "arn:aws:sns:us-east-1:{}:aws-managed-waf-rule-notifications",
-        ::engine::emulator_account_id()
-    )
+    "arn:aws:sns:us-east-1:248400274283:aws-managed-waf-rule-notifications".to_string()
 }
 
 /// The `RuleAction` a published action is reported as, written out here rather than

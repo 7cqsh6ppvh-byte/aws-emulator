@@ -4,8 +4,8 @@
 //!
 //! The rule asserted here: a managed product is a vendor's publication read out of
 //! the service's own fixed catalogue, so every member a descriptor carries is the
-//! PUBLISHER's — a `ProductTitle` for every product and its publisher's own
-//! `ProductDescription` wherever the catalogue cites one — and each member that names
+//! PUBLISHER's — a `ProductTitle` and the publisher's own `ProductDescription` on
+//! EVERY entry — and each member that names
 //! something the publishing VENDOR owns (the product's
 //! identifier, the link to its product page, the ARN of the topic the vendor
 //! announces its changes on) is reported exactly as the catalogue publishes it,
@@ -77,15 +77,14 @@ fn assert_published_text(product: &Value, member: &str, case: &str) {
 }
 
 /// Every product of either family reports its publisher's display text — a
-/// `ProductTitle` for every product, and the `ProductDescription` its publisher
-/// states where the catalogue cites one — in both scopes, because a describe reports
+/// `ProductTitle` and the `ProductDescription` its publisher states, on every
+/// entry — in both scopes, because a describe reports
 /// what a product's publisher states about it and nothing this emulator worded.
 ///
 /// One row per published product of either vendor family, crossed with the two
 /// scopes: the rows span the Amazon Web Services Managed Rules family and the
 /// Marketplace family, versioned and unversioned products, advanced and ordinary
-/// ones, and listings whose published summary the catalogue cites as well as ones it
-/// cannot.
+/// ones, and every seller the catalogue publishes a listing for.
 #[tokio::test]
 async fn every_managed_product_reports_its_publishers_title_and_description() {
     let pairs = published_pairs();
@@ -107,12 +106,10 @@ async fn every_managed_product_reports_its_publishers_title_and_description() {
                 panic!("case {case:?}: the published product must be reported");
             };
             assert_published_text(product, "ProductTitle", &case);
-            // A summary is published text too, so where the descriptor carries one it
-            // is the publisher's; a product whose summary no source states carries no
-            // `ProductDescription` at all rather than text nobody published.
-            if !product["ProductDescription"].is_null() {
-                assert_published_text(product, "ProductDescription", &case);
-            }
+            // A summary is published text too, and AWS populates it on every product
+            // of either family: the member is never left out, and what it carries is
+            // the publisher's own words.
+            assert_published_text(product, "ProductDescription", &case);
         }
     }
 
@@ -211,10 +208,9 @@ async fn a_published_identifier_and_vendor_topic_are_reported_as_published() {
     assert!(
         MARKETPLACE_MANAGED_PRODUCT_CATALOGUE
             .iter()
-            .any(|listing| listing.product_id.is_some()
-                && listing.seller.notification_topic_account.is_some()),
-        "the catalogue must cite a publisher's own identifier and account for these \
-         rows to span the class"
+            .any(|listing| listing.product_id.is_some()),
+        "the catalogue must cite a publisher's own identifier for these rows to span \
+         the class"
     );
 
     let waf = Waf::new();
@@ -287,20 +283,19 @@ async fn a_published_identifier_and_vendor_topic_are_reported_as_published() {
                 "case {case:?}: expected the vendor's published topic name, got \
                  {arn:?}"
             );
-            if let Some(account) = listing.seller.notification_topic_account {
-                assert_eq!(
-                    segments.get(4).copied().unwrap_or_default(),
-                    account,
-                    "case {case:?}: the topic lives in the publishing vendor's \
-                     account, got {arn:?}"
-                );
-                assert_ne!(
-                    segments.get(4).copied().unwrap_or_default(),
-                    ::engine::emulator_account_id(),
-                    "case {case:?}: a published vendor topic is not rewritten into \
-                     this emulator's account, got {arn:?}"
-                );
-            }
+            let account = listing.seller.notification_topic_account;
+            assert_eq!(
+                segments.get(4).copied().unwrap_or_default(),
+                account,
+                "case {case:?}: the topic lives in the publishing vendor's \
+                 account, got {arn:?}"
+            );
+            assert_ne!(
+                segments.get(4).copied().unwrap_or_default(),
+                ::engine::emulator_account_id(),
+                "case {case:?}: a published vendor topic is not rewritten into \
+                 this emulator's account, got {arn:?}"
+            );
         }
     }
 

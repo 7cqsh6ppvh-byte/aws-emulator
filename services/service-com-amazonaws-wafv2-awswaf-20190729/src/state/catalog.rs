@@ -211,14 +211,17 @@ impl ManagedRuleGroupDescriptor {
     /// Its publisher announces every change to its managed rule groups on ONE topic,
     /// in the one region that topic lives in, so the ARN carries neither the group nor
     /// the scope nor the caller's region: see
-    /// [`AWS_MANAGED_RULE_NOTIFICATION_TOPIC`]. One topic per VENDOR is the same
-    /// reading a Marketplace seller's listing is reported under
-    /// ([`MarketplaceSeller::notification_topic_arn`]); this vendor's own account is
-    /// not something any source available here states, so its topic is reported in
-    /// this emulator's account ([`managed_product_topic_arn`]) rather than under an
-    /// account number nobody published.
+    /// [`AWS_MANAGED_RULE_NOTIFICATION_TOPIC`]. One topic per VENDOR, in that
+    /// vendor's own account, is the same reading a Marketplace seller's listing is
+    /// reported under ([`MarketplaceSeller::notification_topic_arn`]): this family's
+    /// topic is published in [`AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT`], cited from
+    /// the published ARN rather than minted in this emulator's own account, which
+    /// would point a subscriber at a topic no vendor publishes to.
     pub fn sns_topic_arn(&self) -> String {
-        managed_product_topic_arn(AWS_MANAGED_RULE_NOTIFICATION_TOPIC)
+        vendor_notification_topic_arn(
+            AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT,
+            AWS_MANAGED_RULE_NOTIFICATION_TOPIC,
+        )
     }
 
     /// The version of this group `requested` names, or the vendor's default when a

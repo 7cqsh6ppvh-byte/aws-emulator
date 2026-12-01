@@ -260,9 +260,9 @@ async fn no_two_published_groups_share_a_label_or_a_namespace() {
 }
 
 /// Every published group's notification topic is the ONE topic its publisher
-/// announces changes on: an SNS ARN in the region that topic lives in, named for the
-/// managed-rule notifications, whatever group is described and whatever region or
-/// scope the request was made in.
+/// announces changes on: an SNS ARN in the region and account that topic is
+/// published in, named for the managed-rule notifications, whatever group is
+/// described and whatever region or scope the request was made in.
 #[tokio::test]
 async fn the_reported_notification_topic_is_the_one_published_topic() {
     let waf = Waf::new();
@@ -291,8 +291,15 @@ async fn the_reported_notification_topic_is_the_one_published_topic() {
             );
             assert_eq!(
                 segments.get(4).copied(),
+                Some("248400274283"),
+                "case {case:?}: expected the account the publishing vendor states for \
+                 its notification topic, got {arn:?}"
+            );
+            assert_ne!(
+                segments.get(4).copied(),
                 Some(::engine::emulator_account_id()),
-                "case {case:?}: expected the emulator's account, got {arn:?}"
+                "case {case:?}: a published vendor topic is not minted in this \
+                 emulator's account, got {arn:?}"
             );
         }
     }
