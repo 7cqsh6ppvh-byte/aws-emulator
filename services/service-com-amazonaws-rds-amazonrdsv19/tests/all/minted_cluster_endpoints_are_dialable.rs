@@ -2,14 +2,13 @@
 
 //! What a client is handed to DIAL by every operation that brings a DB CLUSTER into being.
 //!
-//! The rule under test: an endpoint member a client DIALS carries the DNS name the cluster
-//! MINTS from its own identifier under its role label — the writer under `cluster-`, the reader
-//! under `cluster-ro-` — beside the one `DBCluster$Port` ("the port that the database engine is
-//! listening on"), which is the port the core assigned the listener it opened for that cluster.
-//! Because the client resolves and dials exactly what the control plane published, the name is
-//! minted in the zone the interface that listener is bound on is named in — the loopback zone,
-//! whose names RFC 6761 reserves for it — and never in a zone AWS serves, which resolves
-//! nowhere near this process.
+//! The rule under test: an endpoint member a client DIALS carries the ADDRESS this emulator
+//! answers that cluster's plane at — the address the core reports for the listener it opened for
+//! the cluster's engine — beside the one `DBCluster$Port` ("the port that the database engine is
+//! listening on"), which is the port the core assigned that listener. Because the client
+//! resolves and dials exactly what the control plane published, the published host has to be an
+//! address this process is reached at: a name announced beneath it, or one in a zone AWS serves,
+//! resolves nowhere near the plane that answers the session.
 //!
 //! The rows span what the rule generalises over: the OPERATIONS that mint a cluster — the
 //! create, the restore of a snapshot, the point-in-time restore of a live cluster, and the
@@ -179,14 +178,16 @@ async fn assert_dialable(
     let writer = text(&settled, "Endpoint");
     let reader = text(&settled, "ReaderEndpoint");
     let port = text(&settled, "Port");
-    // The pair the cluster minted from its own identifier, distinct and in a zone of this
-    // emulator's own — never one AWS serves.
+    // The pair the cluster published: the ADDRESS this emulator answers its plane at, which is
+    // the listener's own — never a name announced beneath it, and never one in a zone AWS
+    // serves.
     assert_served_endpoint_pair(case, &writer, &reader);
     for (which, name) in [("writer", &writer), ("reader", &reader)] {
-        assert!(
-            name.starts_with(&format!("{identifier}.cluster-")),
-            "case {case:?}: expected the {which} endpoint to be minted from the cluster's own \
-             identifier, got {name:?}"
+        assert_eq!(
+            name,
+            &listener_address(engine, case, identifier).0,
+            "case {case:?}: expected the {which} endpoint to be the address of the listener this \
+             emulator opened for the cluster, got {name:?}"
         );
     }
     // And the pair LEADS to THIS cluster's own listener, read where that listener lives: the

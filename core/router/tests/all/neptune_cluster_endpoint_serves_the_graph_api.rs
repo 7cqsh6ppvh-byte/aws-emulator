@@ -228,33 +228,23 @@ fn a_neptune_clusters_published_endpoint_answers_the_graph_api() {
                     // The boundary of the rule: this cluster's data plane is not the graph API
                     // served at THIS emulator's endpoint but a wire of its own, answered on a
                     // listener the create opened for the cluster — so the pair it publishes is
-                    // the two names the cluster MINTS from its own identifier, in the zone that
-                    // listener's interface is named in, beside the port its engine was
+                    // the ADDRESS that listener is answered at, beside the port its engine was
                     // configured with, and the session on them is driven by the suite of that
                     // wire
                     // (`services/service-com-amazonaws-rds-amazonrdsv19/tests/all/docdb_document_plane.rs`).
-                    for (member, name, label) in [
-                        ("Endpoint", &endpoint, format!("{identifier}.cluster-")),
-                        ("ReaderEndpoint", &reader, format!("{identifier}.cluster-ro-")),
-                    ] {
+                    for (member, name) in [("Endpoint", &endpoint), ("ReaderEndpoint", &reader)] {
                         assert!(
-                            name.starts_with(label.as_str()),
-                            "case {case:?}: expected a <{member}> of the form {label}<label>, \
-                             got {name:?}"
-                        );
-                        // And a name of the interface the core bound that listener on: RFC 6761
-                        // reserves `localhost` and every name under it for the loopback
-                        // interface, so such a name resolves to this process.
-                        assert!(
-                            name.ends_with(&format!(".{LOOPBACK_ZONE}")),
-                            "case {case:?}: expected a <{member}> this emulator answers on, got \
-                             {name:?}"
+                            name.parse::<std::net::IpAddr>()
+                                .is_ok_and(|address| address.is_loopback())
+                                || name.as_str() == LOOPBACK_ZONE,
+                            "case {case:?}: expected a <{member}> this emulator answers on — the \
+                             address the core bound that listener on — got {name:?}"
                         );
                     }
-                    assert_ne!(
+                    assert_eq!(
                         reader, endpoint,
-                        "case {case:?}: the read path and the write path are distinct names, got \
-                         {endpoint:?} for both"
+                        "case {case:?}: both endpoints are published at the one address the \
+                         cluster's plane is answered at, got {endpoint:?} and {reader:?}"
                     );
                     // The port Amazon DocumentDB publishes as its default, which is the port a
                     // client completes those hosts with.

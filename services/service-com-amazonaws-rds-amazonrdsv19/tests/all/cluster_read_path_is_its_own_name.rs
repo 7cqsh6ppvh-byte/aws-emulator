@@ -1,28 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Can a client tell a DB cluster's READ path from its WRITE path?
+//! Where does a DB cluster publish its READ path, and what tells it from its WRITE path?
 //!
-//! The rule under test, one level above the cited case: a DB cluster publishes its write path
-//! and its read path as the two DNS host NAMES the CLUSTER mints from its own identifier —
-//! `<DBClusterIdentifier>.cluster-<label>` in `DBCluster$Endpoint` ("the connection endpoint
-//! for the primary instance of the DB cluster") and `<DBClusterIdentifier>.cluster-ro-<label>`
-//! in `DBCluster$ReaderEndpoint` (which "load-balances connections across the Aurora Replicas
-//! that are available in a DB cluster") — over ONE suffix both share, with the port reported
-//! only in the integer `DBCluster$Port` ("the port that the database engine is listening on")
-//! and the zone only in `DBCluster$HostedZoneId`
-//! (`smithy_query(query="shape",shape="DBCluster")`). Both are minted BY THE CLUSTER rather
-//! than read off any member, so the pair exists, keeps that form and stays DISTINCT whatever
-//! the cluster's membership is — a cluster with no Aurora Replica, or no member instance at
-//! all, has no reader instance a name could be read off — and the `cluster-`/`cluster-ro-`
-//! label is the only thing in the response that tells the two paths apart.
+//! The rule under test, one level above the cited case: `DBCluster$ReaderEndpoint` (which
+//! "load-balances connections across the Aurora Replicas that are available in a DB cluster")
+//! is published for EVERY cluster beside `DBCluster$Endpoint` ("the connection endpoint for the
+//! primary instance of the DB cluster"), whatever the cluster's membership is — a cluster with
+//! no Aurora Replica, or no member instance at all, has no reader instance a name could be read
+//! off — with the port reported only in the integer `DBCluster$Port` ("the port that the
+//! database engine is listening on") and the zone only in `DBCluster$HostedZoneId`
+//! (`smithy_query(query="shape",shape="DBCluster")`).
 //!
-//! WHERE the pair leads is the suffix's business, and it is where the defect this suite pins
-//! lived: a cluster whose data plane this emulator SERVES used to publish that plane's bare
-//! host for BOTH members, collapsing them onto one string. The suffix of such a cluster now
-//! sits in the zone the host answering its plane is named by — for a plane answered on an
-//! address literal, the zone RFC 6761 reserves for the loopback interface the core binds its
-//! listeners on — so each of the two names resolves to that plane, and the register an
-//! in-process client of this emulator dials through answers at each of them.
+//! WHAT each member carries is decided by where the plane it fronts is ANSWERED. A cluster whose
+//! plane this emulator serves publishes the ADDRESS that plane is answered at in both members:
+//! an endpoint member is a value a client resolves and DIALS, the core gives a resource one
+//! address to be reached at and the model gives the pair one `Port`, so there is one address a
+//! client can be told to dial — and a second NAME for the read path would be a host this
+//! process does not answer on. A cluster this emulator serves NO plane for has no such address,
+//! and publishes the two names the CLUSTER mints from its own identifier instead,
+//! `<DBClusterIdentifier>.cluster-<label>` and `<DBClusterIdentifier>.cluster-ro-<label>` over
+//! one shared suffix: the names AWS publishes for it, where the `cluster-`/`cluster-ro-` label
+//! is what tells the two paths apart.
 //!
 //! The rows span what the rule generalises over: the PLANE this emulator serves for the
 //! cluster (an engine wire on a listener of its own, on both wires it speaks; the document
@@ -33,16 +31,16 @@
 //! pair in a zone of this emulator's own is RESOLVED — and, where a listener of the cluster's
 //! own serves it, CONNECTED to over TCP.
 //!
-//! The one cluster outside this rule is one whose data plane this emulator serves as an AWS API
-//! at its own FRONT DOOR (an Amazon Neptune graph cluster): that plane is an HTTP API claimed by
-//! the host a request carries, so such a cluster publishes that front door's host for both
-//! members and `tests/all/api_plane_cluster_endpoint.rs` pins it.
+//! A cluster whose data plane this emulator serves as an AWS API at its own FRONT DOOR (an
+//! Amazon Neptune graph cluster) publishes that front door's host for both members, which
+//! `tests/all/api_plane_cluster_endpoint.rs` pins: the same rule, the address the plane is
+//! answered at.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use crate::db_cluster_engine_endpoint::MULTI_AZ_SETTINGS;
-use crate::db_clusters::{assert_endpoint_name_pair, the_cluster};
+use crate::db_clusters::{assert_endpoint_name_pair, assert_served_endpoint_pair, the_cluster};
 use crate::db_instance_engine_endpoint::{DATABASE, MASTER_PASSWORD, MASTER_USER};
 use crate::db_instances::{
     call, call_addressed_to, emulator_with_engine, expect_ok, subtrees, text, AWS_ENDPOINT, REGION,
@@ -79,8 +77,10 @@ struct Row {
     engine: &'static str,
     /// The endpoint the client that creates the cluster is talking to.
     addressed_to: &'static str,
-    /// The DNS suffix both of the cluster's endpoint names must share.
-    suffix: &'static str,
+    /// The DNS suffix both of the cluster's endpoint names must share, for a row this emulator
+    /// serves no plane for; `None` for a row it serves one for, which publishes that plane's
+    /// own address and mints no name.
+    minted_suffix: Option<&'static str>,
     /// The endpoint domain of the control plane that OWNS the row's engine, which the Route 53
     /// hosted zone the cluster reports is keyed by beside the Region
     /// (`service_common::rds_family_hosted_zones`).
@@ -101,7 +101,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-crp-zero-members",
         engine: "aurora-postgresql",
         addressed_to: OWN_ENDPOINT,
-        suffix: "rds.localhost",
+        minted_suffix: None,
         engine_domain: "rds.amazonaws.com",
         plane: Plane::OwnListener,
         members: 0,
@@ -115,7 +115,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-crp-one-member",
         engine: "aurora-mysql",
         addressed_to: OWN_ENDPOINT,
-        suffix: "rds.localhost",
+        minted_suffix: None,
         engine_domain: "rds.amazonaws.com",
         plane: Plane::OwnListener,
         members: 1,
@@ -126,7 +126,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-crp-two-members",
         engine: "aurora-postgresql",
         addressed_to: OWN_ENDPOINT,
-        suffix: "rds.localhost",
+        minted_suffix: None,
         engine_domain: "rds.amazonaws.com",
         plane: Plane::OwnListener,
         members: 2,
@@ -137,7 +137,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-crp-multiaz",
         engine: "postgres",
         addressed_to: OWN_ENDPOINT,
-        suffix: "rds.localhost",
+        minted_suffix: None,
         engine_domain: "rds.amazonaws.com",
         plane: Plane::OwnListener,
         members: 0,
@@ -148,7 +148,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-crp-docdb",
         engine: "docdb",
         addressed_to: OWN_ENDPOINT,
-        suffix: "docdb.localhost",
+        minted_suffix: None,
         engine_domain: "docdb.amazonaws.com",
         plane: Plane::ServedHere,
         members: 0,
@@ -162,7 +162,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-crp-unserved",
         engine: "neptune",
         addressed_to: AWS_ENDPOINT,
-        suffix: "neptune.amazonaws.com",
+        minted_suffix: Some("neptune.amazonaws.com"),
         engine_domain: "neptune.amazonaws.com",
         plane: Plane::None,
         members: 0,
@@ -262,10 +262,16 @@ fn published(row: &Row, which: &str, cluster: &str) -> (String, String, u16) {
         "case {case:?}: expected a port a client can dial, got {port}"
     );
 
-    // The two names the CLUSTER mints: its identifier, the discriminating role label, and one
-    // shared label and suffix behind it — so the pair is distinct and nothing but that label
-    // differs.
-    assert_endpoint_name_pair(&case, row.identifier, REGION, row.suffix, &writer, &reader);
+    // What each member carries: the ADDRESS the plane is answered at for a cluster this
+    // emulator serves one for, and otherwise the two names the CLUSTER mints — its identifier,
+    // the discriminating role label, and one shared label and suffix behind it, so that pair is
+    // distinct and nothing but the label differs.
+    match row.minted_suffix {
+        None => assert_served_endpoint_pair(&case, &writer, &reader),
+        Some(suffix) => {
+            assert_endpoint_name_pair(&case, row.identifier, REGION, suffix, &writer, &reader);
+        }
+    }
     for (member, name) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
         assert!(
             !name.contains(&reported_port) && !name.contains(':'),

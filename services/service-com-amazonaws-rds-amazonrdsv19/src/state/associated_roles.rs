@@ -8,12 +8,14 @@
 //! feature of that engine — loading from and unloading to Amazon S3, invoking a Lambda
 //! function, calling an Aurora machine-learning service — so the four operations all answer
 //! the same questions before they write: is the value an IAM role ARN at all
-//! ([`is_iam_role_arn`]), is the `FeatureName` one the addressed resource's ENGINE VERSION
-//! publishes, and does the value name a role this account's IAM holds that
-//! `rds.amazonaws.com` may assume. Each question has one answer per request whichever resource
+//! ([`is_iam_role_arn`]), does the value name a role this account's IAM holds that
+//! `rds.amazonaws.com` may assume, and is the `FeatureName` one the addressed resource's ENGINE
+//! VERSION publishes. Each question has one answer per request whichever resource
 //! the request addressed, so they are stated once here rather than twice in the instance
-//! and cluster handlers; the ORDER is the one above, the feature name before the role, because
-//! whether the engine has the feature at all is the engine's answer alone.
+//! and cluster handlers; the ORDER is the one above, the ROLE before the feature name, because
+//! the role is the half Amazon RDS answers while it cannot yet resolve the value a caller just
+//! created — the answer a caller polls out before the verdict on the rest of its request is
+//! readable at all.
 //!
 //! What an association already in place is refused for is the one thing that differs by
 //! resource, because Amazon RDS words and codes the two refusals differently: a DB
@@ -103,8 +105,9 @@ pub fn feature_name_is_supported(
 ///
 /// A role Amazon RDS cannot take on is a defect of the ROLE rather than of the feature and
 /// carries that integration's own sentence ([`ROLE_NOT_TRUSTED_MESSAGE`]), which is answered
-/// AFTER this one: the engine alone decides whether a feature name exists, so a request
-/// carrying both defects is refused for the feature.
+/// BEFORE this one: the role is the half Amazon RDS resolves first, so a request carrying both
+/// defects is refused for the role and this sentence is reached only for a role the service can
+/// take on.
 #[must_use]
 pub fn unsupported_feature_name_message(engine: &str, feature_name: &str) -> String {
     format!(
@@ -174,7 +177,7 @@ pub fn check_cluster_role_feature_names(
 ///
 /// `Err` carries the sentence the FIRST entry it refuses is refused with
 /// ([`ROLE_NOT_TRUSTED_MESSAGE`], the Query API's `InvalidParameterValue`), and is answered
-/// AFTER the feature names are held to the engine's published list
+/// BEFORE the feature names are held to the engine's published list
 /// ([`check_cluster_role_feature_names`]), the order that one call takes the two halves of an
 /// integration in.
 ///
@@ -269,13 +272,11 @@ pub fn invalid_role_arn_message(role_arn: &str) -> String {
 /// `sts:AssumeRole` to the service principal that will act under it. Both conditions leave
 /// the engine with no role to act under, which is what the one sentence reports.
 ///
-/// It is answered AFTER the `FeatureName` is held to the engine's published feature names: a
-/// feature name the engine does not publish names no feature of it whatever role the request
-/// carried, and that verdict is TERMINAL — the engine's published list is what decides it —
-/// while this one is the refusal a caller waits out, because a role Amazon RDS cannot yet
-/// resolve becomes resolvable. So a request whose role AND feature name are both unusable is
-/// refused for the feature name, and a caller retrying this sentence is never left waiting for
-/// a verdict that cannot change.
+/// It is answered BEFORE the `FeatureName` is held to the engine's published feature names: this
+/// is the refusal a caller waits out, because a role Amazon RDS cannot YET resolve becomes
+/// resolvable, and it is the one Amazon RDS answers while that is so whatever else the request
+/// carries — so a request whose role AND feature name are both unusable is refused for the role,
+/// and the verdict on the feature name is the one a caller reads once the role resolves.
 ///
 /// On a DB CLUSTER it is the sentence a role Amazon RDS cannot take on is refused with,
 /// whichever feature the request named: the role and the feature are the two halves of one

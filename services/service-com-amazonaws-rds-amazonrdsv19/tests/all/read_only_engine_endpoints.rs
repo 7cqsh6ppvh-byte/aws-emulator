@@ -272,11 +272,10 @@ async fn available_cluster(
         )
     });
     // Both endpoint members are HOSTS: the model gives a DB cluster ONE `Port` for the pair,
-    // so neither carries a port of its own. Each is a name the cluster minted from its own
-    // identifier under its role label, in the zone the interface the core bound its listeners
-    // on is named in — so a client resolves either to that interface; the read-only listener's
-    // own port is no member of the control plane, so a suite that opens a session on it reads
-    // that port where the listener lives.
+    // so neither carries a port of its own. Each is the ADDRESS this emulator answers the
+    // cluster's plane at, so a client dials the plane itself; the read-only listener's own port
+    // is no member of the control plane, so a suite that opens a session on it reads that port
+    // where the listener lives.
     let reader_host = text(&settled, "ReaderEndpoint");
     crate::db_clusters::assert_served_endpoint_pair(
         row.case,
@@ -327,11 +326,11 @@ async fn a_clusters_reader_endpoint_serves_the_writers_rows_and_refuses_every_wr
     let (router, engine) = emulator_with_engine();
     for row in CLUSTERS {
         let (writer, reader) = available_cluster(&router, &engine, row).await;
-        assert_ne!(
+        assert_eq!(
             reader.0, writer.0,
-            "case {:?}: the two endpoints differ in the role label the cluster minted them \
-             under, got {:?} for both",
-            row.case, writer.0
+            "case {:?}: both endpoints of a served cluster are published at the one address its \
+             plane is answered at, got {:?} and {:?}",
+            row.case, writer.0, reader.0
         );
         assert_ne!(
             reader.1, writer.1,

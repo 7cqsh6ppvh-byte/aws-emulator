@@ -2,17 +2,16 @@
 
 //! WHERE a client opens a session on a DB cluster whose engine wire this emulator serves.
 //!
-//! The rule under test: the endpoint member a client DIALS carries the DNS name the cluster
-//! mints from its own identifier — `<identifier>.cluster-<label>` for the write path and
-//! `<identifier>.cluster-ro-<label>` for the read path — in the zone the interface the listener
-//! the core opened for that cluster is answered on is named in, beside that listener's port in
-//! the one `DBCluster$Port` ("the port that the database engine is listening on"). So the pair
-//! the client composes carries the role label it splits its paths by AND reaches the plane that
-//! serves it, which a name in a zone AWS serves would not.
+//! The rule under test: the endpoint member a client DIALS carries the ADDRESS this emulator
+//! answers that cluster's engine wire at — the address the core reports for the listener it
+//! opened for the cluster — beside that listener's port in the one `DBCluster$Port` ("the port
+//! that the database engine is listening on"). So the pair the client composes REACHES the
+//! plane that serves it, which a name announced beneath this emulator's address, or one in a
+//! zone AWS serves, would not.
 //!
-//! A cluster this emulator serves NO data plane for mints the same pair under the published
-//! AWS domain — there is no local plane for such a cluster to lead a client to — which is the
-//! contrast row below.
+//! A cluster this emulator serves NO data plane for has no such address and publishes the DNS
+//! names the cluster mints from its own identifier under the published AWS domain — there is no
+//! local plane for such a cluster to lead a client to — which is the contrast row below.
 //!
 //! The rows span what the rule generalises over: both wires this emulator speaks (PostgreSQL
 //! and MySQL), both cluster types (an Aurora cluster and a Multi-AZ DB cluster), a cluster
@@ -189,11 +188,9 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
             row.case
         );
 
-        // And what that address LEADS TO is the listener's own: the published port is the port
-        // the core assigned the cluster's listener, and the published name resolves to the
-        // interface that listener is bound on — so what the client dials is the interface the
-        // plane answers on. The member beside it carries the matching read-path name, that
-        // being where the cluster's read path is answered too.
+        // And what that address IS: the listener's own, both members of it — the published port
+        // is the port the core assigned the cluster's listener, and the published host is the
+        // address that listener is answered at, so what the client dials is the plane itself.
         let reader = text(&settled, "ReaderEndpoint");
         assert_served_endpoint_pair(row.case, &endpoint, &reader);
         let listener = listener_address(&engine, row.case, row.identifier);
@@ -203,11 +200,11 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
             row.case, listener.1
         );
         for (which, name) in [("writer", &endpoint), ("reader", &reader)] {
-            assert!(
-                name.starts_with(&format!("{}.cluster-", row.identifier)),
-                "case {:?}: expected the {which} endpoint to be minted from the cluster's own \
-                 identifier, got {name:?}",
-                row.case
+            assert_eq!(
+                name, &listener.0,
+                "case {:?}: expected the {which} endpoint to be the address the cluster's own \
+                 listener answers at ({}), got {name:?}",
+                row.case, listener.0
             );
         }
         let resolved: Vec<std::net::SocketAddr> =

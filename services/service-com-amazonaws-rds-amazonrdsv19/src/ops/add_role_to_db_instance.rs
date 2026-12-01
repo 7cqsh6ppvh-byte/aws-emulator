@@ -251,33 +251,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `FeatureName` names "the feature for the DB instance that the IAM role is to be
-        // associated with. For information about supported feature names, see
-        // DBEngineVersion": a value outside the `SupportedFeatureNames` of the engine
-        // version this instance runs names no feature of it, which is the Query API's
-        // `InvalidParameterValue` rather than an association for a feature that engine has
-        // not got.
-        //
-        // THE FEATURE comes before the role: whether the engine has the feature at all is
-        // the ENGINE's answer alone, so it does not depend on the role and does not change
-        // while the role becomes resolvable — the caller has to change the request, which is
-        // why that sentence is the one a request carrying both defects gets. The role refusal
-        // below is the one a caller waits out
-        // ([`crate::state::ROLE_NOT_TRUSTED_MESSAGE`]).
-        if !crate::state::feature_name_is_supported(
-            &engine,
-            engine_version.as_deref(),
-            &input.feature_name,
-        ) {
-            return Err(AddRoleToDBInstanceError::invalid_parameter_value(
-                crate::state::unsupported_feature_name_message(&engine, &input.feature_name),
-            ));
-        }
-
-        // THE ROLE, for a feature the engine really has: the association lets the engine ACT
-        // under the role, so a value that names no role Amazon RDS can take on records no
-        // association either ([`crate::state::ROLE_NOT_TRUSTED_MESSAGE`] records the one
-        // sentence both conditions carry).
+        // THE ROLE comes FIRST: the association lets the engine ACT under the role, so a
+        // value that names no role Amazon RDS can take on records no association whatever
+        // feature the request named ([`crate::state::ROLE_NOT_TRUSTED_MESSAGE`] records the
+        // one sentence every such request carries). It is the answer a caller polls out while
+        // a freshly created role is not yet resolvable, and the verdict on the feature name is
+        // read only once the role resolves, so the role decides a request carrying both
+        // defects.
         if ::service_common::iam_role::role_is_unassumable(
             ctx,
             &region,
@@ -288,6 +268,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(AddRoleToDBInstanceError::invalid_parameter_value(
                 crate::state::ROLE_NOT_TRUSTED_MESSAGE,
+            ));
+        }
+
+        // THE FEATURE, for a role the service really can take on. `FeatureName` names "the
+        // feature for the DB instance that the IAM role is to be associated with. For
+        // information about supported feature names, see DBEngineVersion": a value outside the
+        // `SupportedFeatureNames` of the engine version this instance runs names no feature of
+        // it, which is the Query API's `InvalidParameterValue` rather than an association for
+        // a feature that engine has not got.
+        if !crate::state::feature_name_is_supported(
+            &engine,
+            engine_version.as_deref(),
+            &input.feature_name,
+        ) {
+            return Err(AddRoleToDBInstanceError::invalid_parameter_value(
+                crate::state::unsupported_feature_name_message(&engine, &input.feature_name),
             ));
         }
 

@@ -1,20 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! WHICH half of a role association decides a request that carries two unusable values: the
-//! `FeatureName`, before the role.
+//! ROLE, before the `FeatureName`.
 //!
-//! The rule this suite pins: **a `FeatureName` outside the `SupportedFeatureNames` the
-//! addressed resource's engine version publishes is refused `InvalidParameterValue` with the
-//! sentence naming that value and that engine — whatever the request's `RoleArn` is, and
-//! before the role is held to what Amazon RDS may assume.** The role refusal keeps the case it
-//! describes: a role this service cannot take on, named for a feature the engine really has.
+//! The rule this suite pins: **a `RoleArn` that names no role this account's IAM holds, or one
+//! whose trust policy does not let `rds.amazonaws.com` assume it, is refused
+//! `InvalidParameterValue` with the one fixed sentence Amazon RDS words a role integration it
+//! cannot perform in — whatever `FeatureName` the request carries, and before the feature name
+//! is held to what the resource's engine version publishes.** The feature-name sentence keeps
+//! the case it describes: a feature the engine does not publish, named with a role the service
+//! really can take on.
 //!
-//! WHY the order matters to a caller: the two refusals share one error code and carry opposite
-//! instructions. The role sentence is the one AWS answers while a freshly created role is not
-//! yet resolvable, so a client waits it out and reads the verdict after it; whether an engine
-//! has a feature at all is the engine's own answer and never changes, so a terminal rejection
-//! wearing the role wording leaves such a client retrying for ever instead of being told that
-//! the feature name is wrong.
+//! WHY that order: the role sentence is the one AWS answers while a freshly created role is not
+//! yet resolvable, so it is the answer a caller polls out before the verdict on the rest of its
+//! request is readable at all — a client that follows that documented pattern reads the
+//! feature-name verdict only once the role resolves, which is exactly what it gets here.
 //!
 //! The rows span what the rule generalises over: the ENGINE the feature name is rejected for
 //! (two Aurora engines and two RDS engines, each published under a different description), the
@@ -22,8 +22,8 @@
 //! feature of any engine, and a published name in the wrong case), the RESOURCE the
 //! association addressed (a DB instance and a DB cluster) and the state of the ROLE beside it
 //! (absent from IAM, held but trusting another service, and one the service may assume). The
-//! controls are the rows whose feature name the engine DOES publish: an unusable role is then
-//! refused for the role, and a usable one records the association the resource reports back.
+//! controls are the rows whose role the service CAN take on: the feature name then decides, and
+//! a published one records the association the resource reports back.
 //!
 //! IAM is mounted beside this service on ONE engine, exactly as the assembled router mounts
 //! them, so the role each row names is one that service really holds (or really does not), and
@@ -234,7 +234,7 @@ fn feature_refusal(description: &str, feature: &str) -> String {
 
 /// Every row: the sentence the call is refused with, and what the resource reports afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unpublished_feature_name_decides_before_the_role() {
+async fn an_unusable_role_decides_before_the_feature_name() {
     for row in ROWS {
         let (router, _engine) = emulator();
         let identifier = format!("emu-feat-{}", row.slug);
@@ -270,12 +270,12 @@ async fn an_unpublished_feature_name_decides_before_the_role() {
         )
         .await;
 
-        // A feature name the engine does not publish decides the request whatever its role is;
-        // a feature it does publish leaves the role to decide.
-        let expected = match (row.published, row.role) {
-            (false, _) => Some(feature_refusal(row.description, row.feature)),
-            (true, Role::Absent | Role::Mistrusted) => Some(UNUSABLE_ROLE.to_string()),
-            (true, Role::Usable) => None,
+        // A role this service cannot take on decides the request whatever feature it names; a
+        // role it can leaves the feature name to decide.
+        let expected = match (row.role, row.published) {
+            (Role::Absent | Role::Mistrusted, _) => Some(UNUSABLE_ROLE.to_string()),
+            (Role::Usable, false) => Some(feature_refusal(row.description, row.feature)),
+            (Role::Usable, true) => None,
         };
         match &expected {
             Some(sentence) => {

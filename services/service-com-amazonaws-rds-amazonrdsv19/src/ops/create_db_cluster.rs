@@ -682,27 +682,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.engine_version.as_deref(),
         )
         .map_err(CreateDBClusterError::invalid_parameter_combination)?;
+        // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
+        // exactly as the one `AddRoleToDBCluster` records does: the entry is the same
+        // association, so a role whose trust policy does not let this service assume it is the
+        // same `InvalidParameterValue` whichever call records it. The ROLE is answered before
+        // the feature name, the order that call takes the two halves of an integration in.
+        crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
+            .await
+            .map_err(CreateDBClusterError::invalid_parameter_value)?;
         // Every `AssociatedRoles` entry is held to the `SupportedFeatureNames` of the engine
         // version the cluster will RUN, exactly as `AddRoleToDBCluster` holds the one
         // association it makes: the entry is the same association, so a feature name that
         // engine does not publish is the same `InvalidParameterValue` whichever call records
         // it — and a cluster acting for a feature its engine has none of is a cluster AWS
-        // would never have created. The FEATURE is answered before the role, the order that
-        // call takes the two halves of an integration in: the engine alone decides whether
-        // the feature exists, so that answer does not depend on the role.
+        // would never have created.
         crate::state::check_cluster_role_feature_names(
             &input.engine,
             resolved_version.map(|entry| entry.engine_version),
             &associated_roles,
         )
         .map_err(CreateDBClusterError::invalid_parameter_value)?;
-        // Every `AssociatedRoles` entry names a role Amazon RDS has to be able to TAKE ON,
-        // exactly as the one `AddRoleToDBCluster` records does: the entry is the same
-        // association, so a role whose trust policy does not let this service assume it is the
-        // same `InvalidParameterValue` whichever call records it.
-        crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
-            .await
-            .map_err(CreateDBClusterError::invalid_parameter_value)?;
         // `EngineMode`: "either provisioned or serverless". The value's own DOMAIN is the
         // two the member publishes, checked here against the request alone; whether the
         // engine VERSION the cluster resolves to RUNS the mode asked for is a capability of

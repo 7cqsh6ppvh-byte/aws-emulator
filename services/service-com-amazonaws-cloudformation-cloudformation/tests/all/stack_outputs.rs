@@ -302,16 +302,6 @@ fn is_rds_endpoint(value: &str, identifier: &str, infix: &str) -> bool {
     )
 }
 
-/// [`is_endpoint_name`] in the zone this emulator announces names of its OWN in — the
-/// control-plane label of the domain AWS publishes those endpoints under (`rds`), under the
-/// zone RFC 6761 reserves for the loopback interface the core binds its listeners on — which is
-/// where the endpoint of a resource whose engine wire this emulator SERVES is reached. A client
-/// resolves and dials exactly what the control plane published, so the name has to lead back to
-/// this process; a name in a zone AWS serves resolves nowhere near it.
-fn is_served_cluster_endpoint(value: &str, identifier: &str, infix: &str) -> bool {
-    is_endpoint_name(value, identifier, infix, &format!(".{REGION}.rds.localhost"))
-}
-
 /// Whether `value` is an Amazon RDS immutable resource id: `prefix-` and 26 UPPERCASE
 /// characters, the form `DbClusterResourceId` and `DbiResourceId` publish.
 fn is_rds_resource_id(value: &str, prefix: &str) -> bool {
@@ -1106,26 +1096,24 @@ fn output_cases() -> Vec<OutputCase> {
                 (
                     // The cluster's engine is one this emulator SERVES a native wire for, so
                     // the endpoint members Amazon RDS publishes — and so the stack's outputs
-                    // carry — are the names the CLUSTER minted from its own identifier under
-                    // its role labels, in the zone that data plane is answered in, beside the
-                    // port the core assigned the cluster's own listener.
+                    // carry — are the ADDRESS that data plane is answered at, beside the port
+                    // the core assigned the cluster's own listener: a client resolves and dials
+                    // exactly what the control plane published, and the only addresses that
+                    // reach this process are the ones the core bound its listeners on. (That
+                    // the endpoint ANSWERS there is pinned in the RDS crate's own
+                    // `cluster_endpoint_is_an_own_address` suite.)
                     "ClusterEndpoint",
                     Expected::Form {
-                        described: "the name the cluster minted for its write path, in the zone \
-                                    this emulator answers its data plane in",
-                        check: |value| {
-                            is_served_cluster_endpoint(value, "probe-app-cluster", ".cluster-")
-                        },
+                        described: "the loopback host the cluster's engine listener is bound to",
+                        check: |value| value == "127.0.0.1",
                     },
                 ),
                 (
                     "ClusterReaderEndpoint",
                     Expected::Form {
-                        described: "the matching name for its read path, under the cluster-ro- \
-                                    label",
-                        check: |value| {
-                            is_served_cluster_endpoint(value, "probe-app-cluster", ".cluster-ro-")
-                        },
+                        described: "the same address for its read path, the one address its \
+                                    plane is answered at",
+                        check: |value| value == "127.0.0.1",
                     },
                 ),
                 (

@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The WHOLE NAME a DB cluster publishes for each of its endpoints, suffix included.
+//! The WHOLE VALUE a DB cluster publishes for each of its endpoints.
 //!
-//! The rule under test: a DB cluster publishes each endpoint in front of its data plane as the
-//! DNS host name it MINTS from the cluster's own stored identifier and ONE server-assigned
-//! label, under that endpoint's role label — `<identifier>.cluster-<label>` for the write path
-//! ("the connection endpoint for the primary instance of the DB cluster") and
-//! `<identifier>.cluster-ro-<label>` for the read path (the member that "load-balances
-//! connections across the Aurora Replicas that are available in a DB cluster",
-//! `smithy_query(query="shape", shape="DBCluster")`) — over ONE suffix the pair SHARES, with the
-//! port reported only in `Port`. The identifier-derived prefix and the `cluster-`/`cluster-ro-`
-//! label are the only thing in the envelope that tells a read path from a write path, so they
-//! are what a DSN builder, a read/write-splitting driver or a reviewer derives and validates.
+//! The rule under test: what a DB cluster publishes for an endpoint follows the plane that
+//! endpoint fronts.
 //!
-//! What the shared SUFFIX is follows the plane the pair fronts:
+//! * A cluster whose data plane this emulator SERVES publishes, in both members, the ADDRESS
+//!   that plane is answered at: the value is one a client resolves and then DIALS, so it has to
+//!   lead back to this process, and the only addresses that do are the ones the core bound its
+//!   listeners on.
+//! * A cluster this emulator serves NO data plane for has no such address, and publishes the DNS
+//!   host names it MINTS from the cluster's own stored identifier and ONE server-assigned label,
+//!   under each endpoint's role label — `<identifier>.cluster-<label>` for the write path ("the
+//!   connection endpoint for the primary instance of the DB cluster") and
+//!   `<identifier>.cluster-ro-<label>` for the read path (the member that "load-balances
+//!   connections across the Aurora Replicas that are available in a DB cluster",
+//!   `smithy_query(query="shape", shape="DBCluster")`) — over ONE suffix the pair SHARES: the
+//!   endpoint domain of the control plane that owns its engine, which is what AWS publishes such
+//!   a cluster under.
 //!
-//! * a cluster this emulator serves no data plane for carries the endpoint domain of the
-//!   control plane that owns its engine, which is what AWS publishes such a cluster under;
-//! * a cluster whose database wire this emulator SERVES carries that domain's own control-plane
-//!   label in the zone the interface the plane is answered on is named in — the zone RFC 6761
-//!   reserves for the loopback interface the core binds its listeners on — because the name a
-//!   client is handed is one it resolves and then dials, so it has to lead back to this process.
+//! Either way the port is reported only in `Port` and never glued into a member.
 //!
 //! The rows span what the rule generalises over: the engine and so the control plane that owns
 //! it (Amazon RDS's two Aurora engines, a Multi-AZ DB cluster of a community engine, Amazon
@@ -28,9 +27,9 @@
 //! at the host these requests reach it on), both wires this emulator speaks, and the identifier
 //! SHAPES a request can name — the shortest `DBClusterIdentifier` admits, one of the published
 //! maximum length, and one written in another case, which is "stored as a lowercase string" and
-//! so is what the names are minted from.
+//! so is what a minted name is minted from.
 
-use crate::db_clusters::the_cluster;
+use crate::db_clusters::{assert_served_endpoint_pair, the_cluster};
 use crate::db_instance_engine_endpoint::{
     wire_login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -61,12 +60,10 @@ struct Row {
     stored: &'static str,
     engine: &'static str,
     /// The suffix BOTH published names must share, written out here rather than read from the
-    /// code under test: for a cluster whose wire this emulator serves, the control-plane label
-    /// of the domain that engine's endpoints are published under (`rds.amazonaws.com` ->
-    /// `rds`, `docdb.amazonaws.com` -> `docdb`) in `localhost`, the zone RFC 6761 reserves for
-    /// the loopback interface the core binds its listeners on; for a cluster with no local
-    /// plane, that published domain itself.
-    suffix: &'static str,
+    /// code under test, for a cluster this emulator serves no data plane for: the domain that
+    /// engine's endpoints are published under. `None` for a cluster it serves one for, which
+    /// publishes that plane's own address in both members and mints no name.
+    minted_suffix: Option<&'static str>,
     /// The wire a client opens a session on, for a row whose engine this emulator serves one
     /// for; `None` for a row it serves none for, which has no plane to dial.
     wire: Option<Wire>,
@@ -82,7 +79,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-cens-aurora-pg",
         stored: "emu-cens-aurora-pg",
         engine: "aurora-postgresql",
-        suffix: "rds.localhost",
+        minted_suffix: None,
         wire: Some(Wire::Postgres),
         extra: &[
             ("ServerlessV2ScalingConfiguration.MinCapacity", "0.5"),
@@ -94,7 +91,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-cens-aurora-mysql",
         stored: "emu-cens-aurora-mysql",
         engine: "aurora-mysql",
-        suffix: "rds.localhost",
+        minted_suffix: None,
         wire: Some(Wire::MySql),
         extra: &[],
     },
@@ -103,7 +100,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-cens-multiaz",
         stored: "emu-cens-multiaz",
         engine: "postgres",
-        suffix: "rds.localhost",
+        minted_suffix: None,
         wire: Some(Wire::Postgres),
         extra: MULTI_AZ_SETTINGS,
     },
@@ -114,7 +111,7 @@ const ROWS: &[Row] = &[
         identifier: "d",
         stored: "d",
         engine: "aurora-postgresql",
-        suffix: "rds.localhost",
+        minted_suffix: None,
         wire: Some(Wire::Postgres),
         extra: &[],
     },
@@ -124,7 +121,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-cens-docdb",
         stored: "emu-cens-docdb",
         engine: "docdb",
-        suffix: "docdb.localhost",
+        minted_suffix: None,
         wire: None,
         extra: &[],
     },
@@ -135,7 +132,7 @@ const ROWS: &[Row] = &[
         identifier: "emu-cens-neptune",
         stored: "emu-cens-neptune",
         engine: "neptune",
-        suffix: NEPTUNE_DOMAIN,
+        minted_suffix: Some(NEPTUNE_DOMAIN),
         wire: None,
         extra: &[],
     },
@@ -146,7 +143,7 @@ const ROWS: &[Row] = &[
         identifier: "EMU-CENS-Neptune-Cluster-With-A-Very-Long-Identifier-0000000001",
         stored: "emu-cens-neptune-cluster-with-a-very-long-identifier-0000000001",
         engine: "neptune",
-        suffix: NEPTUNE_DOMAIN,
+        minted_suffix: Some(NEPTUNE_DOMAIN),
         wire: None,
         extra: &[],
     },
@@ -204,9 +201,16 @@ async fn available_cluster(
 /// The server-assigned LABEL the name `published` carries between the role `label` and the
 /// row's suffix, asserting the whole form on the way: the stored identifier, the role label, one
 /// label of the cluster's own, the region, and the suffix the pair shares.
-fn minted_label(case: &str, member: &str, row: &Row, label: &str, published: &str) -> String {
+fn minted_label(
+    case: &str,
+    member: &str,
+    row: &Row,
+    suffix: &str,
+    label: &str,
+    published: &str,
+) -> String {
     let head = format!("{}.{label}", row.stored);
-    let tail = format!(".{}.{}", REGION, row.suffix);
+    let tail = format!(".{REGION}.{suffix}");
     let middle = published
         .strip_prefix(head.as_str())
         .and_then(|rest| rest.strip_suffix(tail.as_str()))
@@ -232,8 +236,14 @@ fn minted_label(case: &str, member: &str, row: &Row, label: &str, published: &st
 fn assert_name_pair(case: &str, row: &Row, cluster: &str) -> (String, String) {
     let writer = text(cluster, "Endpoint");
     let reader = text(cluster, "ReaderEndpoint");
-    let writer_label = minted_label(case, "Endpoint", row, "cluster-", &writer);
-    let reader_label = minted_label(case, "ReaderEndpoint", row, "cluster-ro-", &reader);
+    let Some(suffix) = row.minted_suffix else {
+        // A cluster whose plane this emulator serves: both members carry the address that plane
+        // is answered at, which is the one address a client can be told to dial.
+        assert_served_endpoint_pair(case, &writer, &reader);
+        return (writer, reader);
+    };
+    let writer_label = minted_label(case, "Endpoint", row, suffix, "cluster-", &writer);
+    let reader_label = minted_label(case, "ReaderEndpoint", row, suffix, "cluster-ro-", &reader);
     // ONE server-assigned label and ONE suffix for the pair, so the role label is the only
     // thing that differs between the read path and the write path.
     assert_eq!(
@@ -249,7 +259,7 @@ fn assert_name_pair(case: &str, row: &Row, cluster: &str) -> (String, String) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn every_cluster_publishes_its_endpoints_under_one_identifier_derived_suffix() {
+async fn every_cluster_publishes_the_endpoint_value_its_own_plane_decides() {
     let router = emulator();
     for row in ROWS {
         let created = create_cluster(&router, row).await;
@@ -296,11 +306,11 @@ async fn every_cluster_publishes_its_endpoints_under_one_identifier_derived_suff
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_name_minted_in_this_emulators_zone_leads_to_the_plane_it_fronts() {
+async fn a_published_endpoint_leads_to_the_plane_it_fronts() {
     let router = emulator();
-    // Only the rows this emulator serves a dialable wire for: what a name minted in its own
-    // zone has to do beyond carrying the right form is lead a client to the plane that answers
-    // the session, on the one `Port` published beside it.
+    // Only the rows this emulator serves a dialable wire for: what the published member has to
+    // do beyond carrying the right value is lead a client to the plane that answers the session,
+    // on the one `Port` published beside it.
     for row in ROWS.iter().filter(|row| row.wire.is_some()) {
         let wire = row.wire.expect("the row names a wire");
         create_cluster(&router, row).await;
@@ -314,7 +324,7 @@ async fn a_name_minted_in_this_emulators_zone_leads_to_the_plane_it_fronts() {
             )
         });
 
-        // Both names resolve, and to the interface this emulator's listeners are bound on.
+        // Both members resolve, and to the interface this emulator's listeners are bound on.
         for (member, name) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
             let resolved: Vec<std::net::SocketAddr> =
                 tokio::net::lookup_host((name.as_str(), port))
@@ -347,7 +357,7 @@ async fn a_name_minted_in_this_emulators_zone_leads_to_the_plane_it_fronts() {
         session
             .run(
                 row.case,
-                &format!("INSERT INTO {table} (id, note) VALUES (1, 'dialled the minted name')"),
+                &format!("INSERT INTO {table} (id, note) VALUES (1, 'dialled the published pair')"),
             )
             .await;
         let read = session
@@ -355,7 +365,7 @@ async fn a_name_minted_in_this_emulators_zone_leads_to_the_plane_it_fronts() {
             .await;
         assert_eq!(
             read.only(),
-            Some("dialled the minted name"),
+            Some("dialled the published pair"),
             "case {:?}: expected the row the session wrote, got {read:?}",
             row.case
         );

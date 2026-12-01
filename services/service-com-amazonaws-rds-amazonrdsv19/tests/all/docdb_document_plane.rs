@@ -7,12 +7,11 @@
 //!
 //! The rule under test: an endpoint a service advertises is an address the service ANSWERS on,
 //! so `DBCluster$Endpoint`, `DBCluster$ReaderEndpoint` and `Endpoint{Address,Port}` of such a
-//! cluster and its members all lead to THIS emulator — a member's own address on the interface
-//! the core bound, with the port published beside it, and for the CLUSTER the two names it mints
-//! from its own identifier over one shared suffix in the zone that interface is named by, which
-//! is the zone RFC 6761 reserves for it — and a client dialling one is served the document wire
-//! out of that cluster's own documents. A name under Amazon DocumentDB's own DNS zone resolves
-//! to nothing on the machine this emulator runs on and would be no connection endpoint at all.
+//! cluster and its members all lead to THIS emulator — each of them the address on the interface
+//! the core bound the plane's listener on, with the port published beside it — and a client
+//! dialling one is served the document wire out of that cluster's own documents. A name under
+//! Amazon DocumentDB's own DNS zone resolves to nothing on the machine this emulator runs on and
+//! would be no connection endpoint at all.
 //!
 //! The tables span what the rule generalises over: whether the cluster chose its engine port,
 //! which endpoint of the cluster is dialled (the cluster's own two, each member's), how many
@@ -839,15 +838,10 @@ async fn a_documentdb_cluster_publishes_endpoints_that_serve_its_documents() {
             "case {case:?}: expected the port the cluster's engine is configured to listen on, \
              got {port:?} in {described}"
         );
-        // The pair the cluster minted: distinct, in a zone of this emulator's own rather than
-        // Amazon DocumentDB's, and each a bare host.
+        // The pair the cluster publishes: the ADDRESS this emulator answers its document wire
+        // at, each a bare host with the port left to `Port`.
         crate::db_clusters::assert_served_endpoint_pair(case, &writer, &reader);
         for (member_name, host) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
-            assert!(
-                host.starts_with(&format!("{cluster}.cluster-")),
-                "case {case:?}: {member_name} must be minted from the cluster's own identifier, \
-                 got {host:?}"
-            );
             let resolved: Vec<std::net::SocketAddr> =
                 ::tokio::net::lookup_host((host.as_str(), 0_u16))
                     .await

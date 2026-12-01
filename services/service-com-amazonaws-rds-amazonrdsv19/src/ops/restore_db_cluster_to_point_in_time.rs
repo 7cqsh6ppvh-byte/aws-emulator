@@ -583,6 +583,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         };
 
+        // The `AssociatedRoles` entry whose `FeatureName` the restored cluster's engine does
+        // not publish, read under the guard below and ANSWERED after the role, the order one
+        // association's two halves are taken in ([`crate::ops::add_role_to_db_cluster`]).
+        let unpublished_feature_name: Option<String>;
+
         // What this restore READS and what it is REFUSED for, decided under the store's
         // guard — which is then released, because copying the source's volume, opening the
         // restored cluster's engine endpoint and loading that data into it are awaited work.
@@ -743,15 +748,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // what this restore keeps — exactly as `AddRoleToDBCluster` holds the one
             // association it makes: the entry is the same association, so a feature name that
             // engine does not publish is the same `InvalidParameterValue` whichever call
-            // records it — and the FEATURE is answered before the role, the order that call
-            // takes the two halves of an integration in: the engine alone decides whether the
-            // feature exists, so that answer does not depend on the role.
-            crate::state::check_cluster_role_feature_names(
+            // records it. Read here, where the version resolves, and RAISED after the role
+            // below — the role is the half that decides an entry carrying both defects,
+            // whichever call records it.
+            unpublished_feature_name = crate::state::check_cluster_role_feature_names(
                 &source.engine,
                 resolved_version.map(|entry| entry.engine_version),
                 &associated_roles,
             )
-            .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
+            .err();
             if let Some(entry) = resolved_version {
                 if !entry
                     .profile
@@ -910,11 +915,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly as the one `AddRoleToDBCluster` records does, so a role whose trust policy
         // does not let this service assume it is the same `InvalidParameterValue` whichever
         // call records it. Asked once the store's guard is released, because the answer is
-        // IAM's — and after the feature names above, so an entry naming a feature the engine
-        // does not publish is refused for that value whatever its role is.
+        // IAM's — and BEFORE the feature name read under it, so an entry whose role this
+        // service cannot take on is refused for the role whatever feature it names.
         crate::state::check_cluster_role_trust(ctx, &region, &associated_roles)
             .await
             .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
+        if let Some(message) = unpublished_feature_name {
+            return Err(
+                RestoreDBClusterToPointInTimeError::invalid_parameter_value(message),
+            );
+        }
 
         // `KmsKeyId`: "the Amazon Web Services KMS key identifier to use when restoring an
         // encrypted DB cluster from an encrypted DB cluster", so the restored cluster is
