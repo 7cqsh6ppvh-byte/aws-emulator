@@ -195,7 +195,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// told what it still owes rather than handed a shorter list. A bundle
     /// holding no authorizations names no application tenant and so reports an
     /// empty list, and a bundle the store does not hold is the modelled
-    /// `ResourceNotFoundException`.
+    /// `ResourceNotFoundException` — worded as this search path words it
+    /// ([`crate::state::user_access_not_enabled`]): the search runs over the
+    /// bundle an administrator enabled for the organisation, so no such bundle
+    /// is the feature not being enabled rather than an identifier that is not
+    /// valid.
     async fn handle(
         &self,
         input: Self::Input,
@@ -223,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|bundle| Authorization::snapshot_of(bundle, started_at))
         else {
             return Err(StartUserAccessTasksErrorModeled::ResourceNotFoundException(
-                crate::state::app_bundle_id_not_valid(&input.app_bundle_identifier),
+                crate::state::user_access_not_enabled(&input.app_bundle_identifier),
             )
             .into());
         };

@@ -2007,6 +2007,22 @@ pub fn app_bundle_id_not_valid(identifier: &str) -> ResourceNotFoundException {
     }
 }
 
+/// The same refusal as the USER ACCESS search path words it
+/// (`StartUserAccessTasks`), which AppFabric states differently again: that
+/// search runs over the app bundle an administrator enabled for the
+/// organisation, so a bundle the store does not hold means no bundle is enabled
+/// for it, and the sentence reports the feature as disabled rather than the
+/// identifier as unknown. Same status (404) and same code as
+/// [`app_bundle_not_found`]; the identifier travels in `resourceId`, as it does
+/// on every other path.
+pub fn user_access_not_enabled(identifier: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: "Fabric has been disabled by your IT Admin.".to_string(),
+        resource_id: identifier.to_string(),
+        resource_type: ArnResourceKind::AppBundle.resource_type().to_string(),
+    }
+}
+
 /// A modelled `ResourceNotFoundException` for an ingestion the store does not
 /// hold — a constant sentence, for the reason [`app_bundle_not_found`] states.
 pub fn ingestion_not_found(identifier: &str) -> ResourceNotFoundException {
@@ -2320,18 +2336,27 @@ pub fn app_bundle_cannot_be_deleted() -> ValidationException {
 /// A modelled `ResourceNotFoundException` for a tagging call whose `resourceArn`
 /// names no resource this store holds.
 ///
-/// The message is the constant the model documents the shape with ("The
-/// specified resource does not exist."), for the reason
-/// [`app_bundle_not_found`] states: AppFabric's not-found text does not echo the
-/// identifier the caller supplied. The ARN is the only identifier the caller
+/// AppFabric words a not-found refusal by the KIND of resource the request
+/// named: a tagging call on an ARN of a kind this service mints answers the SAME
+/// sentence that kind's own reader answers ([`ArnResourceKind::not_found`]), so
+/// one vanished resource reads identically whichever operation a client reached
+/// it through. An ARN naming no kind of this service has no such sentence and
+/// keeps the one the model documents the shape with ("The specified resource does
+/// not exist.").
+///
+/// No sentence echoes the identifier the caller supplied, for the reason
+/// [`app_bundle_not_found`] states. The ARN is the only identifier the caller
 /// gave, so it is the `resourceId`; the `resourceType` is read out of the ARN
 /// itself (see [`arn_resource_type`]) because an ARN naming nothing has no
 /// record to read a kind from.
 pub fn tagged_resource_not_found(arn: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: "The specified resource does not exist.".to_string(),
-        resource_id: arn.to_string(),
-        resource_type: arn_resource_type(arn).to_string(),
+    match arn_resource_kind(arn) {
+        Some(kind) => kind.not_found(arn),
+        None => ResourceNotFoundException {
+            message: "The specified resource does not exist.".to_string(),
+            resource_id: arn.to_string(),
+            resource_type: GENERIC_RESOURCE_TYPE.to_string(),
+        },
     }
 }
 
@@ -2341,6 +2366,61 @@ pub fn tagged_resource_not_found(arn: &str) -> ResourceNotFoundException {
 /// this service has.
 pub const GENERIC_RESOURCE_TYPE: &str = "Resource";
 
+/// A kind of resource this service MINTS, as a type segment of one of its ARNs
+/// names it.
+///
+/// The one place those kinds are listed, because a kind decides two things that
+/// must not drift apart: the `resourceType` a refusal reports
+/// ([`Self::resource_type`]) and the sentence AppFabric words that kind's
+/// not-found refusal with ([`Self::not_found`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArnResourceKind {
+    AppBundle,
+    Ingestion,
+    IngestionDestination,
+    AppAuthorization,
+}
+
+impl ArnResourceKind {
+    /// The kind an ARN type segment names, or `None` for a segment naming a kind
+    /// this service does not have.
+    ///
+    /// The segments are the ones this service's own create operations build
+    /// their ARNs from (`CreateAppBundle`, `CreateIngestion`,
+    /// `CreateIngestionDestination`, `CreateAppAuthorization`).
+    fn of_type_segment(segment: &str) -> Option<Self> {
+        match segment {
+            "appbundle" => Some(Self::AppBundle),
+            "ingestion" => Some(Self::Ingestion),
+            "ingestiondestination" => Some(Self::IngestionDestination),
+            "appauthorization" => Some(Self::AppAuthorization),
+            _ => None,
+        }
+    }
+
+    /// The `resourceType` a modelled error names this kind by.
+    pub fn resource_type(self) -> &'static str {
+        match self {
+            Self::AppBundle => "AppBundle",
+            Self::Ingestion => "Ingestion",
+            Self::IngestionDestination => "IngestionDestination",
+            Self::AppAuthorization => "AppAuthorization",
+        }
+    }
+
+    /// This kind's own not-found refusal, as the operations that READ such a
+    /// resource word it — so the sentence is a property of the resource that is
+    /// not there and not of the operation that looked for it.
+    pub fn not_found(self, identifier: &str) -> ResourceNotFoundException {
+        match self {
+            Self::AppBundle => app_bundle_not_found(identifier),
+            Self::Ingestion => ingestion_not_found(identifier),
+            Self::IngestionDestination => ingestion_destination_not_found(identifier),
+            Self::AppAuthorization => app_authorization_not_found(identifier),
+        }
+    }
+}
+
 /// The kind of resource an ARN names, from the LAST type segment of its
 /// resource field: `…:appbundle/<id>/ingestion/<id>` names an ingestion.
 ///
@@ -2348,43 +2428,37 @@ pub const GENERIC_RESOURCE_TYPE: &str = "Resource";
 /// third field of an ARN is the service namespace, and it is what says whose
 /// resource the value addresses, so an ARN whose namespace is another service's
 /// — and a value that is not a well-formed ARN at all — names nothing here
-/// however its text reads, and is reported as the generic
-/// [`GENERIC_RESOURCE_TYPE`].
+/// however its text reads.
 ///
 /// Inside this service's own ARNs the resource field is a chain of `<type>/<id>`
 /// pairs (AWS also writes the pair as `<type>:<id>`), so the type segments are
 /// the EVEN ones: an identifier that happens to read like a type name sits in an
 /// odd slot and names no type. That alternation is what this service's ARNs are
-/// built from — the type segments are `appbundle`, `ingestion`,
-/// `ingestiondestination` and `appauthorization` (see `CreateAppBundle`,
-/// `CreateIngestion`, `CreateIngestionDestination` and
-/// `CreateAppAuthorization`), each followed by a UUID, which carries neither
-/// separator. The chain's last type segment is the resource the ARN names; a
-/// segment naming none of those kinds is a kind this service does not have — the
-/// generic type again, not the kind of the enclosing resource — so an ARN whose
-/// resource field does not spell one of those chains is reported generically
-/// too. An empty segment is no segment at all (a resource field written with a
-/// doubled or trailing separator still spells the same chain), so it takes no
-/// slot in the alternation.
-pub fn arn_resource_type(arn: &str) -> &'static str {
-    let Some(parsed) = ::service_common::arn::parse_of(arn, ARN_SERVICE) else {
-        return GENERIC_RESOURCE_TYPE;
-    };
-    let mut kind = GENERIC_RESOURCE_TYPE;
+/// built from — each type segment ([`ArnResourceKind::of_type_segment`]) is
+/// followed by a UUID, which carries neither separator. The chain's last type
+/// segment is the resource the ARN names; a segment naming none of those kinds
+/// is a kind this service does not have — `None`, not the kind of the enclosing
+/// resource — so an ARN whose resource field does not spell one of those chains
+/// names nothing here either. An empty segment is no segment at all (a resource
+/// field written with a doubled or trailing separator still spells the same
+/// chain), so it takes no slot in the alternation.
+pub fn arn_resource_kind(arn: &str) -> Option<ArnResourceKind> {
+    let parsed = ::service_common::arn::parse_of(arn, ARN_SERVICE)?;
+    let mut kind = None;
     let segments = parsed
         .resource
         .split(['/', ':'])
         .filter(|segment| !segment.is_empty());
     for segment in segments.step_by(2) {
-        kind = match segment {
-            "appbundle" => "AppBundle",
-            "ingestion" => "Ingestion",
-            "ingestiondestination" => "IngestionDestination",
-            "appauthorization" => "AppAuthorization",
-            _ => GENERIC_RESOURCE_TYPE,
-        };
+        kind = ArnResourceKind::of_type_segment(segment);
     }
     kind
+}
+
+/// The kind [`arn_resource_kind`] reads off `arn` as a modelled error reports it,
+/// or [`GENERIC_RESOURCE_TYPE`] for an ARN that names no kind this service has.
+pub fn arn_resource_type(arn: &str) -> &'static str {
+    arn_resource_kind(arn).map_or(GENERIC_RESOURCE_TYPE, ArnResourceKind::resource_type)
 }
 
 /// A modelled `ServiceQuotaExceededException` for a create call that would take

@@ -37,7 +37,11 @@ html-escape = "0.2"
 # operation's own `@http` binding) for a request the REST router's route lookup
 # withheld a route from (see `crate::service::request_validation`) — and `arn`, the
 # one parse of a caller-supplied resource ARN's fields, which says whether an ARN is
-# in this service's namespace at all (see `crate::state::arn_resource_type`).
+# in this service's namespace at all (see `crate::state::arn_resource_kind`). Plus the
+# two shared renderings a refused request is stated with: `validation::unanchored`,
+# the expression a `@pattern` requirement quotes, and
+# `validation_message::valueless_clause`, the clause that withholds the submitted
+# value (see `crate::service::constraint_clause`).
 service-common = { path = "../common" }
 
 [build-dependencies]

@@ -64,8 +64,11 @@
 //! application's own host, which this emulator neither owns nor answers on. So `can_handle`
 //! also claims a fetch of exactly that path and `override_routing_error` answers it with
 //! the stored authorization's page, unauthenticated and as a web page rather than a
-//! modelled API envelope — which is how that address is opened. [`oauth_consent`]
-//! documents what it serves.
+//! modelled API envelope — which is how that address is opened. It is served through
+//! `override_operation`, so the router verifies the fetch against this service's own SigV4
+//! scheme before anything runs: the address the create call published is query-presigned,
+//! which is the credential a person following a consent link carries. [`oauth_consent`]
+//! documents what it serves and the two further constraints the page itself keeps.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
@@ -83,35 +86,45 @@ pub mod request_validation;
 /// without its matching code is worse than leaving both alone.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// How AppFabric states a violation of a NUMERIC bound (`@range`): the input
-/// position that failed and the bound it failed, and NOT the number that was
-/// submitted there.
-///
-/// Every other violation class keeps the clause the framework builds
-/// ([`Violation::message`]), which opens `Value '<submitted>' at …`: the value
-/// is part of those messages, and this service has no evidence that AppFabric
-/// withholds it there.
-const RANGE_SUBJECT: &str = "Value at";
-
 /// Render one constraint violation the way this service states it.
 ///
-/// A `@range` violation is reworded to withhold the submitted number; anything
-/// else is the framework's own clause, so one wording change cannot drift the
-/// rest.
+/// Two classes are stated with the submitted value WITHHELD, so the clause names
+/// the input position and the requirement alone: a NUMERIC bound (`@range`) and
+/// an expression (`@pattern`). A `@pattern` requirement also quotes the
+/// expression a value has to satisfy rather than the model's text for it — the
+/// pair of anchors a model writes around a whole-value match is how Smithy turns
+/// a find into a full match, not part of the expression the service publishes,
+/// so it is dropped when the requirement is stated
+/// ([`::service_common::validation::unanchored`], the one home of that
+/// rendering).
+///
+/// Every other violation class keeps the clause the framework builds
+/// ([`Violation::message`]), which opens `Value '<submitted>' at …`: the value is
+/// part of those messages, and this service has no evidence that AppFabric
+/// withholds it there.
 fn constraint_clause(violation: &Violation) -> String {
     match &violation.kind {
-        ViolationKind::MinValue(min) => format!(
-            "{RANGE_SUBJECT} '{}' failed to satisfy constraint: \
-             Member must have value greater than or equal to {min}",
-            violation.path
-        ),
-        ViolationKind::MaxValue(max) => format!(
-            "{RANGE_SUBJECT} '{}' failed to satisfy constraint: \
-             Member must have value less than or equal to {max}",
-            violation.path
-        ),
+        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_) => value_withheld(violation),
+        ViolationKind::Pattern(pattern) => value_withheld(&Violation {
+            kind: ViolationKind::Pattern(::service_common::validation::unanchored(pattern)),
+            ..violation.clone()
+        }),
         _ => violation.message(),
     }
+}
+
+/// The framework's clause for `violation` with its value half removed — `Value at
+/// '<member>' failed to satisfy constraint: <requirement>`.
+///
+/// The requirement, the member path and the punctuation around them stay the
+/// framework's (the drop itself is the shared one,
+/// [`::service_common::validation_message::valueless_clause`]), so withholding a
+/// value cannot reword anything else. A clause that states no value to begin
+/// with — a `@sensitive` member, whose value never reaches a message — is
+/// already in this form and is kept as it is.
+fn value_withheld(violation: &Violation) -> String {
+    ::service_common::validation_message::valueless_clause(violation)
+        .unwrap_or_else(|| violation.message())
 }
 
 /// The `ValidationException` message for a refusal: the AWS envelope
@@ -141,13 +154,13 @@ fn constraint_envelope(violations: &[Violation]) -> Option<String> {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The SHARED engine, kept beside the entry because the one address this service
-    /// serves outside the modelled surface ([`oauth_consent`]) is answered from the store
-    /// without an operation context to reach it through.
-    engine: Arc<Eng>,
     /// States a refused request of ANY of this service's operations in the modelled
     /// `ValidationException`; see [`request_validation`].
     request_validation: request_validation::RequestValidation,
+    /// Serves the ONE address of this service no modelled operation describes — the
+    /// consent page of an app authorization — as an operation the router authenticates
+    /// and runs; see [`oauth_consent`].
+    consent_page: oauth_consent::ConsentPage<Eng>,
     /// This service's wire codec, built ONCE here because [`Service::override_protocol`]
     /// hands back a borrow of it.
     protocol: ::service_common::date_time_json::DateTimeRestJson,
@@ -160,8 +173,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
-            engine,
             request_validation: request_validation::RequestValidation::new::<Eng>(),
+            consent_page: oauth_consent::ConsentPage::new(engine),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }
@@ -184,10 +197,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         }
         // And a fetch of the CONSENT PAGE of an app authorization: the address this
         // service hands back in `authUrl` is opened by whatever browser, probe or test
-        // holds it — anonymously, with no credential scope and no target header naming
-        // this service, only the path this service itself minted under the plane segment
-        // that is this service's alone. Without this the router answers `404
-        // UnknownService` for a URL this service published. See [`oauth_consent`].
+        // holds it, at the path this service itself minted under the plane segment that
+        // is this service's alone. A fetch presenting the signed credential that address
+        // was published with resolves its route key above; this claims a fetch that
+        // carries none, so the router's authentication refuses it rather than answering
+        // `404 UnknownService` for a URL this service published. See [`oauth_consent`].
         oauth_consent::claimed(parts)
     }
 
@@ -214,6 +228,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `ValidationException` naming the absent member, exactly as an absent body or
         // path member of that same operation is already refused. A request addressing no
         // route of this service is left to the framework's own routing refusal.
+        // The ONE address of this service no modelled operation describes: the consent
+        // page of a stored app authorization, which `authUrl` publishes for a person to
+        // follow. Named HERE rather than answered from `override_routing_error`, because
+        // the router verifies a request against the schemes the NAMED operation declares
+        // before running it — so naming it is what puts this surface behind the
+        // emulator's own authentication, which the signature in the published address
+        // satisfies.
+        if oauth_consent::ConsentPage::<Eng>::serves(req) {
+            return Some(&self.consent_page as &dyn ErasedOperation);
+        }
         self.request_validation
             .serves(&self.entry, req)
             .then_some(&self.request_validation as &dyn ErasedOperation)
@@ -227,10 +251,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // AppFabric states a violation of a numeric `@range` bound against the
         // input POSITION and the bound only — `Value at 'maxResults' failed to
         // satisfy constraint: Member must have value less than or equal to 100`
-        // — so the number a caller submitted is not reflected back. Every other
-        // violation class keeps the framework's clause, and the code stays the
-        // modelled `ValidationException` (HTTP 400), which is what the framework
-        // would have answered; only the wording changes.
+        // — so the number a caller submitted is not reflected back, and it
+        // states a `@pattern` the same way, over the expression without the
+        // whole-value anchors the model wraps it in. Every other violation class
+        // keeps the framework's clause, and the code stays the modelled
+        // `ValidationException` (HTTP 400), which is what the framework would
+        // have answered; only the wording changes.
         //
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure.
@@ -262,13 +288,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
         //
-        // The one address this service serves that no modelled operation describes: the
-        // consent page of a stored app authorization, which `authUrl` publishes for a
-        // person to follow. It is answered here because the router consults this seam
-        // before it authenticates anything, which is how AWS serves the application's own
-        // consent host — unauthenticated, and as a web page rather than a modelled API
-        // call.
-        oauth_consent::answer(&*self.engine, req)
+        // Nothing is answered here: the one address of this service no modelled
+        // operation describes is served from `override_operation` above, so that the
+        // router authenticates it before it runs.
+        let _ = req;
+        None
     }
 
     fn override_framework_error(

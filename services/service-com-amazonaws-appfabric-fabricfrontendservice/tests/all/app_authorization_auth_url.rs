@@ -7,7 +7,8 @@
 //! The RULE every test below states over a TABLE of inputs: an address a
 //! response reports for a caller to FOLLOW is composed ONCE, by the call that
 //! mints the resource, out of the endpoint THIS emulator is served at plus that
-//! resource's own path, and is then stored — so every later read serializes the
+//! resource's own path, query-signed so the fetch of it carries a credential the
+//! emulator verifies, and is then stored — so every later read serializes the
 //! same bytes, no read re-composes it, and a fetch of it reaches this emulator
 //! rather than a host it does not answer on. An `authType` that carries its
 //! credential already has no consent step, so it reports no address at all.
@@ -62,14 +63,52 @@ fn served_base() -> &'static str {
 }
 
 /// The address an `oauth2` authorization's consent step is expected to be
-/// performed at: the endpoint THIS emulator is served at, followed by that
-/// authorization's own consent path.
+/// performed at, up to the signature it carries: the endpoint THIS emulator is
+/// served at, followed by that authorization's own consent path.
 fn expected_auth_url(bundle_arn: &str, authorization_arn: &str) -> String {
     format!(
         "{}{}",
         served_base().trim_end_matches('/'),
         oauth_consent_path(&uuid_of(bundle_arn), &uuid_of(authorization_arn))
     )
+}
+
+/// The presign parameters a signed address carries, from
+/// `smithy_server_runtime::UrlSigner::sign` — the credential a person following a
+/// consent link presents, since they hold none of their own.
+const PRESIGN_PARAMETERS: &[&str] = &[
+    "X-Amz-Algorithm=AWS4-HMAC-SHA256",
+    "X-Amz-Credential=",
+    "X-Amz-Date=",
+    "X-Amz-Expires=",
+    "X-Amz-Signature=",
+];
+
+/// Assert `reported` is the published address of ONE authorization: that
+/// authorization's own path on this emulator, query-signed, naming this
+/// service's signing name in the credential scope the signature was made under.
+fn assert_published_address(case: &str, reported: Option<&str>, expected_prefix: &str) {
+    let url = reported.unwrap_or_else(|| {
+        panic!("case {case:?}: an oauth2 authorization must report a consent address")
+    });
+    let signature = url.strip_prefix(expected_prefix).unwrap_or_else(|| {
+        panic!("case {case:?}: expected the address to open with {expected_prefix:?}, got {url:?}")
+    });
+    assert!(
+        signature.starts_with('?'),
+        "case {case:?}: expected the address to carry a signature query, got {url:?}"
+    );
+    for parameter in PRESIGN_PARAMETERS {
+        assert!(
+            signature.contains(parameter),
+            "case {case:?}: expected the signed address to carry {parameter:?}, got {url:?}"
+        );
+    }
+    assert!(
+        signature.contains("appfabric"),
+        "case {case:?}: expected the signature to be made under this service's signing name, \
+         got {url:?}"
+    );
 }
 
 /// One app bundle in `region`, as its ARN. AppFabric holds ONE bundle per
@@ -204,10 +243,10 @@ fn served_path(case: &str, url: &str) -> String {
 
 /// RULE: an app authorization granted through an OAuth consent step (`authType`
 /// `oauth2`) reports the address that step is performed at — this emulator's own
-/// endpoint plus the authorization's own consent path — and one that carries its
-/// credential already (`apiKey`) reports no address at all. The address is
-/// stored on the record by the create call, so every read reports the same
-/// bytes, it survives the connect handshake that moves the authorization's
+/// endpoint plus the authorization's own consent path, query-signed — and one
+/// that carries its credential already (`apiKey`) reports no address at all. The
+/// address is stored on the record by the create call, so every read reports the
+/// same bytes, it survives the connect handshake that moves the authorization's
 /// status, and it carries no credential material.
 ///
 /// The table spans both `AuthType` values, applications the issue did not cite,
@@ -240,17 +279,10 @@ async fn an_oauth2_authorization_reports_its_consent_url_and_an_api_key_one_repo
             let reported = auth_url(&created);
 
             if *reports_url {
-                let expected = expected_auth_url(&bundle, &arn);
-                assert_eq!(
-                    reported.as_deref(),
-                    Some(expected.as_str()),
-                    "case {case:?}: expected the consent address {expected:?}, got {reported:?} \
-                     in body {}",
-                    created.body
-                );
+                assert_published_address(&case, reported.as_deref(), &expected_auth_url(&bundle, &arn));
                 for secret in [API_KEY, CLIENT_ID, CLIENT_SECRET] {
                     assert!(
-                        !expected.contains(secret),
+                        reported.as_deref().is_some_and(|url| !url.contains(secret)),
                         "case {case:?}: the reported address must carry no credential material, \
                          got {reported:?}"
                     );
@@ -322,8 +354,9 @@ async fn an_oauth2_authorization_reports_its_consent_url_and_an_api_key_one_repo
 }
 
 /// RULE: the address an `oauth2` authorization reports is one this emulator
-/// ANSWERS: an unsigned fetch of it — the way a browser that was handed the URL
-/// opens it — renders the consent page of that very authorization, out of the
+/// ANSWERS: a fetch of it carrying no credential of the fetcher's own — the way a
+/// browser that was handed the URL opens it, the address itself being what is
+/// signed — renders the consent page of that very authorization, out of the
 /// stored record, and the fetch changes nothing a later caller sees.
 ///
 /// The table spans applications and Regions, both of the ways a caller can have
@@ -469,6 +502,105 @@ async fn a_consent_url_naming_no_stored_authorization_is_not_found() {
     assert_page("after the delete", &emulator.fetch("GET", &path).await, 404);
 }
 
+/// RULE: the page is served to a fetch of the exact address ONE authorization
+/// published, and to nothing else of the same shape — so an address stands in for
+/// a credential on a path no principal is known on. A path pairing one bundle's
+/// id with an authorization another bundle holds names no record, and an
+/// authorization whose `authType` publishes no consent address at all has no page
+/// to serve, while the authorization that did publish the address keeps it.
+///
+/// The table spans the ways a path of the right SHAPE can still be the address of
+/// nothing: each `authType` the model declares, and the two ids crossed between
+/// two bundles that both hold an authorization.
+#[tokio::test]
+async fn only_the_authorization_that_published_an_address_has_a_page_there() {
+    const FIRST_REGION: &str = "us-east-1";
+    const SECOND_REGION: &str = "eu-west-1";
+    let emulator = Emulator::new();
+
+    // Two bundles, each holding an `oauth2` authorization that published its own
+    // address, plus an `apiKey` authorization, which publishes none.
+    let first = app_bundle(&emulator, FIRST_REGION).await;
+    let second = app_bundle(&emulator, SECOND_REGION).await;
+    let mut published: Vec<(&str, String, String)> = Vec::new();
+    for (case, region, bundle) in [
+        ("the first bundle", FIRST_REGION, &first),
+        ("the second bundle", SECOND_REGION, &second),
+    ] {
+        let created = create_authorization(&emulator, region, bundle, "SLACK", "oauth2", "t-1")
+            .await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: the set-up authorization must be created, got {} with body {}",
+            created.status, created.body
+        );
+        let url = auth_url(&created)
+            .unwrap_or_else(|| panic!("case {case:?}: an oauth2 authorization reports an authUrl"));
+        published.push((case, uuid_of(&authorization_arn(&created)), url));
+    }
+
+    // The `apiKey` authorization of the first bundle: created, reports no
+    // address, and so has no page at the path of that shape naming it.
+    let api_key = create_authorization(&emulator, FIRST_REGION, &first, "ASANA", "apiKey", "t-2")
+        .await;
+    assert_eq!(
+        api_key.status, 201,
+        "the set-up apiKey authorization must be created, got {} with body {}",
+        api_key.status, api_key.body
+    );
+    assert_eq!(
+        auth_url(&api_key),
+        None,
+        "an apiKey authorization must report no authUrl, got {}",
+        api_key.body
+    );
+    let api_key_id = uuid_of(&authorization_arn(&api_key));
+
+    // (case, the path fetched, the status it must answer)
+    let fetched: Vec<(String, String, u16)> = vec![
+        (
+            "the first bundle's published address".to_string(),
+            served_path("the first bundle", &published[0].2),
+            200,
+        ),
+        (
+            "the second bundle's published address".to_string(),
+            served_path("the second bundle", &published[1].2),
+            200,
+        ),
+        (
+            "the second bundle's authorization under the first bundle".to_string(),
+            oauth_consent_path(&uuid_of(&first), &published[1].1),
+            404,
+        ),
+        (
+            "the first bundle's authorization under the second bundle".to_string(),
+            oauth_consent_path(&uuid_of(&second), &published[0].1),
+            404,
+        ),
+        (
+            "an apiKey authorization, which published no address".to_string(),
+            oauth_consent_path(&uuid_of(&first), &api_key_id),
+            404,
+        ),
+    ];
+
+    for (case, path, status) in fetched {
+        let page = emulator.fetch("GET", &path).await;
+        assert_page(&case, &page, status);
+        if status == 404 {
+            for named in ["SLACK", "ASANA", "t-1", "t-2", &published[0].1, &api_key_id] {
+                assert!(
+                    !page.document.contains(named),
+                    "case {case:?}: a path that names no published address must report \
+                     nothing stored, got {named:?} in {:?}",
+                    page.document
+                );
+            }
+        }
+    }
+}
+
 /// RULE: the address is per AUTHORIZATION and is written once: every `oauth2`
 /// authorization a bundle holds reports its own, naming its own identifier, and
 /// an update that rotates the credential or renames the tenant leaves it exactly
@@ -528,18 +660,17 @@ async fn every_oauth2_authorization_reports_its_own_unchanging_consent_url() {
                 created.status, created.body
             );
             let arn = authorization_arn(&created);
-            let expected = expected_auth_url(&bundle, &arn);
+            let case = format!("{count} authorizations, number {index}");
             let reported = auth_url(&created);
-            assert_eq!(
+            assert_published_address(
+                &case,
                 reported.as_deref(),
-                Some(expected.as_str()),
-                "case {count} authorizations, number {index}: expected {expected:?}, got \
-                 {reported:?}"
+                &expected_auth_url(&bundle, &arn),
             );
             if index == 0 {
                 first_arn = arn;
             }
-            urls.push(expected);
+            urls.push(reported.expect("the address just asserted"));
         }
 
         let distinct: BTreeSet<&String> = urls.iter().collect();

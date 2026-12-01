@@ -380,15 +380,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let id = crate::state::new_uuid();
         // The address the consent step of an OAuth2 grant is performed at, which
         // this authorization reports as its `authUrl` from here on: composed ONCE,
-        // here, from the endpoint THIS emulator is served at (`ctx.endpoint()`) and
-        // this authorization's own path, and then stored — so every later read
-        // serializes the bytes this call reported rather than re-composing them,
-        // and the address leads back to the emulator that published it. An
-        // authorization authorized by an API key has no consent step, so it stores
-        // no address and reports none.
-        let auth_url = (input.auth_type == crate::state::AUTH_TYPE_OAUTH2).then(|| {
-            crate::state::oauth_consent_url(ctx.endpoint().as_str(), &bundle_key, &id)
-        });
+        // here, from this authorization's own path on THIS emulator and
+        // query-presigned through the emulator's own signer (`ctx.url_signer()`),
+        // and then stored — so every later read serializes the bytes this call
+        // reported rather than re-composing them, the address leads back to the
+        // emulator that published it, and the fetch of it carries a credential
+        // that emulator verifies. An authorization authorized by an API key has
+        // no consent step, so it stores no address and reports none.
+        let auth_url = (input.auth_type == crate::state::AUTH_TYPE_OAUTH2)
+            .then(|| {
+                crate::state::oauth_consent_url(
+                    &ctx.url_signer(),
+                    ctx.identity().signing_name(),
+                    &bundle_key,
+                    &id,
+                )
+            })
+            .flatten();
         // An authorization's ARN nests under the bundle that owns it, the way
         // AppFabric's own resource chain nests them — and it therefore carries
         // the Region that bundle lives in, not the Region this create call

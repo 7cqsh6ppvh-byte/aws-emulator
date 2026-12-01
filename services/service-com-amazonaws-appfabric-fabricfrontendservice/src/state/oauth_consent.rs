@@ -16,8 +16,14 @@
 //! The URL is composed ONCE, by the create call that mints the authorization
 //! ([`super::AppAuthorizationRecord::auth_url`] reports what was stored), so
 //! every later read serializes the same bytes rather than re-composing them.
+//!
+//! It is SIGNED. The address leads back into this emulator, which authenticates
+//! every surface it serves, while a person opening a consent link presents no
+//! credential of their own — so the create call query-presigns it through the
+//! emulator's own signer ([`oauth_consent_url`]), and that signature is what the
+//! fetch of it is verified against.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use super::AppAuthorizationRecord;
 
@@ -45,24 +51,44 @@ pub fn oauth_consent_path(app_bundle_id: &str, authorization_id: &str) -> String
     )
 }
 
-/// Where the consent step of ONE app authorization is performed: the endpoint
-/// THIS emulator is served at (`endpoint_base`, what `ctx.endpoint()` answers),
-/// followed by that authorization's own path.
+/// How long a published consent address stays usable.
+///
+/// The model documents no lifetime for `authUrl`, and the consent step is
+/// performed by a person who may open the link well after the create call, so
+/// this is CHOSEN: the longest the emulator's signer admits
+/// (`smithy_server_runtime::MAX_SIGNED_URL_EXPIRY`), which keeps a published
+/// address openable for as long as any address this emulator signs can be.
+pub const OAUTH_CONSENT_URL_VALIDITY: Duration = ::smithy_server_runtime::MAX_SIGNED_URL_EXPIRY;
+
+/// Where the consent step of ONE app authorization is performed: that
+/// authorization's own path on THIS emulator, query-presigned through the
+/// emulator's own signer, so the fetch of it carries a credential the emulator
+/// verifies.
 ///
 /// Composed by the create call and STORED on the record, never rebuilt by a
 /// read: `authUrl` is an address a caller holds on to between the create call
 /// and the consent step, so the bytes it reports have to be the same ones on
-/// every later read of the same authorization.
+/// every later read of the same authorization — which is also why the signature
+/// travels in the stored address rather than being re-made per read.
+///
+/// `None` when that path cannot be signed at all, which leaves the authorization
+/// reporting no address rather than one nothing can verify.
 pub fn oauth_consent_url(
-    endpoint_base: &str,
+    signer: &::smithy_server_runtime::UrlSigner,
+    signing_name: &str,
     app_bundle_id: &str,
     authorization_id: &str,
-) -> String {
-    format!(
-        "{}{}",
-        endpoint_base.trim_end_matches('/'),
-        oauth_consent_path(app_bundle_id, authorization_id)
-    )
+) -> Option<String> {
+    let path = oauth_consent_path(app_bundle_id, authorization_id);
+    let request = ::smithy_server_runtime::SignedUrlRequest::new(
+        ::smithy_server_runtime::http::Method::GET,
+        signing_name,
+        &path,
+    );
+    signer
+        .sign(request, OAUTH_CONSENT_URL_VALIDITY)
+        .ok()
+        .map(|signed| signed.as_str().to_string())
 }
 
 /// The `(appBundleId, appAuthorizationId)` pair a request `uri` addresses, for a

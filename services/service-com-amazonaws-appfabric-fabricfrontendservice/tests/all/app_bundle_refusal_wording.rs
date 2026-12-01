@@ -5,11 +5,13 @@
 //! `ResourceNotFoundException` for a bundle the store does not hold.
 //!
 //! RULE: AppFabric words that refusal by the KIND of path it refused — a
-//! reporting operation states that the app bundle id was not found, while an
-//! operation that writes into the bundle states that the supplied app bundle id
-//! is not valid — with the same HTTP 404 `ResourceNotFoundException`, the
-//! identifier reported in `resourceId` (never interpolated into the sentence) and
-//! `resourceType` naming the app bundle.
+//! reporting operation states that the app bundle id was not found, an operation
+//! that writes into the bundle states that the supplied app bundle id is not
+//! valid, and the user-access SEARCH states that the feature is not enabled for
+//! the organisation (the search runs over the bundle an administrator enabled, so
+//! no such bundle is no enabled feature) — with the same HTTP 404
+//! `ResourceNotFoundException`, the identifier reported in `resourceId` (never
+//! interpolated into the sentence) and `resourceType` naming the app bundle.
 //!
 //! The table spans the whole class rather than one recorded call: every
 //! implemented operation on both sides of the split, crossed with four
@@ -29,6 +31,10 @@ const READ_PATH_MESSAGE: &str = "The app bundle ID was not found.";
 /// The sentence an operation that WRITES into the bundle answers.
 const MUTATION_PATH_MESSAGE: &str = "The specified app bundle ID is not valid";
 
+/// The sentence the user-access SEARCH path answers (`StartUserAccessTasks`),
+/// which reports the feature as disabled rather than the identifier as unknown.
+pub(crate) const USER_ACCESS_PATH_MESSAGE: &str = "Fabric has been disabled by your IT Admin.";
+
 /// Which side of the split an operation sits on: what it DOES with the bundle it
 /// names, not what it is called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +43,8 @@ enum Path {
     Reporting,
     /// The operation writes into the bundle (or into a child of it).
     Mutation,
+    /// The operation starts the user-access search over the bundle.
+    UserAccessSearch,
 }
 
 impl Path {
@@ -44,6 +52,7 @@ impl Path {
         match self {
             Path::Reporting => READ_PATH_MESSAGE,
             Path::Mutation => MUTATION_PATH_MESSAGE,
+            Path::UserAccessSearch => USER_ACCESS_PATH_MESSAGE,
         }
     }
 }
@@ -197,7 +206,7 @@ async fn refusals(emulator: &Emulator, bundle: &str) -> Vec<(&'static str, Path,
     ));
     rows.push((
         "StartUserAccessTasks",
-        Path::Mutation,
+        Path::UserAccessSearch,
         emulator
             .call(
                 "POST",
@@ -274,7 +283,8 @@ async fn refusals(emulator: &Emulator, bundle: &str) -> Vec<(&'static str, Path,
 /// RULE: an operation naming an app bundle the store does not hold is refused
 /// HTTP 404 `ResourceNotFoundException`, worded by the kind of path it refused —
 /// the reporting sentence for an operation that only reports, the mutation
-/// sentence for one that writes into the bundle — with the identifier carried in
+/// sentence for one that writes into the bundle, the user-access sentence for the
+/// search that runs over the enabled bundle — with the identifier carried in
 /// `resourceId`, `resourceType` naming the app bundle, and no interpolation of
 /// the identifier into the message.
 #[tokio::test]
@@ -449,4 +459,104 @@ async fn deleting_a_destination_under_an_unknown_bundle_answers_the_mutation_wor
         "expected the read wording from GetAppBundle, got {:?}",
         message(&reported)
     );
+}
+
+/// RULE, over the three sentences SIDE BY SIDE on one identifier: a bundle that
+/// really existed and is now gone is refused by each path in that path's own
+/// words — the user-access search states the feature is not enabled for the
+/// organisation, the bundle read states the id was not found, a write into the
+/// bundle states the id is not valid — while the same search against the LIVE
+/// bundle is served, so the sentence tracks the path and not the request.
+#[tokio::test]
+async fn each_path_words_a_deleted_bundle_in_its_own_sentence() {
+    let emulator = Emulator::new();
+    let bundle = arn_of(
+        &emulator.create_app_bundle(json!({})).await.body,
+        "appBundle",
+    );
+    let child = unknown_uuid();
+
+    // Live, by both modelled identifier forms: the search is SERVED with its own
+    // success status, which is what makes the refusals below about the delete.
+    for (case, identifier) in [("by arn", bundle.clone()), ("by uuid", uuid_of(&bundle))] {
+        let started = emulator
+            .call(
+                "POST",
+                "/useraccess/start",
+                Some(json!({"appBundleIdentifier": identifier, "email": "user@example.com"})),
+            )
+            .await;
+        assert_eq!(
+            started.status, 201,
+            "case {case:?}: expected the live search to be served, got {} with body {}",
+            started.status, started.body
+        );
+    }
+
+    let removed = emulator
+        .call("DELETE", &format!("/appbundles/{}", encode(&bundle)), None)
+        .await;
+    assert!(
+        removed.status < 300,
+        "expected the bundle delete to succeed, got {} with body {}",
+        removed.status,
+        removed.body
+    );
+
+    for (case, identifier) in [("by arn", bundle.clone()), ("by uuid", uuid_of(&bundle))] {
+        let b = encode(&identifier);
+        let c = encode(&child);
+        // (the path, its call, the sentence it must state)
+        let paths = [
+            (
+                "the user access search",
+                emulator
+                    .call(
+                        "POST",
+                        "/useraccess/start",
+                        Some(
+                            json!({"appBundleIdentifier": identifier, "email": "user@example.com"}),
+                        ),
+                    )
+                    .await,
+                USER_ACCESS_PATH_MESSAGE,
+            ),
+            (
+                "the bundle read",
+                emulator.call("GET", &format!("/appbundles/{b}"), None).await,
+                READ_PATH_MESSAGE,
+            ),
+            (
+                "a write into the bundle",
+                emulator
+                    .call(
+                        "POST",
+                        &format!("/appbundles/{b}/ingestions/{c}/stop"),
+                        Some(json!({})),
+                    )
+                    .await,
+                MUTATION_PATH_MESSAGE,
+            ),
+        ];
+        for (path, answer, expected) in paths {
+            let case = format!("{path} {case}");
+            assert_eq!(
+                answer.status, 404,
+                "case {case:?}: expected HTTP 404, got {} with body {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "ResourceNotFoundException",
+                "case {case:?}: expected ResourceNotFoundException, got {}",
+                answer.body
+            );
+            assert_eq!(
+                message(&answer),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                message(&answer)
+            );
+        }
+    }
 }
