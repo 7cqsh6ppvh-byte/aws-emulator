@@ -1099,21 +1099,16 @@ pub fn session_parameters(request: SessionRequest<'_>) -> Result<SessionParamete
         // wording that range does not carry. The divergence is the model's, not
         // an inconsistency here.
         if let Some(end_millis) = range.end_millis {
-            if end_millis <= start_millis {
-                return Err(TIMESTAMP_RANGE_ORDER_MESSAGE.to_string());
-            }
-            // The other half of that same sentence: the end "must be within 24
-            // hours of the specified StartTimestamp", so no session is minted
-            // over a wider span.
-            if !range_within_max_span(start_millis, end_millis) {
-                return Err(TIMESTAMP_RANGE_SPAN_MESSAGE.to_string());
-            }
-            // The clause the same documentation adds for a selector reading
-            // server timestamps: such an end "must be in the past", so no
-            // session is minted over a window the service cannot yet have
-            // stamped a fragment in.
-            if !range_end_requestable(request.origin, end_millis, epoch_millis(request.now)) {
-                return Err(SERVER_RANGE_END_IN_PAST_MESSAGE.to_string());
+            // Every clause that paragraph states is decided by
+            // [`range_end_refusal`], so no session is minted over a window the
+            // clip plane would refuse.
+            if let Some(refusal) = range_end_refusal(
+                request.origin,
+                start_millis,
+                end_millis,
+                epoch_millis(request.now),
+            ) {
+                return Err(refusal.to_string());
             }
         }
         SessionWindow::Range {
@@ -1416,6 +1411,46 @@ pub fn range_end_requestable(origin: TimestampOrigin, end_millis: i64, now_milli
         TimestampOrigin::Producer => true,
         TimestampOrigin::Server => end_millis <= now_millis,
     }
+}
+
+/// The sentence that refuses the inclusive range `[start_millis, end_millis]`,
+/// read on `origin` as of `now_millis`, or `None` when every clause the end of
+/// such a range carries admits it.
+///
+/// The ONE place the clauses stated together on `ClipTimestampRange$EndTimestamp`,
+/// `HLSTimestampRange$EndTimestamp` and `DASHTimestampRange$EndTimestamp` are
+/// decided — the end "must be later than the StartTimestamp value", "must be
+/// within 24 hours of the specified StartTimestamp", and, "if
+/// FragmentSelectorType for the request is SERVER_TIMESTAMP", "must be in the
+/// past" — so the clip plane and the two streaming-session planes cannot drift
+/// on which of them they enforce or on how each is worded. The clauses are
+/// decided in the order the documentation states them, so a range that breaks
+/// more than one carries the sentence of the first clause it breaks.
+///
+/// WHERE an admitted range lies relative to the archive is not decided here: a
+/// range these clauses admit that holds no fragment is the absence each
+/// operation reports as `ResourceNotFoundException`, whether it lies before the
+/// archive, after the stream head or in a gap. The ranges that do NOT carry this
+/// paragraph keep their own documented bounds instead — `ListFragments`'s
+/// `TimestampRange`, whose end is documented as nothing more than the end of the
+/// range, and `GetImages`, whose window its own handler bounds.
+#[must_use]
+pub fn range_end_refusal(
+    origin: TimestampOrigin,
+    start_millis: i64,
+    end_millis: i64,
+    now_millis: i64,
+) -> Option<&'static str> {
+    if end_millis <= start_millis {
+        return Some(TIMESTAMP_RANGE_ORDER_MESSAGE);
+    }
+    if !range_within_max_span(start_millis, end_millis) {
+        return Some(TIMESTAMP_RANGE_SPAN_MESSAGE);
+    }
+    if !range_end_requestable(origin, end_millis, now_millis) {
+        return Some(SERVER_RANGE_END_IN_PAST_MESSAGE);
+    }
+    None
 }
 
 /// Why a `StreamName`/`StreamARN` pair did not name one stream.

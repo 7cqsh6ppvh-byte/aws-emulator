@@ -18,9 +18,11 @@
 //!   timestamp falls inside the inclusive `ClipTimestampRange`, bounded by the
 //!   documented clip limits ("the first 100 MB or the first 200 fragments from
 //!   the specified start timestamp"). The range's `EndTimestamp` must be later
-//!   than its `StartTimestamp` and within 24 hours of it, or the request is
-//!   `InvalidArgumentException` (400). A range the archive holds no fragment in
-//!   is `ResourceNotFoundException`.
+//!   than its `StartTimestamp`, within 24 hours of it, and in the past when the
+//!   selector reads server timestamps, or the request is
+//!   `InvalidArgumentException` (400). A range those clauses admit that the
+//!   archive holds no fragment in — before the archive, after its head, or in a
+//!   gap — is `ResourceNotFoundException`.
 //! * The clip is an MP4 FILE, whatever container the archive holds: the operation
 //!   "Downloads an MP4 file (clip)", so the selected Matroska fragments are
 //!   re-containerised — their video track's frames become the samples of one AVC
@@ -155,9 +157,8 @@ use crate::service::archived_container::{
 // streaming-session operations, which model exactly the same refusals for them.
 use crate::service::media_requirements::{self, MediaRefusal};
 use crate::state::{
-    date_time_millis, epoch_millis, range_end_requestable, range_within_max_span, service_state,
-    ArchivedStream, StoredFragment, StreamLookupError, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
-    SERVER_RANGE_END_IN_PAST_MESSAGE, TIMESTAMP_RANGE_ORDER_MESSAGE, TIMESTAMP_RANGE_SPAN_MESSAGE,
+    date_time_millis, epoch_millis, range_end_refusal, service_state, ArchivedStream,
+    StoredFragment, StreamLookupError, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
 };
 use std::time::SystemTime;
 
@@ -358,23 +359,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             let start_millis = date_time_millis(&selector.timestamp_range.start_timestamp);
             let end_millis = date_time_millis(&selector.timestamp_range.end_timestamp);
-            // `ClipTimestampRange$EndTimestamp` "must be later than the
-            // StartTimestamp value", so a range that ends where it starts is as
-            // much a refusal as one that ends before it.
-            if end_millis <= start_millis {
-                return Err(invalid(TIMESTAMP_RANGE_ORDER_MESSAGE.to_string()));
-            }
-            // The other half of that same sentence: the end "must be within 24
-            // hours of the specified StartTimestamp".
-            if !range_within_max_span(start_millis, end_millis) {
-                return Err(invalid(TIMESTAMP_RANGE_SPAN_MESSAGE.to_string()));
-            }
-            // The clause the same documentation adds for a selector reading
-            // server timestamps: such an end "must be in the past", so no clip
-            // is built over a window the service cannot yet have stamped a
-            // fragment in.
-            if !range_end_requestable(origin, end_millis, epoch_millis(SystemTime::now())) {
-                return Err(invalid(SERVER_RANGE_END_IN_PAST_MESSAGE.to_string()));
+            // Every clause `ClipTimestampRange$EndTimestamp` states — the end
+            // later than the start, within 24 hours of it, and in the past when
+            // the selector reads server timestamps — is decided by the one check
+            // every range of this service carrying them is decided by, so a
+            // window the streaming-session planes refuse is not clipped either.
+            if let Some(refusal) =
+                range_end_refusal(origin, start_millis, end_millis, epoch_millis(SystemTime::now()))
+            {
+                return Err(invalid(refusal.to_string()));
             }
 
             let in_range = stream.fragments_in_range(origin, start_millis, end_millis);

@@ -19,7 +19,11 @@
 //! 4. a timestamp range whose end the model documents as having to be "in the
 //!    past" when the request selects fragments by SERVER timestamp is refused
 //!    with one fixed sentence, in every operation whose range carries that
-//!    clause, while the same end selected by producer timestamp is not.
+//!    clause, while the same end selected by producer timestamp is not;
+//! 5. the clauses that paragraph states on such an end are decided in the order
+//!    it states them, so a range breaking more than one carries the sentence of
+//!    the first clause it breaks — and a range they ADMIT is answered from the
+//!    archive alone, wherever it lies relative to it.
 //!
 //! The harness is `archived_media_read_path`'s: the real `MultiServiceRouter`
 //! with this one service registered, so every request walks routing, restJson1
@@ -616,6 +620,261 @@ async fn a_server_timestamp_range_ending_ahead_of_the_clock_is_refused_wherever_
                         "case {case}: expected HTTP 200, got {status} with body {:?}",
                         String::from_utf8_lossy(response.body())
                     );
+                }
+            }
+        }
+    }
+}
+
+/// The sentence a range whose end does not come after its start is refused with:
+/// `EndTimestamp` "must be later than the StartTimestamp value".
+const END_NOT_AFTER_THE_START: &str = "StartTimestamp must be before EndTimestamp.";
+
+/// The sentence a range wider than the documented window is refused with: the
+/// end "must be within 24 hours of the specified StartTimestamp".
+const WIDER_THAN_THE_DOCUMENTED_WINDOW: &str =
+    "EndTimestamp must be within 24 hours of StartTimestamp.";
+
+/// An hour, in seconds: the step the rows below place a bound away from the
+/// clock by.
+const HOUR_SECS: i64 = 60 * 60;
+
+/// How far past [`T0_SECS`] every timestamp the seeded archive holds lies: that
+/// suite seeds five fragments ten seconds apart whose server timestamps run a
+/// minute behind their producer ones (`archived_media_read_path::seeded`), so a
+/// window at `T0_SECS + 2 * ARCHIVE_SPAN_SECS` lies after the stream head and a
+/// window ending before `T0_SECS` lies before the archive, on either clock.
+const ARCHIVE_SPAN_SECS: i64 = 1_000;
+
+/// What a row expects of the range it asks for.
+#[derive(Debug, Clone, Copy)]
+enum RangeAnswer {
+    /// A clause refuses it: HTTP 400 `InvalidArgumentException` with this
+    /// sentence and nothing of the request in it.
+    Refused(&'static str),
+    /// Every clause admits it and the archive holds no fragment in it: HTTP 404
+    /// `ResourceNotFoundException`.
+    NoFragments,
+    /// Every clause admits it and the archive answers over it.
+    Served,
+}
+
+/// `body` addressed by `member` carrying `value` instead of by `StreamName`.
+fn addressed_by(body: &serde_json::Value, member: &str, value: &str) -> serde_json::Value {
+    let mut object = body.as_object().cloned().unwrap_or_default();
+    object.remove("StreamName");
+    object.insert(member.to_string(), serde_json::json!(value));
+    serde_json::Value::Object(object)
+}
+
+/// RULE: the clauses the model states together on the end of a clip or
+/// streaming-session timestamp range — later than the `StartTimestamp`, within
+/// 24 hours of it, and, when `FragmentSelectorType` is `SERVER_TIMESTAMP`, in
+/// the past — are each decided for every operation whose range carries them, in
+/// the order the documentation states them, so a range that breaks more than one
+/// is refused with the sentence of the first clause it breaks
+/// (`InvalidArgumentException`, 400, carrying nothing of the request); and a
+/// range those clauses ADMIT is answered from the archive alone — a window the
+/// archive holds no fragment in is `ResourceNotFoundException` (404) wherever it
+/// lies, before the archive, after the stream head or ahead of the producer
+/// clock, never a bad-argument refusal.
+///
+/// The rows differ along what the rule generalises over: which clause the range
+/// breaks and how many at once, which timestamp the selector reads, where each
+/// bound lies relative to the clock, to the archive and to the stream head, how
+/// wide the window is (inside the documented window, exactly it, and past it),
+/// and the operation and playback mode the range is asked for in; each is driven
+/// once addressed by `StreamName` and once by `StreamARN`, since neither
+/// addressing form changes which clause decides a range.
+#[tokio::test]
+async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_rest() {
+    let harness = seeded();
+    let now = now_secs();
+    // (case, FragmentSelectorType, StartTimestamp, EndTimestamp, answer)
+    let rows: &[(&str, &str, i64, i64, RangeAnswer)] = &[
+        (
+            // The window the clause bounds: a server-stamped end ahead of the
+            // clock, whatever its start.
+            "a window wholly ahead of the clock, on server timestamps",
+            "SERVER_TIMESTAMP",
+            now + HOUR_SECS,
+            now + 2 * HOUR_SECS,
+            RangeAnswer::Refused(SERVER_END_AHEAD_OF_THE_CLOCK),
+        ),
+        (
+            "a window reaching from behind the clock to ahead of it, on server timestamps",
+            "SERVER_TIMESTAMP",
+            now - HOUR_SECS,
+            now + HOUR_SECS,
+            RangeAnswer::Refused(SERVER_END_AHEAD_OF_THE_CLOCK),
+        ),
+        (
+            // Breaks the ORDER clause and the clock clause at once: the
+            // documentation states the order first, so that is the sentence.
+            "an end before its start, both ahead of the clock, on server timestamps",
+            "SERVER_TIMESTAMP",
+            now + 2 * HOUR_SECS,
+            now + HOUR_SECS,
+            RangeAnswer::Refused(END_NOT_AFTER_THE_START),
+        ),
+        (
+            "an end at its start, over the archive, on server timestamps",
+            "SERVER_TIMESTAMP",
+            T0_SECS,
+            T0_SECS,
+            RangeAnswer::Refused(END_NOT_AFTER_THE_START),
+        ),
+        (
+            // Breaks the SPAN clause and the clock clause at once: the span
+            // clause is stated first.
+            "a window wider than a day ending ahead of the clock, on server timestamps",
+            "SERVER_TIMESTAMP",
+            now - MAX_RANGE_SPAN_SECS - HOUR_SECS,
+            now + HOUR_SECS,
+            RangeAnswer::Refused(WIDER_THAN_THE_DOCUMENTED_WINDOW),
+        ),
+        (
+            "a window one second wider than a day over the archive, on producer timestamps",
+            "PRODUCER_TIMESTAMP",
+            T0_SECS,
+            T0_SECS + MAX_RANGE_SPAN_SECS + 1,
+            RangeAnswer::Refused(WIDER_THAN_THE_DOCUMENTED_WINDOW),
+        ),
+        (
+            // Exactly the documented width, so the bound admits it and the
+            // archive answers over it.
+            "a window exactly a day wide over the archive, on producer timestamps",
+            "PRODUCER_TIMESTAMP",
+            T0_SECS,
+            T0_SECS + MAX_RANGE_SPAN_SECS,
+            RangeAnswer::Served,
+        ),
+        (
+            "a window over the archive, on server timestamps",
+            "SERVER_TIMESTAMP",
+            T0_SECS,
+            T0_SECS + ARCHIVE_SPAN_SECS,
+            RangeAnswer::Served,
+        ),
+        (
+            // Admitted by every clause — behind the clock, ordered, inside the
+            // documented window — and empty, so the ARCHIVE decides: the
+            // absence is the modelled 404, not a bad-argument refusal.
+            "a window after the stream head but behind the clock, on server timestamps",
+            "SERVER_TIMESTAMP",
+            T0_SECS + 2 * ARCHIVE_SPAN_SECS,
+            T0_SECS + 3 * ARCHIVE_SPAN_SECS,
+            RangeAnswer::NoFragments,
+        ),
+        (
+            "a window wholly before the archive, on server timestamps",
+            "SERVER_TIMESTAMP",
+            T0_SECS - 3 * ARCHIVE_SPAN_SECS,
+            T0_SECS - 2 * ARCHIVE_SPAN_SECS,
+            RangeAnswer::NoFragments,
+        ),
+        (
+            "a window ending at the clock, on server timestamps",
+            "SERVER_TIMESTAMP",
+            now - HOUR_SECS,
+            now,
+            RangeAnswer::NoFragments,
+        ),
+        (
+            "a day-wide window ending at the clock, on server timestamps",
+            "SERVER_TIMESTAMP",
+            now - MAX_RANGE_SPAN_SECS,
+            now,
+            RangeAnswer::NoFragments,
+        ),
+        (
+            // The clock clause names the server-stamped selector only, so a
+            // producer-stamped window ahead of the clock is admitted and the
+            // archive answers it: 404, because nothing is stamped there.
+            "a window wholly ahead of the clock, on producer timestamps",
+            "PRODUCER_TIMESTAMP",
+            now + HOUR_SECS,
+            now + 2 * HOUR_SECS,
+            RangeAnswer::NoFragments,
+        ),
+    ];
+
+    // The two addressing forms of every operation of this service: neither
+    // decides a clause, so every row is asked both ways.
+    let addressings: [(&str, &str, &str); 2] = [
+        ("by StreamName", "StreamName", STREAM),
+        ("by StreamARN", "StreamARN", harness.arn.as_str()),
+    ];
+
+    for operation in CLOCK_BOUNDED_RANGES {
+        let mode = operation.playback_mode.unwrap_or("no playback mode");
+        for (addressing, member, value) in addressings {
+            for (case, selector_type, start, end, answer) in rows {
+                let case = format!("{case} over {} in {mode}, {addressing}", operation.path);
+                let body = addressed_by(
+                    &clock_bounded_request(operation, selector_type, *start, *end),
+                    member,
+                    value,
+                );
+                let response = harness.post(operation.path, &body).await;
+                let status = response.status().as_u16();
+                match answer {
+                    RangeAnswer::Refused(sentence) => {
+                        assert_eq!(
+                            status,
+                            400,
+                            "case {case}: expected HTTP 400, got {status} with body {:?}",
+                            String::from_utf8_lossy(response.body())
+                        );
+                        let (code, message) = reported(&response);
+                        assert_eq!(
+                            code, "InvalidArgumentException",
+                            "case {case}: expected InvalidArgumentException, got {code:?}"
+                        );
+                        assert_eq!(
+                            message, *sentence,
+                            "case {case}: expected {sentence:?}, got {message:?}"
+                        );
+                        for carried in [value.to_string(), start.to_string(), end.to_string()] {
+                            assert!(
+                                !message.contains(&carried),
+                                "case {case}: the refusal must carry nothing of the request, but \
+                                 {message:?} contains {carried:?}"
+                            );
+                        }
+                    }
+                    RangeAnswer::NoFragments => {
+                        assert_eq!(
+                            status,
+                            404,
+                            "case {case}: expected HTTP 404, got {status} with body {:?}",
+                            String::from_utf8_lossy(response.body())
+                        );
+                        let (code, message) = reported(&response);
+                        assert_eq!(
+                            code, "ResourceNotFoundException",
+                            "case {case}: expected ResourceNotFoundException, got {code:?}"
+                        );
+                        for refusal in [
+                            SERVER_END_AHEAD_OF_THE_CLOCK,
+                            END_NOT_AFTER_THE_START,
+                            WIDER_THAN_THE_DOCUMENTED_WINDOW,
+                        ] {
+                            assert_ne!(
+                                message, refusal,
+                                "case {case}: every clause admits this range, so no clause's \
+                                 refusal may be reported, got {message:?}"
+                            );
+                        }
+                    }
+                    RangeAnswer::Served => {
+                        assert_eq!(
+                            status,
+                            200,
+                            "case {case}: expected HTTP 200, got {status} with body {:?}",
+                            String::from_utf8_lossy(response.body())
+                        );
+                    }
                 }
             }
         }
