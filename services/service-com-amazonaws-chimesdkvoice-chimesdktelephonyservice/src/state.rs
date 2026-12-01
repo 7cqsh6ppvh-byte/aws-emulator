@@ -123,10 +123,28 @@ pub const MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP: usize = 3;
 // constructors are the one place each payload's `Code` — a value of the model's
 // `ErrorCode` enum — and its message are chosen.
 
+/// The `Code` every `BadRequestException` of this service carries: the `BadRequest` value of
+/// the model's `ErrorCode` enum (`smithy_query(query="shape", shape="ErrorCode")`).
+pub const BAD_REQUEST_CODE: &str = "BadRequest";
+
 /// `BadRequestException`'s payload: the request broke a rule the service enforces.
 pub fn bad_request(message: impl Into<String>) -> BadRequestException {
+    bad_request_with_code(BAD_REQUEST_CODE, message)
+}
+
+/// `BadRequestException`'s payload carrying a `Code` this service did not pick: the one the
+/// member owning a WITHDRAWN resource published for a tagging call naming its ARN
+/// (`::service_common::chime_tags::Withdrawal`).
+///
+/// Only the SHAPE is this model's. The `Code` and the sentence are the owner's, because they
+/// state a fact about the owner's resource and the `Code` is what a client branches on, so a
+/// code picked here instead would be one the owner never serves for that ARN.
+pub fn bad_request_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+) -> BadRequestException {
     BadRequestException {
-        code: Some("BadRequest".to_string()),
+        code: Some(code.into()),
         message: Some(message.into()),
     }
 }
@@ -136,9 +154,23 @@ pub fn bad_request(message: impl Into<String>) -> BadRequestException {
 /// The `message` is the SENTENCE the refusal carries, which for a tagging call naming a
 /// resource another family member deleted is that member's own wording, read from the shared
 /// directory: the class belongs to the owner of the resource, the shape to this model.
+/// The `Code` every `ForbiddenException` of this service carries: the `Forbidden` value of
+/// the model's `ErrorCode` enum.
+pub const FORBIDDEN_CODE: &str = "Forbidden";
+
 pub fn forbidden(message: impl Into<String>) -> ForbiddenException {
+    forbidden_with_code(FORBIDDEN_CODE, message)
+}
+
+/// `ForbiddenException`'s payload carrying a `Code` this service did not pick, for the same
+/// reason as [`bad_request_with_code`]: a withdrawn resource's refusal is its OWNER's, and
+/// only the shape is this model's.
+pub fn forbidden_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+) -> ForbiddenException {
     ForbiddenException {
-        code: Some("Forbidden".to_string()),
+        code: Some(code.into()),
         message: Some(message.into()),
     }
 }

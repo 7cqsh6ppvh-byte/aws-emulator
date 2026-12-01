@@ -46,7 +46,7 @@ use service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::state::{
     service_state, INVALID_MEETING_ID_MESSAGE as INVALID_MEETING_ID, MAX_TAGS_PER_RESOURCE,
 };
 use service_com_amazonaws_chimesdkmeetings_chimemeetingssdkservice::EmulatedService;
-use service_common::chime_tags::{ChimeTagDirectory, WithdrawnClass};
+use service_common::chime_tags::{ChimeTagDirectory, Withdrawal, WithdrawnClass};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// A SigV4 `Authorization` header whose credential scope names the `chime` signing name
@@ -74,13 +74,13 @@ impl Emulator {
     }
 
     /// Record in the family's shared ARN-keyed directory that the member OWNING
-    /// `resource_arn` has deleted the resource, with the class and wording that member
-    /// serves — exactly what that sibling's own delete writes there.
-    fn withdraw(&self, resource_arn: &str, class: WithdrawnClass, message: &str) {
+    /// `resource_arn` has deleted the resource, with the class, the `Code` and the wording
+    /// that member serves — exactly what that sibling's own delete writes there.
+    fn withdraw(&self, resource_arn: &str, class: WithdrawnClass, code: &str, message: &str) {
         self.engine
             .state::<ChimeTagDirectory>()
             .lock()
-            .withdraw(resource_arn, class, message);
+            .withdraw(resource_arn, Withdrawal::new(class, code, message));
     }
 
     /// What each of the three generic tagging routes answers for `arn`, with the status
@@ -700,19 +700,23 @@ async fn every_tagging_route_answers_one_arn_with_one_verdict() {
     let sibling_invalid = "arn:aws:chime:us-east-1:000000000000:app-instance/ai-gone".to_string();
     let sibling_forbidden =
         "arn:aws:chime:us-east-1:000000000000:media-pipeline/mp-gone".to_string();
-    // The wording is the OWNER's, so each withdrawal carries its own sentence and the
-    // assertions below show the serving route passed that owner's words through rather than
-    // picking one of its own.
+    // The `Code` and the wording are the OWNER's, so each withdrawal carries its own pair
+    // and the assertions below show the serving route passed the owner's code and words
+    // through rather than picking either of its own: the invalid-request sibling is
+    // withdrawn under a code this service never answers with itself.
+    let invalid_request_code = "NotFound";
     let invalid_request_wording = "Invalid app instance id";
     let forbidden_wording = "The media pipeline is no longer available";
     emulator.withdraw(
         &sibling_invalid,
         WithdrawnClass::InvalidRequest,
+        invalid_request_code,
         invalid_request_wording,
     );
     emulator.withdraw(
         &sibling_forbidden,
         WithdrawnClass::Forbidden,
+        "Forbidden",
         forbidden_wording,
     );
 
@@ -770,7 +774,7 @@ async fn every_tagging_route_answers_one_arn_with_one_verdict() {
             arn: sibling_invalid,
             verdict: Verdict::Refused {
                 status: 400,
-                code: "BadRequest",
+                code: invalid_request_code,
                 message: invalid_request_wording.to_string(),
             },
         },

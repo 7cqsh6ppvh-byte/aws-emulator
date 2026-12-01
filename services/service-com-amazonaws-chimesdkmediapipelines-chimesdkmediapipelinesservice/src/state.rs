@@ -348,8 +348,23 @@ pub fn next_request_id() -> String {
 
 /// The modelled 400 `BadRequestException`, carrying `message`.
 pub fn bad_request(message: impl Into<String>) -> BadRequestException {
+    bad_request_with_code(ERROR_CODE_BAD_REQUEST, message)
+}
+
+/// The modelled 400 `BadRequestException` carrying a `Code` this service did not pick: the
+/// one the member owning a WITHDRAWN resource published for a tagging call naming its ARN
+/// (`::service_common::chime_tags::Withdrawal`).
+///
+/// The shape and the `RequestId` are this service's, because the shape is what THIS model
+/// declares and the id names THIS call; the `Code` and the sentence are the owner's, because
+/// they state a fact about the owner's resource and the `Code` is what a client branches on,
+/// so a code picked here instead would be one the owner never serves for that ARN.
+pub fn bad_request_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+) -> BadRequestException {
     BadRequestException {
-        code: Some(ERROR_CODE_BAD_REQUEST.to_string()),
+        code: Some(code.into()),
         message: Some(message.into()),
         request_id: Some(next_request_id()),
     }
@@ -381,8 +396,18 @@ pub fn service_failure(message: impl Into<String>) -> ServiceFailureException {
 
 /// The modelled 403 `ForbiddenException`, carrying `message`.
 pub fn forbidden(message: impl Into<String>) -> ForbiddenException {
+    forbidden_with_code(ERROR_CODE_FORBIDDEN, message)
+}
+
+/// The modelled 403 `ForbiddenException` carrying a `Code` this service did not pick, for
+/// the same reason as [`bad_request_with_code`]: a withdrawn resource's refusal is its
+/// owner's, and only the SHAPE is this model's.
+pub fn forbidden_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+) -> ForbiddenException {
     ForbiddenException {
-        code: Some(ERROR_CODE_FORBIDDEN.to_string()),
+        code: Some(code.into()),
         message: Some(message.into()),
         request_id: Some(next_request_id()),
     }

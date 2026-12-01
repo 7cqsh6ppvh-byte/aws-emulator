@@ -227,15 +227,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The ARN is WITHDRAWN rather than merely forgotten — the record carries the class
-        // and the wording this service refuses a tagging call naming it with — because the
-        // member serving the next tagging call may be a sibling that cannot read this store,
-        // and would otherwise take the ARN at its word and report a deleted resource as a
-        // live, untagged one.
-        let (class, message) = crate::state::withdrawal_for(&state, &input.app_instance_user_arn);
+        // The ARN is WITHDRAWN rather than merely forgotten — the record carries the class,
+        // the `Code` and the wording this service refuses a tagging call naming it with —
+        // because the member serving the next tagging call may be a sibling that cannot read
+        // this store, and would otherwise take the ARN at its word and report a deleted
+        // resource as a live, untagged one.
+        let withdrawal = crate::state::withdrawal_for(&state, &input.app_instance_user_arn);
         tag_directory
             .lock()
-            .withdraw(&input.app_instance_user_arn, class, message);
+            .withdraw(&input.app_instance_user_arn, withdrawal);
         name_directory.lock().forget(&input.app_instance_user_arn);
         // A promotion cannot outlive the identity it was given to, so every record the
         // directory holds for this ARN goes: `DescribeAppInstanceAdmin` stops answering for

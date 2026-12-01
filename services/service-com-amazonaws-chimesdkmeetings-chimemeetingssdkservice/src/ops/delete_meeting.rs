@@ -229,11 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_ref()
             .and_then(|stored| stored.meeting.meeting_arn.as_deref())
         {
-            tags.withdraw(
-                arn,
-                ::service_common::chime_tags::WithdrawnClass::InvalidRequest,
-                crate::state::INVALID_MEETING_ID_MESSAGE,
-            );
+            tags.withdraw(arn, crate::state::ended_meeting_withdrawal());
         }
         // Both guards are released here, together: the first caller to reach either store
         // after this call sees the meeting gone AND its ARN withdrawn.

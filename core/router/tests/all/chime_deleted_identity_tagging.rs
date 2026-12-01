@@ -12,11 +12,12 @@
 //! declared tagging owner.
 //!
 //! RULE under test: the member that OWNS a Chime resource records, when it deletes it, that
-//! the resource's ARN is withdrawn — with the error class and the sentence that member serves
-//! for a tagging call naming it — in the family's shared ARN-keyed directory, and every member
-//! serving one of those three routes answers a withdrawn ARN with that refusal instead of
-//! reporting a deleted resource as a live, untagged one. A member serving the call cannot read
-//! the owner's store, so the record is the only thing that can tell it the resource is gone.
+//! the resource's ARN is withdrawn — with the error class, the `Code` and the sentence that
+//! member serves for a tagging call naming it — in the family's shared ARN-keyed directory,
+//! and every member serving one of those three routes answers a withdrawn ARN with that
+//! refusal instead of reporting a deleted resource as a live, untagged one. A member serving
+//! the call cannot read the owner's store, so the record is the only thing that can tell it
+//! the resource is gone.
 //!
 //! The table spans what the rule generalises over: which resource type the deleted ARN names
 //! (an app instance, an app instance user, an app instance bot), whether the delete was
@@ -24,9 +25,9 @@
 //! and followed by its `AppInstance`'s own delete, whether the resource carried tags when it
 //! was deleted, which of the three tagging routes is called, and which member serves that call
 //! — each of the five that bind the routes, plus a request that names no family host at all.
-//! The status, the error shape and the sentence are the owner's and are the same from every
-//! member; the refusal's `Code` is the serving member's own value for that class, which the
-//! table carries per member rather than leaving unasserted.
+//! The status, the error shape, the `Code` and the sentence are the OWNER's and are the same
+//! from every member: the `Code` is the member a client branches on, so a serving member that
+//! derived one of its own would answer a refusal the owner never serves for that ARN.
 
 use std::sync::Arc;
 
@@ -73,9 +74,9 @@ const EMULATOR_HOST: &str = "localhost:9297";
 /// Where a tagging call is addressed, and whether that address is served by the member that
 /// OWNS the resources deleted below: its own endpoint, and — because it is the family's
 /// declared tagging owner — a request naming no family endpoint at all. Whichever address the
-/// client used, the status, the error shape and the sentence for one ARN have to be the same;
-/// the refusal's `Code` is the serving member's own enum value for that class, which is why
-/// the table carries which member answered.
+/// client used, the whole refusal for one ARN — status, error shape, `Code` and sentence — has
+/// to be the same, so the second field says which member answered rather than which refusal to
+/// expect.
 const SERVING_HOSTS: [(&str, bool); 6] = [
     (IDENTITY_HOST, true),
     (MESSAGING_HOST, false),
@@ -496,11 +497,9 @@ async fn a_deleted_identity_resource_is_refused_by_every_member_serving_the_shar
 
         // The refusal the OWNER serves for the deleted ARN: a request addressed to a resource
         // whose `AppInstance` is gone is one this caller may no longer make, while a child
-        // deleted under a live instance leaves an ARN that names nothing. `own_code` is the
-        // `Code` the owner itself words that refusal with and `sibling_code` the one a member
-        // reading the owner's recorded class words it with — the same class, each member's own
-        // value for it.
-        let (status, error_type, own_code, sibling_code, message) = match deleted {
+        // deleted under a live instance leaves an ARN that names nothing. Every member answers
+        // that one refusal, `Code` included: the owner published it whole.
+        let (status, error_type, code, message) = match deleted {
             Deleted::Instance
             | Deleted::CascadedUser
             | Deleted::CascadedBot
@@ -508,24 +507,17 @@ async fn a_deleted_identity_resource_is_refused_by_every_member_serving_the_shar
                 403,
                 "ForbiddenException",
                 "Forbidden",
-                "Forbidden",
                 FORBIDDEN_REQUEST_MESSAGE.to_string(),
             ),
             Deleted::User | Deleted::Bot => (
                 400,
                 "BadRequestException",
                 "NotFound",
-                "BadRequest",
                 format!("resource {target} does not exist"),
             ),
         };
 
         for (host, served_by_owner) in SERVING_HOSTS {
-            let code = if served_by_owner {
-                own_code
-            } else {
-                sibling_code
-            };
             for (operation, method, route, body) in tagging_routes(&target) {
                 let reply = call(&router, method, host, &route, body.as_ref()).await;
                 assert_eq!(
@@ -536,8 +528,9 @@ async fn a_deleted_identity_resource_is_refused_by_every_member_serving_the_shar
                         reply.body["Message"].as_str(),
                     ),
                     (status, error_type, Some(code), Some(message.as_str())),
-                    "case {case:?} ({operation} at {host}, resource deleted): expected the \
-                     owner's refusal from whichever member serves the call, got {} {:?} {:?}",
+                    "case {case:?} ({operation} at {host}, served by the owner: \
+                     {served_by_owner}, resource deleted): expected the owner's whole refusal \
+                     from whichever member serves the call, got {} {:?} {:?}",
                     reply.status,
                     reply.error_type,
                     reply.body

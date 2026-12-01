@@ -68,6 +68,22 @@ pub fn lock_store_and_tag_directory<'stores>(
     (store, tags)
 }
 
+/// What a delete of a meeting records in the family's shared directory: the refusal THIS
+/// service serves for a tagging call naming the ARN of a meeting it no longer holds.
+///
+/// The class, the `Code` and the sentence are the ones [`invalid_meeting_id`] carries — the
+/// own-store arm of [`tagging_address_refusal`] for exactly that ARN — so what a sibling
+/// serves off the published record is what this service serves out of its own store, the
+/// `Code` a client branches on included.
+#[must_use]
+pub fn ended_meeting_withdrawal() -> ::service_common::chime_tags::Withdrawal {
+    ::service_common::chime_tags::Withdrawal::new(
+        ::service_common::chime_tags::WithdrawnClass::InvalidRequest,
+        BAD_REQUEST_CODE,
+        INVALID_MEETING_ID_MESSAGE,
+    )
+}
+
 /// The refusal a tagging call naming `resource_arn` earns, or `None` when the call may be
 /// served.
 ///
@@ -97,17 +113,22 @@ pub fn tagging_address_refusal(
         });
     }
     // An ARN another family member has WITHDRAWN — the resource it named was deleted by the
-    // service that owns it — is refused with that owner's class and wording, read from the
-    // shared directory because this store cannot see a sibling's resources.
-    let withdrawn = directory
-        .withdrawn_refusal(resource_arn)
-        .map(|refusal| (refusal.class, refusal.message.to_string()));
-    withdrawn.map(|(class, message)| match class {
-        ::service_common::chime_tags::WithdrawnClass::InvalidRequest => {
-            TaggingAddressRefusal::BadRequest(bad_request(message))
-        }
-        ::service_common::chime_tags::WithdrawnClass::Forbidden => {
-            TaggingAddressRefusal::Forbidden(forbidden(message))
-        }
-    })
+    // service that owns it — is refused with that owner's refusal, read from the shared
+    // directory because this store cannot see a sibling's resources. Only the CLASS is
+    // mapped, onto the shape THIS model declares for it; the `Code` a client branches on and
+    // the sentence are the owner's, carried through unchanged.
+    directory.withdrawn_refusal(resource_arn).cloned().map(
+        |::service_common::chime_tags::Withdrawal {
+             class,
+             code,
+             message,
+         }| match class {
+            ::service_common::chime_tags::WithdrawnClass::InvalidRequest => {
+                TaggingAddressRefusal::BadRequest(bad_request_with_code(code, message))
+            }
+            ::service_common::chime_tags::WithdrawnClass::Forbidden => {
+                TaggingAddressRefusal::Forbidden(forbidden_with_code(code, message))
+            }
+        },
+    )
 }

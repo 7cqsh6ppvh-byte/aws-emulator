@@ -252,8 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|arn| crate::state::names_identity_resource(arn)),
         );
         for arn in &withdrawn {
-            let (class, message) = crate::state::withdrawal_for(&state, arn);
-            tags.withdraw(arn, class, message);
+            tags.withdraw(arn, crate::state::withdrawal_for(&state, arn));
         }
         drop(tags);
 

@@ -101,7 +101,9 @@ pub enum Tagged {
 /// The class, not a shape: every member of the family declares its own error shapes, so
 /// the member that SERVES the call maps this onto the shape its own model declares. The
 /// owner chooses the class because which one is right is a fact about the owner's
-/// resource, not about which endpoint the client happened to address.
+/// resource, not about which endpoint the client happened to address. It picks the SHAPE
+/// and so the status; the `Code` inside that shape is published beside it
+/// ([`Withdrawal`]), because one class covers more than one code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WithdrawnClass {
     /// The request named an identifier the owner no longer holds, so the input is invalid:
@@ -112,14 +114,41 @@ pub enum WithdrawnClass {
     Forbidden,
 }
 
-/// The refusal recorded for one withdrawn ARN: the class the owner chose and the wording
-/// it serves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WithdrawnRefusal<'a> {
-    /// Which error class the serving member must answer with.
+/// The refusal recorded for one withdrawn ARN: the class the owner chose, the `Code` it
+/// puts in that shape, and the wording it serves.
+///
+/// All THREE are published, and the member serving the call re-derives none of them: a
+/// client branches on the `Code`, and one class carries more than one of them — a member
+/// whose shape for an absent resource is the family's `BadRequestException` identifies that
+/// absence by its own code — so a serving member that chose a code from the class alone
+/// would answer a code the owner itself never serves for that ARN. Every family model
+/// admits the codes the members publish: four declare `Code` as the same `ErrorCode` enum
+/// and the fifth as a free string (`smithy_query(query="shape",shape="ErrorCode")`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Withdrawal {
+    /// Which error class — and so which status — the serving member must answer with.
     pub class: WithdrawnClass,
-    /// The message the owning member words that refusal with.
-    pub message: &'a str,
+    /// The `Code` member of that refusal, as the OWNER serves it.
+    pub code: String,
+    /// The `Message` member of that refusal, as the OWNER words it.
+    pub message: String,
+}
+
+impl Withdrawal {
+    /// The refusal a member publishes for an ARN it has stopped holding: the class, the
+    /// `Code` and the wording it would itself answer a tagging call naming that ARN with.
+    #[must_use]
+    pub fn new(
+        class: WithdrawnClass,
+        code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            class,
+            code: code.into(),
+            message: message.into(),
+        }
+    }
 }
 
 /// The directory itself: the tags of every tagged resource, keyed by resource ARN.
@@ -131,10 +160,9 @@ pub struct ChimeTagDirectory {
     tags: BTreeMap<String, BTreeMap<String, String>>,
     /// The order resources were first tagged in, so the oldest can be dropped first.
     order: VecDeque<String>,
-    /// The ARNs whose OWNING member has deleted the resource, each with the error class
-    /// and the wording that member serves for a tagging call naming it
-    /// ([`ChimeTagDirectory::withdraw`]).
-    withdrawn: BTreeMap<String, (WithdrawnClass, String)>,
+    /// The ARNs whose OWNING member has deleted the resource, each with the refusal that
+    /// member serves for a tagging call naming it ([`ChimeTagDirectory::withdraw`]).
+    withdrawn: BTreeMap<String, Withdrawal>,
     /// The order those ARNs were withdrawn in, so the oldest can be dropped first.
     withdrawn_order: VecDeque<String>,
 }
@@ -220,24 +248,19 @@ impl ChimeTagDirectory {
     /// Drop every tag of `resource_arn` AND record that the member owning the resource has
     /// deleted it, so a later tagging call naming that ARN is refused instead of served.
     ///
-    /// The owning member calls this from its own delete; `class` and `message` are the
-    /// error class and the wording IT serves for a tagging call naming an id it no longer
-    /// holds, so the member that happens to serve that call answers the owner's refusal
-    /// rather than one of its own. The record has to live here rather than in that member's
-    /// own store because the family's three generic tagging routes are served by ONE member
-    /// for every member's resource (see this module's header): the member serving the call
-    /// cannot read a sibling's store, so without this it would report a deleted resource as
-    /// a live, untagged one.
-    pub fn withdraw(
-        &mut self,
-        resource_arn: &str,
-        class: WithdrawnClass,
-        message: impl Into<String>,
-    ) {
+    /// The owning member calls this from its own delete; `refusal` is the class, the `Code`
+    /// and the wording IT serves for a tagging call naming an id it no longer holds, so the
+    /// member that happens to serve that call answers the owner's refusal rather than one of
+    /// its own. The record has to live here rather than in that member's own store because
+    /// the family's three generic tagging routes are served by ONE member for every member's
+    /// resource (see this module's header): the member serving the call cannot read a
+    /// sibling's store, so without this it would report a deleted resource as a live,
+    /// untagged one.
+    pub fn withdraw(&mut self, resource_arn: &str, refusal: Withdrawal) {
         self.forget(resource_arn);
         if self
             .withdrawn
-            .insert(resource_arn.to_string(), (class, message.into()))
+            .insert(resource_arn.to_string(), refusal)
             .is_none()
         {
             self.withdrawn_order.push_back(resource_arn.to_string());
@@ -253,17 +276,12 @@ impl ChimeTagDirectory {
     /// that resource has deleted it, or `None` when no member has withdrawn the ARN.
     ///
     /// Every member that serves a tagging call reads this, so whichever one the request
-    /// reached answers a dangling ARN the same way — with the OWNER's class and wording,
-    /// each mapped onto the error shape the SERVING member's own model declares for that
-    /// class.
+    /// reached answers a dangling ARN the same way — with the OWNER's class, `Code` and
+    /// wording, the class mapped onto the error shape the SERVING member's own model
+    /// declares for it and the other two carried through unchanged.
     #[must_use]
-    pub fn withdrawn_refusal(&self, resource_arn: &str) -> Option<WithdrawnRefusal<'_>> {
-        self.withdrawn
-            .get(resource_arn)
-            .map(|(class, message)| WithdrawnRefusal {
-                class: *class,
-                message,
-            })
+    pub fn withdrawn_refusal(&self, resource_arn: &str) -> Option<&Withdrawal> {
+        self.withdrawn.get(resource_arn)
     }
 
     /// Drop any withdrawal recorded for `resource_arn`, so the ARN reads as a live one
@@ -484,18 +502,21 @@ mod tests {
             arn: &'static str,
             tagged: Vec<(&'static str, &'static str)>,
             class: WithdrawnClass,
+            code: &'static str,
             message: &'static str,
         }
         // Rows span what the rule generalises over: which member's resource type the ARN
-        // names, whether the resource carried tags, and which class and wording its owner
-        // serves — the owner chooses the class, so a member serving the call cannot
-        // re-dress one owner's refusal as another's.
+        // names, whether the resource carried tags, and which class, code and wording its
+        // owner serves — including TWO codes under the one invalid-request class, because
+        // the members word an absent resource's code differently — so a member serving the
+        // call cannot re-dress one owner's refusal as another's.
         let rows = [
             Row {
                 case: "a tagged resource of one member",
                 arn: "arn:aws:chime:us-east-1:000000000000:meeting/m1",
                 tagged: vec![("env", "dev"), ("team", "core")],
                 class: WithdrawnClass::InvalidRequest,
+                code: "BadRequest",
                 message: "Invalid meeting id",
             },
             Row {
@@ -503,13 +524,25 @@ mod tests {
                 arn: "arn:aws:chime:eu-west-1:000000000000:meeting/m2",
                 tagged: Vec::new(),
                 class: WithdrawnClass::InvalidRequest,
+                code: "BadRequest",
                 message: "Invalid meeting id",
+            },
+            Row {
+                case: "a resource of a member that codes an absent one as not found",
+                arn: "arn:aws:chime:us-east-1:000000000000:app-instance/ai1/user/u1",
+                tagged: vec![("env", "prod")],
+                class: WithdrawnClass::InvalidRequest,
+                code: "NotFound",
+                message: "AppInstanceUser \
+                          arn:aws:chime:us-east-1:000000000000:app-instance/ai1/user/u1 \
+                          does not exist",
             },
             Row {
                 case: "a resource of another member, refused as a revoked one",
                 arn: "arn:aws:chime:us-east-1:000000000000:app-instance/ai1",
                 tagged: vec![("k", "v")],
                 class: WithdrawnClass::Forbidden,
+                code: "Forbidden",
                 message: "You are not allowed to make this request.",
             },
         ];
@@ -519,9 +552,11 @@ mod tests {
             arn,
             tagged,
             class,
+            code,
             message,
         } in rows
         {
+            let published = Withdrawal::new(class, code, message);
             directory.tag(arn, pairs(&tagged));
             assert_eq!(
                 directory.withdrawn_refusal(arn),
@@ -529,11 +564,11 @@ mod tests {
                 "case {case:?}: a live resource is not withdrawn"
             );
 
-            directory.withdraw(arn, class, message);
+            directory.withdraw(arn, published.clone());
             assert_eq!(
                 directory.withdrawn_refusal(arn),
-                Some(WithdrawnRefusal { class, message }),
-                "case {case:?}: expected the owner's class and wording, got {:?}",
+                Some(&published),
+                "case {case:?}: expected the owner's class, code and wording, got {:?}",
                 directory.withdrawn_refusal(arn)
             );
             assert!(
@@ -543,10 +578,10 @@ mod tests {
             );
             // Repeating the withdrawal answers the same, and an ARN no member withdrew is
             // untouched by it.
-            directory.withdraw(arn, class, message);
+            directory.withdraw(arn, published.clone());
             assert_eq!(
                 directory.withdrawn_refusal(arn),
-                Some(WithdrawnRefusal { class, message }),
+                Some(&published),
                 "case {case:?}: a repeated withdrawal changed the refusal"
             );
             assert_eq!(
@@ -564,25 +599,27 @@ mod tests {
         // be released by the create: otherwise a sibling serving a tagging call would refuse
         // a resource that exists.
         let mut directory = ChimeTagDirectory::default();
-        // Rows: whether the re-created resource carries tags, and which class the earlier
-        // delete recorded.
+        // Rows: whether the re-created resource carries tags, and which class and code the
+        // earlier delete recorded.
         let rows = [
             (
                 "a resource re-created with tags after a revoking delete",
                 "arn:aws:chime:us-east-1:000000000000:app-instance/ai1/user/u1",
                 vec![("env", "prod")],
                 WithdrawnClass::Forbidden,
+                "Forbidden",
             ),
             (
                 "a resource re-created with no tags after an invalid-request delete",
                 "arn:aws:chime:eu-west-1:000000000000:app-instance/ai2/bot/b1",
                 Vec::new(),
                 WithdrawnClass::InvalidRequest,
+                "NotFound",
             ),
         ];
 
-        for (case, arn, tagged, class) in rows {
-            directory.withdraw(arn, class, "gone");
+        for (case, arn, tagged, class, code) in rows {
+            directory.withdraw(arn, Withdrawal::new(class, code, "gone"));
             assert!(
                 directory.readmit(arn),
                 "case {case:?}: expected the readmission to report the withdrawal it released"
@@ -621,7 +658,10 @@ mod tests {
             "arn:aws:chime:us-east-1:000000000000:meeting/m1".to_string(),
         ];
         for arn in &held {
-            directory.withdraw(arn, WithdrawnClass::InvalidRequest, "gone");
+            directory.withdraw(
+                arn,
+                Withdrawal::new(WithdrawnClass::InvalidRequest, "NotFound", "gone"),
+            );
         }
 
         let mut under = directory.withdrawn_at_or_under(parent);

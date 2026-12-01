@@ -172,11 +172,30 @@ fn refusal_request_id() -> Option<String> {
     Some(::service_common::query_error_envelope::new_request_id())
 }
 
+/// The `Code` every `BadRequestException` of this service carries: the request broke a rule
+/// the service enforces, which is the fact the shape itself states.
+pub const BAD_REQUEST_CODE: &str = "BadRequest";
+
 /// `BadRequestException`'s payload: the request broke a rule the service enforces but the
 /// model cannot express, so the boundary validator passed it.
 pub fn bad_request(message: impl Into<String>) -> BadRequestException {
+    bad_request_with_code(BAD_REQUEST_CODE, message)
+}
+
+/// `BadRequestException`'s payload carrying a `Code` this service did not pick: the one the
+/// member owning a WITHDRAWN resource published for a tagging call naming its ARN
+/// (`::service_common::chime_tags::Withdrawal`).
+///
+/// Only the SHAPE and the `RequestId` are this service's — the shape is what THIS model
+/// declares, the id names THIS call. The `Code` and the sentence are the owner's, because
+/// they state a fact about the owner's resource and the `Code` is what a client branches on,
+/// so a code picked here instead would be one the owner never serves for that ARN.
+pub fn bad_request_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+) -> BadRequestException {
     BadRequestException {
-        code: Some("BadRequest".to_string()),
+        code: Some(code.into()),
         message: Some(message.into()),
         request_id: refusal_request_id(),
     }
@@ -373,13 +392,27 @@ pub fn meeting_ended() -> NotFoundException {
     }
 }
 
+/// The `Code` every `ForbiddenException` of this service carries: access to the resource is
+/// revoked for good, which is the fact the shape itself states.
+pub const FORBIDDEN_CODE: &str = "Forbidden";
+
 /// `ForbiddenException`'s payload wording `message`: the refusal for access that is
 /// revoked for good rather than for a resource the request could not name
 /// (`ForbiddenException` is documented "The client is permanently forbidden from making
 /// the request").
 pub fn forbidden(message: impl Into<String>) -> ForbiddenException {
+    forbidden_with_code(FORBIDDEN_CODE, message)
+}
+
+/// `ForbiddenException`'s payload carrying a `Code` this service did not pick, for the same
+/// reason as [`bad_request_with_code`]: a withdrawn resource's refusal is its OWNER's, and
+/// only the shape and the request id are this model's.
+pub fn forbidden_with_code(
+    code: impl Into<String>,
+    message: impl Into<String>,
+) -> ForbiddenException {
     ForbiddenException {
-        code: Some("Forbidden".to_string()),
+        code: Some(code.into()),
         message: Some(message.into()),
         request_id: refusal_request_id(),
     }

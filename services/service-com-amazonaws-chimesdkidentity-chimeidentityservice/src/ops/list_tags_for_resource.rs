@@ -171,13 +171,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(match refusal {
                 crate::state::TaggingArnRefusal::BadRequest { code, message } => {
                     ListTagsForResourceErrorModeled::BadRequestException(BadRequestException {
-                        code: Some(code.to_string()),
+                        code: Some(code),
                         message: Some(message),
                     })
                 }
                 crate::state::TaggingArnRefusal::Forbidden { code, message } => {
                     ListTagsForResourceErrorModeled::ForbiddenException(ForbiddenException {
-                        code: Some(code.to_string()),
+                        code: Some(code),
                         message: Some(message),
                     })
                 }

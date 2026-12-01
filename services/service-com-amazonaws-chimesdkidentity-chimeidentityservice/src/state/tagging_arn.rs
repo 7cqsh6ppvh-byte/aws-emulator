@@ -32,25 +32,23 @@
 //! differently either.
 //!
 //! The same rule read the other way round is what this service's own deletes PUBLISH:
-//! [`withdrawal_for`] answers, for an ARN this service has just stopped holding, the class
-//! and the wording a tagging call naming it earns here, and a delete records that pair in
-//! the shared directory. Both directions are then one statement of the rule, so the refusal
-//! a sibling serves for one of this service's deleted ARNs is the refusal this service
-//! serves for it.
+//! [`withdrawal_for`] answers, for an ARN this service has just stopped holding, the class,
+//! the `Code` and the wording a tagging call naming it earns here, and a delete records that
+//! refusal in the shared directory. Both directions read the one refusal
+//! ([`unresolved_tagging_refusal`]) and neither restates a class, a code or a sentence of
+//! its own, so the refusal a sibling serves for one of this service's deleted ARNs is the
+//! refusal this service serves for it — `Code` included, which is the member a client
+//! branches on.
 
 use ::std::sync::MutexGuard;
 
-use ::service_common::chime_tags::{ChimeTagDirectory, WithdrawnClass};
+use ::service_common::chime_tags::{ChimeTagDirectory, Withdrawal, WithdrawnClass};
 
 use super::unresolved_arn::{FORBIDDEN_CODE, NOT_FOUND_CODE};
 use super::{
     ComAmazonawsChimesdkidentityChimeidentityserviceState, UnresolvedArn,
     FORBIDDEN_REQUEST_MESSAGE,
 };
-
-/// The `Code` a refusal carries when the member owning the resource states a tagging call
-/// naming it as an invalid request.
-const BAD_REQUEST_CODE: &str = "BadRequest";
 
 /// The `Code` the modelled `ResourceLimitExceededException` (HTTP 400) carries.
 pub const RESOURCE_LIMIT_EXCEEDED_CODE: &str = "ResourceLimitExceeded";
@@ -81,14 +79,14 @@ pub enum TaggingArnRefusal {
     /// The modelled `BadRequestException` (HTTP 400).
     BadRequest {
         /// The refusal's `Code` member, which is what a client branches on.
-        code: &'static str,
+        code: String,
         /// The refusal's `Message` member.
         message: String,
     },
     /// The modelled `ForbiddenException` (HTTP 403).
     Forbidden {
         /// The refusal's `Code` member.
-        code: &'static str,
+        code: String,
         /// The refusal's `Message` member.
         message: String,
     },
@@ -103,38 +101,62 @@ fn absent_resource_message(resource_arn: &str) -> String {
     format!("resource {resource_arn} does not exist")
 }
 
-/// What a delete of `resource_arn` records in the family's shared directory: the class and
-/// the wording THIS service answers a tagging call naming that ARN with, now that it holds
-/// no resource under it.
+/// The refusal THIS service serves for a tagging call naming an ARN its own store holds no
+/// resource under, for each reason it can hold none.
+///
+/// The ONE statement of that rule, read in both directions: forwards by the own-store half
+/// of [`tagging_arn_refusal`], and backwards by [`withdrawal_for`], which publishes this
+/// very refusal for an ARN a delete has just released. Neither direction states a class, a
+/// `Code` or a sentence of its own, so the refusal served off the published record and the
+/// refusal served out of this store are one value, down to the `Code` a client branches on.
+fn unresolved_tagging_refusal(
+    unresolved: UnresolvedArn,
+    resource_arn: &str,
+) -> TaggingArnRefusal {
+    match unresolved {
+        // The `AppInstance` this ARN belongs to has been deleted, so it can no longer serve
+        // a read or a write of its own tags or of a cascaded-away child's: the answer is the
+        // modelled permanent refusal.
+        UnresolvedArn::DeletedAppInstance => TaggingArnRefusal::Forbidden {
+            code: FORBIDDEN_CODE.to_string(),
+            message: FORBIDDEN_REQUEST_MESSAGE.to_string(),
+        },
+        // These operations model no 404 shape, so an ARN that names no resource this service
+        // serves tagging for is refused with the modelled `BadRequestException` carrying the
+        // `NotFound` error code.
+        UnresolvedArn::NeverExisted => TaggingArnRefusal::BadRequest {
+            code: NOT_FOUND_CODE.to_string(),
+            message: absent_resource_message(resource_arn),
+        },
+    }
+}
+
+/// What a delete of `resource_arn` records in the family's shared directory: the class, the
+/// `Code` and the wording THIS service answers a tagging call naming that ARN with, now that
+/// it holds no resource under it.
 ///
 /// A delete withdraws an ARN rather than only dropping its tags because the member that
 /// serves the next tagging call naming it may be a sibling, which cannot read this store:
 /// without the record it would take the ARN at its word and report a deleted resource as a
-/// live, untagged one. The pair comes from the same [`super::UnresolvedArn`] reading the
-/// own-store half of [`tagging_arn_refusal`] answers with, so what a sibling serves and what
-/// this service serves for one of its own deleted ARNs cannot drift apart.
+/// live, untagged one. The refusal published is the one [`unresolved_tagging_refusal`]
+/// states, the same value the own-store half of [`tagging_arn_refusal`] answers with, so
+/// what a sibling serves and what this service serves for one of its own deleted ARNs cannot
+/// drift apart — the record carries the `Code` instead of leaving the serving member to
+/// re-derive one from the class, which is what let the two disagree.
 ///
 /// Call it with the store AFTER the removal, so the ARN already reads as one this service
 /// does not hold.
 pub fn withdrawal_for(
     store: &ComAmazonawsChimesdkidentityChimeidentityserviceState,
     resource_arn: &str,
-) -> (WithdrawnClass, String) {
-    match store.unresolved_arn(resource_arn) {
-        // The `AppInstance` this ARN belongs to is gone, so a tagging call naming it — or
-        // naming one of the children the delete cascaded away — is a request this caller may
-        // no longer make.
-        UnresolvedArn::DeletedAppInstance => (
-            WithdrawnClass::Forbidden,
-            FORBIDDEN_REQUEST_MESSAGE.to_string(),
-        ),
-        // A child deleted on its own, under an `AppInstance` that is still live: nothing
-        // this service holds carries the ARN any more, which is an invalid request rather
-        // than a revoked one.
-        UnresolvedArn::NeverExisted => (
-            WithdrawnClass::InvalidRequest,
-            absent_resource_message(resource_arn),
-        ),
+) -> Withdrawal {
+    match unresolved_tagging_refusal(store.unresolved_arn(resource_arn), resource_arn) {
+        TaggingArnRefusal::BadRequest { code, message } => {
+            Withdrawal::new(WithdrawnClass::InvalidRequest, code, message)
+        }
+        TaggingArnRefusal::Forbidden { code, message } => {
+            Withdrawal::new(WithdrawnClass::Forbidden, code, message)
+        }
     }
 }
 
@@ -183,40 +205,24 @@ pub fn tagging_arn_refusal(
     // it does not, which is what decides the refusal.
     let unresolved = (!store.taggable(resource_arn)).then(|| store.unresolved_arn(resource_arn));
     if let Some(unresolved) = unresolved {
-        return Some(match unresolved {
-            // The AppInstance this ARN belongs to has been deleted, so it can no longer
-            // serve a read or a write of its own tags or of a cascaded-away child's: the
-            // answer is the modelled permanent refusal.
-            UnresolvedArn::DeletedAppInstance => TaggingArnRefusal::Forbidden {
-                code: FORBIDDEN_CODE,
-                message: FORBIDDEN_REQUEST_MESSAGE.to_string(),
-            },
-            // These operations model no 404 shape, so an ARN that names no resource this
-            // service serves tagging for is refused with the modelled `BadRequestException`
-            // carrying the `NotFound` error code.
-            UnresolvedArn::NeverExisted => TaggingArnRefusal::BadRequest {
-                code: NOT_FOUND_CODE,
-                message: absent_resource_message(resource_arn),
-            },
-        });
+        return Some(unresolved_tagging_refusal(unresolved, resource_arn));
     }
 
     // An ARN whose OWNING member has deleted the resource it named is refused with that
-    // member's own class and wording: this service serves the family's shared tagging routes
-    // for every member's resource and cannot read a sibling's store, so the fact that the
-    // resource is gone is read from the shared directory its owner recorded it in, and each
-    // class is mapped onto the shape THIS model declares.
-    let withdrawn = directory
-        .withdrawn_refusal(resource_arn)
-        .map(|refusal| (refusal.class, refusal.message.to_string()));
-    withdrawn.map(|(class, message)| match class {
-        WithdrawnClass::InvalidRequest => TaggingArnRefusal::BadRequest {
-            code: BAD_REQUEST_CODE,
-            message,
+    // member's own refusal: this service serves the family's shared tagging routes for every
+    // member's resource and cannot read a sibling's store, so the fact that the resource is
+    // gone is read from the shared directory its owner recorded it in. Only the CLASS is
+    // mapped, onto the shape THIS model declares for it; the `Code` and the sentence are the
+    // owner's, carried through unchanged, because a code re-derived from the class here
+    // would differ from the one the owner itself serves for that ARN.
+    directory.withdrawn_refusal(resource_arn).cloned().map(
+        |Withdrawal {
+             class,
+             code,
+             message,
+         }| match class {
+            WithdrawnClass::InvalidRequest => TaggingArnRefusal::BadRequest { code, message },
+            WithdrawnClass::Forbidden => TaggingArnRefusal::Forbidden { code, message },
         },
-        WithdrawnClass::Forbidden => TaggingArnRefusal::Forbidden {
-            code: FORBIDDEN_CODE,
-            message,
-        },
-    })
+    )
 }
