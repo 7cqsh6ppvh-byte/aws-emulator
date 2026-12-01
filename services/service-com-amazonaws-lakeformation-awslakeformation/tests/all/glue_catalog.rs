@@ -229,6 +229,27 @@ pub async fn create_table(router: &MultiServiceRouter, database: &str, name: &st
     );
 }
 
+/// Create a Glue table in `database` from a whole `TableInput`, asserting Glue accepted it.
+///
+/// For a suite that has to vary what the create sends — the COLUMNS the catalog records for
+/// the table, say — where [`create_table`] sends only the name.
+pub async fn create_table_with_input(
+    router: &MultiServiceRouter,
+    database: &str,
+    input: &Value,
+) {
+    let (status, body) = glue(
+        router,
+        "CreateTable",
+        &json!({ "DatabaseName": database, "TableInput": input }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case create table {database}.{input:?}: expected 200, got {status} {body:?}"
+    );
+}
+
 /// Create a Glue database from a whole `DatabaseInput`, asserting Glue accepted it.
 ///
 /// For a suite that has to vary what the create sends — the Lake Formation defaults a

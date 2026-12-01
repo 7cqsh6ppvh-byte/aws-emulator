@@ -7,7 +7,10 @@
 //! REPLACING whatever was there ("This API replaces the current list of data lake admins
 //! with the new list being passed"), so `GetDataLakeSettings` reads back exactly the
 //! structure this call sent and `ListPermissions` renders the create-database default this
-//! call left in force. Settings the service cannot store are refused with the modelled
+//! call left in force. One member is excepted, because the model excepts it: the IdP
+//! settings a request omits are PRESERVED rather than cleared, field by field
+//! ([`crate::state::merged_idp_settings`]). Settings the service cannot store are refused
+//! with the modelled
 //! `InvalidInputException` (`crate::state::validate_data_lake_settings`), and the per-catalog
 //! map's ceiling ([`crate::state::MAX_DATA_LAKE_SETTINGS_CATALOGS`]) is enforced here, the
 //! single site that inserts into it.
@@ -189,14 +192,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A full REPLACEMENT, not a merge: "To add an admin, fetch the current list and add
         // the new admin to that list and pass that list in this API."
+        //
+        // With ONE member excepted, because the model excepts it: "if you omit
+        // `IdpSettings` from a `PutDataLakeSettings` request, Lake Formation preserves your
+        // stored IdP settings", and the fields inside it are preserved one by one the same
+        // way ([`crate::state::merged_idp_settings`]).
         let administrators = input
             .data_lake_settings
             .data_lake_admins
             .as_ref()
             .map_or(0, Vec::len);
-        store
-            .data_lake_settings
-            .insert(catalog_id.clone(), input.data_lake_settings);
+        let idp_settings = crate::state::merged_idp_settings(
+            store
+                .data_lake_settings
+                .get(&catalog_id)
+                .and_then(|stored| stored.idp_settings.as_ref()),
+            input.data_lake_settings.idp_settings.as_ref(),
+        );
+        let written = DataLakeSettings {
+            idp_settings,
+            ..input.data_lake_settings
+        };
+        store.data_lake_settings.insert(catalog_id.clone(), written);
         drop(store);
 
         // The audit record for a state change: who, what, where, outcome. No secret and

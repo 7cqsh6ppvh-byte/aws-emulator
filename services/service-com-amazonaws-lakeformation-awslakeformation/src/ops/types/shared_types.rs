@@ -210,10 +210,28 @@ pub struct DataLakePrincipal {
     pub data_lake_principal_identifier: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#RowFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct RowFilter {
+    pub filter_expression: Option<String>,
+    pub all_rows_wildcard: Option<AllRowsWildcard>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#AllRowsWildcard")]
+#[derive(Debug, Clone, Default)]
+pub struct AllRowsWildcard {
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#Condition")]
 #[derive(Debug, Clone, Default)]
 pub struct Condition {
     pub expression: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#GlueEncryptionException")]
+#[derive(Debug, Clone, Default)]
+pub struct GlueEncryptionException {
+    pub message: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#AlreadyExistsException")]
@@ -275,18 +293,6 @@ pub struct DataCellsFilter {
     pub column_names: Option<Vec<String>>,
     pub column_wildcard: Option<ColumnWildcard>,
     pub version_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#RowFilter")]
-#[derive(Debug, Clone, Default)]
-pub struct RowFilter {
-    pub filter_expression: Option<String>,
-    pub all_rows_wildcard: Option<AllRowsWildcard>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#AllRowsWildcard")]
-#[derive(Debug, Clone, Default)]
-pub struct AllRowsWildcard {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#ExternalFilteringConfiguration")]
@@ -364,6 +370,7 @@ pub struct DataLakeSettings {
     pub allow_full_table_external_data_access: Option<bool>,
     pub external_data_filtering_allow_list: Option<Vec<DataLakePrincipal>>,
     pub authorized_session_tag_value_list: Option<Vec<String>>,
+    pub idp_settings: Option<IdpSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#PrincipalPermissions")]
@@ -371,6 +378,13 @@ pub struct DataLakeSettings {
 pub struct PrincipalPermissions {
     pub principal: Option<DataLakePrincipal>,
     pub permissions: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#IdpSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct IdpSettings {
+    pub scope: Option<Vec<DataLakePrincipal>>,
+    pub use_iam_role_grants: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#PrincipalResourcePermissions")]
@@ -411,12 +425,6 @@ pub struct ColumnLFTag {
     pub lf_tags: Option<Vec<LFTagPair>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#GlueEncryptionException")]
-#[derive(Debug, Clone, Default)]
-pub struct GlueEncryptionException {
-    pub message: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.lakeformation#RLSPolicy")]
 #[derive(Debug, Clone, Default)]
 pub struct RLSPolicy {
@@ -441,7 +449,7 @@ pub struct PermissionTypeMismatchException {
 }
 
 /// The values `AnyResourceSupportedTypes` accepts on the wire.
-pub const ANY_RESOURCE_SUPPORTED_TYPES_VALUES: &[&str] = &["TABLE"];
+pub const ANY_RESOURCE_SUPPORTED_TYPES_VALUES: &[&str] = &["ALL", "TABLE"];
 
 
 /// The values `ApplicationStatus` accepts on the wire.
@@ -450,6 +458,10 @@ pub const APPLICATION_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 /// The values `ComparisonOperator` accepts on the wire.
 pub const COMPARISON_OPERATOR_VALUES: &[&str] = &["BEGINS_WITH", "BETWEEN", "CONTAINS", "EQ", "GE", "GT", "IN", "LE", "LT", "NE", "NOT_CONTAINS"];
+
+
+/// The values `ContextAttributeProviderType` accepts on the wire.
+pub const CONTEXT_ATTRIBUTE_PROVIDER_TYPE_VALUES: &[&str] = &["IAM", "IDP"];
 
 
 /// The values `CredentialsScope` accepts on the wire.
@@ -462,6 +474,10 @@ pub const DATA_LAKE_RESOURCE_TYPE_VALUES: &[&str] = &["ANY_RESOURCE", "CATALOG",
 
 /// The values `EnableStatus` accepts on the wire.
 pub const ENABLE_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `FederationSourceErrorCode` accepts on the wire.
+pub const FEDERATION_SOURCE_ERROR_CODE_VALUES: &[&str] = &["AccessDeniedException", "EntityNotFoundException", "InternalServiceException", "InvalidInputException", "InvalidResponseException", "OperationNotSupportedException", "ThrottlingException"];
 
 
 /// The values `FieldNameString` accepts on the wire.

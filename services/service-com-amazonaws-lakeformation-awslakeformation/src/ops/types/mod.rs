@@ -15,6 +15,7 @@
 //! ambiguous inside `ops` (`E0659`).
 
 pub mod add_lf_tags_to_resource_types;
+pub mod analyze_access_types;
 pub mod assume_decorated_role_with_saml_types;
 pub mod attach_rls_policy_types;
 pub mod batch_grant_permissions_types;
@@ -89,6 +90,8 @@ pub mod update_table_storage_optimizer_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_lf_tags_to_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use analyze_access_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use assume_decorated_role_with_saml_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

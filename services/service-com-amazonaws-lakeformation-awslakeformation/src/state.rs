@@ -23,6 +23,9 @@ use crate::ops::types::{
 /// buckets. See [`missing_grant_entity`].
 use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 
+/// What a principal EFFECTIVELY holds on one resource, and what contributed to it: the
+/// question `AnalyzeAccess` answers, computed from the records the stores below hold.
+mod access_analysis;
 /// What a Data Catalog TABLE is created carrying — the grants its creation makes, beside
 /// the setting-driven [`default_database_grants`] — and how one of them is taken away.
 /// Re-exported, so a handler reaches both under `crate::state::` like every other part of
@@ -34,6 +37,9 @@ mod function_access;
 /// One grant, from the request that asks for it to the records it writes: the path
 /// `GrantPermissions` and `BatchGrantPermissions` share.
 mod grant_requests;
+/// The IdP settings of a Data Catalog: what a write leaves stored, and the defaults a
+/// catalog that has none is under.
+mod idp_settings;
 mod implicit_table_grants;
 /// WHICH permissions each kind of Lake Formation resource can hold, and the refusal a
 /// grant naming one it cannot draws.
@@ -50,9 +56,11 @@ mod reported_grants;
 /// One revoke, from the request that asks for it to the records it trims: the path
 /// `RevokePermissions` and `BatchRevokePermissions` share.
 mod revoke_requests;
+pub use access_analysis::*;
 pub use creator_table_grants::*;
 pub use function_access::*;
 pub use grant_requests::*;
+pub use idp_settings::*;
 pub use implicit_table_grants::*;
 pub use permission_scopes::*;
 pub use principals::*;
@@ -806,8 +814,10 @@ pub fn iam_access_control_default_permissions() -> Vec<PrincipalPermissions> {
 ///
 /// Nothing has been designated yet, so the two administrator lists and the two list members
 /// that name accounts read back EMPTY, while every member whose absence the model gives a
-/// meaning of its own — the two nullable flags, and `Parameters` — is left absent rather
-/// than filled with a value nothing set.
+/// meaning of its own — the two nullable flags, `Parameters`, and the IdP settings ("if you
+/// have not stored IdP settings, `GetDataLakeSettings` omits `IdpSettings`", whose own
+/// defaults then apply — [`use_iam_role_grants`]) — is left absent rather than filled with a
+/// value nothing set.
 pub fn default_data_lake_settings() -> DataLakeSettings {
     DataLakeSettings {
         data_lake_admins: Some(Vec::new()),
@@ -820,6 +830,7 @@ pub fn default_data_lake_settings() -> DataLakeSettings {
         allow_full_table_external_data_access: None,
         external_data_filtering_allow_list: Some(Vec::new()),
         authorized_session_tag_value_list: Some(Vec::new()),
+        idp_settings: None,
     }
 }
 
@@ -866,7 +877,7 @@ fn is_iam_access_control_default(entry: &PrincipalPermissions) -> bool {
 /// not — the message of the modelled `InvalidInputException` `PutDataLakeSettings` answers
 /// with.
 ///
-/// Four rules the model states but cannot express as constraints:
+/// Five rules the model states but cannot express as constraints:
 ///
 /// * every designated administrator is an IAM user or an IAM role — "A list of Lake
 ///   Formation principals. Supported principals are IAM users or IAM roles."
@@ -884,6 +895,8 @@ fn is_iam_access_control_default(entry: &PrincipalPermissions) -> bool {
 /// * each create-default member is the empty list or the single entry that selects "Use
 ///   only IAM access control" — "The only permitted values are an empty array or an array
 ///   that contains a single JSON object that grants ALL to IAM_ALLOWED_PRINCIPALS";
+/// * every entry of the IdP settings' `Scope` identifies an account, an organization or an
+///   organizational unit ([`validate_idp_settings`]);
 /// * a `Parameters` key the model documents a value set for carries one of those values
 ///   ([`DOCUMENTED_SETTINGS_PARAMETERS`]). The comparison folds case, so the documented
 ///   value spelled in another case is stored rather than refused.
@@ -951,6 +964,10 @@ pub fn validate_data_lake_settings(settings: &DataLakeSettings) -> Result<(), St
                  {DEFAULT_IAM_ACCESS_CONTROL_PERMISSION} to {IAM_ALLOWED_PRINCIPALS}"
             ));
         }
+    }
+
+    if let Some(idp) = &settings.idp_settings {
+        validate_idp_settings(idp)?;
     }
 
     for (key, value) in settings.parameters.iter().flatten() {
