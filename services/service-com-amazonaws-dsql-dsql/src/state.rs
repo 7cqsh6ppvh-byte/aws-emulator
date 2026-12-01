@@ -1005,9 +1005,6 @@ pub struct ComAmazonawsDsqlDsqlState {
     /// One `clientToken` ledger per [`TokenScope`], reached through
     /// [`Self::tokens`] / [`Self::tokens_of`].
     tokens: [TokenLedger; TokenScope::ALL.len()],
-    /// How many `PolicyVersion` tokens this store has issued, which is what the
-    /// next one is drawn from ([`Self::mint_policy_version`]).
-    policy_versions_issued: u64,
 }
 
 impl ComAmazonawsDsqlDsqlState {
@@ -1022,21 +1019,49 @@ impl ComAmazonawsDsqlDsqlState {
     }
 
     /// Mint the `PolicyVersion` token the policy document being attached is stored
-    /// under: the next value of this store's own version sequence.
+    /// under: a freshly drawn opaque token ([`new_policy_version`]).
     ///
-    /// The sequence is the STORE's and not one cluster's, so a version names ONE
-    /// stored policy document of this account: a version that has been issued is
-    /// never issued again — neither by the cluster that held it, after its policy
-    /// was removed and another attached, nor by any other cluster — so an
-    /// `expectedPolicyVersion` held from an earlier policy selects nothing
-    /// anywhere.
+    /// A version names ONE stored policy document of this account: a version a
+    /// policy is stored under is a version no other policy of this store is stored
+    /// under at the same time — neither on the cluster that holds it nor on any
+    /// other — so an `expectedPolicyVersion` selects at most one stored document
+    /// anywhere. The loop carries that: it re-draws rather than ever handing back a
+    /// token a policy this store holds — live or retired — is already stored under.
+    /// That a version SUPERSEDED by a later write is not handed out again rests on
+    /// the draw itself, which is why the draw is 128 bits wide rather than a
+    /// bookkeeping set of every token ever issued.
+    ///
+    /// The token is also the only thing a caller ever puts back into
+    /// `expectedPolicyVersion`, so it carries NOTHING a caller could have computed
+    /// instead of reading it: it is neither ordered nor dense, and it discloses
+    /// nothing about how many policy writes this store has served. A caller that
+    /// has not read a cluster's policy cannot name its version, which is what makes
+    /// the conditional write the concurrency check the member is documented as.
     ///
     /// `CreateCluster` mints the version of a policy supplied INLINE through here,
     /// because the cluster it attaches to is not in this store yet; every other
     /// attach goes through [`Self::attach_cluster_policy`].
-    pub fn mint_policy_version(&mut self) -> String {
-        self.policy_versions_issued += 1;
-        self.policy_versions_issued.to_string()
+    pub fn mint_policy_version(&self) -> String {
+        loop {
+            let candidate = new_policy_version();
+            if !self.holds_policy_version(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    /// Whether any policy this store holds — on a live cluster or on a retired
+    /// cluster's tombstone — is stored under `version`. A version a later write
+    /// superseded is held by no record, so it is not excluded here; what keeps it
+    /// from being drawn again is the width of the draw itself.
+    fn holds_policy_version(&self, version: &str) -> bool {
+        let carries = |cluster: &Cluster| {
+            cluster
+                .policy
+                .as_ref()
+                .is_some_and(|policy| policy.version == version)
+        };
+        self.clusters.values().any(carries) || self.retired_clusters.values().any(carries)
     }
 
     /// Attach `document` to the cluster `identifier` names, under a freshly minted
@@ -2257,6 +2282,32 @@ pub fn new_resource_identifier() -> String {
         .fold(0u128, |acc, byte| (acc << 8) | u128::from(*byte));
 
     crockford_base32((millis << 80) | entropy)
+}
+
+/// A fresh `PolicyVersion` token: an opaque, unguessable per-write identifier,
+/// written in the canonical hyphenated form this project renders 16 opaque minted
+/// bytes in ([`::service_common::uuid_from_random_bytes`]).
+///
+/// `PolicyVersion` carries no modelled length, pattern or enum
+/// (`smithy_query(query="shape", shape="PolicyVersion")`: a plain string), and a
+/// caller never does anything with the value but hand it back in
+/// `expectedPolicyVersion` or `expected-policy-version`. So the token is DRAWN for
+/// the write rather than derived from it: it carries no count of the writes this
+/// store has served, nothing of the document, nothing of the cluster and nothing
+/// else a caller could reconstruct — which is what makes a claim about a version
+/// impossible for a caller that has not read it — and no part of it is a clock
+/// reading or an ordinal, so the tokens of two writes carry no order.
+///
+/// The 128 bits are the maintained `uuid` crate's own random draw, and the text
+/// form is this project's one rendering of such bytes, so neither the random
+/// source nor the group boundaries are spelled out here. The whole value is
+/// letters, digits and hyphens, so it travels unchanged wherever a caller puts it
+/// back — the `expected-policy-version` query parameter included.
+///
+/// Prefer [`ComAmazonawsDsqlDsqlState::mint_policy_version`], which re-draws
+/// rather than ever handing back a token a stored policy already carries.
+pub fn new_policy_version() -> String {
+    ::service_common::uuid_from_random_bytes(::uuid::Uuid::new_v4().into_bytes())
 }
 
 /// The 32 symbols Crockford base32 (and therefore ULID) uses, lowercased: the

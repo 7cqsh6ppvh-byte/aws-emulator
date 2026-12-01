@@ -42,6 +42,9 @@ service-common = { path = "../common" }
 # The instant an auth token was signed at and the one its lifetime runs out at, which the
 # token writes in the ISO 8601 basic form a presigned AWS request carries.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# `new_policy_version`: the random draw the opaque `PolicyVersion` token each policy
+# write is stored under is made from (its text form is `service_common`'s).
+uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

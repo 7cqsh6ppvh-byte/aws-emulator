@@ -287,8 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The cluster is resolved and the claim its `expectedPolicyVersion` carries
         // decided while the store is read; the version the document is stored under
-        // is minted from the store's own sequence afterwards, so a refused call
-        // consumes none.
+        // is drawn afterwards, so a refused call consumes none.
         {
             let Some(cluster) = state.clusters.get(&input.identifier) else {
                 return Err(PutClusterPolicyErrorModeled::ResourceNotFoundException(
