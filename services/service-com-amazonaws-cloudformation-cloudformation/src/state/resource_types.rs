@@ -87,8 +87,8 @@ use super::provisioner::client_vpn::{
     EC2_CLIENT_VPN_AUTHORIZATION_RULE, EC2_CLIENT_VPN_ENDPOINT,
 };
 use super::provisioner::neptune_relational::{
-    NEPTUNE_DB_CLUSTER_PARAMETER_GROUP, NEPTUNE_DB_PARAMETER_GROUP, NEPTUNE_DB_SUBNET_GROUP,
-    NEPTUNE_GLOBAL_CLUSTER,
+    NEPTUNE_DB_CLUSTER, NEPTUNE_DB_CLUSTER_PARAMETER_GROUP, NEPTUNE_DB_PARAMETER_GROUP,
+    NEPTUNE_DB_SUBNET_GROUP, NEPTUNE_GLOBAL_CLUSTER,
 };
 use super::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CELLS_FILTER;
 use super::provisioner::redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION;
@@ -961,12 +961,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::MemoryDB::ParameterGroup",
     "AWS::MemoryDB::SubnetGroup",
     "AWS::MemoryDB::User",
-    // Amazon Neptune. The parameter groups of either level, the subnet group and the global
-    // database are created in the owning control plane (`super::provisioner`), which is served
-    // by the one relational front door this emulator mounts for the `rds` signing name:
-    // `CreateDBClusterParameterGroup`, `CreateDBParameterGroup`, `CreateDBSubnetGroup` and
-    // `CreateGlobalCluster`.
-    "AWS::Neptune::DBCluster",
+    // Amazon Neptune. The DB CLUSTER, the parameter groups of either level, the subnet group
+    // and the global database are created in the owning control plane (`super::provisioner`),
+    // which is served by the one relational front door this emulator mounts for the `rds`
+    // signing name: `CreateDBCluster`, `CreateDBClusterParameterGroup`,
+    // `CreateDBParameterGroup`, `CreateDBSubnetGroup` and `CreateGlobalCluster`.
+    NEPTUNE_DB_CLUSTER,
     NEPTUNE_DB_CLUSTER_PARAMETER_GROUP,
     "AWS::Neptune::DBInstance",
     NEPTUNE_DB_PARAMETER_GROUP,

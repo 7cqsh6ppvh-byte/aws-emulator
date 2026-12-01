@@ -563,10 +563,21 @@ impl Provisioner {
                 .await
             }
             // Every one of the Amazon Neptune relational types publishes `Tags` as the
-            // `{Key, Value}` list its own create's `Tags` member takes, so a group, a subnet
-            // group and a global database a stack creates each carry the tags CloudFormation
-            // gives them beside the declared ones — the position the Amazon RDS types of the
-            // same document above are in, whose arms these are.
+            // `{Key, Value}` list its own create's `Tags` member takes, so a cluster, a group,
+            // a subnet group and a global database a stack creates each carry the tags
+            // CloudFormation gives them beside the declared ones — the position the Amazon RDS
+            // types of the same document above are in, whose arms these are.
+            Self::NeptuneDbCluster => {
+                // Boxed, like the other cluster arms of this catalogue: the enclosing future
+                // holds one pointer instead of this arm's whole state.
+                Box::pin(neptune_relational::create_neptune_db_cluster(
+                    ctx,
+                    region,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             Self::NeptuneDbParameterGroup => {
                 create_parameter_group(
                     ctx,

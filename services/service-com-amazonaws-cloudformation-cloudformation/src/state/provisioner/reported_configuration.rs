@@ -383,6 +383,9 @@ impl Provisioner {
             }
             // The same front door's own reads of the Amazon Neptune relational resources, each
             // by the name or identifier it was created under.
+            Self::NeptuneDbCluster => {
+                Box::pin(read_db_cluster(ctx, region, physical_resource_id)).await
+            }
             Self::NeptuneDbParameterGroup => {
                 describe_parameter_group(
                     ctx,

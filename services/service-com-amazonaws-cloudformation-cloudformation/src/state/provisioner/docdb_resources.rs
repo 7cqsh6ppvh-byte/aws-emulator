@@ -246,33 +246,19 @@ pub(crate) async fn create_docdb_instance(
 /// `ReaderEndpoint` ("the reader endpoint for the cluster") and `Port` ("specifies the port
 /// that the database engine is listening on") (`smithy_query(query="shape",
 /// shape="DBCluster")`) — and the type publishes them under the three names its own return
-/// values carry.
+/// values carry. The reading is the one every cluster type publishing them FLAT shares
+/// ([`super::rds_published_endpoints::flat_db_cluster_endpoint_attributes`]).
 pub(crate) async fn db_cluster_ready_attributes(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     physical_resource_id: &str,
 ) -> Result<BTreeMap<String, String>, Refusal> {
-    let mut attributes = BTreeMap::new();
-    let Some(reported) =
-        super::rds_db_clusters::read_db_cluster(ctx, region, physical_resource_id).await?
-    else {
-        return Ok(attributes);
-    };
-    for (attribute, member) in [
-        ("Endpoint", "Endpoint"),
-        ("Port", "Port"),
-        ("ReadEndpoint", "ReaderEndpoint"),
-    ] {
-        let Some(value) = reported
-            .get(member)
-            .and_then(scalar_text)
-            .filter(|value| !value.is_empty())
-        else {
-            continue;
-        };
-        attributes.insert(attribute.to_string(), value);
-    }
-    Ok(attributes)
+    super::rds_published_endpoints::flat_db_cluster_endpoint_attributes(
+        ctx,
+        region,
+        physical_resource_id,
+    )
+    .await
 }
 
 /// The endpoint attributes `AWS::DocDB::DBInstance` publishes, read off the instance once the

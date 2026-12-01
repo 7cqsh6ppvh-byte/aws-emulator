@@ -18,6 +18,10 @@ use crate::state::provisioner::docdb_resources;
 // that provision those types, so this catalogue and those arms cannot name the same thing
 // differently.
 use crate::state::provisioner::mediapackagev2_resources as mediapackagev2;
+// The Amazon Neptune relational types' own names, the property their cluster states its port
+// in and the attributes it publishes, which live beside the arms that provision those types,
+// so this catalogue and those arms cannot name the same thing differently.
+use crate::state::provisioner::neptune_relational;
 
 /// What `Ref` returns for a resource of this type, and what `Fn::GetAtt` reads off it.
 ///
@@ -1732,6 +1736,37 @@ pub(crate) fn return_values(
                 format!("{name}.{label}.{region}.docdb.{URL_SUFFIX}"),
             );
             attributes.insert("Port".to_string(), docdb_port(properties, scope, budget));
+            (name.to_string(), attributes)
+        }
+        // "Ref returns the DBClusterIdentifier"; Fn::GetAtt: ClusterResourceId, Endpoint,
+        // Port, ReadEndpoint — published FLAT exactly as the Amazon DocumentDB cluster above
+        // publishes them, and standing in the same way: the endpoints computed here are the
+        // published Amazon Neptune forms, `<identifier>.cluster-<label>` and
+        // `<identifier>.cluster-ro-<label>` under the regional Neptune suffix, until the
+        // service that owns the cluster has answered for it — that service serves such a
+        // cluster's graph wire itself, so the address a client connects to is the one it
+        // publishes
+        // ([`crate::state::provisioner::rds_published_endpoints::flat_db_cluster_endpoint_attributes`]
+        // re-points all three at it).
+        neptune_relational::NEPTUNE_DB_CLUSTER => {
+            let label = service_assigned_label(
+                RDS_ENDPOINT_LABEL_SALT,
+                name,
+                RDS_ENDPOINT_LABEL_HEX_DIGITS,
+            );
+            attributes.insert(
+                "ClusterResourceId".to_string(),
+                generated_upper_resource_id("cluster", name, RDS_RESOURCE_ID_DIGITS),
+            );
+            attributes.insert(
+                "Endpoint".to_string(),
+                format!("{name}.cluster-{label}.{region}.neptune.{URL_SUFFIX}"),
+            );
+            attributes.insert("Port".to_string(), neptune_port(properties, scope, budget));
+            attributes.insert(
+                "ReadEndpoint".to_string(),
+                format!("{name}.cluster-ro-{label}.{region}.neptune.{URL_SUFFIX}"),
+            );
             (name.to_string(), attributes)
         }
         // "Ref returns the ARN of the secret"; Fn::GetAtt: Id, which is that same ARN. A

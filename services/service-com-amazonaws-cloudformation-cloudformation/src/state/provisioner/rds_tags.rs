@@ -172,6 +172,10 @@ pub(super) fn reported_arn_member(provisioner: Provisioner) -> Option<&'static s
         Provisioner::RdsEventSubscription => "EventSubscriptionArn",
         Provisioner::RdsGlobalCluster => "GlobalClusterArn",
         Provisioner::RdsDbProxy => "DBProxyArn",
+        // The Amazon Neptune CLUSTER is in exactly that position: the same front door holds
+        // its tag list, under the same `DBClusterArn` member of the record its own read
+        // answers with ([`super::neptune_relational`]).
+        Provisioner::NeptuneDbCluster => "DBClusterArn",
         _ => return None,
     })
 }

@@ -1133,6 +1133,19 @@ pub(super) enum Provisioner {
     /// `DescribeEventSubscriptions` reports and `DeleteEventSubscription` removes
     /// ([`rds_event_subscriptions`]).
     RdsEventSubscription,
+    /// `AWS::Neptune::DBCluster`: the graph DB cluster, which `CreateDBCluster` creates under
+    /// the identifier the declaration states — the identifier this type's `Ref` returns —
+    /// `DescribeDBClusters` reports, `ModifyDBCluster` changes and `DeleteDBCluster` deletes,
+    /// on the one relational front door that serves this engine's control plane
+    /// ([`neptune_relational`]). So a client's own `DescribeDBClusters` after the stack reports
+    /// `CREATE_COMPLETE` answers with the cluster the template declared, and that control
+    /// plane's own create-time validation is what refuses a declared engine version it does not
+    /// publish.
+    ///
+    /// The create answers the cluster `creating`, in which it serves no connection and
+    /// publishes no endpoint, so the resource's creation is held open until that service
+    /// reports it `available` and the endpoints the type publishes are read off it then.
+    NeptuneDbCluster,
     /// `AWS::Neptune::DBParameterGroup` and `AWS::Neptune::DBClusterParameterGroup`: the two
     /// levels of Amazon Neptune parameter group, created, written, read and deleted by the
     /// parameter-group operations of the one relational front door that serves this engine's
@@ -2125,6 +2138,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         rds_event_subscriptions::RDS_EVENT_SUBSCRIPTION => {
             Some(Provisioner::RdsEventSubscription)
         }
+        neptune_relational::NEPTUNE_DB_CLUSTER => Some(Provisioner::NeptuneDbCluster),
         neptune_relational::NEPTUNE_DB_PARAMETER_GROUP => {
             Some(Provisioner::NeptuneDbParameterGroup)
         }
@@ -2840,7 +2854,19 @@ impl Provisioner {
                 .await
             }
             // Each Amazon Neptune relational resource is addressed by the name or identifier
-            // it was created under, which is this resource's physical id.
+            // it was created under, which is this resource's physical id. The CLUSTER's delete
+            // is the Amazon RDS arm, which carries what becomes of the data: the final
+            // snapshot a `Snapshot` deletion policy asks for, or the skip that policy's
+            // absence means.
+            Self::NeptuneDbCluster => {
+                Box::pin(delete_db_cluster(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    final_snapshot,
+                ))
+                .await
+            }
             Self::NeptuneDbParameterGroup => {
                 delete_parameter_group(
                     ctx,

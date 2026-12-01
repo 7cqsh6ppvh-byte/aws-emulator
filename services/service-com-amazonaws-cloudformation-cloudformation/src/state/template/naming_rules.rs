@@ -338,7 +338,13 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // the same words ("Must contain from 1 to 63 letters, numbers, or hyphens", "This
         // parameter is stored as a lowercase string").
         | crate::state::provisioner::docdb_resources::DOCDB_DB_CLUSTER
-        | crate::state::provisioner::docdb_resources::DOCDB_DB_INSTANCE => {
+        | crate::state::provisioner::docdb_resources::DOCDB_DB_INSTANCE
+        // Amazon Neptune's cluster identifier is the same member of the same front door,
+        // created by the same call ([`crate::state::provisioner::neptune_relational`]), and
+        // `com.amazonaws.neptune#CreateDBClusterMessage$DBClusterIdentifier` states the rules
+        // in the same words ("Must contain from 1 to 63 letters, numbers, or hyphens", "This
+        // parameter is stored as a lowercase string").
+        | crate::state::provisioner::neptune_relational::NEPTUNE_DB_CLUSTER => {
             rules(63, Characters::LowercaseAlphanumeric)
         }
         // The Amazon RDS GROUP names, each created under a member whose own doc says "This
@@ -1041,6 +1047,30 @@ pub(super) fn docdb_port(properties: &Value, scope: &Scope<'_>, budget: &mut Bud
         .and_then(|value| text(value, scope, 0, budget))
         .unwrap_or_else(|| {
             crate::state::provisioner::docdb_resources::DOCDB_DEFAULT_PORT.to_string()
+        })
+}
+
+/// The port an Amazon Neptune cluster declares its engine listens on: the port a template
+/// DECLARES fixes it, and otherwise it is the engine's documented default
+/// ([`crate::state::provisioner::neptune_relational::NEPTUNE_DEFAULT_PORT`]).
+///
+/// `AWS::Neptune::DBCluster` states it in a `DBPort` property rather than under the API
+/// member's own name
+/// ([`crate::state::provisioner::neptune_relational::NEPTUNE_DB_PORT_PROPERTY`]), and the type
+/// publishes no `Engine` property — its engine is the type's — so, unlike [`database_port`],
+/// there is no declaration to read one out of and no case in which the port is unknown. The
+/// declared value is evaluated through the template's intrinsics exactly as that function
+/// evaluates one, so `DBPort: !Ref GraphPort` is the port.
+pub(super) fn neptune_port(
+    properties: &Value,
+    scope: &Scope<'_>,
+    budget: &mut Budget,
+) -> String {
+    properties
+        .get(crate::state::provisioner::neptune_relational::NEPTUNE_DB_PORT_PROPERTY)
+        .and_then(|value| text(value, scope, 0, budget))
+        .unwrap_or_else(|| {
+            crate::state::provisioner::neptune_relational::NEPTUNE_DEFAULT_PORT.to_string()
         })
 }
 

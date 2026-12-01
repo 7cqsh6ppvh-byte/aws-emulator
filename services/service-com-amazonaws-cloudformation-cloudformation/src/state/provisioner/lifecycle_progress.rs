@@ -151,6 +151,20 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The Amazon Neptune cluster is in exactly that position: its create is the same
+            // front door's and answers the cluster `creating`, in which it serves no
+            // connection and publishes no endpoint a client can reach — so the resource's
+            // creation is finished once that service reports it `available`
+            // ([`super::neptune_relational`]).
+            Self::NeptuneDbCluster => {
+                Box::pin(db_cluster_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    declared,
+                ))
+                .await
+            }
             // The Amazon DocumentDB cluster and instance are in exactly that position: their
             // creates are the same front door's, and each answers the resource `creating`, in
             // which it serves no connection and publishes no endpoint a client can reach —
@@ -650,6 +664,21 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The Amazon Neptune cluster publishes its endpoints the same way, under the FLAT
+            // names its own type's return values carry
+            // ([`super::neptune_relational::NEPTUNE_DB_CLUSTER_ATTRIBUTES`]): a client that
+            // reads one out of a stack output connects to the address the service that owns
+            // the cluster answers its graph wire at, which only that service can report.
+            Self::NeptuneDbCluster => {
+                Box::pin(
+                    rds_published_endpoints::flat_db_cluster_endpoint_attributes(
+                        ctx,
+                        region,
+                        physical_resource_id,
+                    ),
+                )
+                .await
+            }
             // The Amazon DocumentDB cluster and instance publish their endpoints the same
             // way, under the FLAT names their own types' return values carry
             // ([`super::docdb_resources`]): a client that reads one out of a stack output
@@ -805,6 +834,13 @@ impl Provisioner {
             // Amazon RDS no longer holds it — which is what keeps a stack from deleting the
             // DB subnet group the cluster still sits in.
             Self::RdsDbCluster => {
+                Box::pin(db_cluster_removal(ctx, region, physical_resource_id)).await
+            }
+            // The Amazon Neptune cluster's delete is that same call, so it is in exactly that
+            // position too: the deletion is finished once the owning service no longer holds
+            // the cluster, which is what keeps a stack from deleting the DB subnet group the
+            // cluster still sits in.
+            Self::NeptuneDbCluster => {
                 Box::pin(db_cluster_removal(ctx, region, physical_resource_id)).await
             }
             // The Amazon DocumentDB cluster's delete is that same call, so it is in exactly

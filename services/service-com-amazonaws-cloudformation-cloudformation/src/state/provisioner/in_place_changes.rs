@@ -204,6 +204,17 @@ impl Provisioner {
             Self::ElastiCacheSubnetGroup => {
                 Box::pin(update_cache_subnet_group(ctx, region, resource, declared)).await
             }
+            // The Amazon Neptune cluster is in exactly that position: every setting of one that
+            // the owning front door can change on a cluster that exists is a member of
+            // `ModifyDBCluster`, so a changed declaration is applied to the cluster the stack
+            // created rather than dropped
+            // ([`neptune_relational::update_neptune_db_cluster`]).
+            Self::NeptuneDbCluster => {
+                Box::pin(neptune_relational::update_neptune_db_cluster(
+                    ctx, region, resource, declared,
+                ))
+                .await
+            }
             // The Amazon Neptune parameter groups are in exactly that position: their
             // `Parameters` map is the one part of either declaration the owning front door can
             // change on a group that exists, through the same modify their create makes for the

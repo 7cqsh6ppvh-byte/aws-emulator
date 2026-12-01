@@ -64,6 +64,47 @@ pub(crate) async fn db_cluster_ready_attributes(
     Ok(attributes)
 }
 
+/// The endpoint attributes a cluster type publishing them FLAT reads off the cluster once the
+/// owning service reports it `available`: `Endpoint`, `Port` and `ReadEndpoint`.
+///
+/// `AWS::DocDB::DBCluster` and `AWS::Neptune::DBCluster` both publish their two connection
+/// endpoints and their port as plain return values, where the Amazon RDS cluster above
+/// publishes members of its read-only `Endpoint`/`ReadEndpoint` structures — and a client that
+/// reads one out of a stack output CONNECTS to it, so all three are the values the service
+/// that owns the cluster really published for it. One function, because the two types read the
+/// same members of the same record under the same names: a cluster reports `Endpoint` ("the
+/// connection endpoint for the primary instance of the DB cluster"), `ReaderEndpoint` ("the
+/// reader endpoint for the DB cluster") and `Port` ("the port that the database engine is
+/// listening on") as SCALAR members of its own structure (`smithy_query(query="shape",
+/// shape="DBCluster")`).
+pub(crate) async fn flat_db_cluster_endpoint_attributes(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut attributes = BTreeMap::new();
+    let Some(reported) =
+        super::rds_db_clusters::read_db_cluster(ctx, region, physical_resource_id).await?
+    else {
+        return Ok(attributes);
+    };
+    for (attribute, member) in [
+        ("Endpoint", "Endpoint"),
+        ("Port", "Port"),
+        ("ReadEndpoint", "ReaderEndpoint"),
+    ] {
+        let Some(value) = reported
+            .get(member)
+            .and_then(scalar_text)
+            .filter(|value| !value.is_empty())
+        else {
+            continue;
+        };
+        attributes.insert(attribute.to_string(), value);
+    }
+    Ok(attributes)
+}
+
 /// The endpoint attributes `AWS::RDS::DBInstance` publishes, read off the instance once
 /// Amazon RDS reports it `available`.
 ///
