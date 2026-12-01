@@ -1239,23 +1239,29 @@ pub fn encode_page_token(selection_fingerprint: &str, key: &PreferenceKey) -> St
 /// cannot resume: a token this service never issued, and one minted for a different
 /// selection of the same reader, both read as absent, because only an equal fingerprint
 /// names a boundary of this result set.
+///
+/// A token this service issued is EXACTLY the value [`encode_page_token`] mints for the key it
+/// decodes to ([`canonical_token`]), so a payload respelled or re-encoded by whoever held it —
+/// the hex in upper case, the JSON members re-ordered or padded — names no boundary either.
 pub fn decode_page_token(selection_fingerprint: &str, token: &str) -> Option<PreferenceKey> {
     let bytes = ::hex::decode(token).ok()?;
     let decoded = ::serde_json::from_slice::<::serde_json::Value>(&bytes).ok()?;
-    if decoded.get("selection")?.as_str()? != selection_fingerprint {
-        return None;
-    }
+    let selection = decoded.get("selection")?.as_str()?;
     let (resource_type, scope_name, scope_value) = ::serde_json::from_value::<(
         String,
         Option<String>,
         Option<String>,
     )>(decoded.get("startAt")?.clone())
     .ok()?;
-    Some(PreferenceKey {
+    let key = PreferenceKey {
         resource_type,
         scope_name,
         scope_value,
-    })
+    };
+    if !canonical_token(token, &encode_page_token(selection, &key)) {
+        return None;
+    }
+    (selection == selection_fingerprint).then_some(key)
 }
 
 // ---------------------------------------------------------------------------
@@ -1448,16 +1454,20 @@ pub fn encode_resource_page_token(selection_fingerprint: &str, resource_arn: &st
 /// reader issued for a different selection all read as absent, because the token carries the
 /// fingerprint of the operation and selection it was minted for and only an equal fingerprint
 /// names a boundary of this result set.
+///
+/// A token this service issued is EXACTLY the value [`encode_resource_page_token`] mints for
+/// the ARN it decodes to ([`canonical_token`]), so a payload respelled or re-encoded by whoever
+/// held it — the hex in upper case, the JSON members re-ordered or padded — names no boundary
+/// either.
 pub fn decode_resource_page_token(selection_fingerprint: &str, token: &str) -> Option<String> {
     let bytes = ::hex::decode(token).ok()?;
     let decoded = ::serde_json::from_slice::<::serde_json::Value>(&bytes).ok()?;
-    if decoded.get("selection")?.as_str()? != selection_fingerprint {
+    let selection = decoded.get("selection")?.as_str()?;
+    let resource_arn = decoded.get("startAt")?.as_str()?.to_string();
+    if !canonical_token(token, &encode_resource_page_token(selection, &resource_arn)) {
         return None;
     }
-    decoded
-        .get("startAt")?
-        .as_str()
-        .map(::std::string::ToString::to_string)
+    (selection == selection_fingerprint).then_some(resource_arn)
 }
 
 // ===========================================================================
@@ -2365,13 +2375,35 @@ pub fn encode_offset_page_token(cursor: &PageCursor) -> String {
 /// The cursor a `nextToken` this service issued stands for, or `None` for a token it did
 /// not issue. What a decoded cursor may resume is the caller's own check: it compares the
 /// cursor's fingerprint against the one it would issue for this request.
+///
+/// A token stands for a cursor only when it is EXACTLY the token
+/// [`encode_offset_page_token`] mints for that cursor, which is the one spelling this service
+/// ever hands out ([`canonical_token`]): a value that merely parses as one — the offset
+/// written with a leading `+` or leading zeros, the hex written in upper case — is a value no
+/// walk of this service minted, so it names no page. An offset of `0` is refused for the same
+/// reason: a token is handed out only where the walk CONTINUES past the page it ends, so the
+/// smallest offset ever minted is the first page's own length.
 pub fn decode_offset_page_token(token: &str) -> Option<PageCursor> {
     let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
     let (offset, selection_fingerprint) = decoded.split_once(':')?;
-    Some(PageCursor {
+    let cursor = PageCursor {
         offset: offset.parse().ok()?,
         selection_fingerprint: selection_fingerprint.to_string(),
-    })
+    };
+    (cursor.offset > 0 && canonical_token(token, &encode_offset_page_token(&cursor)))
+        .then_some(cursor)
+}
+
+/// Whether `token`, as it arrived off the wire, is the token this service would mint for the
+/// cursor it decoded to.
+///
+/// The rule every decoder of this crate reads a `nextToken` by, stated once: a token is opaque,
+/// so the only value that names a page is the one byte string a walk of this service handed
+/// out. Each encoder renders a cursor ONE way, so re-minting the decoded cursor and comparing
+/// is what tells a token this service issued from a value that merely decodes like one — a
+/// payload respelled, re-ordered or re-encoded by whoever held it.
+pub fn canonical_token(token: &str, minted_for_cursor: &str) -> bool {
+    token == minted_for_cursor
 }
 
 /// How large a page a paginated reader of this service builds for a request.
@@ -2394,7 +2426,8 @@ pub fn page_size(max_results: Option<i32>, default: usize, cap: usize) -> usize 
         .min(cap)
 }
 
-/// One page of `selected` and the `nextToken` that resumes the walk after it.
+/// One page of `selected` and the `nextToken` that resumes the walk after it, or `None` for an
+/// `offset` that names no position in the selected sequence.
 ///
 /// The tail every offset-paged reader of this service ends with, stated once: the page is the
 /// `page_size` items of the selected sequence that follow `offset`, and a token is handed out
@@ -2403,12 +2436,23 @@ pub fn page_size(max_results: Option<i32>, default: usize, cap: usize) -> usize 
 /// selection the page was taken with ([`PageCursor`], [`encode_offset_page_token`]). So the
 /// last page of a walk carries no token, and no two readers can disagree about when a walk
 /// has ended or where it resumes.
+///
+/// The answer is `None` for an offset the selected sequence does not reach — `offset` is the
+/// position a token named, and a position the sequence no longer holds names no boundary of
+/// THIS result set, so the reader refuses the request rather than answer an empty final page a
+/// caller would read as "there is nothing after this", which is the rule
+/// [`boundary_page_tail`] states for the readers that page by a boundary. `0` is the start of
+/// every walk, which the empty selection reaches too: a request carrying no token resumes
+/// nothing and is answered with the empty page it selected.
 pub fn offset_page<T>(
     selected: Vec<T>,
     offset: usize,
     page_size: usize,
     selection_fingerprint: String,
-) -> (Vec<T>, Option<String>) {
+) -> Option<(Vec<T>, Option<String>)> {
+    if offset > 0 && offset >= selected.len() {
+        return None;
+    }
     let mut page: Vec<T> = selected
         .into_iter()
         .skip(offset)
@@ -2422,7 +2466,7 @@ pub fn offset_page<T>(
             selection_fingerprint,
         })
     });
-    (page, next_token)
+    Some((page, next_token))
 }
 
 /// Where a walk paged by a BOUNDARY identifier resumes, how far it reaches, and the token

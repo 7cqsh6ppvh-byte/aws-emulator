@@ -263,9 +263,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // One page of the selected sequence. A next token is handed out only when the
         // sequence continues past this page, and it resumes exactly where this page stopped:
         // "This value is null when there are no more pages of account enrollment statuses to
-        // return."
-        let (page, next_token) =
-            crate::state::offset_page(selected, offset, page_size, selection_fingerprint);
+        // return." A position the selected sequence does not reach names no boundary of THIS
+        // result set, so it is refused rather than answered with an empty final page a caller
+        // would read as "no more account enrollment statuses" — the rule this service's
+        // boundary-paged readers apply to a token naming a record their selection no longer
+        // holds.
+        let Some((page, next_token)) =
+            crate::state::offset_page(selected, offset, page_size, selection_fingerprint)
+        else {
+            return Err(invalid_parameter(
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+            ));
+        };
 
         Ok(GetEnrollmentStatusesForOrganizationOutput {
             account_enrollment_statuses: Some(page),

@@ -312,8 +312,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // One page of the selected sequence. A next token is handed out only when the
         // sequence continues past this page, and it resumes exactly where this page stopped.
-        let (page, next_token) =
-            crate::state::offset_page(selected, offset, page_size, selection_fingerprint);
+        // A position the selected sequence does not reach names no boundary of THIS result
+        // set, so it is refused rather than answered with an empty final page a caller would
+        // read as "no more jobs" — the rule this service's boundary-paged readers apply to a
+        // token naming a record their selection no longer holds.
+        let Some((page, next_token)) =
+            crate::state::offset_page(selected, offset, page_size, selection_fingerprint)
+        else {
+            return Err(invalid_parameter(
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+            ));
+        };
 
         Ok(DescribeRecommendationExportJobsOutput {
             recommendation_export_jobs: Some(page),

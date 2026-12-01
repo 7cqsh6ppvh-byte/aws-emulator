@@ -21,6 +21,12 @@
 //!   it with a page of a different result set. The Region a request is signed for is part of
 //!   that selection wherever it scopes what the reader answers, so a token minted at one
 //!   regional endpoint does not resume a walk at another.
+//! * WHICH VALUE is a token at all — the one byte string the walk handed out: each encoder of
+//!   this service spells a cursor one way, so a value that merely decodes to the same cursor is
+//!   a value no walk minted and names no page.
+//! * WHICH POSITION a cursor may name — one the current result set holds: a cursor it does not
+//!   reach names no boundary of it, so the request is refused rather than answered with an
+//!   empty final page a caller would read as "the result set ended here".
 //! * WHAT a selection IS — the set the request's members NAME, not the way they were spelled:
 //!   a selecting member a request leaves out and the empty value it can send instead name the
 //!   same set, because every reader reads such a member defaulted, so either spelling's token
@@ -1267,4 +1273,245 @@ async fn ecs_ok(router: &MultiServiceRouter, operation: &str, body: Value) {
         status, 200,
         "case {operation:?}: expected 200, got {status}: {parsed}"
     );
+}
+
+/// The text a `nextToken` of this service carries, as the service encoded it: every token this
+/// service hands out is hex of a payload it wrote.
+fn token_payload(case: &str, token: &str) -> String {
+    let bytes = ::hex::decode(token).unwrap_or_else(|error| {
+        panic!("case {case:?}: a token of this service is hex, got {token:?}: {error}")
+    });
+    String::from_utf8(bytes).unwrap_or_else(|error| {
+        panic!("case {case:?}: a token of this service encodes text, got {token:?}: {error}")
+    })
+}
+
+/// The cursor an OFFSET-paged reader's token payload carries — how far into the selected
+/// sequence the page that minted it stopped, and the fingerprint of the selection it was taken
+/// with — and `None` for the payload of a reader that pages by a BOUNDARY, whose payload is a
+/// JSON document naming the item the next page starts at rather than a position.
+fn offset_cursor(payload: &str) -> Option<(usize, String)> {
+    let (offset, selection) = payload.split_once(':')?;
+    Some((offset.parse().ok()?, selection.to_string()))
+}
+
+/// `payload`'s members in the opposite order, as a JSON document: the same document, spelled
+/// the way this service does not write it.
+fn json_members_reversed(payload: &str) -> Option<String> {
+    let parsed: Value = ::serde_json::from_str(payload).ok()?;
+    let members: Vec<String> = parsed
+        .as_object()?
+        .iter()
+        .rev()
+        .map(|(name, value)| format!("{}:{value}", Value::String(name.clone())))
+        .collect();
+    Some(format!("{{{}}}", members.join(",")))
+}
+
+/// Every respelling of `token` — the value a reader minted, carrying `payload` — that decodes
+/// to the cursor the token stands for but is not the value this service wrote for it.
+///
+/// The rows differ in WHERE the respelling is, because what makes a value no token of this
+/// service is that no walk handed it out, not where it differs: the hex alphabet the payload is
+/// written in, the decimal form the offset is written in, and the JSON spelling a
+/// boundary-paged reader's payload is written in. The forms are the ones the DECODERS would
+/// otherwise accept — `hex::decode` reads either case, `usize::from_str` reads a leading `+`
+/// and leading zeros, and `serde_json` reads a document whatever its whitespace and member
+/// order — which is why each has to be refused by the reader instead.
+fn respellings(token: &str, payload: &str) -> Vec<(String, String)> {
+    let mut rows = vec![("its hex in upper case".to_string(), token.to_uppercase())];
+    match offset_cursor(payload) {
+        Some((offset, selection)) => {
+            // An offset is rendered through `usize`'s `Display`, which emits exactly one
+            // decimal form, so every other form that parses as the same number is a form no
+            // page of this service was ever handed out under.
+            for spelling in [
+                format!("0{offset}"),
+                format!("000{offset}"),
+                format!("+{offset}"),
+            ] {
+                rows.push((
+                    format!("its offset spelled {spelling:?}"),
+                    ::hex::encode(format!("{spelling}:{selection}")),
+                ));
+            }
+            // A token is handed out only where the walk CONTINUES past the page it ends, so the
+            // smallest position any token of this service names is the first page's own length
+            // — never the start of the walk, which a request carrying no token asks for.
+            rows.push((
+                "the offset 0, which no page is minted at".to_string(),
+                ::hex::encode(format!("0:{selection}")),
+            ));
+        }
+        None => {
+            rows.push((
+                "its payload padded with whitespace".to_string(),
+                ::hex::encode(format!(" {payload} ")),
+            ));
+            if let Some(reversed) = json_members_reversed(payload) {
+                rows.push((
+                    "its payload's members re-ordered".to_string(),
+                    ::hex::encode(reversed),
+                ));
+            }
+        }
+    }
+    rows
+}
+
+/// A `nextToken` names a page only AS THIS SERVICE SPELLED IT.
+///
+/// A token is opaque, so the only value that names a page of a walk is the one byte string that
+/// walk handed out: each encoder of this service renders a cursor ONE way, so a value that
+/// merely decodes to the same cursor — the hex respelled in upper case, the offset written with
+/// a leading zero or a leading `+`, the JSON payload padded or its members re-ordered — is a
+/// value no walk of this service ever minted, and gets the refusal every unissued token gets.
+/// Asserted over the whole table, each reader handed the respellings of its OWN first-page
+/// token, with the token as minted still resuming its walk as the control.
+#[tokio::test]
+async fn a_respelled_page_token_is_refused_by_every_reader_that_minted_one() {
+    let (router, _engine) = paged_emulator().await;
+
+    for reader in readers() {
+        let whole = page_of(&read(&router, &reader, "the unpaged read", None, None).await, &reader);
+        assert!(
+            whole.len() >= 2,
+            "case {:?}: this fixture must hold at least two items for a token to be minted, got \
+             {whole:?}",
+            reader.operation
+        );
+        let body = read(&router, &reader, "minting a token", Some(1), None).await;
+        let token = body["nextToken"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: a one-item page of a longer sequence must hand out a nextToken, \
+                     got {body}",
+                    reader.operation
+                )
+            })
+            .to_string();
+        let payload = token_payload(reader.operation, &token);
+
+        for (case, respelled) in respellings(&token, &payload) {
+            let label = format!("{} handed {case}", reader.operation);
+            assert_ne!(
+                respelled, token,
+                "case {label:?}: a respelling must differ from the token as minted"
+            );
+            let mut request = reader.request.clone();
+            request["maxResults"] = json!(1);
+            request["nextToken"] = json!(respelled);
+            let (status, answered) = call(&router, reader.operation, request).await;
+            assert_one_invalid_token_refusal(
+                &label,
+                reader.operation,
+                status,
+                &answered,
+                reader.items,
+            );
+        }
+
+        // The control: the token AS MINTED still resumes the walk it stopped, at the item after
+        // the page that minted it.
+        let label = format!("{} resuming the token as minted", reader.operation);
+        let page = page_of(
+            &read(&router, &reader, &label, Some(1), Some(&token)).await,
+            &reader,
+        );
+        assert_eq!(
+            page,
+            whole[1..2].to_vec(),
+            "case {label:?}: expected the page {:?}, got {page:?}",
+            &whole[1..2]
+        );
+    }
+}
+
+/// A cursor that names no position of the selected sequence is REFUSED, not answered with an
+/// empty final page.
+///
+/// The rule the boundary-paged readers of this service already state — a cursor the current
+/// result set does not hold names no boundary of it, so the request is refused rather than
+/// answered with a page a caller would read as "the result set ended here" — holds for the
+/// readers that page by OFFSET too: a position the selected sequence does not reach is no
+/// position of it. The rows differ in how far past the sequence the position lies, because what
+/// makes it name nothing is that the sequence does not reach it. The control is the LAST
+/// position of the sequence, which the sequence does hold: it is answered, with the item it
+/// names and no token, because the walk ends there.
+#[tokio::test]
+async fn an_offset_past_the_selected_sequence_is_refused_rather_than_an_empty_final_page() {
+    let (router, _engine) = paged_emulator().await;
+
+    for reader in readers() {
+        let whole = page_of(&read(&router, &reader, "the unpaged read", None, None).await, &reader);
+        let count = whole.len();
+        assert!(
+            count >= 2,
+            "case {:?}: this fixture must hold at least two items for a position past the \
+             sequence to be observable, got {whole:?}",
+            reader.operation
+        );
+        let body = read(&router, &reader, "minting a token", Some(1), None).await;
+        let token = body["nextToken"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: a one-item page of a longer sequence must hand out a nextToken, \
+                     got {body}",
+                    reader.operation
+                )
+            })
+            .to_string();
+        // A reader that pages by a BOUNDARY names the item its next page starts at rather than a
+        // position, and already refuses a boundary its selection does not hold.
+        let Some((_, selection)) = offset_cursor(&token_payload(reader.operation, &token)) else {
+            continue;
+        };
+
+        for offset in [count, count + 1, count + 1_000] {
+            let label = format!(
+                "{} handed the position {offset} of a {count}-item sequence",
+                reader.operation
+            );
+            let mut request = reader.request.clone();
+            request["maxResults"] = json!(1);
+            request["nextToken"] = json!(::hex::encode(format!("{offset}:{selection}")));
+            let (status, answered) = call(&router, reader.operation, request).await;
+            assert_one_invalid_token_refusal(
+                &label,
+                reader.operation,
+                status,
+                &answered,
+                reader.items,
+            );
+        }
+
+        // The control: the last position the sequence holds is answered, with the one item it
+        // names and no token.
+        let last = count - 1;
+        let label = format!(
+            "{} resuming at the last position of its {count}-item sequence",
+            reader.operation
+        );
+        let resumed = read(
+            &router,
+            &reader,
+            &label,
+            Some(1),
+            Some(&::hex::encode(format!("{last}:{selection}"))),
+        )
+        .await;
+        let page = page_of(&resumed, &reader);
+        assert_eq!(
+            page,
+            whole[last..].to_vec(),
+            "case {label:?}: expected the page {:?}, got {page:?}",
+            &whole[last..]
+        );
+        assert!(
+            resumed["nextToken"].is_null(),
+            "case {label:?}: the last page of a walk carries no token, got {resumed}"
+        );
+    }
 }
