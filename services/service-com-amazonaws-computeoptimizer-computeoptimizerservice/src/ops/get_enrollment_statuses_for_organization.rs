@@ -200,18 +200,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]), so no two readers of this service
         // refuse the same token differently.
         let selection_fingerprint = crate::state::fingerprint(&(Self::NAME, &filters));
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => {
-                let cursor = crate::state::decode_offset_page_token(token)
-                    .filter(|cursor| cursor.selection_fingerprint == selection_fingerprint);
-                let Some(cursor) = cursor else {
-                    return Err(invalid_parameter(
-                        crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-                    ));
-                };
-                cursor.offset
-            }
+        let Some(offset) =
+            crate::state::resume_offset(input.next_token.as_deref(), &selection_fingerprint)
+        else {
+            return Err(invalid_parameter(
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+            ));
         };
 
         // `maxResults` is modelled 0..1000 (the request boundary refuses anything outside

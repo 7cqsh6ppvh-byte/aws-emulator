@@ -11,9 +11,11 @@
 //! from each other's view of the same record. The two rules EVERY paginated reader of this
 //! service applies live here for the same reason: how large a page a request asks for
 //! ([`page_size`]) and which items that page carries, with the token that resumes the walk
-//! after it — stated once for a reader that walks its selection by offset ([`offset_page`])
-//! and once for one that walks it by a boundary identifier ([`boundary_page`], and
-//! [`boundary_page_tail`] for a reader whose page reports only some of the items it reaches).
+//! after it — stated once for a reader that walks its selection by offset ([`offset_page`],
+//! which [`resume_offset`] says where to start) and once for one that walks it by a boundary
+//! identifier ([`boundary_page`], which [`decode_resource_page_token`] says where to start,
+//! and [`boundary_page_tail`] for a reader whose page reports only some of the items it
+//! reaches).
 //! The ORGANIZATION's member accounts live here
 //! too ([`OrganizationMemberStore`]): AWS Organizations records which accounts an
 //! organization holds, so no operation of this API creates one, while an
@@ -2394,8 +2396,8 @@ pub fn encode_offset_page_token(cursor: &PageCursor) -> String {
 }
 
 /// The cursor a `nextToken` this service issued stands for, or `None` for a token it did
-/// not issue. What a decoded cursor may resume is the caller's own check: it compares the
-/// cursor's fingerprint against the one it would issue for this request.
+/// not issue. Which walk such a cursor may resume is decided by [`resume_offset`], the one
+/// place that compares a cursor's fingerprint against the one a request would issue.
 ///
 /// A token stands for a cursor only when it is EXACTLY the token
 /// [`encode_offset_page_token`] mints for that cursor, which is the one spelling this service
@@ -2425,6 +2427,27 @@ pub fn decode_offset_page_token(token: &str) -> Option<PageCursor> {
 /// payload respelled, re-ordered or re-encoded by whoever held it.
 pub fn canonical_token(token: &str, minted_for_cursor: &str) -> bool {
     token == minted_for_cursor
+}
+
+/// Where an offset-paged walk RESUMES, or `None` for a `nextToken` it cannot resume.
+///
+/// The half of the offset paging rule that precedes [`offset_page`], stated once as
+/// [`decode_resource_page_token`] states it for the readers that page by a boundary: a
+/// request carrying no token starts the walk at `0`; a token this service never issued, one
+/// another reader issued, and one this reader issued for a different selection all read as
+/// `None`, because a token carries the fingerprint of the operation and selection it was
+/// minted for ([`fingerprint`]) and only an equal fingerprint names a page of THIS result
+/// set; any other token resumes at the offset its cursor holds. A reader lifts `None` into
+/// its own error channel, worded as the whole crate words that refusal
+/// ([`INVALID_NEXT_TOKEN_MESSAGE`]), so no two readers of this service can disagree about
+/// which token resumes which walk, or refuse the same token differently.
+pub fn resume_offset(next_token: Option<&str>, selection_fingerprint: &str) -> Option<usize> {
+    match next_token {
+        None => Some(0),
+        Some(token) => decode_offset_page_token(token)
+            .filter(|cursor| cursor.selection_fingerprint == selection_fingerprint)
+            .map(|cursor| cursor.offset),
+    }
 }
 
 /// How large a page a paginated reader of this service builds for a request.
