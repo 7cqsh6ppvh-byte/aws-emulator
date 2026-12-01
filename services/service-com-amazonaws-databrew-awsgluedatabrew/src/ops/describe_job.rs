@@ -219,14 +219,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             data_catalog_outputs: crate::state::wire_list(&record.data_catalog_outputs),
             database_outputs: crate::state::wire_list(&record.database_outputs),
             project_name: record.project_name.clone(),
-            profile_configuration: None,
-            validation_configurations: None,
+            profile_configuration: record.profile_configuration.clone(),
+            validation_configurations: crate::state::wire_list(&record.validation_configurations),
             recipe_reference: record.recipe_reference.clone(),
             resource_arn: Some(record.resource_arn.clone()),
             role_arn: Some(record.role_arn.clone()),
             tags: crate::state::wire_tags(&record.tags),
             timeout: record.timeout,
-            job_sample: None,
+            // The sampling, profiling and validation members a PROFILE job carries;
+            // absent on a recipe job, which carries none of them.
+            job_sample: record.job_sample.clone(),
         })
     }
 }

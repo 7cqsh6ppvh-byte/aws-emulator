@@ -238,7 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: input.name.clone(),
             // The job this operation creates runs a recipe, so its modelled `JobType`
             // is `RECIPE`; `CreateProfileJob` owns `PROFILE`.
-            job_type: "RECIPE".to_string(),
+            job_type: crate::state::RECIPE_JOB_TYPE.to_string(),
             dataset_name: input.dataset_name.clone(),
             project_name: input.project_name.clone(),
             recipe_reference: input.recipe_reference.clone(),
@@ -256,6 +256,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             encryption_mode: input.encryption_mode.clone(),
             encryption_key_arn: input.encryption_key_arn.clone(),
             log_subscription: input.log_subscription.clone(),
+            // The sampling, profiling and validation members belong to a PROFILE job
+            // (model: `Job$JobSample` — "a sample configuration for profile jobs only"),
+            // which this operation does not create and whose input carries none of them,
+            // so a recipe job reports none of them.
+            job_sample: None,
+            profile_configuration: None,
+            validation_configurations: Vec::new(),
             tags: crate::state::stored_tags(input.tags.as_ref()),
             resource_arn: crate::state::resource_arn(&region, "job", &input.name),
             // A job that has only been created has no modification to report, so the

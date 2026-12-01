@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end cover for the DataBrew core loop: dataset -> recipe job -> job run.
+//! End-to-end cover for the DataBrew core loop: dataset -> job (recipe or profile) ->
+//! job run.
 //!
 //! Every case drives the real wire path — `MultiServiceRouter::dispatch` with a
 //! restJson1 request, exactly as the router serves one — so what is asserted is the
@@ -14,10 +15,10 @@
 
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::databrew_harness::{
-    create_dataset, label, s3_input, Emulator, ARN_PREFIX, CALLER_PRINCIPAL,
+    create_dataset, job_outputs, label, s3_input, Emulator, ARN_PREFIX, CALLER_PRINCIPAL, ROLE_ARN,
 };
 
 /// `Source` is the input definition the dataset carries, for every value the model
@@ -872,4 +873,515 @@ async fn a_job_run_progresses_to_a_terminal_state_on_its_own() {
         vec!["out/demo-job_part00000.csv".to_string()],
         "case \"terminal run\": a SUCCEEDED run must have written its output object"
     );
+}
+
+/// The dataset every profile-job case below is created against.
+const PROFILE_DATASET: &str = "profile-ds";
+
+/// One `CreateProfileJob` case: what the create asks for beyond the required members,
+/// and what a read of the job it minted must report.
+struct ProfileJobCase {
+    case: &'static str,
+    /// The job's `Name`, which is also how every later operation addresses it.
+    name: &'static str,
+    /// The members this create carries beyond `Name`, `DatasetName`, `RoleArn` and
+    /// `OutputLocation`; an `OutputLocation` here replaces the default one.
+    asked: Value,
+    /// The members `DescribeJob` must report for the stored job.
+    reported: Value,
+}
+
+/// The `CreateProfileJob` body of `case`: the members the model makes required (model:
+/// `smithy_query(query="operation", operation="CreateProfileJob")` — `Name`,
+/// `DatasetName`, `RoleArn`, `OutputLocation`) plus whatever the case asks for.
+fn profile_job_body(case: &ProfileJobCase) -> Value {
+    let mut body = json!({
+        "Name": case.name,
+        "DatasetName": PROFILE_DATASET,
+        "RoleArn": ROLE_ARN,
+        "OutputLocation": {"Bucket": "brew-bucket", "Key": "profile/"},
+    });
+    for (member, value) in case.asked.as_object().expect("the asked members are an object") {
+        body[member] = value.clone();
+    }
+    body
+}
+
+/// The single output a profile job reports for the location it writes its profile to:
+/// the location itself, the owner of the destination bucket, and the JSON format the
+/// profile document is written in (`OutputFormat` is one of CSV, JSON, PARQUET,
+/// GLUEPARQUET, AVRO, ORC, XML, TABLEAUHYPER — `smithy_query(query="shape",
+/// shape="OutputFormat")`).
+fn profile_output(key: &str, bucket_owner: &str) -> Value {
+    json!([{
+        "Location": {"Bucket": "brew-bucket", "Key": key, "BucketOwner": bucket_owner},
+        "Format": "JSON",
+        "Overwrite": false,
+    }])
+}
+
+/// A job exists from the moment its create answered, whichever create minted it: so
+/// every operation that resolves a job BY NAME serves a `PROFILE` job exactly as it
+/// serves a `RECIPE` one — the read reports it, the run listing reports its (empty) run
+/// set, and the delete removes it and echoes its name.
+///
+/// The table spans what the create generalises over: the sample it names (each value of
+/// the modelled `SampleMode`, and each half of `JobSample` left out, whose default is
+/// "CUSTOM_ROWS for the mode parameter and 20,000 for the size parameter" —
+/// `smithy_query(query="shape", shape="JobSample")`), the capacity it asks for, the
+/// profile and validation configuration it selects, and the owner of the bucket it
+/// writes to.
+#[tokio::test]
+async fn a_profile_job_is_served_by_every_operation_that_resolves_a_job_by_name() {
+    use service_com_amazonaws_databrew_awsgluedatabrew::state::{
+        DEFAULT_JOB_SAMPLE_SIZE, DEFAULT_MAX_CAPACITY,
+    };
+
+    let account = ::engine::emulator_account_id().to_string();
+    let cases = [
+        ProfileJobCase {
+            case: "the sample, capacity and tags the create names",
+            name: "profile job one",
+            asked: json!({
+                "JobSample": {"Mode": "CUSTOM_ROWS", "Size": 20000},
+                "MaxCapacity": 2,
+                "MaxRetries": 0,
+                "Timeout": 10,
+                "LogSubscription": "DISABLE",
+                "Tags": {"owner": "analytics"},
+            }),
+            reported: json!({
+                "JobSample": {"Mode": "CUSTOM_ROWS", "Size": 20000},
+                "MaxCapacity": 2,
+                "MaxRetries": 0,
+                "Timeout": 10,
+                "LogSubscription": "DISABLE",
+                "Tags": {"owner": "analytics"},
+                "Outputs": profile_output("profile/", &account),
+            }),
+        },
+        ProfileJobCase {
+            case: "no sample and no capacity asked for",
+            name: "profile.job-two",
+            asked: json!({}),
+            reported: json!({
+                "JobSample": {"Mode": "CUSTOM_ROWS", "Size": DEFAULT_JOB_SAMPLE_SIZE},
+                "MaxCapacity": DEFAULT_MAX_CAPACITY,
+                "MaxRetries": 0,
+                "Timeout": 0,
+                "Outputs": profile_output("profile/", &account),
+            }),
+        },
+        ProfileJobCase {
+            case: "only the sampling mode named",
+            name: "profile-job-three",
+            asked: json!({"JobSample": {"Mode": "CUSTOM_ROWS"}}),
+            reported: json!({
+                "JobSample": {"Mode": "CUSTOM_ROWS", "Size": DEFAULT_JOB_SAMPLE_SIZE},
+                "Outputs": profile_output("profile/", &account),
+            }),
+        },
+        ProfileJobCase {
+            case: "only the row count named",
+            name: "profile-job-four",
+            asked: json!({"JobSample": {"Size": 500}}),
+            reported: json!({"JobSample": {"Mode": "CUSTOM_ROWS", "Size": 500}}),
+        },
+        ProfileJobCase {
+            case: "the whole dataset profiled, which is no row count at all",
+            name: "profile-job-five",
+            asked: json!({"JobSample": {"Mode": "FULL_DATASET"}}),
+            reported: json!({"JobSample": {"Mode": "FULL_DATASET"}}),
+        },
+        ProfileJobCase {
+            case: "another account owns the destination bucket",
+            name: "profile-job-six",
+            asked: json!({
+                "OutputLocation": {
+                    "Bucket": "brew-bucket",
+                    "Key": "profiles/deep/",
+                    "BucketOwner": "111122223333",
+                },
+            }),
+            reported: json!({"Outputs": profile_output("profiles/deep/", "111122223333")}),
+        },
+        ProfileJobCase {
+            case: "the profile and validation configuration selected",
+            name: "profile-job-seven",
+            asked: json!({
+                "Configuration": {"ProfileColumns": [{"Name": "size"}]},
+                "ValidationConfigurations": [{
+                    "RulesetArn": "arn:aws:databrew:us-east-1:000000000000:ruleset/rules",
+                    "ValidationMode": "CHECK_ALL",
+                }],
+                "EncryptionMode": "SSE-S3",
+            }),
+            reported: json!({
+                "ProfileConfiguration": {"ProfileColumns": [{"Name": "size"}]},
+                "ValidationConfigurations": [{
+                    "RulesetArn": "arn:aws:databrew:us-east-1:000000000000:ruleset/rules",
+                    "ValidationMode": "CHECK_ALL",
+                }],
+                "EncryptionMode": "SSE-S3",
+            }),
+        },
+    ];
+
+    let emulator = Emulator::new();
+    assert_eq!(
+        create_dataset(&emulator, PROFILE_DATASET, s3_input("in/data.csv"))
+            .await
+            .status,
+        200,
+        "the dataset the profile jobs act upon must be created"
+    );
+
+    for case in &cases {
+        let label_of_case = case.case;
+        let name = case.name;
+        let created = emulator
+            .call("POST", "/profileJobs", Some(profile_job_body(case)))
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {label_of_case:?}: expected CreateProfileJob to answer 200, got {} {:?}",
+            created.status, created.body
+        );
+        assert_eq!(
+            created.text("Name"),
+            name,
+            "case {label_of_case:?}: CreateProfileJob must echo the job it stored, got {:?}",
+            created.body
+        );
+
+        let job_uri = format!("/jobs/{}", label(name));
+        let described = emulator.call("GET", &job_uri, None).await;
+        assert_eq!(
+            described.status, 200,
+            "case {label_of_case:?}: expected DescribeJob to answer 200, got {} {:?}",
+            described.status, described.body
+        );
+        for (member, expected) in [
+            ("Name", json!(name)),
+            ("Type", json!("PROFILE")),
+            ("DatasetName", json!(PROFILE_DATASET)),
+            ("RoleArn", json!(ROLE_ARN)),
+            ("ResourceArn", json!(format!("{ARN_PREFIX}job/{name}"))),
+            ("CreatedBy", json!(CALLER_PRINCIPAL)),
+        ] {
+            assert_eq!(
+                described.body[member], expected,
+                "case {label_of_case:?}: expected {member} {expected:?}, got {:?}",
+                described.body[member]
+            );
+        }
+        for (member, expected) in case
+            .reported
+            .as_object()
+            .expect("the reported members are an object")
+        {
+            assert_eq!(
+                &described.body[member], expected,
+                "case {label_of_case:?}: expected {member} {expected:?}, got {:?}",
+                described.body[member]
+            );
+        }
+        assert!(
+            described.body["CreateDate"].as_f64().unwrap_or_default() > 0.0,
+            "case {label_of_case:?}: expected a server-generated CreateDate, got {:?}",
+            described.body["CreateDate"]
+        );
+        assert!(
+            described.is_absent("LastModifiedDate"),
+            "case {label_of_case:?}: a job nothing has modified reports no LastModifiedDate, got {:?}",
+            described.body["LastModifiedDate"]
+        );
+        // A profile job runs no recipe and belongs to no project, so neither member is
+        // reported for it.
+        for member in ["RecipeReference", "ProjectName"] {
+            assert!(
+                described.is_absent(member),
+                "case {label_of_case:?}: a profile job reports no {member}, got {:?}",
+                described.body[member]
+            );
+        }
+
+        // The job exists, so its run set is reported as the empty list it is — not as a
+        // missing job.
+        let runs = emulator
+            .call("GET", &format!("{job_uri}/jobRuns"), None)
+            .await;
+        assert_eq!(
+            runs.status, 200,
+            "case {label_of_case:?}: expected ListJobRuns to answer 200, got {} {:?}",
+            runs.status, runs.body
+        );
+        assert_eq!(
+            runs.body["JobRuns"],
+            json!([]),
+            "case {label_of_case:?}: a job that has never run reports an empty JobRuns, got {:?}",
+            runs.body["JobRuns"]
+        );
+
+        let deleted = emulator.call("DELETE", &job_uri, None).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {label_of_case:?}: expected DeleteJob to answer 200, got {} {:?}",
+            deleted.status, deleted.body
+        );
+        assert_eq!(
+            deleted.text("Name"),
+            name,
+            "case {label_of_case:?}: DeleteJob must name the job it removed, got {:?}",
+            deleted.body
+        );
+
+        for (operation, method, uri) in [
+            ("DescribeJob", "GET", job_uri.clone()),
+            ("ListJobRuns", "GET", format!("{job_uri}/jobRuns")),
+            ("DeleteJob", "DELETE", job_uri.clone()),
+        ] {
+            let gone = emulator.call(method, &uri, None).await;
+            assert_eq!(
+                gone.status, 404,
+                "case {label_of_case:?}: expected {operation} on the deleted job to answer 404, \
+                 got {} {:?}",
+                gone.status, gone.body
+            );
+            assert_eq!(
+                gone.error_type.as_deref(),
+                Some("ResourceNotFoundException"),
+                "case {label_of_case:?}: expected {operation} to answer \
+                 ResourceNotFoundException, got {:?}",
+                gone.error_type
+            );
+        }
+    }
+}
+
+/// A create that cannot mint the job it describes stores nothing and says which value it
+/// refused: a profile job analyses the dataset it names, it carries a name from the
+/// documented character set, and it shares ONE name space with every other job of the
+/// account, so a name a job already holds conflicts whichever create minted that job.
+#[tokio::test]
+async fn a_profile_job_create_that_cannot_mint_the_job_stores_nothing() {
+    let emulator = Emulator::new();
+    assert_eq!(
+        create_dataset(&emulator, PROFILE_DATASET, s3_input("in/data.csv"))
+            .await
+            .status,
+        200,
+        "the dataset the profile jobs act upon must be created"
+    );
+
+    let body = |name: &str, dataset: &str| {
+        json!({
+            "Name": name,
+            "DatasetName": dataset,
+            "RoleArn": ROLE_ARN,
+            "OutputLocation": {"Bucket": "brew-bucket", "Key": "profile/"},
+        })
+    };
+
+    // A job over a dataset nobody created resolves nothing.
+    let orphan = emulator
+        .call("POST", "/profileJobs", Some(body("orphan-profile", "absent-ds")))
+        .await;
+    assert_eq!(
+        orphan.status, 404,
+        "case \"profile job over an absent dataset\": expected 404, got {} {:?}",
+        orphan.status, orphan.body
+    );
+    assert_eq!(
+        orphan.error_type.as_deref(),
+        Some("ResourceNotFoundException"),
+        "case \"profile job over an absent dataset\": expected ResourceNotFoundException, got {:?}",
+        orphan.error_type
+    );
+    assert_eq!(
+        orphan.error_message(),
+        "Dataset absent-ds wasn't found.",
+        "case \"profile job over an absent dataset\": unexpected message, got {:?}",
+        orphan.body
+    );
+
+    // A name outside the documented character set names no job.
+    let malformed = emulator
+        .call(
+            "POST",
+            "/profileJobs",
+            Some(body("under_score", PROFILE_DATASET)),
+        )
+        .await;
+    assert_eq!(
+        malformed.status, 400,
+        "case \"name outside the documented character set\": expected 400, got {} {:?}",
+        malformed.status, malformed.body
+    );
+    assert_eq!(
+        malformed.error_type.as_deref(),
+        Some("ValidationException"),
+        "case \"name outside the documented character set\": expected ValidationException, got {:?}",
+        malformed.error_type
+    );
+
+    // Both refusals stored nothing.
+    for name in ["orphan-profile", "under_score"] {
+        let absent = emulator
+            .call("GET", &format!("/jobs/{}", label(name)), None)
+            .await;
+        assert_eq!(
+            absent.status, 404,
+            "case {name:?}: a refused create must store no job, got {} {:?}",
+            absent.status, absent.body
+        );
+    }
+
+    // One name space: the name a RECIPE job holds is a name a profile create conflicts
+    // on, and the stored job stays the one that was created first.
+    assert_eq!(
+        emulator
+            .call(
+                "POST",
+                "/recipeJobs",
+                Some(json!({
+                    "Name": "shared name",
+                    "RoleArn": ROLE_ARN,
+                    "DatasetName": PROFILE_DATASET,
+                    "Outputs": job_outputs("out/"),
+                })),
+            )
+            .await
+            .status,
+        200,
+        "the recipe job that holds the name must be created"
+    );
+    let conflict = emulator
+        .call(
+            "POST",
+            "/profileJobs",
+            Some(body("shared name", PROFILE_DATASET)),
+        )
+        .await;
+    assert_eq!(
+        conflict.status, 409,
+        "case \"a name another job holds\": expected 409, got {} {:?}",
+        conflict.status, conflict.body
+    );
+    assert_eq!(
+        conflict.error_type.as_deref(),
+        Some("ConflictException"),
+        "case \"a name another job holds\": expected ConflictException, got {:?}",
+        conflict.error_type
+    );
+    assert_eq!(
+        conflict.error_message(),
+        "Job shared name already exists.",
+        "case \"a name another job holds\": unexpected message, got {:?}",
+        conflict.body
+    );
+    let held = emulator
+        .call("GET", &format!("/jobs/{}", label("shared name")), None)
+        .await;
+    assert_eq!(
+        held.text("Type"),
+        "RECIPE",
+        "case \"a name another job holds\": the refused create must not replace the stored job, \
+         got {:?}",
+        held.body
+    );
+}
+
+/// A run of a profile job is admitted and reports what the work answered: this emulator
+/// computes no data profile, so the run reaches `FAILED` carrying that reason — and the
+/// profile-only members of the job it ran are reported on the run.
+#[tokio::test]
+async fn a_profile_job_run_reports_what_its_work_answered() {
+    let emulator = Emulator::new();
+    assert_eq!(
+        create_dataset(&emulator, PROFILE_DATASET, s3_input("in/data.csv"))
+            .await
+            .status,
+        200,
+        "the dataset the profile job acts upon must be created"
+    );
+    assert_eq!(
+        emulator
+            .call(
+                "POST",
+                "/profileJobs",
+                Some(json!({
+                    "Name": "profiled-job",
+                    "DatasetName": PROFILE_DATASET,
+                    "RoleArn": ROLE_ARN,
+                    "OutputLocation": {"Bucket": "brew-bucket", "Key": "profile/"},
+                    "JobSample": {"Mode": "CUSTOM_ROWS", "Size": 1000},
+                })),
+            )
+            .await
+            .status,
+        200,
+        "the profile job must be created"
+    );
+
+    let run_id = emulator
+        .call("POST", "/jobs/profiled-job/startJobRun", None)
+        .await
+        .text("RunId");
+    assert!(
+        !run_id.is_empty(),
+        "case \"run of a profile job\": StartJobRun must mint a RunId"
+    );
+    let run_uri = format!("/jobs/profiled-job/jobRun/{run_id}");
+
+    let described = emulator.call("GET", &run_uri, None).await;
+    assert_eq!(
+        described.status, 200,
+        "case \"run of a profile job\": the minted RunId must resolve, got {} {:?}",
+        described.status, described.body
+    );
+    assert_eq!(
+        described.body["JobSample"],
+        json!({"Mode": "CUSTOM_ROWS", "Size": 1000}),
+        "case \"run of a profile job\": expected the job's JobSample on the run, got {:?}",
+        described.body["JobSample"]
+    );
+
+    // The run is non-terminal first and settles on the clock, so the terminal state is
+    // polled for rather than timed.
+    let settled = poll_until_terminal(&emulator, &run_uri).await;
+    assert_eq!(
+        settled.text("State"),
+        "FAILED",
+        "case \"run of a profile job\": expected FAILED, got {:?}",
+        settled.body
+    );
+    assert!(
+        settled.text("ErrorMessage").contains("data profile"),
+        "case \"run of a profile job\": expected the reason the run was not performed, got {:?}",
+        settled.body["ErrorMessage"]
+    );
+}
+
+/// `DescribeJobRun` until the run reports a terminal state, or until a deadline far
+/// larger than the transition's own span passes. The condition is what is waited for;
+/// nothing here asserts on elapsed time.
+async fn poll_until_terminal(
+    emulator: &Emulator,
+    run_uri: &str,
+) -> crate::databrew_harness::Reply {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let described = emulator.call("GET", run_uri, None).await;
+        let state = described.text("State");
+        if state == "SUCCEEDED" || state == "FAILED" || state == "TIMEOUT" || state == "STOPPED" {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the run must reach a terminal state, last seen {state:?}"
+        );
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }

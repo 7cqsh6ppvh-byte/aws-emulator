@@ -117,6 +117,19 @@ pub struct ReadyRun {
 /// is what makes a run reproduce what that version held rather than what the recipe has
 /// since become.
 pub fn plan(store: &ComAmazonawsDatabrewAwsgluedatabrewState, job: &JobRecord) -> RunPlan {
+    // A run of a PROFILE job produces the dataset's DATA PROFILE — "a job to analyze a
+    // dataset, to determine its size, data types, data distribution, and more" (model:
+    // `Job$Type`) — which is a different artifact from the transformed table this module
+    // writes. This emulator computes no data profile, so such a run states that as the
+    // reason it was not performed rather than reporting a success over an object that
+    // holds the dataset instead of a profile of it.
+    if job.job_type == super::PROFILE_JOB_TYPE {
+        return RunPlan::Unperformable(format!(
+            "A run of a {} job computes a data profile of its dataset, which this emulator does \
+             not compute.",
+            super::PROFILE_JOB_TYPE
+        ));
+    }
     // What the job writes is what the run has to produce: an output kind this emulator
     // does not write is stated as the reason the run could not be performed, never passed
     // over on the way to a success nothing backs.

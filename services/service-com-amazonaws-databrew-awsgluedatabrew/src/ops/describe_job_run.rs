@@ -229,8 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             error_message: run.error_message.clone(),
             execution_time: run.execution_time,
             job_name: run.job_name.clone(),
-            profile_configuration: None,
-            validation_configurations: None,
+            // The profile-only members the run was started with; absent on a run of a
+            // recipe job, which carries none of them.
+            profile_configuration: run.profile_configuration.clone(),
+            validation_configurations: crate::state::wire_list(&run.validation_configurations),
             run_id: Some(run.run_id.clone()),
             state: Some(run.state.clone()),
             log_subscription: run.log_subscription.clone(),
@@ -241,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             recipe_reference: run.recipe_reference.clone(),
             started_by: Some(run.started_by.clone()),
             started_on: Some(crate::state::wire_date(run.started_on)),
-            job_sample: None,
+            job_sample: run.job_sample.clone(),
         })
     }
 }

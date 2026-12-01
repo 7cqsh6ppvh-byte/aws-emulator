@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProfileJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateProfileJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateProfileJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Inserts a job record of `Type` `PROFILE` into [`crate::state`], keyed by `Name`, after
+//! resolving the `DatasetName` it profiles against the stored datasets and the `RoleArn` it
+//! runs as against the account's IAM records. The job's `Outputs` (the one output its
+//! `OutputLocation` names), its effective `JobSample`, the ARN and the `*By`/`*Date`
+//! members are derived here, at create time, so every operation that resolves a job by
+//! name serves this one exactly as it serves a recipe job.
 //!
 //! ## Shape of an operation
 //!
@@ -115,11 +113,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `CreateProfileJobError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#CreateProfileJob")]
+// `InternalServerException` (HTTP 500) is widened in: the service models it, this
+// operation does not list it, and it is the only honest answer for an engine that
+// holds no state — a mounting fault, never a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#CreateProfileJob",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreateProfileJobErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConflictException(ConflictException),
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ValidationException(ValidationException),
@@ -176,18 +181,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateProfileJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateProfileJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateProfileJob"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateProfileJobErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        if let Err(message) = crate::state::validate_resource_name("Name", &input.name) {
+            return Err(CreateProfileJobErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+            .into());
+        }
+
+        let region = crate::state::request_region(ctx);
+        // The job RUNS AS the role it names (model: `RoleArn` — "the IAM role to be
+        // assumed when DataBrew runs the job"), so the role is resolved against this
+        // account's IAM, and the trust policy it carries, BEFORE anything is stored, for
+        // the reason `CreateRecipeJob` states. Awaited with no store guard held.
+        if crate::state::role_is_unassumable(ctx, &region, &input.role_arn).await {
+            return Err(CreateProfileJobErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::untrusted_role_message(&input.role_arn)),
+            })
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let principal = crate::state::request_principal();
+        let record = crate::state::JobRecord {
+            name: input.name.clone(),
+            // This operation creates the job that profiles a dataset, so its modelled
+            // `JobType` is `PROFILE`; `CreateRecipeJob` owns `RECIPE`.
+            job_type: crate::state::PROFILE_JOB_TYPE.to_string(),
+            // A profile job acts upon the dataset it names, which this create requires
+            // (model: `DatasetName` is required here, optional on a recipe job).
+            dataset_name: Some(input.dataset_name.clone()),
+            // A profile job is created against a dataset rather than a project, and it
+            // runs no recipe: the two members a recipe job carries stay unset.
+            project_name: None,
+            recipe_reference: None,
+            // The profile is written to the ONE location this create names.
+            outputs: crate::state::profile_outputs(&input.output_location),
+            // `CreateProfileJob` selects no Glue Data Catalog or JDBC database output
+            // (model: neither is a member of its input), so the job holds none.
+            data_catalog_outputs: Vec::new(),
+            database_outputs: Vec::new(),
+            role_arn: input.role_arn.clone(),
+            // A job runs on nodes, so a create that asked for no capacity carries the
+            // service's own default rather than none.
+            max_capacity: crate::state::effective_max_capacity(input.max_capacity),
+            max_retries: input.max_retries,
+            timeout: input.timeout,
+            encryption_mode: input.encryption_mode.clone(),
+            encryption_key_arn: input.encryption_key_arn.clone(),
+            log_subscription: input.log_subscription.clone(),
+            // The rows the job is run on: what the create asked for, with the documented
+            // default filled in for whatever it left out.
+            job_sample: Some(crate::state::effective_job_sample(input.job_sample.as_ref())),
+            profile_configuration: input.configuration.clone(),
+            validation_configurations: input.validation_configurations.clone().unwrap_or_default(),
+            tags: crate::state::stored_tags(input.tags.as_ref()),
+            resource_arn: crate::state::resource_arn(&region, "job", &input.name),
+            // A job that has only been created has no modification to report, so the
+            // audit's last-modified pair stays unset until an update runs.
+            audit: crate::state::Audit::created(now, principal),
+        };
+
+        let mut store = state.lock();
+        if store.jobs.contains_key(&input.name) {
+            return Err(CreateProfileJobErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::already_exists_message("Job", &input.name)),
+            })
+            .into());
+        }
+        // A profile job ANALYZES the dataset it names, so it can only be created against
+        // a dataset this account holds.
+        if !store.datasets.contains_key(&input.dataset_name) {
+            return Err(CreateProfileJobErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message(
+                        "Dataset",
+                        &input.dataset_name,
+                    )),
+                },
+            )
+            .into());
+        }
+        // A create is a growth site a caller drives, so the store has a ceiling and the
+        // create past it is refused rather than inserted.
+        if store.jobs.len() >= crate::state::MAX_JOBS {
+            return Err(CreateProfileJobErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(format!(
+                        "A service quota is exceeded: this account already holds the maximum of {} jobs.",
+                        crate::state::MAX_JOBS
+                    )),
+                },
+            )
+            .into());
+        }
+        store.jobs.insert(input.name.clone(), record);
+
+        Ok(CreateProfileJobOutput { name: input.name })
     }
 }

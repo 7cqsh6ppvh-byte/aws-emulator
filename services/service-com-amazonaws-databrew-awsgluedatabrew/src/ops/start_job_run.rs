@@ -236,6 +236,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .filter(|subscription| *subscription == "ENABLE")
                 .map(|_| crate::state::log_group_name(&job.name)),
+            // The profile-only members of the job, copied onto the run like every other
+            // member of the job's shape, so the run reports what it ran with.
+            job_sample: job.job_sample.clone(),
+            profile_configuration: job.profile_configuration.clone(),
+            validation_configurations: job.validation_configurations.clone(),
             terminal_outcome: Some(outcome),
         };
         // Stored through `record_run`, which evicts the oldest runs past the retained

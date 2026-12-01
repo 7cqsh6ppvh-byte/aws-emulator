@@ -18,8 +18,9 @@ use std::ops::Bound;
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    DataCatalogOutput, Dataset, DatabaseOutput, FormatOptions, Input, JobRun, Output, PathOptions,
-    Recipe, RecipeReference, RecipeStep, Sample,
+    DataCatalogOutput, Dataset, DatabaseOutput, FormatOptions, Input, JobRun, JobSample, Output,
+    PathOptions, ProfileConfiguration, Recipe, RecipeReference, RecipeStep, S3Location, Sample,
+    ValidationConfiguration,
 };
 
 /// What a recipe job RUN does: reads the dataset's object, applies the recipe version's
@@ -386,6 +387,75 @@ pub fn effective_max_capacity(requested: i32) -> i32 {
     }
 }
 
+/// The `JobType` of a job that applies a recipe: "RECIPE - A job to apply one or more
+/// transformations to a dataset" (model: `Job$Type`, one of `PROFILE` and `RECIPE`).
+pub const RECIPE_JOB_TYPE: &str = "RECIPE";
+
+/// The `JobType` of a job that profiles a dataset: "PROFILE - A job to analyze a dataset,
+/// to determine its size, data types, data distribution, and more" (model: `Job$Type`).
+///
+/// The type belongs to the operation that CREATED the job — `CreateRecipeJob` mints the
+/// one and `CreateProfileJob` the other — and it is what a read of the job reports as its
+/// `Type`.
+pub const PROFILE_JOB_TYPE: &str = "PROFILE";
+
+/// The sampling mode a profile job runs with when the create asked for no `JobSample`:
+/// "If a `JobSample` value isn't provided, the default is used. The default value is
+/// CUSTOM_ROWS for the mode parameter and 20,000 for the size parameter" (model:
+/// `JobSample`).
+pub const DEFAULT_JOB_SAMPLE_MODE: &str = "CUSTOM_ROWS";
+
+/// The number of rows that same sentence documents.
+pub const DEFAULT_JOB_SAMPLE_SIZE: i64 = 20_000;
+
+/// The sample configuration a created profile job carries: the one the request asked for,
+/// with the documented default filled in for a half it left out, and the documented
+/// default entirely when the request carried no sample at all.
+///
+/// An omitted `JobSample` still samples ([`DEFAULT_JOB_SAMPLE_MODE`]), and so does one
+/// that names only its mode. `Size` "is only required when the mode is CUSTOM_ROWS"
+/// (model: `JobSample$Size`), so the row count is filled in only for that mode: a sample
+/// that reads the whole dataset has no number of rows to report. The default is a property
+/// of the job rather than of one read, so it is settled once, where the job is stored.
+pub fn effective_job_sample(requested: Option<&JobSample>) -> JobSample {
+    let mode = requested
+        .and_then(|sample| sample.mode.clone())
+        .unwrap_or_else(|| DEFAULT_JOB_SAMPLE_MODE.to_string());
+    let requested_size = requested.and_then(|sample| sample.size);
+    let size = if mode == DEFAULT_JOB_SAMPLE_MODE {
+        requested_size.or(Some(DEFAULT_JOB_SAMPLE_SIZE))
+    } else {
+        requested_size
+    };
+    JobSample {
+        mode: Some(mode),
+        size,
+    }
+}
+
+/// The data format a profile job's output is written in: a profile job "analyzes a dataset
+/// and creates its data profile" (model: `CreateProfileJob`), and DataBrew writes that
+/// profile to the job's output location as a JSON document — one of the modelled
+/// `OutputFormat` values.
+pub const PROFILE_OUTPUT_FORMAT: &str = "JSON";
+
+/// The `Outputs` a profile job reports: the ONE output the `OutputLocation` it was created
+/// with names.
+///
+/// `CreateProfileJob` takes a single required `OutputLocation` where `CreateRecipeJob`
+/// takes a list of `Outputs`, while a READ of either job reports the same `Outputs` member
+/// (model: `DescribeJobResponse$Outputs`), so the location a profile job writes its profile
+/// to is recorded as that one output. It goes through the same recording every stored
+/// output does ([`job_execution::recorded_outputs`]), so a read reports the account that
+/// owns the destination bucket here too.
+pub fn profile_outputs(location: &S3Location) -> Vec<Output> {
+    job_execution::recorded_outputs(&[Output {
+        location: location.clone(),
+        format: Some(PROFILE_OUTPUT_FORMAT.to_string()),
+        ..Output::default()
+    }])
+}
+
 /// Whether this emulator's own IAM ANSWERED that `role_arn` is a role DataBrew cannot
 /// assume: this account holds a role under the name the ARN carries, and the trust policy
 /// that role carries does not admit [`SERVICE_PRINCIPAL`].
@@ -599,6 +669,18 @@ pub struct JobRecord {
     pub encryption_mode: Option<String>,
     pub encryption_key_arn: Option<String>,
     pub log_subscription: Option<String>,
+    /// The rows a PROFILE job is run on, as [`effective_job_sample`] settled them.
+    /// `None` on a recipe job: `JobSample` is "a sample configuration for profile jobs
+    /// only" (model: `Job$JobSample`).
+    pub job_sample: Option<JobSample>,
+    /// The columns a PROFILE job profiles and the evaluations it runs, as the create
+    /// selected them; `None` where it selected none, in which case "the profile job will
+    /// apply default settings to all supported columns" (model: `ProfileConfiguration`).
+    pub profile_configuration: Option<ProfileConfiguration>,
+    /// The data-quality validations applied to a PROFILE job, empty where the create
+    /// selected none — "the profile job will run without data quality validation" (model:
+    /// `ValidationConfiguration`).
+    pub validation_configurations: Vec<ValidationConfiguration>,
     pub tags: BTreeMap<String, String>,
     pub resource_arn: String,
     pub audit: Audit,
@@ -766,6 +848,15 @@ pub struct JobRunRecord {
     pub recipe_reference: Option<RecipeReference>,
     pub log_subscription: Option<String>,
     pub log_group_name: Option<String>,
+    /// The profile-only members of the job, copied onto the run for the reason every
+    /// other member of the job's shape is: the run reports what it RAN with (model:
+    /// `JobRun$JobSample`, `DescribeJobRunResponse$ProfileConfiguration` and
+    /// `$ValidationConfigurations`). All three are absent on a run of a recipe job.
+    pub job_sample: Option<JobSample>,
+    /// See [`JobRunRecord::job_sample`].
+    pub profile_configuration: Option<ProfileConfiguration>,
+    /// See [`JobRunRecord::job_sample`].
+    pub validation_configurations: Vec<ValidationConfiguration>,
     /// What the run's WORK answered, recorded when the run was performed and revealed
     /// by [`JobRunRecord::advance_to`] once the terminal transition falls due.
     ///
@@ -1392,8 +1483,8 @@ impl JobRunRecord {
             recipe_reference: self.recipe_reference.clone(),
             started_by: Some(self.started_by.clone()),
             started_on: Some(wire_date(self.started_on)),
-            job_sample: None,
-            validation_configurations: None,
+            job_sample: self.job_sample.clone(),
+            validation_configurations: wire_list(&self.validation_configurations),
         }
     }
 }
