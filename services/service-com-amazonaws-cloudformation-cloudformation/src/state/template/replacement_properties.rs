@@ -961,6 +961,17 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // `CreateEventBus` and of no member of `UpdateEventBus`, so a declaration restating it
         // asks for a different bus.
         EVENTS_EVENT_BUS => &["EventSourceName"],
+        // A rule lives ON one event bus: `PutRule` creates or updates the rule the name it
+        // takes names ON the bus it takes, and EventBridge publishes no call that moves a rule
+        // to another bus — putting the same rule name against a second bus makes a SECOND rule
+        // there and leaves the first where it is. So a declaration restating `EventBusName`
+        // asks for a different rule, which CloudFormation replaces rather than updates; the
+        // resource and property types reference publishes the property with "Update requires:
+        // Replacement". (Its `Name` is in that position through [`name_is_create_only`]; every
+        // other property of the type is a member of that same put, or of the `PutTargets` the
+        // provider reconciles a rule's targets with, so restating one is a change to the rule
+        // the stack already has — `crate::state::provisioner::network_and_delivery`.)
+        EVENTS_RULE => &["EventBusName"],
         // An event bus's resource policy statement is installed ON one bus under one
         // statement id: `PutPermission` takes both and EventBridge publishes no call that
         // moves a statement to another bus or renames one, so a declaration restating either

@@ -577,10 +577,15 @@ pub(super) async fn put_rule(
 /// names are put (`PutTargets` "adds the specified targets to the specified rule, or
 /// updates the targets if they are already associated with the rule").
 ///
-/// A declaration that moves the rule to a DIFFERENT event bus is not an in-place change:
-/// a rule belongs to one bus, so nothing here can carry it across and the deployment
-/// reports the change as not applied (`Ok(None)`) rather than creating a second rule and
-/// leaving the first behind.
+/// A declaration that moves the rule to a DIFFERENT event bus is not a change to this rule
+/// at all: a rule lives on one bus and EventBridge publishes no call that carries one
+/// across, so `EventBusName` is a create-only property of the type and such a declaration
+/// is a REPLACEMENT — which the deployment decides before any arm is asked
+/// ([`super::template::replacement_properties`]) and carries out as a create of the rule on
+/// the bus now declared beside the delete of the one it replaces. The guard below is this
+/// provider's own, for the resource whose identity the replacement pass cannot move: the
+/// change is reported as not applied (`Ok(None)`) rather than putting a second rule on the
+/// new bus and leaving the first behind.
 pub(super) async fn update_rule(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
