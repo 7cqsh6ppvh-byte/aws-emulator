@@ -264,6 +264,12 @@ fn unauthorized_operator_role() -> InvalidParameterValueException {
 /// its own: Lambda has to be able to ASSUME it (IAM holds the role and its trust policy
 /// admits the Lambda service principal), and the role has to GRANT the interface
 /// operations Lambda performs under it.
+///
+/// The GRANT stage is decided only by a policy set this emulator READ: a role IAM reports
+/// no identity-based policy for states nothing about what it may do — a role's permissions
+/// are routinely granted out of band, and a document this emulator does not hold could be
+/// the very one that carries the grant — so an implicit deny is read off a policy set that
+/// was read and is NOT empty, and off nothing else.
 pub async fn unusable_operator_role(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -284,6 +290,14 @@ pub async fn unusable_operator_role(
     // policies this could not READ grounds no refusal, so only an enumeration IAM
     // ANSWERED decides this.
     let documents = role_identity_documents(ctx, region, role_arn).await?;
+    // An enumeration that reports NO identity-based policy for the role is evidence
+    // about this emulator's records and not about the permissions in force on it: a
+    // role carries permissions granted out of band just as well, so reading an
+    // implicit deny off an empty set would refuse a role the account can really use.
+    // What the documents DO state is decided below.
+    if documents.is_empty() {
+        return None;
+    }
     // The interfaces are provisioned in the caller's VPC, so what the role must grant is
     // the interface actions on the account's own network interfaces.
     let resource = ::engine::emulator_arn("ec2", region, "network-interface/*");
@@ -301,8 +315,9 @@ pub async fn unusable_operator_role(
 /// when this emulator could not read them at all (there is no IAM to ask, the value names
 /// no role of this account, or an answer could not be read), which grounds no refusal.
 ///
-/// An enumeration that succeeds and reports NO policy is a role that carries none, which
-/// is an answer rather than a silence: it is reported as the empty set.
+/// An enumeration that succeeds and reports NO policy is reported as the empty set, which
+/// is a role carrying no document THIS emulator holds; what that establishes about the
+/// role's permissions is [`unusable_operator_role`]'s to say.
 async fn role_identity_documents(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,

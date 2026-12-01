@@ -39,7 +39,7 @@ const INVALID_PARAMETER: &str = "InvalidParameterValueException";
 
 /// The service principal a connector's `OperatorRole` must trust: the role is the one
 /// "Lambda assumes to manage elastic network interfaces in your VPC".
-const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
+pub(crate) const LAMBDA_PRINCIPAL: &str = "lambda.amazonaws.com";
 
 /// A service principal that is NOT Lambda, for the role that exists and trusts someone
 /// else.
@@ -49,19 +49,20 @@ const OTHER_PRINCIPAL: &str = "states.amazonaws.com";
 /// documentation of `OperatorRole` ("this role must have permissions for
 /// ec2:CreateNetworkInterface, ec2:DeleteNetworkInterface, and related describe
 /// operations").
-const ENI_ACTIONS: [&str; 2] = ["ec2:CreateNetworkInterface", "ec2:DeleteNetworkInterface"];
+pub(crate) const ENI_ACTIONS: [&str; 2] =
+    ["ec2:CreateNetworkInterface", "ec2:DeleteNetworkInterface"];
 
 /// This service mounted beside the OWNERS of the resources it resolves, on one shared
 /// engine, plus an SDK client for each over the router's own in-process callback — the
 /// very seam this service's resolution reaches them through.
-struct Wired {
-    router: MultiServiceRouter,
+pub(crate) struct Wired {
+    pub(crate) router: MultiServiceRouter,
     ec2: ::aws_sdk_ec2::Client,
-    iam: ::aws_sdk_iam::Client,
+    pub(crate) iam: ::aws_sdk_iam::Client,
 }
 
 impl Wired {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -109,7 +110,7 @@ impl Wired {
     }
 
     /// The subnets EC2 answers for in this Region, as EC2 reported them.
-    async fn subnets(&self) -> Vec<String> {
+    pub(crate) async fn subnets(&self) -> Vec<String> {
         self.ec2
             .describe_subnets()
             .send()
@@ -168,7 +169,7 @@ impl Wired {
 
     /// Create a role through IAM itself, with `trust_document` and the inline policy
     /// `grant` (when one is given), and answer the ARN IAM minted for it.
-    async fn role(
+    pub(crate) async fn role(
         &self,
         name: &str,
         path: &str,
@@ -205,14 +206,14 @@ impl Wired {
     /// A role IAM proves usable for a connector: it trusts Lambda and grants the
     /// interface actions, so a create or update naming it is gated on its OTHER
     /// references alone.
-    async fn usable_role(&self, name: &str) -> String {
+    pub(crate) async fn usable_role(&self, name: &str) -> String {
         self.role(name, "/", &trust(LAMBDA_PRINCIPAL), Some(allowing(&ENI_ACTIONS)))
             .await
     }
 
     /// Create a customer-managed policy carrying `document` and ATTACH it to the role
     /// `role_name`, through IAM itself.
-    async fn attach_managed(&self, policy_name: &str, role_name: &str, document: Value) {
+    pub(crate) async fn attach_managed(&self, policy_name: &str, role_name: &str, document: Value) {
         let arn = self
             .iam
             .create_policy()
@@ -239,7 +240,7 @@ impl Wired {
 }
 
 /// A trust policy admitting `principal` to assume the role.
-fn trust(principal: &str) -> String {
+pub(crate) fn trust(principal: &str) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{
@@ -252,7 +253,7 @@ fn trust(principal: &str) -> String {
 }
 
 /// An identity policy allowing `actions` on every resource.
-fn allowing(actions: &[&str]) -> Value {
+pub(crate) fn allowing(actions: &[&str]) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [{ "Effect": "Allow", "Action": actions, "Resource": "*" }],
@@ -265,7 +266,11 @@ fn ec2_failure(call: &str, code: &str, message: &str) -> String {
 }
 
 /// Assert that `answer` is the modelled 400 carrying exactly `message`.
-fn assert_refused(case: &str, answer: &crate::network_connector_lifecycle::Answer, message: &str) {
+pub(crate) fn assert_refused(
+    case: &str,
+    answer: &crate::network_connector_lifecycle::Answer,
+    message: &str,
+) {
     assert_eq!(
         answer.status, 400,
         "case {case:?}: expected HTTP 400, got {} with {:?}",
@@ -568,10 +573,12 @@ async fn an_update_naming_an_ec2_resource_the_account_does_not_hold_changes_noth
 ///
 /// The rows differ along what the value names: a role that is usable (through an inline
 /// policy, through an attached managed policy, and under a path), a role that exists but
-/// trusts another principal, a role that trusts Lambda and grants too little (nothing, a
-/// different EC2 action, one of the two actions, and a grant an explicit `Deny` overrides),
-/// a well-formed ARN naming no role of this account, and a role of ANOTHER account, which
-/// this emulator's IAM cannot answer for and so grounds no refusal.
+/// trusts another principal, a role whose policy set was READ and grants too little (a
+/// different EC2 action, one of the two actions, and a grant an explicit `Deny`
+/// overrides), a well-formed ARN naming no role of this account, and a role of ANOTHER
+/// account, which this emulator's IAM cannot answer for and so grounds no refusal. A role
+/// IAM reports no identity-based policy for at all states nothing about its permissions,
+/// so it is served — the rule the `operator_role_permission_evidence` suite covers.
 #[tokio::test]
 async fn a_create_is_refused_unless_iam_proves_the_operator_role_usable() {
     let wired = Wired::new();
@@ -618,9 +625,6 @@ async fn a_create_is_refused_unless_iam_proves_the_operator_role_usable() {
             Some(allowing(&ENI_ACTIONS)),
         )
         .await;
-    let ungranted = wired
-        .role("operator-ungranted", "/", &trust(LAMBDA_PRINCIPAL), None)
-        .await;
     let wrong_action = wired
         .role(
             "operator-wrong-action",
@@ -665,11 +669,6 @@ async fn a_create_is_refused_unless_iam_proves_the_operator_role_usable() {
             "a well-formed ARN naming no role of this account",
             "arn:aws:iam::000000000000:role/never-created".to_string(),
             Some(unassumable),
-        ),
-        (
-            "a role that trusts Lambda and grants nothing",
-            ungranted,
-            Some(unauthorized),
         ),
         (
             "a role granting a different EC2 action",
@@ -733,8 +732,13 @@ async fn an_update_is_refused_unless_iam_proves_the_new_operator_role_usable() {
     let subnets = wired.subnets().await;
     let configuration = vpc_egress(&[&subnets[0]], &[], None, None);
     let usable = wired.usable_role("update-operator").await;
-    let ungranted = wired
-        .role("update-ungranted", "/", &trust(LAMBDA_PRINCIPAL), None)
+    let withholding = wired
+        .role(
+            "update-withholding",
+            "/",
+            &trust(LAMBDA_PRINCIPAL),
+            Some(allowing(&["ec2:DescribeSubnets"])),
+        )
         .await;
 
     let created = create(
@@ -757,11 +761,11 @@ async fn an_update_is_refused_unless_iam_proves_the_new_operator_role_usable() {
     let refused = update(
         &wired.router,
         "role-updated",
-        json!({ "OperatorRole": ungranted }),
+        json!({ "OperatorRole": withholding }),
     )
     .await;
     assert_refused(
-        "an update handing the connector a role that grants nothing",
+        "an update handing the connector a role whose policies withhold the interface actions",
         &refused,
         "Encountered unauthorized operation while calling EC2 due to invalid \
          ConnectorOperatorRole permissions",
