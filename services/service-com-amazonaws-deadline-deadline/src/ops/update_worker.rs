@@ -78,6 +78,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The input member a start report has to carry, as the model spells it
+/// (`smithy_query(query="operation", operation="UpdateWorker")`): what the worker's host is
+/// capable of running.
+const CAPABILITIES_MEMBER: &str = "capabilities";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -159,6 +164,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // What the request says about ITSELF is checked before anything is looked up or
+        // written: a malformed host address, and a start report that advertises no
+        // capabilities, are refused whatever the path resolves to and whatever status the
+        // worker is in.
+        //
+        // `capabilities` is conditionally required: a worker reporting itself STARTED is
+        // registering as available to the scheduler, and one available with no advertised
+        // capabilities would be handed work it cannot run, so the report has to carry what
+        // the host can do.
+        if let Some(host_properties) = input.host_properties.as_ref() {
+            if let Err(refusal) = crate::state::validate_host_properties(host_properties) {
+                return Err(UpdateWorkerErrorModeled::ValidationException(refusal).into());
+            }
+        }
+        if input.status.as_deref() == Some(crate::state::WORKER_STATUS_STARTED)
+            && input.capabilities.is_none()
+        {
+            return Err(UpdateWorkerErrorModeled::ValidationException(
+                crate::state::missing_required_parameter(CAPABILITIES_MEMBER),
+            )
+            .into());
+        }
+
         // A worker is reached only through its own fleet and that fleet only through its
         // own farm, so each missing level of the path is a 404 naming that level and
         // nothing is written.
@@ -193,11 +221,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // only the three ids of its path are required of it
         // (`smithy_query(query="operation", operation="UpdateWorker")`).
         //
-        // The status is applied as reported. `UpdatedWorkerStatus` is the worker agent's
-        // own account of itself (`STARTED` | `STOPPING` | `STOPPED`) and the model orders
-        // those three in no way, so none of them is refused against the status the worker
-        // currently carries; the remaining `WorkerStatus` values are not reachable through
-        // this operation at all.
+        // The status is the worker agent's own account of itself (`UpdatedWorkerStatus` is
+        // `STARTED` | `STOPPING` | `STOPPED`), and the service serialises that lifecycle: a
+        // report is accepted only from a status it is a transition OUT of, so a worker that
+        // never started cannot be stopped and one on its way down cannot resurrect itself.
+        // Which statuses each report is valid in — and the list the refusal states — lives on
+        // the store (`crate::state::WORKER_WORKING_STATUSES`,
+        // `crate::state::WORKER_STARTABLE_STATUSES`); the worker is left exactly as it was.
+        if let Some(status) = input.status.as_deref() {
+            let permitted = if status == crate::state::WORKER_STATUS_STARTED {
+                worker.startable()
+            } else {
+                worker.working()
+            };
+            if !permitted {
+                let refusal = if status == crate::state::WORKER_STATUS_STARTED {
+                    crate::state::worker_not_startable(&input.worker_id, &worker.status)
+                } else {
+                    crate::state::worker_status_does_not_permit(&input.worker_id, &worker.status)
+                };
+                return Err(UpdateWorkerErrorModeled::ConflictException(refusal).into());
+            }
+        }
+
         if let Some(status) = input.status {
             worker.status = status;
         }

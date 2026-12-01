@@ -76,6 +76,9 @@
 //! ## Errors
 //!
 //! * `AccessDeniedException` (HTTP 403) — You don't have permission to perform the action.
+//! * `ConflictException` (HTTP 409) — widened in through `extra_errors` (see below): the
+//!   worker the path names is not serving its fleet, so this call is refused as a conflict
+//!   with the status it is in.
 //! * `InternalServerErrorException` (HTTP 500) — Deadline Cloud can't process your request
 //!   right now. Try again later.
 //! * `ResourceNotFoundException` (HTTP 404) — The requested resource can't be found.
@@ -97,10 +100,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-deadline-deadline.json"
 // here — hence the `BatchGetJobEntityError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.deadline#BatchGetJobEntity")]
+//
+// `ConflictException` is widened in through `extra_errors`: a worker that is no longer
+// serving its fleet is refused as a conflict with the status it is in (409), which this
+// SERVICE models — and the worker's other data-plane calls declare — while this operation's
+// own `errors` list omits it. Answering it as the operation's `ValidationException` instead
+// would tell the caller its request was malformed.
+#[smithy_macros::operation_error(
+    "com.amazonaws.deadline#BatchGetJobEntity",
+    extra_errors = ["ConflictException"]
+)]
 #[derive(Debug)]
 pub enum BatchGetJobEntityErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    ConflictException(ConflictException),
     InternalServerErrorException(InternalServerErrorException),
     ResourceNotFoundException(ResourceNotFoundException),
     ThrottlingException(ThrottlingException),
@@ -245,14 +258,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            if store
-                .worker(&input.farm_id, &input.fleet_id, &input.worker_id)
-                .is_none()
-            {
+            let Some(worker) = store.worker(&input.farm_id, &input.fleet_id, &input.worker_id)
+            else {
                 return Err(BatchGetJobEntityErrorModeled::ResourceNotFoundException(
                     crate::state::not_found(crate::state::RESOURCE_TYPE_WORKER, &input.worker_id),
                 )
                 .into());
+            };
+            // Only a worker the fleet's scheduler holds as one of its WORKING workers reads
+            // the entities of the job it is running: this call is part of running that work,
+            // so a worker that has not reported itself started, has already stopped, or has
+            // dropped out of contact is refused as a conflict with the status it is in —
+            // before any identifier is resolved, so the batch says nothing about what such a
+            // worker could have read (`crate::state::WORKER_WORKING_STATUSES`).
+            if !worker.working() {
+                let refusal =
+                    crate::state::worker_status_does_not_permit(&input.worker_id, &worker.status);
+                return Err(BatchGetJobEntityErrorModeled::ConflictException(refusal).into());
             }
             for identifier in &input.identifiers {
                 let job_id = job_id_of(identifier);

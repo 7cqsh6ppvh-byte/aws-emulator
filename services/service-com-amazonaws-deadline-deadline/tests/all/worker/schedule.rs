@@ -43,7 +43,7 @@ use serde_json::{json, Map, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, is_resource_id, string_at, Emulator};
 use crate::fleet::create_fleet;
-use crate::worker::create_worker;
+use crate::worker::started_worker;
 
 /// How long a test waits for a condition the clock owes before it gives up.
 ///
@@ -114,17 +114,15 @@ struct Scheduled {
 
 impl Scheduled {
     /// Build the farm, queue, fleet, worker and association every scheduling test needs.
+    ///
+    /// The worker is registered AND reported STARTED, because only a worker serving its fleet
+    /// is answered by the worker-facing data plane.
     async fn new(name: &str) -> Self {
         let emulator = Emulator::new();
         let farm_id = emulator.farm(name).await;
         let queue_id = emulator.queue(&farm_id, name).await;
         let fleet_id = create_fleet(&emulator, &farm_id, name).await;
-        let (status, created) = create_worker(&emulator, &farm_id, &fleet_id, json!({}), None).await;
-        assert_eq!(
-            status, 200,
-            "CreateWorker {name}: expected 200, got {status} with {created}"
-        );
-        let worker_id = string_at(&created, "workerId");
+        let worker_id = started_worker(&emulator, &farm_id, &fleet_id).await;
         let scheduled = Self {
             emulator,
             farm_id,
@@ -1090,12 +1088,7 @@ async fn no_work_is_handed_to_a_worker_a_scheduling_queue_does_not_reach() {
         let farm_id = emulator.farm(case).await;
         let queue_id = emulator.queue(&farm_id, case).await;
         let fleet_id = create_fleet(&emulator, &farm_id, case).await;
-        let (status, created) = create_worker(&emulator, &farm_id, &fleet_id, json!({}), None).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: CreateWorker expected 200, got {status} with {created}"
-        );
-        let worker_id = string_at(&created, "workerId");
+        let worker_id = started_worker(&emulator, &farm_id, &fleet_id).await;
         let scheduled = Scheduled {
             emulator,
             farm_id,

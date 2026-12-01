@@ -104,3 +104,81 @@ pub fn open_queue_log_group<Eng: Send + Sync + 'static>(
         .insert(name.clone(), logs::LogGroupRecord::new(region, &name, created_at));
     true
 }
+
+/// Whether the log group the sessions of the queue `queue_id` of the farm `farm_id` write to
+/// is MISSING from the service that owns it, right now.
+///
+/// What a session's `logConfiguration` reports depends on it: a destination CloudWatch Logs
+/// does not hold is reported as the error a reader of it would meet, rather than named as a
+/// group a client can read ([`super::Session::log_configuration`]). So the question is put to
+/// the owning store on every read, and a group a client deletes through CloudWatch Logs — or
+/// re-creates there — changes the answer with no call on this service.
+///
+/// `false` for an emulator assembled with NO CloudWatch Logs store in the shared engine:
+/// there is no owning service to ask, so nothing contradicts the destination this service
+/// names and no failure is reported for it.
+///
+/// Call it with this service's store guard GIVEN UP: it takes the destination store's guard,
+/// and a handler never holds one while taking the other.
+pub fn queue_log_group_missing<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    farm_id: &str,
+    queue_id: &str,
+) -> bool {
+    let Some(state) = logs::service_state(engine) else {
+        return false;
+    };
+    let name = super::session_log_group_name(farm_id, queue_id);
+    let held = state.lock().log_groups.contains_key(&name);
+    !held
+}
+
+/// Open the log STREAM the session `session_id` of the queue `queue_id` of the farm `farm_id`
+/// writes to, in `region`, as of `at` — the side effect assigning that session owes — and
+/// answer whether its destination is there.
+///
+/// A session's `logConfiguration` names a stream a CLIENT then reads through CloudWatch Logs,
+/// so the stream has to BE there from the moment the session is assigned, exactly as the
+/// group has to be there from the moment the queue is created ([`open_queue_log_group`]) and
+/// for the same reason: a destination this service advertises and CloudWatch Logs does not
+/// hold is two answers contradicting each other. Nothing is WRITTEN into the stream — this
+/// emulator runs no session agent, so the events it would hold are a client's to put there.
+///
+/// `true` once the group holds the stream, and for an emulator with no CloudWatch Logs store
+/// to open one in (see [`queue_log_group_missing`]); `false` when the group itself is not
+/// there, which is what a session's configuration reports as its error. A group holding as
+/// many streams as that service may hold leaves the stream unopened and says so, rather than
+/// claiming a destination that is not there.
+///
+/// Idempotent: a stream already under that name is left exactly as it is, events included.
+///
+/// Call it with this service's store guard GIVEN UP, as [`queue_log_group_missing`] says.
+pub fn open_session_log_stream<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    farm_id: &str,
+    queue_id: &str,
+    session_id: &str,
+    at: SystemTime,
+) -> bool {
+    let Some(state) = logs::service_state(engine) else {
+        return true;
+    };
+    let name = super::session_log_group_name(farm_id, queue_id);
+    let created_at = epoch_millis(at);
+    let mut store = state.lock();
+    let Some(group) = store.log_groups.get_mut(&name) else {
+        return false;
+    };
+    if group.streams.contains_key(session_id) {
+        return true;
+    }
+    if group.streams.len() >= logs::MAX_STREAMS_PER_GROUP {
+        return false;
+    }
+    group.streams.insert(
+        session_id.to_string(),
+        logs::LogStreamRecord::new(region, &name, session_id, created_at),
+    );
+    true
+}

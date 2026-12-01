@@ -23,7 +23,9 @@ use serde_json::{json, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::fleet::create_fleet;
-use crate::worker::{create_fleet_with_max, create_worker, fleet_worker_count, get_worker_path};
+use crate::worker::{
+    create_fleet_with_max, create_worker, fleet_worker_count, get_worker_path, worker_capabilities,
+};
 
 /// Every value of the modeled `WorkerStatus` enum
 /// (`smithy_query(query="shape", shape="WorkerStatus")`), paired with whether a worker in
@@ -61,6 +63,17 @@ async fn the_status_table_covers_every_modelled_worker_status() {
     );
 }
 
+/// The reports an agent makes to leave its worker in each status of [`REPORTED_STATUSES`].
+///
+/// A worker's lifecycle is serialised by the service: a start report is accepted from a
+/// registered worker, and a stop report only from a worker that has started — so reaching
+/// `STOPPING` or `STOPPED` means starting first, exactly as an agent reaches them.
+const REPORTED_WALKS: &[(&str, &[&str])] = &[
+    ("STARTED", &["STARTED"]),
+    ("STOPPING", &["STARTED", "STOPPING"]),
+    ("STOPPED", &["STARTED", "STOPPED"]),
+];
+
 /// Every value of `UpdatedWorkerStatus` — the statuses a worker's own agent reports through
 /// `UpdateWorker` (`smithy_query(query="shape", shape="UpdatedWorkerStatus")`). The
 /// remaining `WorkerStatus` values are the scheduler's own, so no operation of this service
@@ -71,10 +84,11 @@ const REPORTED_STATUSES: &[&str] = &["STARTED", "STOPPING", "STOPPED"];
 ///
 /// A registration leaves the worker `CREATED` and `UpdateWorker` reports each status of
 /// [`REPORTED_STATUSES`] onward, so those statuses are reached the way a worker agent reaches
-/// them. The rest are the scheduler's own, which nothing in this emulator schedules, so they
-/// are arranged in the very store the handlers read. Either way the arrangement is read back
-/// through `GetWorker` before anything is asserted about the delete, and the call under test
-/// goes over the wire.
+/// them — through the walk [`REPORTED_WALKS`] names, because the service accepts a stop report
+/// only from a worker that has started. The rest are the scheduler's own, which nothing in
+/// this emulator schedules, so they are arranged in the very store the handlers read. Either
+/// way the arrangement is read back through `GetWorker` before anything is asserted about the
+/// delete, and the call under test goes over the wire.
 ///
 /// `pub(crate)` so every suite in this test target arranges a worker's status the same way.
 pub(crate) async fn worker_in_status(
@@ -91,18 +105,32 @@ pub(crate) async fn worker_in_status(
     let worker_id = string_at(&body, "workerId");
 
     if REPORTED_STATUSES.contains(&status) {
-        let (code, updated) = emulator
-            .call(
-                "PATCH",
-                &get_worker_path(farm_id, fleet_id, &worker_id),
-                Some(json!({"status": status})),
-                None,
-            )
-            .await;
-        assert_eq!(
-            code, 200,
-            "case {status:?}: expected UpdateWorker to answer 200, got {code} with {updated}"
-        );
+        let walk = REPORTED_WALKS
+            .iter()
+            .find(|(reached, _)| *reached == status)
+            .map(|(_, walk)| *walk)
+            .unwrap_or_else(|| panic!("case {status:?}: expected a walk reaching that status"));
+        for reported in walk {
+            let mut body = json!({"status": reported});
+            // A start report has to advertise what the host can run: `UpdateWorker` requires
+            // `capabilities` of it.
+            if *reported == "STARTED" {
+                body["capabilities"] = worker_capabilities();
+            }
+            let (code, updated) = emulator
+                .call(
+                    "PATCH",
+                    &get_worker_path(farm_id, fleet_id, &worker_id),
+                    Some(body),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                code, 200,
+                "case {status:?}: expected the report of {reported} to answer 200, got {code} \
+                 with {updated}"
+            );
+        }
     } else if status != "CREATED" {
         let store = emulator.store();
         let mut held = store.lock();

@@ -77,6 +77,68 @@ pub(crate) async fn create_worker(
         .await
 }
 
+/// A capabilities report satisfying the modeled shape
+/// (`smithy_query(query="shape", shape="WorkerCapabilities")`: `amounts` and `attributes`
+/// are both required, each `len 2..17`, and their names satisfy
+/// `^([a-zA-Z][a-zA-Z0-9]{0,63}:)?amount(\.[a-zA-Z][a-zA-Z0-9]{0,63})+$` and the same with
+/// `attr`).
+///
+/// `pub(crate)` because a start report has to carry one: `UpdateWorker` requires
+/// `capabilities` of a worker reporting itself STARTED, so every suite that starts a worker
+/// advertises the same host.
+pub(crate) fn worker_capabilities() -> Value {
+    json!({
+        "amounts": [
+            {"name": "amount.worker.vcpu", "value": 8.0},
+            {"name": "amount.worker.memory", "value": 16384.0},
+        ],
+        "attributes": [
+            {"name": "attr.worker.os.family", "values": ["linux"]},
+            {"name": "attr.worker.cpu.arch", "values": ["x86_64", "arm64"]},
+        ],
+    })
+}
+
+/// Report `worker_id` STARTED, the way its own agent announces itself once it is running.
+///
+/// The report carries [`worker_capabilities`] because `UpdateWorker` requires them of a start
+/// report, and the call is asserted to have succeeded: a suite calling this is arranging a
+/// worker that serves its fleet, not testing the report.
+pub(crate) async fn start_worker(
+    emulator: &Emulator,
+    farm_id: &str,
+    fleet_id: &str,
+    worker_id: &str,
+) {
+    let (status, body) = emulator
+        .call(
+            "PATCH",
+            &get_worker_path(farm_id, fleet_id, worker_id),
+            Some(json!({"status": "STARTED", "capabilities": worker_capabilities()})),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "starting {worker_id}: expected UpdateWorker to answer 200, got {status} with {body}"
+    );
+}
+
+/// Register a worker with `fleet_id` and report it STARTED, returning its id.
+///
+/// The two calls a worker agent makes before it polls for work: only a worker that is serving
+/// its fleet is answered by the worker-facing data plane.
+pub(crate) async fn started_worker(emulator: &Emulator, farm_id: &str, fleet_id: &str) -> String {
+    let (status, created) = create_worker(emulator, farm_id, fleet_id, json!({}), None).await;
+    assert_eq!(
+        status, 200,
+        "registering a worker: expected CreateWorker to answer 200, got {status} with {created}"
+    );
+    let worker_id = string_at(&created, "workerId");
+    start_worker(emulator, farm_id, fleet_id, &worker_id).await;
+    worker_id
+}
+
 /// The `workerCount` `GetFleet` reports for `fleet_id`.
 pub(crate) async fn fleet_worker_count(emulator: &Emulator, farm_id: &str, fleet_id: &str) -> i64 {
     let (status, body) = emulator.get(&get_fleet_path(farm_id, fleet_id)).await;
@@ -546,6 +608,7 @@ async fn a_fleet_holds_no_more_workers_than_its_maximum_worker_count() {
             (
                 status,
                 error_code(&body),
+                string_at(&body, "message"),
                 string_at(&body, "reason"),
                 string_at(&body, "resourceType"),
                 string_at(&body, "resourceId"),
@@ -553,6 +616,9 @@ async fn a_fleet_holds_no_more_workers_than_its_maximum_worker_count() {
             (
                 409,
                 "ConflictException".to_string(),
+                // The sentence names the fleet and the cap it reached, spelling the member a
+                // caller has to raise the way the API spells it.
+                format!("Fleet {fleet_id} has reached its maxWorkerCount of {max} workers."),
                 "RESOURCE_IN_USE".to_string(),
                 "fleet".to_string(),
                 fleet_id.clone(),

@@ -63,15 +63,6 @@ pub const JOB_ENTITY_ERROR_NOT_FOUND: &str = "ResourceNotFoundException";
 /// The `JobEntityErrorCode` for an entity whose own declaration cannot be read.
 pub const JOB_ENTITY_ERROR_VALIDATION: &str = "ValidationException";
 
-/// The resource kind a worker is told about for an `environmentDetails` identifier naming an
-/// environment its job does not run under.
-///
-/// This is the ENVIRONMENT OF A JOB, named by the scoped `EnvironmentId` the identifier
-/// carried (`smithy_query(query="shape", shape="EnvironmentId")`: `JOB:<jobId>:<name>` or
-/// `STEP:<stepId>:<name>`) — not the queue environment resource of the control plane, which
-/// this service names by its own token (see [`super::RESOURCE_TYPE_QUEUE_ENVIRONMENT`]).
-pub const RESOURCE_TYPE_ENVIRONMENT: &str = "environment";
-
 /// Why one identifier of a batch could not be answered with its entity.
 ///
 /// The code and the sentence only; the caller pairs them with the ids the identifier carried,
@@ -244,6 +235,28 @@ pub fn job_entity_not_assigned(job_id: &str) -> JobEntityFailure {
     JobEntityFailure::missing(RESOURCE_TYPE_JOB, job_id)
 }
 
+/// The refusal an `environmentDetails` identifier earns when the job it names runs under no
+/// environment of that id.
+///
+/// Recorded behavior: the sentence is the missing-resource one every read of this service
+/// answers with ([`not_found`]), with the ENVIRONMENT ID where the resource type belongs and
+/// the literal word below where the id belongs — "Resource of type <environmentId> with id
+/// Environment does not exist." — so the id the identifier carried is the one variable part
+/// and the per-entity error an agent matches on is reproduced as the service words it.
+pub fn environment_not_declared(environment_id: &str) -> JobEntityFailure {
+    JobEntityFailure::missing(environment_id, RESOURCE_TYPE_ENVIRONMENT_ID_POSITION)
+}
+
+/// What the service's own `environmentDetails` refusal states where a resource id belongs:
+/// the KIND of resource, as the model spells the entity.
+///
+/// This is the ENVIRONMENT OF A JOB, named by the scoped `EnvironmentId` the identifier
+/// carried (`smithy_query(query="shape", shape="EnvironmentId")`: `JOB:<jobId>:<name>` or
+/// `STEP:<stepId>:<name>`) — not the queue environment resource of the control plane, which
+/// this service names by its own token (see [`super::RESOURCE_TYPE_QUEUE_ENVIRONMENT`]). The
+/// id is stated in the TYPE's position instead (see [`environment_not_declared`]).
+const RESOURCE_TYPE_ENVIRONMENT_ID_POSITION: &str = "Environment";
+
 /// The `jobDetails` entity of an assigned job: how the worker is to run it.
 ///
 /// Every member comes from stored state — the job's own parameters, and the queue's
@@ -286,12 +299,18 @@ pub fn job_details_entity(
 ///
 /// `attachments` is `@required` on the entity, so a job created without any is a job there is
 /// no such entity for.
+///
+/// Recorded behavior: the worker is told WHY, in a sentence of its own — "The <jobId> does not
+/// have job attachments", with no trailing period — rather than with the missing-resource
+/// sentence an identifier naming a job the worker cannot see earns ([`job_entity_not_assigned`]),
+/// so an agent can tell "this job has no attachments, run it without them" from "that job is
+/// not yours to read". The job's id is the one variable part.
 pub fn job_attachment_details_entity(
     source: &JobEntitySource,
 ) -> Result<JobAttachmentDetailsEntity, JobEntityFailure> {
     let attachments = source.attachments.clone().ok_or_else(|| JobEntityFailure {
         code: JOB_ENTITY_ERROR_NOT_FOUND.to_string(),
-        message: format!("Job {} has no job attachments.", source.job_id),
+        message: format!("The {} does not have job attachments", source.job_id),
     })?;
     Ok(JobAttachmentDetailsEntity {
         job_id: source.job_id.clone(),
@@ -348,7 +367,7 @@ pub fn environment_details_entity(
     document: Option<&Value>,
     environment_id: &str,
 ) -> Result<EnvironmentDetailsEntity, JobEntityFailure> {
-    let missing = || JobEntityFailure::missing(RESOURCE_TYPE_ENVIRONMENT, environment_id);
+    let missing = || environment_not_declared(environment_id);
     let (scope, rest) = environment_id.split_once(':').ok_or_else(missing)?;
     let (owner_id, name) = rest.split_once(':').ok_or_else(missing)?;
     let held = match scope {

@@ -207,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        Ok(GetSessionOutput {
+        let mut output = GetSessionOutput {
             session_id: session.session_id.clone(),
             fleet_id: session.fleet_id.clone(),
             worker_id: session.worker_id.clone(),
@@ -226,6 +226,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The worker's own log is what `UpdateWorker` sets for the worker, which this
             // service stores for no worker yet, so there is none to report.
             worker_log: None,
-        })
+        };
+        // THE STORE GUARD IS GIVEN UP HERE, before the destination the session's logs go to is
+        // reached: that destination belongs to another service, and this service's guard is
+        // never held while another store's is taken from a handler.
+        drop(store);
+
+        // A read, so the destination is only ASKED about: a group the owning service does not
+        // hold is reported as the failure a reader of it would meet, and nothing is opened on
+        // this call's behalf (`UpdateWorkerSchedule` is where a session's stream is opened).
+        if crate::state::queue_log_group_missing(&*self.engine, &input.farm_id, &input.queue_id) {
+            crate::state::destination_missing(&mut output.log);
+        }
+        Ok(output)
     }
 }

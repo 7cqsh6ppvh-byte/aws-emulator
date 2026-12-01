@@ -531,6 +531,9 @@ pub fn worded_rejection(
 pub struct FrontDoorTable {
     table: smithy_server_runtime::OperationRoutingTable,
     wording: Option<BodyWording>,
+    /// How every door of this table words a refused value the request carries OUTSIDE its
+    /// body, or `None` to leave such a refusal to the layers behind the door.
+    uri_wording: Option<UriWording>,
 }
 
 impl FrontDoorTable {
@@ -540,6 +543,7 @@ impl FrontDoorTable {
         Self {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: None,
+            uri_wording: None,
         }
     }
 
@@ -549,6 +553,24 @@ impl FrontDoorTable {
         Self {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: Some(wording),
+            uri_wording: None,
+        }
+    }
+
+    /// An empty table whose doors state `body`'s clauses for a refused body and `uri`'s for a
+    /// refused value the request carries outside it.
+    ///
+    /// [`FrontDoor::wording_uri`] is the same choice made for ONE operation, which is what a
+    /// service whose URI sentence belongs to a single operation attaches it to. This is for a
+    /// service whose front door words such a refusal the SAME way whichever operation was
+    /// addressed — the sentence is the service's, not one operation's — so the wrapping stays
+    /// the one loop below rather than being spelled per operation to carry it.
+    #[must_use]
+    pub fn worded_with_uri(body: BodyWording, uri: UriWording) -> Self {
+        Self {
+            table: smithy_server_runtime::OperationRoutingTable::new(),
+            wording: Some(body),
+            uri_wording: Some(uri),
         }
     }
 
@@ -557,6 +579,10 @@ impl FrontDoorTable {
         let door = match self.wording {
             Some(wording) => FrontDoor::worded(operation, wording),
             None => FrontDoor::new(operation),
+        };
+        let door = match self.uri_wording {
+            Some(wording) => door.wording_uri(wording),
+            None => door,
         };
         self.table.add_operation(O::NAME, Box::new(door));
         self

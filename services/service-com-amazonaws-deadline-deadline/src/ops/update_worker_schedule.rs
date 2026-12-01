@@ -162,7 +162,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A mutating call: the worker's report is written down and the next action is
         // assigned, which is what this operation is for.
-        let _ = ctx;
+        //
+        // The Region a session's log destination is opened in is the request's own credential
+        // scope, read the way creating the queue read it for the group
+        // (`crate::state::request_region`).
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateWorkerScheduleErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -185,12 +189,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        if store
+        // Only a worker the fleet's scheduler holds as one of its WORKING workers has a
+        // schedule: the contract this answers is the running agent's — what it did with the
+        // actions it holds, and what to do next — so a worker that has not reported itself
+        // started, has already stopped, or has dropped out of contact is refused as a conflict
+        // with the status it is in and nothing about it changes
+        // (`crate::state::WORKER_WORKING_STATUSES`).
+        let Some(status) = store
             .worker(&input.farm_id, &input.fleet_id, &input.worker_id)
-            .is_none()
-        {
+            .map(|worker| worker.status.clone())
+        else {
             return Err(UpdateWorkerScheduleErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::RESOURCE_TYPE_WORKER, &input.worker_id),
+            )
+            .into());
+        };
+        if !crate::state::WORKER_WORKING_STATUSES.contains(&status.as_str()) {
+            return Err(UpdateWorkerScheduleErrorModeled::ConflictException(
+                crate::state::worker_status_does_not_permit(&input.worker_id, &status),
             )
             .into());
         }
@@ -223,8 +239,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let schedule =
+        let mut schedule =
             store.schedule_worker(&input.farm_id, &input.fleet_id, &input.worker_id);
+        // THE STORE GUARD IS GIVEN UP HERE, before the destination of each assigned session's
+        // logs is reached: that destination belongs to another service, and this service's
+        // guard is never held while another store's is taken from a handler.
+        drop(store);
+
+        // The destination each assigned session's logs go to is OPENED and its presence read
+        // back from the service that owns it: the stream this session names has to be one a
+        // client can read, and a group a client has deleted is reported as the error it is
+        // rather than named as if it were there.
+        for (session_id, session) in schedule.assigned_sessions.iter_mut() {
+            let held = crate::state::open_session_log_stream(
+                &*self.engine,
+                &region,
+                &input.farm_id,
+                &session.queue_id,
+                session_id,
+                ::std::time::SystemTime::now(),
+            );
+            if !held {
+                crate::state::destination_missing(&mut session.log_configuration);
+            }
+        }
 
         Ok(UpdateWorkerScheduleOutput {
             assigned_sessions: schedule.assigned_sessions,

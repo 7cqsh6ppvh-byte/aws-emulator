@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListWorkers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListWorkers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists the workers registered with one fleet: this is the ONLY file to touch for this
+//! operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListWorkers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What it answers is read out of the store every time — the workers the fleet the path names
+//! holds, in the one order this service reports them in
+//! ([`crate::state::ComAmazonawsDeadlineDeadlineState::fleet_workers`]) — and paged with the
+//! shared token every enumeration of this service pages with ([`crate::state::page_keys`]).
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +156,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListWorkers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListWorkersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListWorkers"))
+        // A report: nothing about a worker, its fleet or its farm is changed by listing it,
+        // and nothing about a worker is owed by the clock either.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListWorkersErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let store = state.lock();
+
+        // The workers are a fleet's, and a fleet is reached only through its own farm, so
+        // each missing level of the path is a 404 naming that level.
+        if store.farm(&input.farm_id).is_none() {
+            return Err(ListWorkersErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+            )
+            .into());
+        }
+        let Some(workers) = store.fleet_workers(&input.farm_id, &input.fleet_id) else {
+            return Err(ListWorkersErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FLEET, &input.fleet_id),
+            )
+            .into());
+        };
+
+        let ids: Vec<String> = workers
+            .iter()
+            .map(|worker| worker.worker_id.clone())
+            .collect();
+        let (page, next_token) =
+            crate::state::page_keys(&ids, input.next_token.as_deref(), input.max_results).map_err(
+                |message| {
+                    ListWorkersError::from(ListWorkersErrorModeled::ValidationException(
+                        crate::state::field_validation_failed("nextToken", &message),
+                    ))
+                },
+            )?;
+
+        let workers = page
+            .first()
+            // `page` is a contiguous run of the ordered workers, in the same order, so the
+            // summaries come from that run rather than from an id lookup per row.
+            .and_then(|first| workers.iter().position(|worker| &worker.worker_id == first))
+            .map(|start| workers.iter().skip(start).take(page.len()))
+            .into_iter()
+            .flatten()
+            .map(|worker| WorkerSummary {
+                farm_id: worker.farm_id.clone(),
+                fleet_id: worker.fleet_id.clone(),
+                worker_id: worker.worker_id.clone(),
+                host_properties: worker.host_properties(),
+                status: worker.status.clone(),
+                // `log` is the configuration of the WORKER's own log destination, which
+                // nothing in this emulator writes to — the same answer `GetWorker` and
+                // `UpdateWorker` give for the same member.
+                log: None,
+                created_at: crate::state::timestamp(worker.created_at),
+                created_by: worker.created_by.clone(),
+                updated_at: worker.updated_at.map(crate::state::timestamp),
+                updated_by: worker.updated_by.clone(),
+            })
+            .collect();
+
+        Ok(ListWorkersOutput {
+            workers,
+            next_token,
+        })
     }
 }

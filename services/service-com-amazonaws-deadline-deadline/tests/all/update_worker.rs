@@ -119,8 +119,8 @@ async fn update_worker_applies_what_it_carries_and_keeps_the_rest() {
     let cases: Vec<(&str, Value, &str, Option<Value>)> = vec![
         ("nothing but the path", json!({}), "CREATED", Some(json!({"hostName": "render-07", "ipAddresses": {"ipV4Addresses": ["10.0.0.7"]}}))),
         (
-            "the status only",
-            json!({"status": "STARTED"}),
+            "the status, with the capabilities a start report has to carry",
+            json!({"status": "STARTED", "capabilities": capabilities(4.0)}),
             "STARTED",
             Some(json!({"hostName": "render-07", "ipAddresses": {"ipV4Addresses": ["10.0.0.7"]}})),
         ),
@@ -234,18 +234,22 @@ async fn a_worker_carries_the_last_status_reported_for_it() {
     let farm_id = emulator.farm("worker status lifecycle").await;
     let fleet_id = create_fleet_with_max(&emulator, &farm_id, "reporting", 8).await;
 
-    // The rule: the status a worker carries is the last one `UpdateWorker` reported for it.
-    // The rows differ along the sequence the agent reports — each value of
-    // `UpdatedWorkerStatus` (`smithy_query(query="shape", shape="UpdatedWorkerStatus")`:
-    // STARTED | STOPPING | STOPPED) reached on its own, the whole walk down to STOPPED, and
-    // sequences that go back up again — and each row runs on its own worker, so no row
-    // depends on another.
+    // The rule: the status a worker carries is the last one `UpdateWorker` reported for it,
+    // of the reports the status it is in accepts. The rows differ along the sequence the agent
+    // reports — each value of `UpdatedWorkerStatus` (`smithy_query(query="shape",
+    // shape="UpdatedWorkerStatus")`: STARTED | STOPPING | STOPPED) reached the way an agent
+    // reaches it, the whole walk down to STOPPED, and sequences that go back up again — and
+    // each row runs on its own worker, so no row depends on another. Which reports a status
+    // REFUSES is the `worker_status_lifecycle` suite's.
     let cases: Vec<(&str, Vec<&str>)> = vec![
         ("started", vec!["STARTED"]),
-        ("stopping without having started", vec!["STOPPING"]),
-        ("stopped straight away", vec!["STOPPED"]),
+        ("stopping after starting", vec!["STARTED", "STOPPING"]),
+        ("stopped after starting", vec!["STARTED", "STOPPED"]),
         ("the whole walk down to stopped", vec!["STARTED", "STOPPING", "STOPPED"]),
-        ("started again after stopping", vec!["STARTED", "STOPPING", "STARTED"]),
+        (
+            "started again after stopping has finished",
+            vec!["STARTED", "STOPPING", "STOPPED", "STARTED"],
+        ),
         ("restarted after being stopped", vec!["STARTED", "STOPPED", "STARTED"]),
         (
             "the same status reported twice",
@@ -263,12 +267,17 @@ async fn a_worker_carries_the_last_status_reported_for_it() {
         let worker_id = string_at(&created, "workerId");
 
         for reported in sequence {
+            let mut request = json!({"status": reported});
+            // A start report has to advertise what the host can run.
+            if *reported == "STARTED" {
+                request["capabilities"] = capabilities(8.0);
+            }
             let (status, answer) = update_worker(
                 &emulator,
                 &farm_id,
                 &fleet_id,
                 &worker_id,
-                json!({"status": reported}),
+                request,
             )
             .await;
             assert_eq!(
@@ -363,7 +372,7 @@ async fn update_worker_hands_back_the_fleets_host_configuration() {
             &farm_id,
             &fleet_id,
             &worker_id,
-            json!({"status": "STARTED"}),
+            json!({"status": "STARTED", "capabilities": capabilities(16.0)}),
         )
         .await;
         assert_eq!(
@@ -407,7 +416,7 @@ async fn update_worker_hands_back_the_fleets_host_configuration() {
                 &farm_id,
                 &fleet_id,
                 &worker_id,
-                json!({"status": "STARTED"}),
+                json!({"status": "STARTED", "capabilities": capabilities(16.0)}),
             )
             .await;
             assert_eq!(

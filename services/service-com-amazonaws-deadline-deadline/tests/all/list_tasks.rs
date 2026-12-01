@@ -26,7 +26,7 @@ use serde_json::{json, Map, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, string_at, Emulator};
 use crate::fleet::create_fleet;
-use crate::worker::create_worker;
+use crate::worker::started_worker;
 
 /// Modeled `@range` bounds of `MaxResults`, the target of `maxResults` (`range 1..100`,
 /// default 100), from `smithy_query(query="operation", operation="ListTasks")`.
@@ -777,19 +777,12 @@ async fn run_every_task(case: &str, scheduled: &Scheduled, worker_id: &str, max_
 #[tokio::test]
 async fn a_tasks_reported_run_follows_what_the_worker_did() {
     let scheduled = Scheduled::new("ran").await;
-    let (status, created) = create_worker(
+    let worker_id = started_worker(
         &scheduled.emulator,
         &scheduled.farm_id,
         &scheduled.fleet_id,
-        json!({}),
-        None,
     )
     .await;
-    assert_eq!(
-        status, 200,
-        "CreateWorker: expected 200, got {status} with {created}"
-    );
-    let worker_id = string_at(&created, "workerId");
 
     // One step per task count, so the rule — a task reports the run IT is in — is read off
     // a step with one task and a step with several.

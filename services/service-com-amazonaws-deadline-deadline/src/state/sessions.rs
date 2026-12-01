@@ -93,6 +93,41 @@ pub fn is_completed_status(status: &str) -> bool {
 /// itself. See [`Session::log_configuration`].
 pub const SESSION_LOG_DRIVER: &str = "awslogs";
 
+/// The `options` key a session's log configuration names its log GROUP under.
+///
+/// The keys are the driver's own (`LogOptions` is a plain string map,
+/// `smithy_query(query="shape", shape="LogConfiguration")`), and these are the two the
+/// `awslogs` driver reads: the group the queue's sessions publish to and the stream this one
+/// session writes.
+pub const LOG_OPTION_GROUP_NAME: &str = "logGroupName";
+
+/// The `options` key a session's log configuration names its log STREAM under. See
+/// [`LOG_OPTION_GROUP_NAME`].
+pub const LOG_OPTION_STREAM_NAME: &str = "logStreamName";
+
+/// What a session's log configuration states in `error` when the destination it names is not
+/// there.
+///
+/// The group a session publishes to belongs to CloudWatch Logs, and a reader of a group that
+/// service does not hold meets its `ResourceNotFoundException` at the first step of the
+/// documented path — so that is the failure this configuration reports, under the code of the
+/// service that owns the destination. See [`destination_missing`].
+pub const SESSION_LOG_DESTINATION_ERROR: &str = "ResourceNotFoundException";
+
+/// Report `log` as the configuration of a destination the service that OWNS it does not hold.
+///
+/// The options name the group the session belongs to but no stream — no stream can be opened
+/// in a group that does not exist — and `error` states the failure a client reading that
+/// destination would meet ([`SESSION_LOG_DESTINATION_ERROR`]). One place, for both readers of
+/// a session's log destination, and called with this store's guard given up: the question it
+/// answers is the owning service's (`super::session_log_groups`).
+pub fn destination_missing(log: &mut LogConfiguration) {
+    if let Some(options) = log.options.as_mut() {
+        options.remove(LOG_OPTION_STREAM_NAME);
+    }
+    log.error = Some(SESSION_LOG_DESTINATION_ERROR.to_string());
+}
+
 /// How many actions one session holds at once.
 ///
 /// A session grows by one action per task its worker runs in it, and a task a worker keeps
@@ -377,21 +412,31 @@ impl Session {
     /// here, from stored state, and nothing else: this emulator runs no agent and stores no
     /// log event, so a session reports where its logs would go and never that any were
     /// collected.
+    ///
+    /// `parameters` is always stated, empty: the member is the log driver's own parameters
+    /// (`smithy_query(query="shape", shape="LogConfiguration")`), this service's driver takes
+    /// none, and a client reading them needs the empty map rather than an absent member.
+    ///
+    /// What this states is the destination this service DERIVES. Whether the service that owns
+    /// that destination holds it is a question only a handler can put — reaching another
+    /// service's store needs the engine — so a handler asks it with this store's guard GIVEN
+    /// UP and reports the answer through [`destination_missing`]
+    /// (`super::session_log_groups`).
     pub fn log_configuration(&self) -> LogConfiguration {
         LogConfiguration {
             log_driver: SESSION_LOG_DRIVER.to_string(),
             options: Some(
                 [
                     (
-                        "logGroupName".to_string(),
+                        LOG_OPTION_GROUP_NAME.to_string(),
                         session_log_group_name(&self.farm_id, &self.queue_id),
                     ),
-                    ("logStreamName".to_string(), self.session_id.clone()),
+                    (LOG_OPTION_STREAM_NAME.to_string(), self.session_id.clone()),
                 ]
                 .into_iter()
                 .collect(),
             ),
-            parameters: None,
+            parameters: Some(::std::collections::HashMap::new()),
             error: None,
         }
     }

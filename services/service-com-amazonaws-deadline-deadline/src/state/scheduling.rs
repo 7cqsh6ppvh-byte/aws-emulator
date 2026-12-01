@@ -138,6 +138,11 @@ impl ComAmazonawsDeadlineDeadlineState {
     }
 
     /// Give `worker_id` what to do next, and answer the schedule it then holds.
+    ///
+    /// Each assigned session carries the log destination this store DERIVES for it. Whether the
+    /// service that owns that destination holds it is the handler's question, put with this
+    /// store's guard given up (`super::session_log_groups`,
+    /// `super::destination_missing`).
     pub fn schedule_worker(
         &mut self,
         farm_id: &str,

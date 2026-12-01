@@ -33,7 +33,7 @@ use serde_json::{json, Map, Value};
 
 use crate::farm_queue_job::{absent_id, error_code, id_of, string_at, Emulator};
 use crate::fleet::create_fleet;
-use crate::worker::create_worker;
+use crate::worker::{create_worker, start_worker};
 
 /// How long a test waits for a condition the clock owes before it gives up.
 ///
@@ -190,14 +190,19 @@ impl Fixture {
         fixture
     }
 
-    /// Register one worker with `fleet_id`.
+    /// Register one worker with `fleet_id` and report it STARTED.
+    ///
+    /// Only a worker serving its fleet reads job entities, so the two calls an agent makes
+    /// before it reads any are both made here.
     async fn worker(emulator: &Emulator, farm_id: &str, fleet_id: &str, name: &str) -> String {
         let (status, created) = create_worker(emulator, farm_id, fleet_id, json!({}), None).await;
         assert_eq!(
             status, 200,
             "CreateWorker {name}: expected 200, got {status} with {created}"
         );
-        string_at(&created, "workerId")
+        let worker_id = string_at(&created, "workerId");
+        start_worker(emulator, farm_id, fleet_id, &worker_id).await;
+        worker_id
     }
 
     /// Create a second queue of the same farm, optionally putting its work on this fleet.
@@ -427,6 +432,16 @@ fn member<'a>(case: &str, entry: &'a Value, kind: &str) -> &'a Value {
 /// (`crate::state::not_found`), which every read of it shares.
 fn not_found_message(resource_type: &str, resource_id: &str) -> String {
     format!("Resource of type {resource_type} with id {resource_id} does not exist.")
+}
+
+/// The sentence this service answers an `environmentDetails` identifier naming an
+/// environment the job does not run under with (`crate::state::environment_not_declared`).
+///
+/// Recorded behavior: the service states the ENVIRONMENT ID where a resource type belongs and
+/// the literal `Environment` where the id belongs, so the per-entity error an agent matches on
+/// is not the conventional order [`not_found_message`] builds.
+fn environment_not_declared_message(environment_id: &str) -> String {
+    not_found_message(environment_id, "Environment")
 }
 
 /// Hold one `errors` entry to carrying `code` and `message` for the entity kind `kind`.
@@ -862,7 +877,7 @@ async fn a_part_an_assigned_job_does_not_hold_is_reported_as_the_missing_resourc
                 "environmentId": unknown_job_environment,
             }}),
             "environmentDetails",
-            not_found_message("environment", &unknown_job_environment),
+            environment_not_declared_message(&unknown_job_environment),
             unknown_job_environment.clone(),
         ),
         (
@@ -872,7 +887,7 @@ async fn a_part_an_assigned_job_does_not_hold_is_reported_as_the_missing_resourc
                 "environmentId": unknown_step_environment,
             }}),
             "environmentDetails",
-            not_found_message("environment", &unknown_step_environment),
+            environment_not_declared_message(&unknown_step_environment),
             unknown_step_environment.clone(),
         ),
         (
@@ -882,14 +897,14 @@ async fn a_part_an_assigned_job_does_not_hold_is_reported_as_the_missing_resourc
                 "environmentId": another_jobs_environment,
             }}),
             "environmentDetails",
-            not_found_message("environment", &another_jobs_environment),
+            environment_not_declared_message(&another_jobs_environment),
             another_jobs_environment.clone(),
         ),
         (
             "the attachments of a job created without any",
             json!({"jobAttachmentDetails": {"jobId": job_id}}),
             "jobAttachmentDetails",
-            format!("Job {job_id} has no job attachments."),
+            format!("The {job_id} does not have job attachments"),
             job_id.clone(),
         ),
     ];

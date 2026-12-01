@@ -192,6 +192,29 @@ pub const WORKER_DELETABLE_STATUSES: &[&str] = &[
     WORKER_STATUS_NOT_RESPONDING,
 ];
 
+/// The statuses in which a worker may report itself STARTED, in the order the service's
+/// refusal lists them.
+///
+/// Every status except the two the worker is on its way OUT of its fleet in: a worker that
+/// has reported itself stopping ([`WORKER_STATUS_STOPPING`]) is waiting for the actions it
+/// still holds to come back before it stops, and one the scheduler found incompatible
+/// ([`WORKER_STATUS_NOT_COMPATIBLE`]) does not re-register itself as able to run the work by
+/// reporting itself started — so neither is a status a start report is accepted in, and the
+/// agent reports itself stopped and starts again from there.
+///
+/// Recorded behavior: this is the list the service's own refusal of a start report states, in
+/// this order. One source of truth, as [`WORKER_WORKING_STATUSES`] is for the calls a working
+/// worker makes: it is what [`Worker::startable`] decides on and what [`worker_not_startable`]
+/// names.
+pub const WORKER_STARTABLE_STATUSES: &[&str] = &[
+    WORKER_STATUS_STARTED,
+    WORKER_STATUS_STOPPED,
+    WORKER_STATUS_CREATED,
+    WORKER_STATUS_NOT_RESPONDING,
+    WORKER_STATUS_IDLE,
+    WORKER_STATUS_RUNNING,
+];
+
 /// `JobLifecycleStatus` a job carries while the service is still assembling it.
 ///
 /// From `smithy_query(query="shape", shape="JobLifecycleStatus")`.
@@ -829,6 +852,14 @@ impl Worker {
         WORKER_DELETABLE_STATUSES.contains(&self.status.as_str())
     }
 
+    /// Whether this worker's agent may report it STARTED from the status it is in.
+    ///
+    /// The statuses it is true in are [`WORKER_STARTABLE_STATUSES`], for the same reason
+    /// [`Worker::working`] decides on the list its own refusal states.
+    pub fn startable(&self) -> bool {
+        WORKER_STARTABLE_STATUSES.contains(&self.status.as_str())
+    }
+
     /// Whether the fleet's scheduler holds this worker as one of its working workers, which
     /// is what lets the worker's own data-plane calls through.
     ///
@@ -1450,6 +1481,22 @@ impl ComAmazonawsDeadlineDeadlineState {
         self.fleet(farm_id, fleet_id)?.workers.get(worker_id)
     }
 
+    /// Every worker of the fleet `fleet_id` of `farm_id`, oldest first with the id breaking a
+    /// tie so paging over them is stable. `None` when this emulator holds no such fleet under
+    /// that farm.
+    ///
+    /// Ordered the way [`settled_fleets`](Self::settled_fleets) orders a farm's fleets: a
+    /// fleet holds its workers in a map, so the order a reader reports them in is decided
+    /// here and not by the store's iteration order. Nothing about a worker is owed by the
+    /// clock, so there is nothing to settle on the way out.
+    pub fn fleet_workers(&self, farm_id: &str, fleet_id: &str) -> Option<Vec<&Worker>> {
+        let mut workers: Vec<&Worker> = self.fleet(farm_id, fleet_id)?.workers.values().collect();
+        workers.sort_by(|left, right| {
+            (left.created_at, &left.worker_id).cmp(&(right.created_at, &right.worker_id))
+        });
+        Some(workers)
+    }
+
     /// Remove the worker `worker_id` names UNDER `farm_id`/`fleet_id` and hand it back, or
     /// `None` when this emulator holds no such worker under that fleet.
     ///
@@ -1871,14 +1918,16 @@ pub fn quota_exceeded(
 /// The service documents a fleet's worker count as limited to its `maxWorkerCount`, so the
 /// fleet is the resource in conflict and the message names the capacity the registration
 /// ran into; `capacity` is read from the fleet, never from the request.
+///
+/// Recorded behavior: the sentence names the fleet and the cap it reached — "Fleet <fleetId>
+/// has reached its maxWorkerCount of <n> workers." — so the member a caller has to raise is
+/// spelled the way the API spells it.
 pub fn fleet_at_worker_capacity(
     fleet_id: &str,
     capacity: i64,
 ) -> crate::ops::types::ConflictException {
     crate::ops::types::ConflictException {
-        message: format!(
-            "The fleet {fleet_id} already has its maximum worker count of {capacity} workers."
-        ),
+        message: format!("Fleet {fleet_id} has reached its maxWorkerCount of {capacity} workers."),
         // From `smithy_query(query="shape", shape="ConflictExceptionReason")`:
         // CONFLICT_EXCEPTION, CONCURRENT_MODIFICATION, RESOURCE_ALREADY_EXISTS,
         // RESOURCE_IN_USE, STATUS_CONFLICT. Every worker the fleet holds is in use by it,
@@ -2077,12 +2126,7 @@ pub fn worker_status_does_not_permit(
     worker_id: &str,
     status: &str,
 ) -> crate::ops::types::ConflictException {
-    status_does_not_permit(
-        RESOURCE_TYPE_WORKER,
-        worker_id,
-        status,
-        WORKER_WORKING_STATUSES,
-    )
+    worker_status_conflict(worker_id, status, WORKER_WORKING_STATUSES)
 }
 
 /// The 409 this service answers when a worker is deleted in a status that does not permit
@@ -2101,6 +2145,50 @@ pub fn worker_not_deletable(worker_id: &str, status: &str) -> crate::ops::types:
         status,
         WORKER_DELETABLE_STATUSES,
     )
+}
+
+/// The 409 the worker-facing data plane answers when the status a worker is in does not
+/// permit the call it just made.
+///
+/// Worded, classified and addressed the way this crate answers every refusal a resource's own
+/// status makes ([`status_does_not_permit`]), with one addition the recorded refusals of a
+/// WORKER carry: `context` states the status the worker is in, so a caller reads it as a
+/// value beside the sentence rather than out of the prose. Both are read from the store and
+/// neither from the request.
+///
+/// The ONE constructor of this class: the two lists a worker's own calls are decided on
+/// ([`WORKER_WORKING_STATUSES`], [`WORKER_STARTABLE_STATUSES`]) reach it through
+/// [`worker_status_does_not_permit`] and [`worker_not_startable`], so neither can word the
+/// class differently.
+fn worker_status_conflict(
+    worker_id: &str,
+    status: &str,
+    valid_statuses: &[&str],
+) -> crate::ops::types::ConflictException {
+    crate::ops::types::ConflictException {
+        context: Some(
+            [(CONFLICT_CONTEXT_STATUS.to_string(), status.to_string())]
+                .into_iter()
+                .collect(),
+        ),
+        ..status_does_not_permit(RESOURCE_TYPE_WORKER, worker_id, status, valid_statuses)
+    }
+}
+
+/// The `context` key a worker's status conflict states the worker's current status under.
+///
+/// `ConflictException.context` is a plain string map (`smithy_query(query="shape",
+/// shape="ConflictException")`), so the key is the service's own: the recorded refusals state
+/// the status under this one.
+const CONFLICT_CONTEXT_STATUS: &str = "status";
+
+/// The 409 `UpdateWorker` answers when the worker it names cannot report itself STARTED from
+/// the status it is in.
+///
+/// The statuses a start report IS valid in are [`WORKER_STARTABLE_STATUSES`], the list
+/// [`Worker::startable`] decides on.
+pub fn worker_not_startable(worker_id: &str, status: &str) -> crate::ops::types::ConflictException {
+    worker_status_conflict(worker_id, status, WORKER_STARTABLE_STATUSES)
 }
 
 /// The 409 this service answers when an update is asked for a job that has been archived.
@@ -2157,6 +2245,93 @@ pub fn field_validation_failed(
         }]),
         context: None,
     }
+}
+
+/// The refusal a request earns when a member another member makes required is absent.
+///
+/// A conditionally required member — one the model marks optional because it is required only
+/// in combination with another value — is the handler's to enforce, and this is how the
+/// service words that absence: the member's own name is the one variable part.
+pub fn missing_required_parameter(member: &str) -> crate::ops::types::ValidationException {
+    field_validation_failed(
+        member,
+        &format!("Required parameter {member} is missing from the request"),
+    )
+}
+
+/// The refusal a host property earns when an address it carries is not an address of the
+/// family it was sent under.
+///
+/// `IpV4Address` declares `@pattern ^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$`
+/// (`smithy_query(query="shape", shape="IpV4Address")`), which admits a dotted quad whose
+/// octets are out of range — `256` is three digits — so whether each octet is a byte is a
+/// relation the boundary validator cannot check and the service does. The rejected address is
+/// the one variable part, read from the request.
+///
+/// `IpV6Address`'s pattern (`^(?:[A-F0-9]{1,4}:){7}[A-F0-9]{1,4}$`) admits only well-formed
+/// addresses — eight groups of at most four hex digits — so there is nothing left for this to
+/// refuse on that family and no sentence of this service's is invented for one.
+pub fn malformed_ip_v4_address(
+    member: &str,
+    address: &str,
+) -> crate::ops::types::ValidationException {
+    field_validation_failed(
+        member,
+        &format!(
+            "The IP address: {address} does not appear to be formatted correctly. Please use \
+             standard format for IPv4."
+        ),
+    )
+}
+
+/// The input member path the host-property refusals name.
+///
+/// `hostProperties` is the member every operation that takes host properties carries them on
+/// (`CreateWorker`, `UpdateWorker`), and the addresses sit at `ipAddresses.ipV4Addresses`
+/// inside it, so the path spells where in the request the rejected value sat.
+const HOST_PROPERTIES_IP_V4_MEMBER: &str = "hostProperties.ipAddresses.ipV4Addresses";
+
+/// The greatest value one octet of a dotted-quad IPv4 address may hold: an octet is a byte.
+const MAX_IP_V4_OCTET: u16 = 255;
+
+/// Refuse `host_properties` when one of the addresses it carries is not an address at all.
+///
+/// Called by every operation that takes a `HostPropertiesRequest`, BEFORE anything is
+/// written, so one malformed address is refused the same way wherever it arrives and no
+/// worker is left carrying an impossible host address. Everything else about the shape is
+/// the model's own and is already enforced at the boundary.
+pub fn validate_host_properties(
+    host_properties: &crate::ops::types::HostPropertiesRequest,
+) -> Result<(), crate::ops::types::ValidationException> {
+    let Some(addresses) = host_properties.ip_addresses.as_ref() else {
+        return Ok(());
+    };
+    for address in addresses.ip_v4_addresses.iter().flatten() {
+        if !is_ip_v4_address(address) {
+            return Err(malformed_ip_v4_address(
+                HOST_PROPERTIES_IP_V4_MEMBER,
+                address,
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `address` is a dotted-quad IPv4 address: four octets, each a byte.
+///
+/// The declared pattern has already admitted the shape — four groups of one to three digits
+/// separated by dots — so what is left is the range of each group. A group of more than three
+/// digits, or one that is not digits at all, is refused here too rather than relied on the
+/// pattern having refused it, so this predicate holds on its own.
+fn is_ip_v4_address(address: &str) -> bool {
+    let octets: Vec<&str> = address.split('.').collect();
+    octets.len() == 4
+        && octets.iter().all(|octet| {
+            !octet.is_empty()
+                && octet.len() <= 3
+                && octet.chars().all(|digit| digit.is_ascii_digit())
+                && octet.parse::<u16>().is_ok_and(|value| value <= MAX_IP_V4_OCTET)
+        })
 }
 
 /// The refusal a job request earns when it asks for a `maxWorkerCount` of 0.
@@ -2259,11 +2434,16 @@ pub struct BudgetFinding {
 
 impl BudgetFinding {
     /// A list member holding more entries than its `@length` maximum allows.
+    ///
+    /// The sentence is the shared one every service whose front door words a JSON-schema
+    /// finding states (`service_common::validation_message::array_too_long`), so this plane's
+    /// refusal cannot drift from the one the service's own front door states for the same
+    /// class.
     pub fn array_too_long(member: String, max: usize, found: usize) -> Self {
         Self {
-            detail: format!(
-                "array is too long: must have at most {max} elements but \
-                 instance has {found} elements"
+            detail: ::service_common::validation_message::array_too_long(
+                found,
+                i64::try_from(max).unwrap_or(i64::MAX),
             ),
             member,
         }

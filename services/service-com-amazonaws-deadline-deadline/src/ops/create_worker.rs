@@ -164,6 +164,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // What the request says about itself is checked before anything is looked up,
+        // minted or written: a host address the model's own pattern admits but that is no
+        // address at all is refused here, so no worker is ever registered carrying one
+        // (`crate::state::validate_host_properties`, which every operation taking host
+        // properties calls).
+        if let Some(host_properties) = input.host_properties.as_ref() {
+            if let Err(refusal) = crate::state::validate_host_properties(host_properties) {
+                return Err(CreateWorkerErrorModeled::ValidationException(refusal).into());
+            }
+        }
+
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer with
         // the worker the first call registered, not register a second one. The token is
         // scoped to this operation and to the fleet the worker joins, so the same token
