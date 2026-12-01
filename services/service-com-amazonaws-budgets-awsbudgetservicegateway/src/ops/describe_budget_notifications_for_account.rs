@@ -210,7 +210,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .budgets
             .iter()
             .filter(|((account, _), stored)| {
-                *account == input.account_id && !stored.notifications.is_empty()
+                // "If you specify this parameter, the response includes only the
+                // notifications for budgets that use one of the specified metrics."
+                // (`DescribeBudgetNotificationsForAccountRequest$Metrics`) — the shared
+                // reading of that filter (`crate::state::uses_one_of_metrics`), so every
+                // account-wide listing of this service selects the same budgets for one
+                // filter.
+                *account == input.account_id
+                    && !stored.notifications.is_empty()
+                    && crate::state::uses_one_of_metrics(&stored.budget, input.metrics.as_deref())
             })
             .map(|(_, stored)| stored)
             .collect();

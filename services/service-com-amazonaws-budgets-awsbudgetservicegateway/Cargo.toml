@@ -41,6 +41,9 @@ aws-sdk-sns = { version = "1", default-features = false }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<suite>.rs`, so the single `all` test target needs
+# no hand-written `mod` line per suite.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # SNS is mounted beside budgets on one engine in the alert-delivery suite, because a

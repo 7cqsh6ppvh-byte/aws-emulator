@@ -89,6 +89,9 @@ fn definition_for(action_type: &str) -> Value {
                 "InstanceIds": ["i-1234abcd"],
             }
         }),
+        "BLOCK_SERVICE" => json!({
+            "BlockServiceActionDefinition": {"Service": "BEDROCK"}
+        }),
         other => panic!("the model lists no ActionType {other}"),
     }
 }
@@ -112,6 +115,11 @@ fn other_definition_for(action_type: &str) -> Value {
                 "Region": "eu-west-1",
                 "InstanceIds": ["i-abcd1234", "i-abcd5678"],
             }
+        }),
+        // `BlockedService` lists ONE service, so the only parameters a block-service
+        // definition can be re-sent with are the ones it already carries.
+        "BLOCK_SERVICE" => json!({
+            "BlockServiceActionDefinition": {"Service": "BEDROCK"}
         }),
         other => panic!("the model lists no ActionType {other}"),
     }

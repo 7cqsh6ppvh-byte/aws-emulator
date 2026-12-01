@@ -11,15 +11,27 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-budgets-awsbudgetservicegateway.json");
 
-// `Budget` is in `budget_record_types`, with the `Notification` and `Subscriber` it owns:
-// AWS carries a member on each of them that the model snapshot does not declare, so they
-// are generated from the overlay model beside it.
+// `Budget`, `Notification` and `Subscriber` are NOT declared here: AWS answers with three
+// members the model snapshot does not declare, and the derive admits only members the model
+// it is given declares. The three types are declared instead in
+// `crate::service::types_local::budget_record_types`, from the overlay model beside the
+// snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and re-exported here so every module
+// rendered against the snapshot resolves them through `types/mod.rs` exactly as it resolves
+// a shape declared here.
+pub use crate::service::types_local::budget_record_types::{Budget, Notification, Subscriber};
 
 #[smithy_macros::smithy(shape = "com.amazonaws.budgets#Spend")]
 #[derive(Debug, Clone, Default)]
 pub struct Spend {
     pub amount: String,
     pub unit: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.budgets#BudgetLimitDimension")]
+#[derive(Debug, Clone, Default)]
+pub struct BudgetLimitDimension {
+    pub r#type: String,
+    pub key: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.budgets#CostTypes")]
@@ -74,6 +86,7 @@ pub struct Expression {
     pub and: Option<Vec<Expression>>,
     pub not: Option<Box<Expression>>,
     pub dimensions: Option<ExpressionDimensionValues>,
+    pub identity_center_attributes: Option<IdentityCenterAttributeValues>,
     pub tags: Option<TagValues>,
     pub cost_categories: Option<CostCategoryValues>,
     pub product_attributes: Option<ProductAttributeValues>,
@@ -84,6 +97,14 @@ pub struct Expression {
 pub struct ExpressionDimensionValues {
     pub key: String,
     pub values: Vec<String>,
+    pub match_options: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.budgets#IdentityCenterAttributeValues")]
+#[derive(Debug, Clone, Default)]
+pub struct IdentityCenterAttributeValues {
+    pub key: String,
+    pub values: Option<Vec<String>>,
     pub match_options: Option<Vec<String>>,
 }
 
@@ -119,8 +140,14 @@ pub struct HealthStatus {
     pub last_updated_time: Option<::aws_smithy_types::DateTime>,
 }
 
-// `Notification` and `Subscriber` are in `budget_record_types`, with the `Budget` that
-// owns them — see the note above.
+#[smithy_macros::smithy(shape = "com.amazonaws.budgets#SpendSummary")]
+#[derive(Debug, Clone, Default)]
+pub struct SpendSummary {
+    pub principals_with_spend: Option<i32>,
+    pub limits_reached: Option<i32>,
+    pub total_spend: Option<Spend>,
+    pub last_updated_time: Option<::aws_smithy_types::DateTime>,
+}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.budgets#ResourceTag")]
 #[derive(Debug, Clone, Default)]
@@ -196,6 +223,7 @@ pub struct Definition {
     pub iam_action_definition: Option<IamActionDefinition>,
     pub scp_action_definition: Option<ScpActionDefinition>,
     pub ssm_action_definition: Option<SsmActionDefinition>,
+    pub block_service_action_definition: Option<BlockServiceActionDefinition>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.budgets#IamActionDefinition")]
@@ -220,6 +248,12 @@ pub struct SsmActionDefinition {
     pub action_sub_type: String,
     pub region: String,
     pub instance_ids: Vec<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.budgets#BlockServiceActionDefinition")]
+#[derive(Debug, Clone, Default)]
+pub struct BlockServiceActionDefinition {
+    pub service: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.budgets#Action")]
@@ -264,7 +298,7 @@ pub const ACTION_SUB_TYPE_VALUES: &[&str] = &["STOP_EC2_INSTANCES", "STOP_RDS_IN
 
 
 /// The values `ActionType` accepts on the wire.
-pub const ACTION_TYPE_VALUES: &[&str] = &["APPLY_IAM_POLICY", "APPLY_SCP_POLICY", "RUN_SSM_DOCUMENTS"];
+pub const ACTION_TYPE_VALUES: &[&str] = &["APPLY_IAM_POLICY", "APPLY_SCP_POLICY", "BLOCK_SERVICE", "RUN_SSM_DOCUMENTS"];
 
 
 /// The values `ApprovalModel` accepts on the wire.
@@ -273,6 +307,14 @@ pub const APPROVAL_MODEL_VALUES: &[&str] = &["AUTOMATIC", "MANUAL"];
 
 /// The values `AutoAdjustType` accepts on the wire.
 pub const AUTO_ADJUST_TYPE_VALUES: &[&str] = &["FORECAST", "HISTORICAL"];
+
+
+/// The values `BlockedService` accepts on the wire.
+pub const BLOCKED_SERVICE_VALUES: &[&str] = &["BEDROCK"];
+
+
+/// The values `BudgetLimitDimensionType` accepts on the wire.
+pub const BUDGET_LIMIT_DIMENSION_TYPE_VALUES: &[&str] = &["DIMENSION"];
 
 
 /// The values `BudgetType` accepts on the wire.
@@ -284,7 +326,7 @@ pub const COMPARISON_OPERATOR_VALUES: &[&str] = &["EQUAL_TO", "GREATER_THAN", "L
 
 
 /// The values `Dimension` accepts on the wire.
-pub const DIMENSION_VALUES: &[&str] = &["AZ", "BILLING_ENTITY", "CACHE_ENGINE", "COST_CATEGORY_NAME", "DATABASE_ENGINE", "DEPLOYMENT_OPTION", "INSTANCE_TYPE", "INSTANCE_TYPE_FAMILY", "INVOICING_ENTITY", "LEGAL_ENTITY_NAME", "LINKED_ACCOUNT", "LINKED_ACCOUNT_NAME", "OPERATING_SYSTEM", "OPERATION", "PAYMENT_OPTION", "PLATFORM", "PURCHASE_TYPE", "RECORD_TYPE", "REGION", "RESERVATION_ID", "RESERVATION_MODIFIED", "RESOURCE_ID", "RIGHTSIZING_TYPE", "SAVINGS_PLANS_TYPE", "SAVINGS_PLAN_ARN", "SCOPE", "SERVICE", "SERVICE_CODE", "SUBSCRIPTION_ID", "TAG_KEY", "TENANCY", "USAGE_TYPE", "USAGE_TYPE_GROUP"];
+pub const DIMENSION_VALUES: &[&str] = &["AZ", "BILLING_ENTITY", "CACHE_ENGINE", "COST_CATEGORY_NAME", "DATABASE_ENGINE", "DEPLOYMENT_OPTION", "IAM_PRINCIPAL", "IDENTITY_CENTER_GROUP", "IDENTITY_CENTER_USER", "INSTANCE_TYPE", "INSTANCE_TYPE_FAMILY", "INVOICING_ENTITY", "LEGAL_ENTITY_NAME", "LINKED_ACCOUNT", "LINKED_ACCOUNT_NAME", "OPERATING_SYSTEM", "OPERATION", "PAYMENT_OPTION", "PLATFORM", "PURCHASE_TYPE", "RECORD_TYPE", "REGION", "RESERVATION_ID", "RESERVATION_MODIFIED", "RESOURCE_ID", "RIGHTSIZING_TYPE", "SAVINGS_PLANS_TYPE", "SAVINGS_PLAN_ARN", "SCOPE", "SERVICE", "SERVICE_CODE", "SUBSCRIPTION_ID", "TAG_KEY", "TENANCY", "USAGE_TYPE", "USAGE_TYPE_GROUP"];
 
 
 /// The values `EventType` accepts on the wire.
@@ -296,11 +338,19 @@ pub const EXECUTION_TYPE_VALUES: &[&str] = &["APPROVE_BUDGET_ACTION", "RESET_BUD
 
 
 /// The values `HealthStatusReason` accepts on the wire.
-pub const HEALTH_STATUS_REASON_VALUES: &[&str] = &["BILLING_VIEW_NO_ACCESS", "BILLING_VIEW_UNHEALTHY", "FILTER_INVALID", "MULTI_YEAR_HISTORICAL_DATA_DISABLED"];
+pub const HEALTH_STATUS_REASON_VALUES: &[&str] = &["BILLING_VIEW_NO_ACCESS", "BILLING_VIEW_UNHEALTHY", "FILTER_INVALID", "IDENTITY_CENTER_PREFERENCE_CHANGED", "MULTI_YEAR_HISTORICAL_DATA_DISABLED"];
 
 
 /// The values `HealthStatusValue` accepts on the wire.
 pub const HEALTH_STATUS_VALUE_VALUES: &[&str] = &["HEALTHY", "UNHEALTHY"];
+
+
+/// The values `IdentityCenterAttributeName` accepts on the wire.
+pub const IDENTITY_CENTER_ATTRIBUTE_NAME_VALUES: &[&str] = &["costCenter", "department", "division", "organization"];
+
+
+/// The values `LimitStatus` accepts on the wire.
+pub const LIMIT_STATUS_VALUES: &[&str] = &["LIMIT_REACHED", "WITHIN_LIMIT"];
 
 
 /// The values `MatchOption` accepts on the wire.
@@ -308,7 +358,7 @@ pub const MATCH_OPTION_VALUES: &[&str] = &["ABSENT", "CASE_INSENSITIVE", "CASE_S
 
 
 /// The values `Metric` accepts on the wire.
-pub const METRIC_VALUES: &[&str] = &["AmortizedCost", "BlendedCost", "Hours", "NetAmortizedCost", "NetUnblendedCost", "NormalizedUsageAmount", "UnblendedCost", "UsageQuantity"];
+pub const METRIC_VALUES: &[&str] = &["AmortizedCost", "BlendedCost", "EstimatedContractedCost", "Hours", "NetAmortizedCost", "NetUnblendedCost", "NormalizedUsageAmount", "PublicOnDemandCost", "UnblendedCost", "UsageQuantity"];
 
 
 /// The values `NotificationState` accepts on the wire.
@@ -317,6 +367,14 @@ pub const NOTIFICATION_STATE_VALUES: &[&str] = &["ALARM", "OK"];
 
 /// The values `NotificationType` accepts on the wire.
 pub const NOTIFICATION_TYPE_VALUES: &[&str] = &["ACTUAL", "FORECASTED"];
+
+
+/// The values `SpendAttribution` accepts on the wire.
+pub const SPEND_ATTRIBUTION_VALUES: &[&str] = &["IAM_PRINCIPAL", "IDENTITY_CENTER_USER"];
+
+
+/// The values `SpendPrincipalType` accepts on the wire.
+pub const SPEND_PRINCIPAL_TYPE_VALUES: &[&str] = &["IAM_PRINCIPAL", "IDENTITY_CENTER_USER"];
 
 
 /// The values `SubscriptionType` accepts on the wire.
@@ -328,6 +386,6 @@ pub const THRESHOLD_TYPE_VALUES: &[&str] = &["ABSOLUTE_VALUE", "PERCENTAGE"];
 
 
 /// The values `TimeUnit` accepts on the wire.
-pub const TIME_UNIT_VALUES: &[&str] = &["ANNUALLY", "CUSTOM", "DAILY", "MONTHLY", "QUARTERLY"];
+pub const TIME_UNIT_VALUES: &[&str] = &["ANNUALLY", "CUSTOM", "DAILY", "MONTHLY", "QUARTERLY", "WEEKLY"];
 
 

@@ -40,12 +40,13 @@ use smithy_server_runtime::MultiServiceRouter;
 use std::time::Duration;
 
 use service_com_amazonaws_budgets_awsbudgetservicegateway::state::{
-    ACTION_SETTLES_AFTER, ACTION_STATUS_EXECUTION_IN_PROGRESS, ACTION_STATUS_EXECUTION_SUCCESS,
+    ACTION_SETTLES_AFTER, ACTION_STATUS_EXECUTION_IN_PROGRESS,
     ACTION_STATUS_PENDING, EXECUTION_TYPE_APPROVE, MAX_ACTIONS_PER_BUDGET,
 };
 
 use super::budget_action_execution::{
-    created_status, describe_action, execute_action, seed_budget, seed_status, simple_create_body,
+    created_status, describe_action, execute_action, seed_budget, seed_status,
+    settled_execution_status, simple_create_body,
 };
 use super::budget_actions_for_budget::{action_rows, create_action, ids_of, list_actions};
 use super::budget_lifecycle::{
@@ -597,7 +598,7 @@ async fn the_account_list_reports_the_status_the_clock_owes() {
         let settled = walk_account_pages(&router, &account_id, None, expected.len()).await;
         for (position, action) in settled.iter().enumerate() {
             let want = if position == target {
-                ACTION_STATUS_EXECUTION_SUCCESS
+                settled_execution_status(action)
             } else {
                 created_status(action)
             };

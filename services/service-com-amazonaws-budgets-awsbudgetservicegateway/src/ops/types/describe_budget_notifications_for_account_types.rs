@@ -17,6 +17,7 @@ pub struct DescribeBudgetNotificationsForAccountInput {
     pub account_id: String,
     pub max_results: Option<i32>,
     pub next_token: Option<String>,
+    pub metrics: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.budgets#DescribeBudgetNotificationsForAccountResponse")]

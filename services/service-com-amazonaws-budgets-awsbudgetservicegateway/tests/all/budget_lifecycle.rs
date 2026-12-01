@@ -1154,7 +1154,7 @@ async fn a_request_outside_a_modelled_constraint_is_refused() {
             "CreateBudget",
             json!({
                 "AccountId": &empty,
-                "Budget": {"BudgetName": "x", "TimeUnit": "WEEKLY", "BudgetType": "COST"}
+                "Budget": {"BudgetName": "x", "TimeUnit": "HOURLY", "BudgetType": "COST"}
             }),
         ),
         (

@@ -161,8 +161,9 @@ fn the_address_gate_and_the_alert_path_agree_on_which_addresses_name_a_topic() {
         comparison_operator: "LESS_THAN".to_string(),
         threshold: 80.0,
         threshold_type: None,
-        notification_state: None,
-        consecutive_breach_count: None,
+        // Every member the SERVICE owns is left unset here: a read computes each off the
+        // budget's own figures, so none of them is part of this notification's identity.
+        ..Notification::default()
     };
 
     for row in rows() {

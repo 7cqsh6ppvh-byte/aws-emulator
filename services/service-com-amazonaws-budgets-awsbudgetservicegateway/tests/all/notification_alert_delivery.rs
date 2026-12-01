@@ -1102,8 +1102,9 @@ fn an_alert_is_owed_only_on_a_topic_of_the_budgets_own_account() {
         comparison_operator: "LESS_THAN".to_string(),
         threshold: 80.0,
         threshold_type: None,
-        notification_state: None,
-        consecutive_breach_count: None,
+        // Every member the SERVICE owns is left unset here: a read computes each off the
+        // budget's own figures, so none of them is part of this notification's identity.
+        ..Notification::default()
     };
     // An account that is NOT the one this emulator answers for; 12 digits, as
     // `AccountId`'s `^\d{12}$` requires.

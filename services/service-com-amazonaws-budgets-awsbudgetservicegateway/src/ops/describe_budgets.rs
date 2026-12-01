@@ -201,7 +201,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let store = crate::state::store_at(&state, now);
-        let budgets = crate::state::budgets_for_account(&store, &input.account_id, now);
+        // "The metrics to filter by. If you specify this parameter, the response includes
+        // only budgets that use one of the specified metrics."
+        // (`DescribeBudgetsRequest$Metrics`) — the shared reading of that filter
+        // (`crate::state::uses_one_of_metrics`), so this listing and the account-wide
+        // action and notification listings select the same budgets for one filter.
+        let budgets: Vec<Budget> = crate::state::budgets_for_account(&store, &input.account_id, now)
+            .into_iter()
+            .filter(|budget| {
+                crate::state::uses_one_of_metrics(budget, input.metrics.as_deref())
+            })
+            .collect();
         let (page, next_token) = crate::state::page(
             &budgets,
             crate::state::page_size(

@@ -384,7 +384,7 @@ async fn a_modelled_constraint_violation_names_its_member_and_constraint() {
             operation: "CreateBudget",
             request: json!({
                 "AccountId": &account_id,
-                "Budget": {"BudgetName": "ok", "TimeUnit": "WEEKLY", "BudgetType": "COST"}
+                "Budget": {"BudgetName": "ok", "TimeUnit": "HOURLY", "BudgetType": "COST"}
             }),
             path: "budget.timeUnit",
             constraint: "Member must satisfy enum value set",

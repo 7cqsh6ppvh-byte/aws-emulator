@@ -115,6 +115,12 @@ fn definition_for(action_type: &str, variant: usize) -> Value {
                 "InstanceIds": ["i-abcd1234", "i-abcd5678"],
             }
         }),
+        // `BlockedService` lists ONE service, so both variants of a block-service
+        // definition name that service: there are no other type-specific parameters for an
+        // update to replace.
+        ("BLOCK_SERVICE", _) => json!({
+            "BlockServiceActionDefinition": {"Service": "BEDROCK"}
+        }),
         (other, _) => panic!("the model lists no ActionType {other}"),
     }
 }

@@ -24,7 +24,7 @@
 //! a new file under `src/ops/` would be picked up by `build.rs` as an operation.
 
 use crate::ops::types::{
-    Action, ActionHistory, ActionHistoryDetails, ActionThreshold, Budget,
+    Action, ActionHistory, ActionHistoryDetails, ActionThreshold, Budget, BudgetLimitDimension,
     BudgetedAndActualAmounts, CalculatedSpend, CostTypes, Definition, HealthStatus, Notification,
     NotificationWithSubscribers, ResourceTag, Spend, Subscriber, TimePeriod,
 };
@@ -51,6 +51,12 @@ pub mod execution_role;
 /// the resources it names — the third part of this service that calls another service, kept
 /// apart from the store for the same reason.
 pub mod applied_definition;
+
+/// The SPEND a budget's reads report: the figures the spend operations and a budget's own
+/// `SpendSummary` are built from, kept together so no two reads of one budget can report
+/// different spend.
+mod spend;
+pub use spend::*;
 
 /// The Region every in-process hop this service makes is addressed in.
 ///
@@ -584,6 +590,7 @@ fn definition_member_for(action_type: &str) -> Option<&'static str> {
         ACTION_TYPE_APPLY_IAM_POLICY => Some("IamActionDefinition"),
         ACTION_TYPE_APPLY_SCP_POLICY => Some("ScpActionDefinition"),
         ACTION_TYPE_RUN_SSM_DOCUMENTS => Some("SsmActionDefinition"),
+        ACTION_TYPE_BLOCK_SERVICE => Some("BlockServiceActionDefinition"),
         _ => None,
     }
 }
@@ -600,9 +607,16 @@ pub const ACTION_TYPE_APPLY_SCP_POLICY: &str = "APPLY_SCP_POLICY";
 /// instances to run it against, so the work it performs belongs to Systems Manager.
 pub const ACTION_TYPE_RUN_SSM_DOCUMENTS: &str = "RUN_SSM_DOCUMENTS";
 
+/// `ActionType$BLOCK_SERVICE` — the action whose definition names one service to block:
+/// "a `BLOCK_SERVICE` action blocks new requests to the specified service when the action
+/// runs" (`BlockServiceActionDefinition`). The block is on requests to that service, so
+/// nothing of it is a resource any service's own API holds (see
+/// [`applied_definition::perform`]).
+pub const ACTION_TYPE_BLOCK_SERVICE: &str = "BLOCK_SERVICE";
+
 /// The cross-member rule `Action$ActionType` documents, checked over the `Definition`
 /// supplied with an action: the action type determines which member of `Definition`
-/// describes the work, so exactly that one must be present and the other two must not.
+/// describes the work, so exactly that one must be present and the others must not.
 ///
 /// `Err` carries the sentence that goes in `InvalidParameterException$Message` ("An
 /// error on the client occurred. Typically, the cause is an invalid input value.").
@@ -614,6 +628,10 @@ pub fn validate_action_definition(action_type: &str, definition: &Definition) ->
         ("IamActionDefinition", definition.iam_action_definition.is_some()),
         ("ScpActionDefinition", definition.scp_action_definition.is_some()),
         ("SsmActionDefinition", definition.ssm_action_definition.is_some()),
+        (
+            "BlockServiceActionDefinition",
+            definition.block_service_action_definition.is_some(),
+        ),
     ]
     .into_iter()
     .filter(|(_, present)| *present)
@@ -1100,12 +1118,18 @@ pub fn stamp_service_owned(budget: &mut Budget, at: SystemTime, previous: Option
 ///   that window that have cost data. None do here, and the member's modelled
 ///   `@range(min: 1)` cannot express a count of zero, so absence is the only answer the
 ///   model allows.
+/// * `SpendSummary` — "a read-only summary of the budget's spend for the current period …
+///   you can't set it in `CreateBudget` or `UpdateBudget`" (`Budget$SpendSummary`): the
+///   service's own summary of the spend it has attributed to the budget, so the write path
+///   stores none and every read reports the computed summary instead (see
+///   [`spend_summary`]).
 ///
 /// The members of the same shapes the CALLER owns are left exactly as sent:
 /// `AutoAdjustData$AutoAdjustType` and `HistoricalOptions$BudgetAdjustmentPeriod` are
 /// "the parameters that determine the budget amount", which is a caller's choice.
 fn drop_service_derived(budget: &mut Budget) {
     budget.calculated_spend = None;
+    budget.spend_summary = None;
     if let Some(auto_adjust) = budget.auto_adjust_data.as_mut() {
         auto_adjust.last_auto_adjust_time = None;
         if let Some(options) = auto_adjust.historical_options.as_mut() {
@@ -1159,7 +1183,10 @@ fn apply_percentage_limit_default(budget: &mut Budget) {
 ///   ([`drop_service_derived`]). Every read reports the state computed from the budget's
 ///   own figures instead ([`notification_state`]).
 /// * `ConsecutiveBreachCount` is counted off those same figures
-///   ([`consecutive_breach_count`]) and is dropped here for the same reason.
+///   ([`consecutive_breach_count`]) and is dropped here for the same reason, and so is
+///   `InAlarmCount` — "Amazon Web Services Budgets ignores this field in a request"
+///   (`Notification$InAlarmCount`), which every read reports off the budget's own limits
+///   instead ([`in_alarm_count`]).
 /// * `ThresholdType` is stored only when it says something the default does not:
 ///   "thresholds are always a percentage" (`Notification$Threshold`), so
 ///   [`THRESHOLD_TYPE_PERCENTAGE`] is what an absent member already means and a request
@@ -1170,6 +1197,7 @@ fn apply_percentage_limit_default(budget: &mut Budget) {
 pub fn stamp_notification_owned(notification: &mut Notification) {
     notification.notification_state = None;
     notification.consecutive_breach_count = None;
+    notification.in_alarm_count = None;
     if notification
         .threshold_type
         .as_deref()
@@ -1179,10 +1207,11 @@ pub fn stamp_notification_owned(notification: &mut Notification) {
     }
 }
 
-/// `notification` as a READ reports it: the members the caller supplied, plus the two the
+/// `notification` as a READ reports it: the members the caller supplied, plus the three the
 /// service counts off the figures behind the budget that owns it — the
-/// `NotificationState` it is in ([`notification_state`]) and how many periods in a row it
-/// has been in that state ([`consecutive_breach_count`]).
+/// `NotificationState` it is in ([`notification_state`]), how many periods in a row it
+/// has been in that state ([`consecutive_breach_count`]), and how many of the budget's own
+/// limits are at or above its threshold ([`in_alarm_count`]).
 ///
 /// Both are read off `stored` as of `now`, the same figures `DescribeBudget` reports for
 /// that budget, so no two reads of one notification can disagree. Nothing is written.
@@ -1195,6 +1224,7 @@ pub fn project_notification(
     let mut reported = notification.clone();
     reported.notification_state = Some(notification_state(&budget, notification).to_string());
     reported.consecutive_breach_count = Some(consecutive_breach_count(stored, notification, now));
+    reported.in_alarm_count = in_alarm_count(&budget, notification);
     reported
 }
 
@@ -1966,6 +1996,7 @@ pub fn budget_as_read_at_epoch(budget: &Budget, at: i64) -> Budget {
         }
     }
     budget.calculated_spend = calculated_spend(&budget);
+    budget.spend_summary = spend_summary(&budget);
     budget
 }
 
@@ -2396,6 +2427,9 @@ pub fn budget_name_violation(member_path: &[&str], name: &str) -> Option<String>
 /// * the `AutoAdjustType`/`HistoricalOptions` pairing and the per-`TimeUnit` maximum
 ///   `BudgetAdjustmentPeriod` (`AutoAdjustData$HistoricalOptions`,
 ///   `HistoricalOptions$BudgetAdjustmentPeriod`) — [`validate_auto_adjust_data`]
+/// * "the dimension key must be the same value as the budget's `SpendAttributions`"
+///   (`Budget$BudgetLimitDimensions`, and the same sentence on `BudgetLimitDimension$Key`) —
+///   [`validate_budget_limit_dimensions`]
 ///
 /// Every rule here is stated over the selections the caller actually MADE: a collection
 /// member sent empty (`PlannedBudgetLimits`, `CostFilters` or the `@length(min: 0)`
@@ -2438,6 +2472,7 @@ pub fn validate_budget(budget: &Budget, at: SystemTime) -> Result<(), String> {
     validate_percentage_limit_amount(budget)?;
     validate_planned_budget_limits(budget)?;
     validate_auto_adjust_data(budget)?;
+    validate_budget_limit_dimensions(budget)?;
     Ok(())
 }
 
@@ -2687,6 +2722,34 @@ fn measured_spend(spend: Spend) -> Spend {
         amount: canonical_numeric_value(&spend.amount),
         unit: spend.unit,
     }
+}
+
+/// The cross-member rule `Budget$BudgetLimitDimensions` documents: "the dimension key must
+/// be the same value as the budget's `SpendAttributions`" — the same sentence
+/// `BudgetLimitDimension$Key` carries. A dimension makes the budget's limit apply "to each
+/// value of that dimension separately", and the values a budget has are the principals its
+/// `SpendAttributions` says its spend is attributed to, so a dimension keyed by anything else
+/// names values the budget does not attribute spend by.
+///
+/// The modelled traits cannot express it: `BudgetLimitDimensionKey` is an open string and
+/// each `SpendAttribution` is an enum member, and no constraint ties one member of a
+/// structure to another. A budget that carries no dimension at all is unaffected — its limit
+/// applies to the budget as a whole — and a dimension supplied with no `SpendAttributions`
+/// beside it matches nothing, so it is refused too.
+///
+/// `Err` carries the sentence that goes in `InvalidParameterException$Message`.
+fn validate_budget_limit_dimensions(budget: &Budget) -> Result<(), String> {
+    let Some(dimensions) = selection(&budget.budget_limit_dimensions) else {
+        return Ok(());
+    };
+    let attributed_to = selection(&budget.spend_attributions).and_then(|named| named.first());
+    let keyed_by_attribution = |dimension: &BudgetLimitDimension| {
+        attributed_to.is_some_and(|attribution| *attribution == dimension.key)
+    };
+    if dimensions.iter().all(keyed_by_attribution) {
+        return Ok(());
+    }
+    Err(BUDGET_LIMIT_DIMENSION_KEY_REFUSAL.to_string())
 }
 
 /// The budgeted and actual amounts `stored` reports for one `period` it covers — "the

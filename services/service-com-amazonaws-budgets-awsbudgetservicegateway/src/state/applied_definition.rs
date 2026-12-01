@@ -59,9 +59,13 @@
 //! `RUN_SSM_DOCUMENTS` action settles at the `*_FAILURE` status — no policy was attached and
 //! no instance was stopped, and a success for either would be a status for work nothing did.
 //! Each of those is a gap in the OWNING service; when it closes, such an action settles at
-//! the success status with nothing here changing.
+//! the success status with nothing here changing. A `BLOCK_SERVICE` action's work belongs to
+//! no service's own API at all ([`block_service`]) and settles the same way.
 
-use crate::ops::types::{Definition, IamActionDefinition, ScpActionDefinition, SsmActionDefinition};
+use crate::ops::types::{
+    BlockServiceActionDefinition, Definition, IamActionDefinition, ScpActionDefinition,
+    SsmActionDefinition,
+};
 
 use ::aws_smithy_runtime_api::client::orchestrator::HttpResponse;
 use ::aws_smithy_runtime_api::client::result::SdkError;
@@ -146,6 +150,10 @@ pub async fn perform(
         },
         super::ACTION_TYPE_RUN_SSM_DOCUMENTS => match &definition.ssm_action_definition {
             Some(ssm) => run_ssm_document(ctx, ssm, work).await,
+            None => Outcome::Done,
+        },
+        super::ACTION_TYPE_BLOCK_SERVICE => match &definition.block_service_action_definition {
+            Some(block) => block_service(block, work),
             None => Outcome::Done,
         },
         // An `ActionType` this emulator does not know, which the modelled enum already
@@ -331,6 +339,33 @@ async fn run_ssm_document(
             .map(|_| ()),
         &[],
     )
+}
+
+/// Block new requests to the service the definition names — or let them through again.
+///
+/// "A `BLOCK_SERVICE` action blocks new requests to the specified service when the action
+/// runs" (`BlockServiceActionDefinition`). That block is not a resource of the blocked
+/// service's own API: it stands in front of it, admitting or refusing requests addressed to
+/// it, and nothing in this emulator holds such a gate — no mounted service, and no seam of
+/// the in-process transport every hop here goes through. So no request to `BEDROCK` or to
+/// any other blocked service is refused by this action, which is exactly what the rule this
+/// module states reports: the work did not happen, so the execution settles at the matching
+/// `*_FAILURE` status ([`super::failed_settle`]) rather than reporting a block nothing put
+/// in place. The same holds for the reversal, which has no block to lift.
+///
+/// This is a gap in the PLATFORM rather than in this crate: when a gate in front of a
+/// mounted service exists, this leg asks it and such an action settles at the success
+/// status with nothing else here changing.
+fn block_service(definition: &BlockServiceActionDefinition, work: Work) -> Outcome {
+    // What was asked for is recorded for the developer running the emulator; the client
+    // reads the same fact off the action's status.
+    ::tracing::info!(
+        service = %definition.service,
+        reversing = matches!(work, Work::Reverse),
+        "no gate in front of a mounted service holds a budget action's service block, so \
+         nothing blocked new requests to it"
+    );
+    Outcome::Refused
 }
 
 /// The Systems Manager Automation runbook that performs `action_sub_type`, in the direction

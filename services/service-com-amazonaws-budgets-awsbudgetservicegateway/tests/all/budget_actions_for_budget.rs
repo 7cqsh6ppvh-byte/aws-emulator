@@ -41,13 +41,13 @@ use service_com_amazonaws_budgets_awsbudgetservicegateway::ops::types::{
     ACTION_TYPE_VALUES, APPROVAL_MODEL_VALUES, NOTIFICATION_TYPE_VALUES, THRESHOLD_TYPE_VALUES,
 };
 use service_com_amazonaws_budgets_awsbudgetservicegateway::state::{
-    ACTION_SETTLES_AFTER, ACTION_STATUS_EXECUTION_IN_PROGRESS, ACTION_STATUS_EXECUTION_SUCCESS,
+    ACTION_SETTLES_AFTER, ACTION_STATUS_EXECUTION_IN_PROGRESS,
     ACTION_STATUS_PENDING, EXECUTION_TYPE_APPROVE, MAX_ACTIONS_PER_BUDGET,
 };
 
 use super::budget_action_execution::{
     create_body, created_status, definition_for, describe_action, email_subscriber, execute_action,
-    is_action_id, seed_action, seed_budget, seed_status, sns_subscriber,
+    is_action_id, seed_action, seed_status, seed_budget, settled_execution_status, sns_subscriber,
 };
 use super::budget_lifecycle::{caller_account, call, is_error, router, router_with_engine, same};
 
@@ -572,7 +572,7 @@ async fn the_list_reports_the_status_the_clock_owes() {
         let settled = listed_actions(&router, &account_id, &budget_name).await;
         for (position, action) in settled.iter().enumerate() {
             let expected = if position == target {
-                ACTION_STATUS_EXECUTION_SUCCESS
+                settled_execution_status(action)
             } else {
                 created_status(action)
             };

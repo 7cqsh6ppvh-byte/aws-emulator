@@ -37,7 +37,7 @@ use std::time::{Duration, SystemTime};
 /// scaffold generated into `src/ops/types/shared_types.rs`, so a table built from them
 /// cannot drift from the model.
 use service_com_amazonaws_budgets_awsbudgetservicegateway::ops::types::{
-    ACTION_STATUS_VALUES, ACTION_TYPE_VALUES, EXECUTION_TYPE_VALUES,
+    ACTION_STATUS_VALUES, ACTION_TYPE_VALUES, BLOCKED_SERVICE_VALUES, EXECUTION_TYPE_VALUES,
 };
 use service_com_amazonaws_budgets_awsbudgetservicegateway::state::{
     ComAmazonawsBudgetsAwsbudgetservicegatewayState, ACTION_SETTLES_AFTER,
@@ -120,6 +120,19 @@ fn ssm_definition() -> Value {
     })
 }
 
+/// `Definition.BlockServiceActionDefinition` — `Service` is one of the modelled
+/// `BlockedService` values (`BLOCKED_SERVICE_VALUES`, generated from the model), so the row
+/// names a service the model says can be blocked rather than a string written here.
+fn block_service_definition() -> Value {
+    json!({
+        "BlockServiceActionDefinition": {
+            "Service": BLOCKED_SERVICE_VALUES
+                .first()
+                .expect("the model declares at least one BlockedService"),
+        }
+    })
+}
+
 /// The `Definition` member each `ActionType` is written with — "this field also
 /// determines the format for definition" (`Action$ActionType`).
 pub(crate) fn definition_for(action_type: &str) -> Value {
@@ -127,6 +140,7 @@ pub(crate) fn definition_for(action_type: &str) -> Value {
         "APPLY_IAM_POLICY" => iam_definition(),
         "APPLY_SCP_POLICY" => scp_definition(),
         "RUN_SSM_DOCUMENTS" => ssm_definition(),
+        "BLOCK_SERVICE" => block_service_definition(),
         other => panic!("the model's ActionType catalog grew a value this suite does not cover: {other}"),
     }
 }
@@ -156,6 +170,27 @@ pub(crate) fn created_status(action: &Value) -> &'static str {
         "PENDING"
     } else {
         "STANDBY"
+    }
+}
+
+/// The `ActionStatus` an approved execution of `action` SETTLES at, read off the action as
+/// a read reports it.
+///
+/// An execution's settled status reports what the service that OWNS the work the action's
+/// `Definition` describes did with it: it is the success status where that work is in place
+/// and where nothing was learned about it (the call reached no service at all — which is the
+/// case for every type whose owning service is not mounted beside budgets), and the
+/// `*_FAILURE` counterpart where the work did not happen.
+///
+/// One action type's work happens nowhere in this emulator: a `BLOCK_SERVICE` action "blocks
+/// new requests to the specified service" (`BlockServiceActionDefinition`), a gate in front
+/// of a service that nothing here holds, so no request was blocked and the execution settles
+/// at the failure status rather than reporting a block nothing put in place.
+pub(crate) fn settled_execution_status(action: &Value) -> &'static str {
+    if action["ActionType"] == json!("BLOCK_SERVICE") {
+        "EXECUTION_FAILURE"
+    } else {
+        "EXECUTION_SUCCESS"
     }
 }
 
@@ -1013,6 +1048,7 @@ async fn an_action_definition_must_match_its_action_type() {
         ("the IAM member alone", iam_definition()),
         ("the SCP member alone", scp_definition()),
         ("the SSM member alone", ssm_definition()),
+        ("the block-service member alone", block_service_definition()),
         ("no member at all", json!({})),
         (
             "two members at once",

@@ -128,3 +128,11 @@ pub const BUDGET_TIME_PERIOD_ORDER_REFUSAL: &str =
 pub const BUDGET_AMOUNT_EXCLUSIVITY_REFUSAL: &str =
     "Unable to create/update budget - please provide only one of the followings: \
      Budget Limit/ Planned Budget Limit/ Auto Adjust Data";
+
+/// The sentence refusing a budget whose `BudgetLimitDimensions` is keyed by something other
+/// than the kind of principal its spend is attributed to — "the dimension key must be the
+/// same value as the budget's `SpendAttributions`" (`Budget$BudgetLimitDimensions`). Wholly
+/// fixed text: the key and the attribution are both in the request the caller is holding.
+pub const BUDGET_LIMIT_DIMENSION_KEY_REFUSAL: &str =
+    "Unable to create/update budget - the BudgetLimitDimensions key has to be the same value \
+     as the budget's SpendAttributions.";

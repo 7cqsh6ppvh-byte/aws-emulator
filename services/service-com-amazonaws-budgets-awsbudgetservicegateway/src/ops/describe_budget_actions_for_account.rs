@@ -186,7 +186,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut owners: Vec<&mut crate::state::StoredBudget> = store
             .budgets
             .iter_mut()
-            .filter(|((account, _), _)| *account == input.account_id)
+            .filter(|((account, _), stored)| {
+                // "If you specify this parameter, the response includes only the actions for
+                // budgets that use one of the specified metrics."
+                // (`DescribeBudgetActionsForAccountRequest$Metrics`) — the shared reading of
+                // that filter (`crate::state::uses_one_of_metrics`), so every account-wide
+                // listing of this service selects the same budgets for one filter.
+                *account == input.account_id
+                    && crate::state::uses_one_of_metrics(&stored.budget, input.metrics.as_deref())
+            })
             .map(|(_, stored)| stored)
             .collect();
         owners.sort_by(|left, right| left.budget.budget_name.cmp(&right.budget.budget_name));

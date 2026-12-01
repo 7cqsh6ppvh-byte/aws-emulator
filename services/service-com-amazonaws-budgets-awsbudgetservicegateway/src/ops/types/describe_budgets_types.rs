@@ -18,6 +18,7 @@ pub struct DescribeBudgetsInput {
     pub max_results: Option<i32>,
     pub next_token: Option<String>,
     pub show_filter_expression: Option<bool>,
+    pub metrics: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.budgets#DescribeBudgetsResponse")]

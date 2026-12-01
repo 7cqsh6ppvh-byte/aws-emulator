@@ -14,10 +14,6 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-/// The budget, its notifications and their subscribers, generated from the overlay model
-/// beside the snapshot: AWS carries three members on them that the snapshot does not
-/// declare (see `smithy-model/LOCAL-ADDITIONS.md`).
-pub mod budget_record_types;
 pub mod create_budget_action_types;
 pub mod create_budget_types;
 pub mod create_notification_types;
@@ -32,6 +28,8 @@ pub mod describe_budget_actions_for_account_types;
 pub mod describe_budget_actions_for_budget_types;
 pub mod describe_budget_notifications_for_account_types;
 pub mod describe_budget_performance_history_types;
+pub mod describe_budget_spend_for_principal_types;
+pub mod describe_budget_spend_types;
 pub mod describe_budget_types;
 pub mod describe_budgets_types;
 pub mod describe_notifications_for_budget_types;
@@ -46,8 +44,6 @@ pub mod update_budget_types;
 pub mod update_notification_types;
 pub mod update_subscriber_types;
 
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use budget_record_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_budget_action_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -76,6 +72,10 @@ pub use describe_budget_actions_for_budget_types::*;
 pub use describe_budget_notifications_for_account_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_budget_performance_history_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_budget_spend_for_principal_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_budget_spend_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_budget_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

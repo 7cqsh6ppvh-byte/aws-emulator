@@ -6,6 +6,8 @@
       "members": {
         "BudgetName": { "target": "com.amazonaws.budgets#BudgetName", "traits": { "smithy.api#required": {} } },
         "BudgetLimit": { "target": "com.amazonaws.budgets#Spend" },
+        "BudgetLimitDimensions": { "target": "com.amazonaws.budgets#BudgetLimitDimensions" },
+        "SpendAttributions": { "target": "com.amazonaws.budgets#SpendAttributions" },
         "PlannedBudgetLimits": { "target": "com.amazonaws.budgets#PlannedBudgetLimits" },
         "CostFilters": {
           "target": "com.amazonaws.budgets#CostFilters",
@@ -35,6 +37,7 @@
         "Metrics": { "target": "com.amazonaws.budgets#Metrics" },
         "BillingViewArn": { "target": "com.amazonaws.budgets#BillingViewArn" },
         "HealthStatus": { "target": "com.amazonaws.budgets#HealthStatus" },
+        "SpendSummary": { "target": "com.amazonaws.budgets#SpendSummary" },
         "CreatedAt": { "target": "com.amazonaws.budgets#GenericTimestamp" }
       }
     },
@@ -49,6 +52,7 @@
         },
         "ThresholdType": { "target": "com.amazonaws.budgets#ThresholdType" },
         "NotificationState": { "target": "com.amazonaws.budgets#NotificationState" },
+        "InAlarmCount": { "target": "com.amazonaws.budgets#InAlarmCount" },
         "ConsecutiveBreachCount": { "target": "com.amazonaws.budgets#ConsecutiveBreachCount" }
       }
     },
@@ -62,6 +66,41 @@
     },
     "com.amazonaws.budgets#ConsecutiveBreachCount": {
       "type": "integer"
+    },
+    "com.amazonaws.budgets#InAlarmCount": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#range": { "min": 0 }
+      }
+    },
+    "com.amazonaws.budgets#BudgetLimitDimensions": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.budgets#BudgetLimitDimension" },
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1 }
+      }
+    },
+    "com.amazonaws.budgets#BudgetLimitDimension": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.budgets#SpendAttributions": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.budgets#SpendAttribution" },
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 1 }
+      }
+    },
+    "com.amazonaws.budgets#SpendAttribution": {
+      "type": "enum",
+      "members": {
+        "IDENTITY_CENTER_USER": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "IDENTITY_CENTER_USER" } },
+        "IAM_PRINCIPAL": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "IAM_PRINCIPAL" } }
+      }
+    },
+    "com.amazonaws.budgets#SpendSummary": {
+      "type": "structure",
+      "members": {}
     },
     "com.amazonaws.budgets#VerificationStatus": {
       "type": "string"
@@ -143,13 +182,16 @@
         "NET_AMORTIZED_COST": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "NetAmortizedCost" } },
         "USAGE_QUANTITY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "UsageQuantity" } },
         "NORMALIZED_USAGE_AMOUNT": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "NormalizedUsageAmount" } },
-        "HOURS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Hours" } }
+        "HOURS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Hours" } },
+        "PUBLIC_ON_DEMAND_COST": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PublicOnDemandCost" } },
+        "ESTIMATED_CONTRACTED_COST": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "EstimatedContractedCost" } }
       }
     },
     "com.amazonaws.budgets#TimeUnit": {
       "type": "enum",
       "members": {
         "DAILY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DAILY" } },
+        "WEEKLY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "WEEKLY" } },
         "MONTHLY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "MONTHLY" } },
         "QUARTERLY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "QUARTERLY" } },
         "ANNUALLY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ANNUALLY" } },

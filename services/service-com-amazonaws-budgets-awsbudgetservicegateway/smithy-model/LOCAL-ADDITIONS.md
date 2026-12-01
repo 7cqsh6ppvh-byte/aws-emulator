@@ -24,11 +24,20 @@ through: the `Budget` of `CreateBudget`, `UpdateBudget`, `DescribeBudget` and
 `DescribeBudgetNotificationsForAccount`, and the `Subscriber` of both the
 notification and the budget-action operations.
 
+That module's `mod` line lives in `src/ops/types_local/mod.rs`, reached as
+`crate::service::types_local`, rather than in the `@generated` `types/mod.rs`: a
+model update rewrites that file with only the modules the generator rendered, so a
+refresh drops a hand-authored module's declaration from it and the crate stops
+building — which is what the refresh that added `Budget$BudgetLimitDimensions`,
+`$SpendAttributions`, `$SpendSummary` and `Notification$InAlarmCount` did. The
+generated `shared_types.rs` re-exports the three types, so every module rendered
+against the snapshot resolves them through `types/mod.rs` as before.
+
 ## `Budget$CreatedAt`
 
 - **What AWS does**: every `Budget` a read reports carries the instant the budget
   was created, on the single read and in the account-wide listing alike.
-- **What the snapshot declares**: `com.amazonaws.budgets#Budget` with fifteen
+- **What the snapshot declares**: `com.amazonaws.budgets#Budget` with eighteen
   members, none of them `CreatedAt`.
 - **How it is declared**: a member targeting the snapshot's own
   `GenericTimestamp`, the shape `LastUpdatedTime` beside it targets, so no
@@ -41,7 +50,7 @@ notification and the budget-action operations.
 
 - **What AWS does**: every notification a read reports carries how many budget
   periods in a row the spend it watches has passed its threshold.
-- **What the snapshot declares**: `com.amazonaws.budgets#Notification` with five
+- **What the snapshot declares**: `com.amazonaws.budgets#Notification` with six
   members, none of them `ConsecutiveBreachCount`, and no shape of that name.
 - **How it is declared**: an open `integer`, because nothing publishes a range
   for it.
@@ -68,13 +77,13 @@ notification and the budget-action operations.
 
 Only the shapes those member lists target, and only as much of each as codegen
 reads — the enums carry their values (that is what validation enforces), the
-strings their length and pattern, the double its range and default, the maps and
-lists their key, value and member targets, the timestamp its type. A STRUCTURE
-member is resolved through the Rust field's type rather than through the model, so
-the overlay declares those shapes (`Spend`, `CostTypes`, `TimePeriod`,
-`CalculatedSpend`, `AutoAdjustData`, `Expression`, `HealthStatus`) without
-restating their members; the modelled types in `shared_types.rs` are what those
-members read and write.
+strings their length and pattern, the double its range and default, the integer its
+range, the maps and lists their key, value and member targets, the timestamp its
+type. A STRUCTURE member is resolved through the Rust field's type rather than
+through the model, so the overlay declares those shapes (`Spend`, `CostTypes`,
+`TimePeriod`, `CalculatedSpend`, `AutoAdjustData`, `Expression`, `HealthStatus`,
+`SpendSummary`, `BudgetLimitDimension`) without restating their members; the
+modelled types in `shared_types.rs` are what those members read and write.
 
 `tests/all/recorded_response_members.rs` pins every half of this: each member on
 the wire, over tables whose rows span what the rule generalises over; that a
