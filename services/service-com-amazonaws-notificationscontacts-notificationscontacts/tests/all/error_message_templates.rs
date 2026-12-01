@@ -19,15 +19,19 @@
 //!   in the schema-validation family instead — `[object has too many properties (found <n>
 //!   but schema requires at most <max>)]` — parameterized by the entries submitted and
 //!   that maximum;
-//! * a resource this service cannot resolve is a 404: the contact's own readers and
-//!   writers state `<Resource> with arn <arn> not found`, and the tag plane — which takes
-//!   the ARN of any taggable resource — states that a resource was not found and reports
-//!   the ARN through `resourceId`;
+//! * a resource this service cannot resolve is a 404 in one of TWO templates, told apart by
+//!   the plane the refused operation belongs to: an operation resolving a resource of this
+//!   service's OWN — the contact's readers and writers, and the activation token — states
+//!   `<Resource> with arn <arn> not found` and reports those two halves through
+//!   `resourceId` and `resourceType`, while the tag plane — which takes the ARN of any
+//!   taggable resource and is served by the shared tagging frontend in front of this
+//!   service — states one FIXED sentence naming neither the resource kind nor the ARN, and
+//!   carries no resource member at all;
 //! * a well-formed activation code that is not the one the outstanding activation token
 //!   holds is the modelled 400 stating the mismatch and naming the contact's ARN, which is
 //!   a different sentence from the 404 a contact holding no token answers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_notificationscontacts_notificationscontacts::state::ACTIVATION_CODE_LEN;
@@ -599,4 +603,170 @@ async fn a_code_that_disagrees_with_the_stored_token_states_the_mismatch() {
             "case {case:?}: the answer must quote no submitted value, got {body:?}"
         );
     }
+}
+
+/// How many of this service's operations resolve an ARN, and so have a not-found of their
+/// own: the model binds nine (`smithy_query(query="digest")`), of which `CreateEmailContact`
+/// and `ListEmailContacts` resolve none. Transcribed from the model, so a model change
+/// points a reader at the one place to update.
+const ARN_ADDRESSED_OPERATIONS: usize = 7;
+
+/// RULE: a 404 of this service is worded by the PLANE that answered it, and the two planes'
+/// templates are told apart by what they carry — an operation resolving a resource of this
+/// service's own words one sentence per resource and per ARN and reports both through
+/// `resourceId`/`resourceType`, while a tag-plane operation, served by the shared tagging
+/// frontend, words one FIXED sentence for every operation and every ARN and reports no
+/// resource member. So a caller reads TWO templates, and which one it gets follows from the
+/// plane rather than from the resource that went missing.
+#[tokio::test]
+async fn the_two_not_found_templates_are_told_apart_by_the_plane_that_answers() {
+    // Every ARN-addressed operation belongs to exactly one plane, and the two planes
+    // together cover all of them, so no operation escapes the rule below.
+    let addressed: BTreeSet<&str> = CONTACT_OPERATIONS
+        .iter()
+        .chain(&TAG_PLANE_OPERATIONS)
+        .copied()
+        .collect();
+    assert_eq!(
+        addressed.len(),
+        CONTACT_OPERATIONS.len() + TAG_PLANE_OPERATIONS.len(),
+        "case \"the planes partition the ARN-addressed operations\": no operation may sit on \
+         both planes, got {addressed:?}"
+    );
+    assert_eq!(
+        addressed.len(),
+        ARN_ADDRESSED_OPERATIONS,
+        "case \"the planes cover every ARN-addressed operation\": expected \
+         {ARN_ADDRESSED_OPERATIONS} operations resolving an ARN, got {addressed:?}"
+    );
+
+    let em = emulator();
+
+    // Rows vary the ARN the request carries — the ids differ in their letters and digits —
+    // so a template that states the ARN is seen to vary WITH the request and one that does
+    // not is seen to be fixed against it.
+    let arns: Vec<String> = ['a', 'z', '7']
+        .iter()
+        .map(|seed| unknown_arn(*seed))
+        .collect();
+
+    let mut tag_plane_sentences: BTreeSet<String> = BTreeSet::new();
+    let mut own_resource_sentences: BTreeSet<String> = BTreeSet::new();
+
+    for operation in CONTACT_OPERATIONS.iter().chain(&TAG_PLANE_OPERATIONS) {
+        let on_the_tag_plane = TAG_PLANE_OPERATIONS.contains(operation);
+        for arn in &arns {
+            let case = format!("{operation} on the unresolvable arn {arn}");
+            let (status, body) = resolve(&em, operation, arn).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?}: an unresolvable resource must be a 404, got {status} / {body:?}"
+            );
+            let stated = message(&body).to_string();
+            let reported_id = body.get("resourceId").and_then(Value::as_str);
+            let reported_type = body.get("resourceType").and_then(Value::as_str);
+
+            if on_the_tag_plane {
+                assert_eq!(
+                    error_code(&body),
+                    TAGGING_NOT_FOUND_CODE,
+                    "case {case:?}: expected {TAGGING_NOT_FOUND_CODE}, got {body:?}"
+                );
+                assert_eq!(
+                    stated, TAGGED_RESOURCE_NOT_FOUND,
+                    "case {case:?}: expected {TAGGED_RESOURCE_NOT_FOUND:?}, got {stated:?}"
+                );
+                assert!(
+                    !stated.contains(arn.as_str()),
+                    "case {case:?}: the tag plane's sentence states no ARN, got {stated:?}"
+                );
+                for named in [CONTACT_TITLE, CONTACT_TYPE] {
+                    assert!(
+                        !stated.contains(named),
+                        "case {case:?}: the tag plane's sentence names no resource kind, so it \
+                         must not state {named:?}, got {stated:?}"
+                    );
+                }
+                assert_eq!(
+                    (reported_id, reported_type),
+                    (None, None),
+                    "case {case:?}: the tag plane's refusal carries no resource member, got \
+                     {body:?}"
+                );
+                tag_plane_sentences.insert(stated);
+            } else {
+                assert_eq!(
+                    error_code(&body),
+                    "ResourceNotFoundException",
+                    "case {case:?}: expected ResourceNotFoundException, got {body:?}"
+                );
+                let expected = not_found_message(CONTACT_TITLE, arn);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+                assert_eq!(
+                    (reported_id, reported_type),
+                    (Some(arn.as_str()), Some(CONTACT_TYPE)),
+                    "case {case:?}: the resource members must report the ARN the request \
+                     carried and the kind that went missing, got {body:?}"
+                );
+                own_resource_sentences.insert(stated);
+            }
+        }
+    }
+
+    // One template that varies with nothing: three operations over three ARNs stated the
+    // same words every time.
+    assert_eq!(
+        tag_plane_sentences.len(),
+        1,
+        "case \"the tag plane's template is fixed\": expected one sentence over every \
+         operation and ARN, got {tag_plane_sentences:?}"
+    );
+    // This service's own template is parameterized by the ARN and by nothing the operation
+    // contributes, so the sentences are exactly as many as the distinct ARNs driven.
+    assert_eq!(
+        own_resource_sentences.len(),
+        arns.len(),
+        "case \"this service's own template states the ARN\": expected one sentence per \
+         distinct ARN, got {own_resource_sentences:?}"
+    );
+
+    // ...and parameterized by the RESOURCE as well: a contact that exists but holds no
+    // outstanding activation token words the same template around the TOKEN resource.
+    let arn = create_ok(&em, "tokenless", "tokenless@example.com").await;
+    let (status, body) = activate(&em, &arn, &"a".repeat(ACTIVATION_CODE_LEN)).await;
+    let case = "ActivateEmailContact on a contact holding no activation token";
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: expected the modelled 404, got {status} / {body:?}"
+    );
+    let token_sentence = message(&body).to_string();
+    let expected = not_found_message(TOKEN_TITLE, &arn);
+    assert_eq!(
+        token_sentence, expected,
+        "case {case:?}: expected {expected:?}, got {token_sentence:?}"
+    );
+    assert_eq!(
+        body.get("resourceType").and_then(Value::as_str),
+        Some(TOKEN_TYPE),
+        "case {case:?}: resourceType must name the resource that went missing, got {body:?}"
+    );
+    assert_ne!(
+        token_sentence,
+        not_found_message(CONTACT_TITLE, &arn),
+        "case {case:?}: the two resources of this service must not be worded alike"
+    );
+
+    // TWO templates, not one: the tag plane's fixed sentence is none of the sentences this
+    // service words for a resource of its own.
+    own_resource_sentences.insert(token_sentence);
+    assert!(
+        !own_resource_sentences.contains(TAGGED_RESOURCE_NOT_FOUND),
+        "case \"the two planes word a 404 differently\": the tag plane's \
+         {TAGGED_RESOURCE_NOT_FOUND:?} must be none of this service's own sentences, got \
+         {own_resource_sentences:?}"
+    );
 }

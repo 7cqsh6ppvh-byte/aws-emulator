@@ -646,10 +646,17 @@ pub fn contact_id_from_arn(candidate: &str) -> Option<&str> {
 /// The modelled 404 for the `title` resource named by `arn`, which this store does not
 /// hold, reported under `resource_type`.
 ///
-/// The ONE place this service words a not-found: every resource it cannot resolve is
-/// reported with the same sentence — the resource as this service names it, the ARN the
-/// request carried, and the fact that nothing resolves it — so a caller reads one
-/// template whichever resource went missing.
+/// The ONE place this service words the MODELLED not-found: every resource of its OWN that
+/// an operation resolves — the email contact and the activation token — is reported with the
+/// same sentence (the resource as this service names it, the ARN the request carried, and
+/// the fact that nothing resolves it), so a caller reads one template whichever of them went
+/// missing.
+///
+/// The ARN-addressed TAG operations are not worded here, because their refusal is not this
+/// service's: they are served by the shared tagging frontend in front of it, which answers
+/// its own shape with its own fixed sentence — [`tagged_resource_not_found`] below. So a
+/// caller of this service reads TWO not-found templates, one per plane, and which one it
+/// gets follows from which plane answered rather than from which resource went missing.
 fn resource_not_found(title: &str, arn: &str, resource_type: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: format!("{title} with arn {arn} not found"),
