@@ -12798,6 +12798,7 @@ dependencies = [
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-iot-awsiotservice",
  "service-com-amazonaws-iotdeviceadvisor-iotsenateservice",
+ "service-com-amazonaws-iotsitewise-awsiotsitewise",
  "service-com-amazonaws-kinesis-kinesis-20131202",
  "service-com-amazonaws-kinesisvideo-kinesisvideo-20170930",
  "service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice",

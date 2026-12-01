@@ -516,6 +516,13 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             "SubnetIds",
             "Tags",
         ],
+        // An asset model keeps the KIND of model it was created as: `assetModelType` is a
+        // member of `CreateAssetModel` ("you can create three types of asset models,
+        // ASSET_MODEL, COMPONENT_MODEL, or an INTERFACE", which fixes what the model can be
+        // used for) and of no member of `UpdateAssetModel`, whose parameters are the model's
+        // name, description, external id and whole definition — so a declaration naming
+        // another kind asks for a DIFFERENT asset model, which CloudFormation replaces.
+        IOTSITEWISE_ASSET_MODEL => &["AssetModelType"],
         // A hypervisor keeps the encryption key it was imported with: `KmsKeyArn` is a member
         // of `ImportHypervisorConfiguration` and of no member of `UpdateHypervisor` (which
         // takes the host, the credentials, the name and the log group), so a declaration

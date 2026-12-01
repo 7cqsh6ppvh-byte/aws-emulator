@@ -535,6 +535,7 @@ use super::template::{
     HEALTHLAKE_FHIR_DATASTORE, HEALTHLAKE_PROFILE_ARN_PATH,
     IAM_ACCESS_KEY,
     IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION,
+    IOTSITEWISE_ASSET_MODEL,
     KINESIS_STREAM,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
     KMS_ALIAS, KMS_KEY,
@@ -1618,6 +1619,15 @@ pub(super) enum Provisioner {
     /// create's own answer and is the identity a `Ref` resolves to
     /// ([`iot_core_device_advisor_suite_definitions`]).
     IotCoreDeviceAdvisorSuiteDefinition,
+    /// `AWS::IoTSiteWise::AssetModel`: the standardized definition every asset of a kind is
+    /// created from, which IoT SiteWise's own `CreateAssetModel` records, `UpdateAssetModel`
+    /// rewrites in place and `DeleteAssetModel` removes. That service DRAWS the `assetModelId`
+    /// the type publishes — the handle every asset-model API takes — so it is read off that
+    /// create's own answer and is the identity a `Ref` resolves to. Its writes are
+    /// asynchronous: a written model is `CREATING`, `UPDATING` or `PROPAGATING` until that
+    /// service has applied the definition, so the resource is held open on its own report of
+    /// the model ([`iotsitewise_asset_models`]).
+    IotSiteWiseAssetModel,
     /// `AWS::BCM::Dashboard` and `AWS::BCM::ScheduledReport`: the Billing and Cost
     /// Management Dashboards dashboard `CreateDashboard` makes under the name the template
     /// states, and the scheduled report `CreateScheduledReport` makes ON one of those
@@ -2239,6 +2249,7 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION => {
             Some(Provisioner::IotCoreDeviceAdvisorSuiteDefinition)
         }
+        IOTSITEWISE_ASSET_MODEL => Some(Provisioner::IotSiteWiseAssetModel),
         BCM_DASHBOARD => Some(Provisioner::BcmDashboard),
         BCM_SCHEDULED_REPORT => Some(Provisioner::BcmScheduledReport),
         APPLICATION_SIGNALS_SERVICE_LEVEL_OBJECTIVE => {
@@ -3344,6 +3355,11 @@ impl Provisioner {
             Self::IotCoreDeviceAdvisorSuiteDefinition => {
                 delete_suite_definition(ctx, region, physical_resource_id).await
             }
+            // The delete addresses the asset model by the id IoT SiteWise drew for it, which is
+            // this resource's physical id.
+            Self::IotSiteWiseAssetModel => {
+                delete_asset_model(ctx, region, physical_resource_id).await
+            }
             // Each delete addresses its resource by the ARN that service minted for it, which
             // is this resource's physical id.
             Self::BcmDashboard => delete_bcm_dashboard(ctx, region, physical_resource_id).await,
@@ -3648,6 +3664,7 @@ mod ssm_quicksetup_configuration_managers;
 /// so a client's own reads — and a suite run started against it — resolve the id the stack
 /// publishes.
 mod iot_core_device_advisor_suite_definitions;
+mod iotsitewise_asset_models;
 /// The Billing and Cost Management Dashboards arms: the dashboard an `AWS::BCM::Dashboard`
 /// declares and the scheduled report an `AWS::BCM::ScheduledReport` declares, created in the
 /// service that owns them so a client's own reads — and an execution of the report — resolve
@@ -4064,6 +4081,7 @@ mod healthlake_resources;
 use healthlake_resources::*;
 use ssm_quicksetup_configuration_managers::*;
 use iot_core_device_advisor_suite_definitions::*;
+use iotsitewise_asset_models::*;
 use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;

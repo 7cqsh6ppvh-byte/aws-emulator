@@ -309,6 +309,15 @@ impl Provisioner {
             Self::CloudHsmCluster => {
                 cloudhsm_cluster_readiness(ctx, region, physical_resource_id).await
             }
+            // `CreateAssetModel` answers an asset model `CREATING` and `UpdateAssetModel`
+            // answers it `UPDATING` — IoT SiteWise is still applying the definition, and no
+            // asset can be created from a model in the first of those — so the resource is held
+            // open until that service reports the model `ACTIVE`, and FAILS on the `FAILED` it
+            // settles a definition it could not apply at
+            // ([`iotsitewise_asset_models::asset_model_readiness`]).
+            Self::IotSiteWiseAssetModel => {
+                asset_model_readiness(ctx, region, physical_resource_id).await
+            }
             // `CreateCluster` answers a cluster `creating`, in which it serves no connection
             // and publishes no endpoint at all, so the resource's creation is finished once
             // Amazon Redshift reports it `available`.
@@ -759,6 +768,14 @@ impl Provisioner {
             // stack from deleting the subnets the cluster is still placed in.
             Self::CloudHsmCluster => {
                 cloudhsm_cluster_removal(ctx, region, physical_resource_id).await
+            }
+            // `DeleteAssetModel` answers the model `DELETING`, so the deletion is finished once
+            // IoT SiteWise no longer reports the model at all — which is what keeps a stack
+            // from deleting a model this one's hierarchies still point at while this one is
+            // still being taken away
+            // ([`iotsitewise_asset_models::asset_model_removal`]).
+            Self::IotSiteWiseAssetModel => {
+                asset_model_removal(ctx, region, physical_resource_id).await
             }
             // "The `DeleteCacheCluster` operation deletes a previously provisioned cluster"
             // and leaves it `deleting` while it does, so the cluster is still there when the

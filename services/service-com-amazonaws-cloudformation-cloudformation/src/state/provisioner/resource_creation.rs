@@ -1218,6 +1218,13 @@ impl Provisioner {
             Self::IotCoreDeviceAdvisorSuiteDefinition => {
                 create_suite_definition(ctx, region, resource, propagated).await
             }
+            // `AWS::IoTSiteWise::AssetModel` publishes `Tags` as a list of pairs, which
+            // `CreateAssetModel` takes as the `TagMap` of its own `tags` member, so an asset
+            // model a stack creates carries the tags CloudFormation gives it beside the ones the
+            // declaration asks for.
+            Self::IotSiteWiseAssetModel => {
+                create_asset_model(ctx, region, resource, propagated).await
+            }
             // Both `AWS::BCM::*` types publish `Tags`, and each of their creates takes a
             // `resourceTags` list of its own, so a dashboard and a scheduled report a stack
             // creates each carry the tags CloudFormation gives them beside the ones their

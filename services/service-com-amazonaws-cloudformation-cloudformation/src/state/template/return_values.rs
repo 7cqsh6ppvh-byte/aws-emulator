@@ -659,6 +659,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // the rule rather than from here, exactly as a spending limit's `CreatedAt` does.
         access_analyzer::ACCESSANALYZER_ANALYZER => access_analyzer::ANALYZER_ATTRIBUTES,
         access_analyzer::ACCESSANALYZER_ARCHIVE_RULE => access_analyzer::ARCHIVE_RULE_ATTRIBUTES,
+        // An IoT SiteWise asset model publishes the id that service mints for it and the ARN
+        // built around that id — the two return values these naming rules compute a stand-in
+        // for before the model exists.
+        IOTSITEWISE_ASSET_MODEL => IOTSITEWISE_ASSET_MODEL_ATTRIBUTES,
         // An IoT Core Device Advisor suite definition publishes the id that service mints for
         // it, the ARN built around that id, and the version label it keeps the suite's live
         // configuration under — the three return values these naming rules compute a stand-in
@@ -1650,6 +1654,15 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // CloudFormation decides is such a uuid, so the identity in force is the one that
         // service answered.
         || resource_type == IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION
+        // An IoT SITEWISE asset model is one more: `CreateAssetModel` takes no identifier for
+        // the model — the declaration states its name, its property definitions, its
+        // hierarchies and its composite models — and answers the `assetModelId` that service
+        // drew (an `ID`, a version-4 `UUID`) with the `asset-model/<id>` ARN built around it.
+        // That id is what "Ref returns the asset model id" publishes and what
+        // `DescribeAssetModel`, `UpdateAssetModel` and `DeleteAssetModel` each address one by,
+        // and no name CloudFormation decides is such a uuid, so the identity in force is the
+        // one that service answered.
+        || resource_type == IOTSITEWISE_ASSET_MODEL
         // A NEPTUNE ANALYTICS graph and a snapshot of one are two more: `CreateGraph` takes
         // the graph's NAME and `CreateGraphSnapshot` the snapshot's, neither takes an
         // identifier, and each answers the id that service minted — `^g-[a-z0-9]{10}$` for a

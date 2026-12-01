@@ -937,6 +937,10 @@ impl Provisioner {
             Self::IotCoreDeviceAdvisorSuiteDefinition => {
                 describe_suite_definition(ctx, region, physical_resource_id).await
             }
+            // IoT SiteWise's own read of the asset model, by the id it drew for it.
+            Self::IotSiteWiseAssetModel => {
+                describe_asset_model(ctx, region, physical_resource_id).await
+            }
             // That service's own reads of the dashboard and of the scheduled report, each by
             // the ARN it minted for the resource.
             Self::BcmDashboard => {

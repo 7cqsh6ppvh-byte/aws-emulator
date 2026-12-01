@@ -131,6 +131,7 @@ use super::template::{
     GLUE_TABLE_OPTIMIZER,
     HEALTHLAKE_DATA_TRANSFORMATION_PROFILE, HEALTHLAKE_FHIR_DATASTORE,
     IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION, MEDIACONVERT_CERTIFICATE_ASSOCIATION,
+    IOTSITEWISE_ASSET_MODEL,
     IVS_ENCODER_CONFIGURATION, IVS_INGEST_CONFIGURATION, IVS_PUBLIC_KEY, IVS_STAGE,
     IVS_STORAGE_CONFIGURATION,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
@@ -830,6 +831,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // AWS IoT Core Device Advisor. A suite definition is the test suite that service's own
     // `CreateSuiteDefinition` records, which `super::provisioner` creates there.
     IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION,
+    // AWS IoT SiteWise. An asset model is the standardized definition every asset of a kind is
+    // created from, which `super::provisioner` creates in that service itself through its own
+    // `CreateAssetModel`. The namespace's other published types have no entry yet — a
+    // catalogued type with no provisioner deploys as declared-only, which would report a stack
+    // resource nothing created.
+    IOTSITEWISE_ASSET_MODEL,
     // AWS Key Management Service
     "AWS::KMS::Alias",
     "AWS::KMS::Key",

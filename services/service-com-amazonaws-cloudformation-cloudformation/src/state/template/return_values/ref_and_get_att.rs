@@ -3531,6 +3531,29 @@ pub(crate) fn return_values(
             attributes.insert(id_attribute.to_string(), id.clone());
             (id, attributes)
         }
+        // IoT SiteWise's own control plane: the asset model an `AWS::IoTSiteWise::AssetModel`
+        // declares. "Ref returns the asset model id" (the type's primary identifier);
+        // Fn::GetAtt reads `AssetModelArn` and `AssetModelId`. That service MINTS the id —
+        // `CreateAssetModel` takes no identifier for the model and answers the `assetModelId`
+        // it drew (a `UUID`) with the `asset-model/<id>` ARN built around it — so the id and
+        // the ARN here are STAND-INS of that form, re-pointed at what the create really
+        // answered ([`super::provisioner::Provisioner::IotSiteWiseAssetModel`]).
+        IOTSITEWISE_ASSET_MODEL => {
+            let asset_model_id = generated_uuid(resource_type, name);
+            attributes.insert(
+                IOTSITEWISE_ASSET_MODEL_ARN_ATTRIBUTE.to_string(),
+                ::emulator_server::emulator_arn(
+                    IOTSITEWISE_ARN_NAMESPACE,
+                    region,
+                    &format!("{IOTSITEWISE_ASSET_MODEL_PATH}/{asset_model_id}"),
+                ),
+            );
+            attributes.insert(
+                IOTSITEWISE_ASSET_MODEL_ID_ATTRIBUTE.to_string(),
+                asset_model_id.clone(),
+            );
+            (asset_model_id, attributes)
+        }
         // AWS IoT Core Device Advisor's own control plane: the test suite an
         // `AWS::IoTCoreDeviceAdvisor::SuiteDefinition` declares. "Ref returns the suite
         // definition id" (the type's primary identifier); Fn::GetAtt reads

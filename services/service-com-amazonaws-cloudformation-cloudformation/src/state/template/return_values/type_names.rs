@@ -1024,6 +1024,40 @@ pub const IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION_ID_ATTRIBUTE: &str = "SuiteDe
 pub const IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION_VERSION_ATTRIBUTE: &str =
     "SuiteDefinitionVersion";
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an IOT SITEWISE ASSET MODEL: the
+/// standardized definition every asset of a kind is created from, which IoT SiteWise's own
+/// `CreateAssetModel` records. The middle segment is that model's own
+/// `awsService.cloudFormationName` (`IoTSiteWise`).
+///
+/// "Ref returns the asset model id" — the type's primary identifier — and `Fn::GetAtt` reads
+/// [`IOTSITEWISE_ASSET_MODEL_ATTRIBUTES`]. That service MINTS the id: `CreateAssetModel` takes
+/// no identifier for the model — the declaration states its name, its property definitions, its
+/// hierarchies and its composite models — and answers the `assetModelId` it drew (an `ID`, a
+/// version-4 `UUID`) with the `asset-model/<id>` ARN built around it, which is the handle
+/// `DescribeAssetModel`, `UpdateAssetModel` and `DeleteAssetModel` each address one by. No name
+/// CloudFormation decides is such a uuid, so neither the id nor the ARN can be computed from the
+/// template — that is what [`identity_is_service_assigned`] names this type for.
+pub const IOTSITEWISE_ASSET_MODEL: &str = "AWS::IoTSiteWise::AssetModel";
+
+/// IoT SiteWise's ARN namespace (its model's own `awsService.arnNamespace`, `iotsitewise`), and
+/// the resource path an asset-model ARN carries before the id that service minted
+/// (`arn:${Partition}:iotsitewise:${Region}:${Account}:asset-model/${AssetModelId}`).
+pub const IOTSITEWISE_ARN_NAMESPACE: &str = "iotsitewise";
+pub(super) const IOTSITEWISE_ASSET_MODEL_PATH: &str = "asset-model";
+
+/// Every `Fn::GetAtt` attribute an [`IOTSITEWISE_ASSET_MODEL`] publishes, in the sorted order a
+/// resource's own attribute map holds them in: the ARN that service built and the id it minted.
+///
+/// Both are values only IoT SiteWise produces, so each is a STAND-IN until the deployment has
+/// re-pointed it at what that service really answered
+/// ([`crate::state::provisioner::Provisioner::IotSiteWiseAssetModel`]).
+pub(super) const IOTSITEWISE_ASSET_MODEL_ATTRIBUTES: &[&str] = &["AssetModelArn", "AssetModelId"];
+
+/// Those two attributes by name: the ARN built around the id they stand in with, and the id
+/// itself — which is also what the type's `Ref` returns.
+pub const IOTSITEWISE_ASSET_MODEL_ARN_ATTRIBUTE: &str = "AssetModelArn";
+pub const IOTSITEWISE_ASSET_MODEL_ID_ATTRIBUTE: &str = "AssetModelId";
+
 /// The `AWS::<cloudFormationName>::<Resource>` type of a BACKUP GATEWAY HYPERVISOR: the
 /// on-premises host Backup Gateway reads virtual machines off, connected to by that service's
 /// own `ImportHypervisorConfiguration`. The middle segment is that model's own

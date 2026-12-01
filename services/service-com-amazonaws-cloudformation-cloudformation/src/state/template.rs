@@ -3002,6 +3002,11 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // integration being identified by that ARN rather than by what it is called, so
             // renaming one is a modification of it, not a recreation.
             | crate::state::provisioner::appintegrations_data_integrations::APPINTEGRATIONS_DATA_INTEGRATION
+            // An IoT SiteWise ASSET MODEL is in that same position: `UpdateAssetModel` takes
+            // the `assetModelId` that service minted together with a new required
+            // `assetModelName`, the model being identified by that id rather than by what it is
+            // called — so renaming one is a modification of it, not a recreation.
+            | IOTSITEWISE_ASSET_MODEL
     )
 }
 
@@ -3381,6 +3386,9 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // for it, the ARN built around that id and the version label it keeps the suite's live
     // configuration under.
     IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION,
+    // The IoT SiteWise asset model, publishing the id that service mints for it and the ARN
+    // built around that id.
+    IOTSITEWISE_ASSET_MODEL,
     // The six AWS End User Messaging SMS and Voice types that publish an attribute: each
     // publishes the ARN that service minted for the resource, and the four whose identity
     // that service assigns the identifier inside it beside it. (A resource policy has no

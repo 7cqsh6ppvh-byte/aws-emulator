@@ -351,6 +351,11 @@ service-com-amazonaws-bcmdashboards-awsbcmdashboardsservice = { workspace = true
 # create is refused and the stack fails — and the suite the stack published is read back
 # through that service's own wire.
 service-com-amazonaws-iotdeviceadvisor-iotsenateservice = { workspace = true }
+# AWS IoT SiteWise, for the `AWS::IoTSiteWise::AssetModel` a stack really creates there
+# (`state::provisioner::iotsitewise_asset_models`): a suite that deploys one must have its
+# owning service mounted beside CloudFormation, or the create is refused and the stack fails —
+# and the asset model the stack published is read back through that service's own wire.
+service-com-amazonaws-iotsitewise-awsiotsitewise = { workspace = true }
 # AWS Network Security Manager, for the `AWS::NetworkSecurityManager::Rule`, `::Template`,
 # `::Policy` and `::Scope` a stack really creates there
 # (`state::provisioner::network_security_manager`): a suite that deploys one must have its

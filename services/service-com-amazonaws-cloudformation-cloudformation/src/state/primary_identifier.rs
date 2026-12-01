@@ -257,6 +257,11 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION => {
             IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION_ID_ATTRIBUTE
         }
+        // An IoT SiteWise asset model, identified by the id that service minted for it ("Ref
+        // returns the asset model id") — the `assetModelId` every call on one takes; the
+        // model's own name is only what it is called, and the type publishes the id as a
+        // read-only attribute of its own.
+        IOTSITEWISE_ASSET_MODEL => IOTSITEWISE_ASSET_MODEL_ID_ATTRIBUTE,
         // A Recycle Bin retention rule, identified by the ARN that service built around the
         // identifier it minted ("Ref returns the rule ARN") — the type declares no name a
         // client could name one by.

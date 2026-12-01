@@ -1002,6 +1002,16 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `UpdateAssetModel` takes the model's id together with its WHOLE definition — its
+            // name, description, external id, property definitions, hierarchies and composite
+            // models — so a changed declaration of any of them reaches the model IoT SiteWise
+            // already holds rather than replacing it. The KIND of model is not a member of that
+            // call at all, which is why a declaration restating it replaces the resource
+            // ([`super::super::template::replacement_properties`]); its tags travel separately
+            // ([`Self::retag`]).
+            Self::IotSiteWiseAssetModel => update_asset_model(ctx, region, resource, declared)
+                .await
+                .map(Some),
             // `UpdateServiceNetwork` takes the network's `authType` and nothing else, and
             // `UpdateAccessLogSubscription` takes the subscription's destination and nothing
             // else, so a changed declaration of either reaches the resource Amazon VPC Lattice
@@ -1289,6 +1299,13 @@ impl Provisioner {
             // where the set a suite is to end up carrying is reconciled.
             Self::IotCoreDeviceAdvisorSuiteDefinition => {
                 retag_suite_definition(ctx, region, resource, declared, propagated).await
+            }
+            // An asset model's tags are IoT SiteWise's own `TagResource` and `UntagResource`:
+            // `CreateAssetModel`'s `tags` map applies to the model that call creates, and
+            // `UpdateAssetModel` carries no tags at all, so this is where the set a model is to
+            // end up carrying is reconciled — by the ARN that service minted for it.
+            Self::IotSiteWiseAssetModel => {
+                retag_asset_model(ctx, region, resource, declared, propagated).await
             }
             // A configuration manager's tags are Quick Setup's own `TagResource` and
             // `UntagResource`: `CreateConfigurationManager`'s `Tags` map applies to the manager
