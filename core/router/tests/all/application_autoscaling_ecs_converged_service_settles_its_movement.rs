@@ -16,7 +16,12 @@
 //!   tasks in the deployment. A task is considered a failure if the service scheduler can't
 //!   launch the task, the task doesn't transition to a `RUNNING` state, or if it fails any of
 //!   its defined health checks and is stopped" — because a rollout that loses no task has none
-//!   to count;
+//!   to count, with `Service$pendingCount` ("the number of tasks in the cluster that are in the
+//!   PENDING state") back to zero because nothing of it is still coming up. That count is
+//!   BACKED: the cluster holds exactly that many tasks of the service whose `Task$lastStatus` is
+//!   `RUNNING`, each allocated its own elastic network interface ("If the network mode is
+//!   `awsvpc`, the task is allocated an elastic network interface") in the subnet the placement
+//!   named and at an address no other task of the service holds;
 //! * the capacity movement Application Auto Scaling then makes on that service is NON-TERMINAL
 //!   only while the owning service has still to take the count on: while it has no `EndTime`
 //!   ("the Unix timestamp for when the scaling activity ended") the activity reports
@@ -27,13 +32,16 @@
 //!   after its `StartTime` and carrying the settled message "Successfully set desired count to
 //!   <N>. Change successfully fulfilled by ecs.". So a client that gates its next adjustment, or
 //!   a cooldown measurement, on the activity ending gets its answer, and one that counts
-//!   terminal activities counts the movements that landed.
+//!   terminal activities counts the movements that landed — so a client filtering
+//!   `DescribeScalingActivities(IncludeNotScaledActivities=true)` on that terminal status finds
+//!   exactly the one movement the policy made.
 //!
 //! The rows differ along what the rule generalises over: where the container's PROGRAM comes
 //! from (the command the revision declares, in either form a program states a wait in, and the
 //! one its IMAGE declares for a revision that declares none — two different images of those),
 //! the COUNT the service holds while it is read back (one task, a few, and a dozen), the
-//! DIRECTION the movement goes, and which part of the
+//! DIRECTION the movement goes, the NETWORK the caller builds for it (each row its own VPC and
+//! subnet block, from a wide `/24` to a `/28`), and which part of the
 //! percentage arithmetic decides the magnitude (`MinAdjustmentMagnitude`, "the minimum value to
 //! scale by when the adjustment type is PercentChangeInCapacity", and the one-unit floor a
 //! policy naming no magnitude still has). The numbers are inputs; what every row asserts is the
@@ -50,6 +58,7 @@
 //! after another. Nothing here is waited out by sleeping for a span: every wait is a poll for
 //! the condition it is waiting on.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -121,22 +130,32 @@ const BUDGET: Duration = Duration::from_secs(60);
 /// One row: the image the container runs and the program it runs from, the count the service is
 /// created at, the percentage step the policy takes with the magnitude floor it names, and the
 /// capacity those two come to.
-struct Row {
-    case: &'static str,
+///
+/// `pub(crate)` because the sibling suite
+/// [`crate::ecs_fargate_converged_count_backs_its_scaling_movement`] states a row of its own and
+/// drives it through the same runner: the rule is one rule, so the two suites differ in their
+/// rows and not in what they assert.
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
     /// The image the revision's one container runs, as the public gallery publishes it.
-    image: &'static str,
+    pub(crate) image: &'static str,
     /// The `command` that container declares — and, where it is EMPTY, the container declares
     /// none at all, so what runs is the command its image declares.
-    command: &'static [&'static str],
+    pub(crate) command: &'static [&'static str],
     /// The `desiredCount` the service is created with, inside the registered window.
-    starting: i64,
+    pub(crate) starting: i64,
     /// The `ScalingAdjustment` of the policy's single step, read as a percentage — negative to
     /// remove capacity.
-    percent: i64,
+    pub(crate) percent: i64,
     /// `MinAdjustmentMagnitude`, where the policy names one.
-    magnitude: Option<i64>,
+    pub(crate) magnitude: Option<i64>,
     /// The capacity the movement must land on, which is what its activity's `Description` names.
-    scaled: i64,
+    pub(crate) scaled: i64,
+    /// The CIDR block of the VPC the caller creates for this row, which holds its subnet's.
+    pub(crate) vpc_cidr: &'static str,
+    /// `Subnet$cidrBlock` of the one subnet this row's placements name. Wide enough for every
+    /// task the row holds to be given an address of it.
+    pub(crate) subnet_cidr: &'static str,
 }
 
 /// A revision that declares no command runs the one its IMAGE declares, which for either web
@@ -146,7 +165,7 @@ const NGINX_IMAGE: &str = "public.ecr.aws/docker/library/nginx:1.27";
 const HTTPD_IMAGE: &str = "public.ecr.aws/docker/library/httpd:2.4";
 
 /// And a small image whose container runs the wait the revision itself declares.
-const BUSYBOX_IMAGE: &str = "public.ecr.aws/docker/library/busybox:1.36";
+pub(crate) const BUSYBOX_IMAGE: &str = "public.ecr.aws/docker/library/busybox:1.36";
 
 /// The one task's row: a container running the command its image declares, moved by a percentage
 /// that comes to less than one task — which still moves it, by the one-unit floor a policy that
@@ -159,6 +178,8 @@ const ONE_TASK_UNDER_A_UNIT: Row = Row {
     percent: 10,
     magnitude: None,
     scaled: 2,
+    vpc_cidr: "10.90.0.0/24",
+    subnet_cidr: "10.90.0.0/28",
 };
 
 /// The magnitude floor's own row, on the arithmetic `MinAdjustmentMagnitude` documents: 25
@@ -171,6 +192,8 @@ const FOUR_TASKS_AT_THE_MAGNITUDE_FLOOR: Row = Row {
     percent: 25,
     magnitude: Some(2),
     scaled: 6,
+    vpc_cidr: "172.22.0.0/16",
+    subnet_cidr: "172.22.7.0/27",
 };
 
 /// A service holding many more tasks than one, moved by a percentage that comes to several of
@@ -183,6 +206,8 @@ const EIGHT_TASKS_HALF_AGAIN: Row = Row {
     percent: 50,
     magnitude: None,
     scaled: 12,
+    vpc_cidr: "10.121.0.0/16",
+    subnet_cidr: "10.121.4.0/24",
 };
 
 /// The other direction, on the other image's own command: half of three tasks is one and a half,
@@ -195,18 +220,22 @@ const THREE_TASKS_SCALED_IN: Row = Row {
     percent: -50,
     magnitude: None,
     scaled: 2,
+    vpc_cidr: "192.168.0.0/16",
+    subnet_cidr: "192.168.40.0/22",
 };
 
-/// What [`Counts::failed_tasks`] carries when the deployment reports no `failedTasks` member
-/// at all: a count no deployment can have, so a member that went missing is a failure rather
-/// than a reading of zero — which is the value the converged service must report.
-const FAILED_TASKS_NOT_REPORTED: i64 = -1;
+/// What a count carries when the surface reports no member for it at all: a count no service
+/// and no deployment can have, so a member that went missing is a failure rather than a reading
+/// of zero — which is the value a converged service reports for two of them.
+const COUNT_NOT_REPORTED: i64 = -1;
 
 /// What the ECS service and the `PRIMARY` deployment of it report about the count it holds.
 #[derive(Debug, PartialEq, Eq)]
 struct Counts {
     desired: i64,
     running: i64,
+    /// The tasks still coming up, which a service that has converged has none of.
+    pending: i64,
     deployment_desired: i64,
     deployment_running: i64,
     /// The rollout's consecutively failed tasks, which a rollout that lost none reports as 0.
@@ -220,6 +249,7 @@ impl Counts {
         Self {
             desired: count,
             running: count,
+            pending: 0,
             deployment_desired: count,
             deployment_running: count,
             failed_tasks: 0,
@@ -383,11 +413,13 @@ struct Network {
     security_group: Option<String>,
 }
 
-/// Create the VPC, the public subnet and the gateway route a caller builds for itself, through
-/// Amazon EC2's own API, and take that VPC's default security group.
-async fn network(router: &MultiServiceRouter, case: &str) -> Network {
+/// Create the VPC, the public subnet and the gateway route a caller builds for itself, in the
+/// blocks ONE row names, through Amazon EC2's own API, and take that VPC's default security
+/// group.
+async fn network(router: &MultiServiceRouter, row: &Row) -> Network {
+    let case = row.case;
     let vpc = element(
-        &ec2(router, "CreateVpc", &[("CidrBlock", "10.90.0.0/24")], case).await,
+        &ec2(router, "CreateVpc", &[("CidrBlock", row.vpc_cidr)], case).await,
         "vpcId",
     );
     let zone = format!("{REGION}a");
@@ -397,7 +429,7 @@ async fn network(router: &MultiServiceRouter, case: &str) -> Network {
             "CreateSubnet",
             &[
                 ("VpcId", vpc.as_str()),
-                ("CidrBlock", "10.90.0.0/28"),
+                ("CidrBlock", row.subnet_cidr),
                 ("AvailabilityZone", zone.as_str()),
             ],
             case,
@@ -459,9 +491,14 @@ async fn network(router: &MultiServiceRouter, case: &str) -> Network {
         case,
     )
     .await;
+    let security_group = opt_element(&groups, "groupId");
+    assert!(
+        security_group.is_some(),
+        "case {case:?}: expected the VPC's own default security group, got {groups}"
+    );
     Network {
         subnet,
-        security_group: opt_element(&groups, "groupId"),
+        security_group,
     }
 }
 
@@ -505,9 +542,12 @@ fn target() -> Value {
 /// the `FARGATE`/`awsvpc` revision running the row's program and the service created at the
 /// row's starting count. No policy exists yet — this is the estate the first half of the rule is
 /// read on.
-async fn given_estate(router: &MultiServiceRouter, row: &Row) {
+///
+/// Answers the network it built, so the tasks the counts report can be read back against the
+/// subnet they were placed in.
+async fn given_estate(router: &MultiServiceRouter, row: &Row) -> Network {
     let case = row.case;
-    let network = network(router, case).await;
+    let network = network(router, row).await;
     let role = execution_role(router, case).await;
     ecs(
         router,
@@ -553,7 +593,7 @@ async fn given_estate(router: &MultiServiceRouter, row: &Row) {
             "launchType": "FARGATE",
             "networkConfiguration": {
                 "awsvpcConfiguration": {
-                    "subnets": [network.subnet],
+                    "subnets": [network.subnet.clone()],
                     "securityGroups": network.security_group.iter().collect::<Vec<_>>(),
                     // The task's own public address, which is what makes the internet gateway
                     // its subnet routes through a path to the image's registry.
@@ -564,6 +604,7 @@ async fn given_estate(router: &MultiServiceRouter, row: &Row) {
         case,
     )
     .await;
+    network
 }
 
 /// Register the scalable target, put the row's percentage step policy and the alarm that invokes
@@ -674,11 +715,17 @@ async fn counts(router: &MultiServiceRouter, case: &str) -> Counts {
     Counts {
         desired: service["desiredCount"].as_i64().unwrap_or_default(),
         running: service["runningCount"].as_i64().unwrap_or_default(),
+        // Read STRICTLY: a modelled count the service does not report at all is a failure
+        // rather than a reading of zero, which is what the converged value happens to be
+        // ([`COUNT_NOT_REPORTED`], the reading `failedTasks` is held to as well).
+        pending: service["pendingCount"]
+            .as_i64()
+            .unwrap_or(COUNT_NOT_REPORTED),
         deployment_desired: primary["desiredCount"].as_i64().unwrap_or_default(),
         deployment_running: primary["runningCount"].as_i64().unwrap_or_default(),
         failed_tasks: primary["failedTasks"]
             .as_i64()
-            .unwrap_or(FAILED_TASKS_NOT_REPORTED),
+            .unwrap_or(COUNT_NOT_REPORTED),
         rollout_state: primary["rolloutState"]
             .as_str()
             .unwrap_or_default()
@@ -713,6 +760,102 @@ async fn activities(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
         .as_array()
         .cloned()
         .unwrap_or_else(|| panic!("case {case:?}: expected a ScalingActivities list, got {body}"))
+}
+
+/// That same log in the view that holds the activities a policy declined to scale on too
+/// (`DescribeScalingActivitiesRequest$IncludeNotScaledActivities`) — the view a client polling
+/// for its movement reads.
+async fn activities_including_not_scaled(
+    router: &MultiServiceRouter,
+    case: &str,
+) -> Vec<Value> {
+    let mut request = target();
+    request["IncludeNotScaledActivities"] = json!(true);
+    let body = aas(router, "DescribeScalingActivities", request, case).await;
+    body["ScalingActivities"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a ScalingActivities list, got {body}"))
+}
+
+/// The tasks of the service that are `RUNNING`, as `ListTasks` and `DescribeTasks` report them.
+async fn running_tasks(router: &MultiServiceRouter, case: &str) -> Vec<Value> {
+    let listed = ecs(
+        router,
+        "ListTasks",
+        json!({ "cluster": CLUSTER, "serviceName": SERVICE }),
+        case,
+    )
+    .await;
+    let arns: Vec<Value> = listed["taskArns"].as_array().cloned().unwrap_or_default();
+    if arns.is_empty() {
+        return Vec::new();
+    }
+    let described = ecs(
+        router,
+        "DescribeTasks",
+        json!({ "cluster": CLUSTER, "tasks": arns }),
+        case,
+    )
+    .await;
+    described["tasks"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|task| task["lastStatus"] == json!("RUNNING"))
+        .collect()
+}
+
+/// The value of the attachment detail `name` on one task, or `None` where it carries none —
+/// `Attachment$details` lists "the network interface ID, the MAC address, the subnet ID, and the
+/// private IPv4 address" for an elastic network interface.
+fn interface_detail(task: &Value, name: &str) -> Option<String> {
+    task["attachments"]
+        .as_array()?
+        .iter()
+        .filter_map(|attachment| attachment["details"].as_array())
+        .flatten()
+        .find(|detail| detail["name"] == json!(name))
+        .and_then(|detail| detail["value"].as_str().map(str::to_string))
+}
+
+/// Assert the count the service REPORTS is backed: exactly `count` tasks of it are `RUNNING`,
+/// each in the subnet the placement named and at an address no other task of it holds.
+async fn assert_count_is_backed(
+    router: &MultiServiceRouter,
+    case: &str,
+    network: &Network,
+    count: i64,
+) {
+    let tasks = running_tasks(router, case).await;
+    assert_eq!(
+        i64::try_from(tasks.len()).unwrap_or(i64::MAX),
+        count,
+        "case {case:?}: expected {count} RUNNING task(s) behind the reported count, got {}: \
+         {tasks:?}",
+        tasks.len()
+    );
+    let mut addresses: BTreeSet<String> = BTreeSet::new();
+    for task in &tasks {
+        let subnet = interface_detail(task, "subnetId").unwrap_or_else(|| {
+            panic!("case {case:?}: expected the task's interface to report its subnet, got {task}")
+        });
+        assert_eq!(
+            subnet, network.subnet,
+            "case {case:?}: expected the interface in the subnet the placement named ({}), got \
+             {subnet:?}",
+            network.subnet
+        );
+        let address = interface_detail(task, "privateIPv4Address").unwrap_or_else(|| {
+            panic!("case {case:?}: expected the task's interface to report an address, got {task}")
+        });
+        assert!(
+            addresses.insert(address.clone()),
+            "case {case:?}: expected an address no other task of the service holds, got {address} \
+             among {addresses:?}"
+        );
+    }
 }
 
 /// The activity of the log whose `Description` is `description`, read again until it has ENDED —
@@ -767,10 +910,14 @@ async fn until_settled(
 }
 
 /// Drive ONE row end to end and assert the rule on it.
-async fn a_converged_service_settles_its_movement(row: &Row) {
+///
+/// `pub(crate)` because the sibling suite
+/// [`crate::ecs_fargate_converged_count_backs_its_scaling_movement`] drives its own row through
+/// it.
+pub(crate) async fn a_converged_service_settles_its_movement(row: &Row) {
     let case = row.case;
     let router = emulator();
-    given_estate(&router, row).await;
+    let network = given_estate(&router, row).await;
 
     // Half one, with no policy in the picture at all: the service RUNS the count it was created
     // with, its rollout completes, and it has lost no task on the way.
@@ -781,6 +928,9 @@ async fn a_converged_service_settles_its_movement(row: &Row) {
         "case {case:?}: expected the created service to converge on {} task(s), got {converged:?}",
         row.starting
     );
+    // And that count is BACKED: one RUNNING task of the service per unit of it, each carrying
+    // its own interface in the subnet the caller's network put it in.
+    assert_count_is_backed(&router, case, &network, row.starting).await;
 
     given_policy(&router, row).await;
     publish(&router, row).await;
@@ -795,6 +945,7 @@ async fn a_converged_service_settles_its_movement(row: &Row) {
          converge on them, got {moved:?}",
         row.scaled
     );
+    assert_count_is_backed(&router, case, &network, row.scaled).await;
 
     // Half two: the activity that movement recorded ENDS, terminally, with the settled message.
     let description = format!("Setting desired count to {}.", row.scaled);
@@ -834,6 +985,21 @@ async fn a_converged_service_settles_its_movement(row: &Row) {
         cause.contains(ALARM) && cause.contains(POLICY),
         "case {case:?}: expected the Cause to name the alarm {ALARM:?} and the policy {POLICY:?}, \
          got {cause:?}"
+    );
+
+    // And the ONE movement the policy made is the one terminal activity a client filtering the
+    // log on that status finds, in the view that holds the not-scaled activities too.
+    let whole_log = activities_including_not_scaled(&router, case).await;
+    let terminal: Vec<&Value> = whole_log
+        .iter()
+        .filter(|activity| activity["StatusCode"] == json!(SUCCESSFUL))
+        .collect();
+    assert_eq!(
+        terminal.len(),
+        1,
+        "case {case:?}: expected exactly one {SUCCESSFUL} activity once Amazon ECS had \
+         reconciled to {}, got {terminal:?} of {whole_log:?}",
+        row.scaled
     );
 
     // And reading the log is a read: it does not change what the next reader sees.
