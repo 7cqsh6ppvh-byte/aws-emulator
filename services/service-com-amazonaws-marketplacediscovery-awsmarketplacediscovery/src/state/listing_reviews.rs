@@ -20,12 +20,17 @@
 //! * where it is present it is the page of THAT listing's reviews, one address per listing,
 //!   never one address shared by every listing in the catalog.
 //!
-//! `ReviewSourceId` declares exactly one value, `AWS_MARKETPLACE`
-//! (`smithy_query(query="shape",shape="ReviewSourceId")`) — the marketplace this emulator
-//! stands in for. So the page its reviews are read at is a page of THIS emulator's, announced
-//! on the address this process answers requests at ([`announced_page_base`]) and served by
-//! `crate::service` from the stored record, exactly as the buyer-facing pages of a SaaS
-//! fulfillment option are ([`super::saas_fulfillment`]).
+//! `ReviewSourceId` declares three sources — `AWS_MARKETPLACE`, `G2` and `PEERSPOT`
+//! (`smithy_query(query="shape",shape="ReviewSourceId")`) — and `sourceUrl` names where the
+//! reviews are read AT THEIR SOURCE. Only one of those sources is a source this emulator
+//! answers for: it stands in for the marketplace itself, so the reviews the marketplace holds
+//! are read at a page of THIS emulator's, announced on the address this process answers
+//! requests at ([`announced_page_base`]) and served by `crate::service` from the stored record,
+//! exactly as the buyer-facing pages of a SaaS fulfillment option are
+//! ([`super::saas_fulfillment`]). The reviews a THIRD-PARTY source holds are read at that
+//! source's own site, a host this emulator neither owns nor answers on, so no address is
+//! published for one at all ([`serves_the_reviews_of`]): an address a client can render but
+//! never dereference is worse than the absent member that tells it to render no link.
 
 use super::saas_fulfillment::{escaped, request_target_path};
 use super::*;
@@ -45,13 +50,24 @@ const REVIEWS_LIST_SEGMENT: &str = "reviews-list";
 /// The media type a reviews page is served as: a web page, from this emulator's own origin.
 pub const REVIEWS_PAGE_MEDIA_TYPE: &str = "text/html; charset=utf-8";
 
-/// The review source every record of this catalog carries its reviews at, as
-/// `(sourceId, sourceName)`.
+/// The review source this emulator ANSWERS FOR, as `(sourceId, sourceName)`: the marketplace
+/// it stands in for.
 ///
-/// `ReviewSourceId` declares exactly one value, and `sourceName` is "The name of the review
-/// source, such as AWS Marketplace"
-/// (`smithy_query(query="shape",shape="ReviewSourceSummary")`).
+/// `sourceName` is "The name of the review source", one of `AWS Marketplace`, `G2` and
+/// `PeerSpot` (`smithy_query(query="shape",shape="ReviewSourceSummary")`).
 pub const REVIEW_SOURCE: (&str, &str) = ("AWS_MARKETPLACE", "AWS Marketplace");
+
+/// Whether the reviews the source `source_id` holds are read at a page THIS process serves.
+///
+/// True for the marketplace's own source ([`REVIEW_SOURCE`]) and false for every third-party
+/// source `ReviewSourceId` declares, whose reviews are read at that source's own site: this
+/// emulator is not that site and cannot answer a fetch of it, so a record keeps no reviews
+/// list for such a source ([`ReviewRecord::of_listing`]) and its summary announces no
+/// `sourceUrl` however many reviews it reports.
+#[must_use]
+pub fn serves_the_reviews_of(source_id: &str) -> bool {
+    source_id == REVIEW_SOURCE.0
+}
 
 /// The namespace the catalog mints its reviews-list identifiers in: one fixed identifier of
 /// its own, so the id a listing's reviews list is issued is the same on every boot.
@@ -89,20 +105,23 @@ pub struct ReviewRecord {
 
 impl ReviewRecord {
     /// Store `summary` as what the review sources of the listing `listing_id` report about
-    /// it, with the reviews list each of them that HOLDS reviews of it keeps.
+    /// it, with the reviews list each of them whose page THIS PROCESS SERVES and that HOLDS
+    /// reviews of it keeps.
     ///
     /// Which sources those are is read off the summary itself: a source states in
-    /// `totalReviews` how many reviews of this listing it holds, and the reviews it holds are
-    /// read at a page this emulator serves ([`reviews_page_url`]), so the record keeps a
-    /// reviews list for every source reporting at least one — one list per listing per
-    /// source — and none for a source reporting zero, which has no page of reviews to be
-    /// read at.
+    /// `totalReviews` how many reviews of this listing it holds, and the reviews the
+    /// marketplace holds are read at a page this emulator serves ([`reviews_page_url`]), so
+    /// the record keeps a reviews list for every such source reporting at least one — one list
+    /// per listing per source — and none for a source reporting zero, which has no page of
+    /// reviews to be read at, nor for a source whose reviews are read at that source's own
+    /// site ([`serves_the_reviews_of`]), which this emulator cannot answer a fetch of.
     #[must_use]
     pub fn of_listing(listing_id: &str, summary: ReviewSummary) -> Self {
         let reviews_lists = summary
             .review_source_summaries
             .iter()
             .filter(|source| source.total_reviews > 0)
+            .filter(|source| serves_the_reviews_of(&source.source_id))
             .map(|source| {
                 (
                     source.source_id.clone(),
@@ -126,7 +145,8 @@ impl ReviewRecord {
     /// This summary as it is ANNOUNCED on `endpoint_base`: each source's stored entry,
     /// carrying the address this emulator serves
     /// that source's reviews page for this listing at — and no such member at all for a
-    /// source holding no reviews of it.
+    /// source holding no reviews of it, nor for one whose reviews are read at that source's
+    /// own site ([`serves_the_reviews_of`]), which this process does not answer a fetch of.
     #[must_use]
     pub fn announced(&self, endpoint_base: &str) -> ReviewSummary {
         let mut summary = self.summary.clone();
@@ -140,7 +160,7 @@ impl ReviewRecord {
     }
 
     /// The reviews list the source `source_id` keeps for this listing, or `None` when it
-    /// holds no reviews of it.
+    /// holds no reviews of it or its reviews are read at that source's own site.
     #[must_use]
     pub fn reviews_list(&self, source_id: &str) -> Option<&str> {
         self.reviews_lists.get(source_id).map(String::as_str)
@@ -337,6 +357,61 @@ mod tests {
                 "case {case:?}: the record keeps a reviews list exactly where the source holds \
                  reviews"
             );
+        }
+    }
+
+    /// Every source `ReviewSourceId` declares
+    /// (`smithy_query(query="shape",shape="ReviewSourceId")`), with the name the model states
+    /// for it (`smithy_query(query="shape",shape="ReviewSourceSummary")`) and whether this
+    /// emulator is the site that source's reviews are read at.
+    const SOURCES: &[(&str, &str, bool)] = &[
+        ("AWS_MARKETPLACE", "AWS Marketplace", true),
+        ("G2", "G2", false),
+        ("PEERSPOT", "PeerSpot", false),
+    ];
+
+    /// RULE: a published address is one THIS process serves, so a source whose reviews are
+    /// read at that source's own site announces no address at all — however many reviews it
+    /// reports — while the source this emulator answers for announces the page it serves.
+    ///
+    /// The rows span every source of [`SOURCES`], each holding many reviews, one, and none.
+    #[test]
+    fn only_the_source_whose_page_this_process_serves_announces_one() {
+        const BASE: &str = "https://127.0.0.1:9297";
+        for (source_id, source_name, served_here) in SOURCES {
+            for total_reviews in [240_i64, 1, 0] {
+                let case = format!("{source_id} holding {total_reviews} reviews");
+                let listing_id = format!("l-0007-{}", source_id.to_lowercase());
+                let record = ReviewRecord::of_listing(
+                    &listing_id,
+                    ReviewSummary {
+                        review_source_summaries: vec![ReviewSourceSummary {
+                            source_name: (*source_name).to_string(),
+                            source_id: (*source_id).to_string(),
+                            source_url: None,
+                            average_rating: "4.2".to_string(),
+                            total_reviews,
+                        }],
+                    },
+                );
+                let expected = (*served_here && total_reviews > 0)
+                    .then(|| reviews_page_url(BASE, &reviews_list_id(&listing_id, source_id)));
+                let got = record
+                    .announced(BASE)
+                    .review_source_summaries
+                    .first()
+                    .and_then(|source| source.source_url.clone());
+                assert_eq!(
+                    got, expected,
+                    "case {case}: expected the announced address {expected:?}, got {got:?}"
+                );
+                assert_eq!(
+                    record.reviews_list(source_id).is_some(),
+                    expected.is_some(),
+                    "case {case}: the record keeps a reviews list exactly where this process \
+                     serves the page of a source holding reviews"
+                );
+            }
         }
     }
 }

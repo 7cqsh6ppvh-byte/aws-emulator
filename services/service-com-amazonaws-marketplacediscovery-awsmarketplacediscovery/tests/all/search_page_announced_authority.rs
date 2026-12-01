@@ -145,7 +145,7 @@ fn continuation(page: &Value) -> Option<String> {
 ///
 /// The facet value is read off `SearchFacets` rather than written here, so the refinement is
 /// one the catalog actually offers.
-async fn query_shapes(router: &MultiServiceRouter) -> Vec<(String, Value)> {
+pub(crate) async fn query_shapes(router: &MultiServiceRouter) -> Vec<(String, Value)> {
     let (category, _count) = facet_values(router, "CATEGORY")
         .await
         .first()

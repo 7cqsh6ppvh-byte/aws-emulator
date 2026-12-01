@@ -28,34 +28,35 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::announced_address_authority::first_saas_listing;
 use crate::catalog_drilldown::{array, text, AUTHORIZATION};
 
 /// The model's route prefix for every operation of this service (`OPERATIONS.md`).
-const ROUTE_PREFIX: &str = "/2026-02-05";
+pub(crate) const ROUTE_PREFIX: &str = "/2026-02-05";
 
 /// The largest page `SearchListingsInput$maxResults` admits (`@range 1..100`), so one call
 /// reports as much of the catalog as a page can carry.
 const MAX_PAGE: u64 = 100;
 
 /// The longest a published `URL` may be (`@length(1..2048)`).
-const MAX_URL_LENGTH: usize = 2048;
+pub(crate) const MAX_URL_LENGTH: usize = 2048;
 
 /// One answer read back off a socket: the status line's code and the body's bytes.
-struct Answered {
-    status: u16,
-    body: Vec<u8>,
+pub(crate) struct Answered {
+    pub(crate) status: u16,
+    pub(crate) body: Vec<u8>,
 }
 
 impl Answered {
     /// The answer's body as text, for a page.
-    fn as_text(&self) -> String {
+    pub(crate) fn as_text(&self) -> String {
         String::from_utf8_lossy(&self.body).into_owned()
     }
 
     /// The answer's body as JSON, for an operation's output.
-    fn as_json(&self) -> Value {
+    pub(crate) fn as_json(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or(Value::Null)
     }
 }
@@ -108,7 +109,7 @@ fn exchange(
 
 /// Call `operation` over the socket as a client that dialled `host` and whatever a front end
 /// `stated` about where that client dialled it, requiring HTTP 200.
-async fn called_over_the_socket(
+pub(crate) async fn called_over_the_socket(
     port: u16,
     case: &str,
     host: &str,
@@ -146,7 +147,7 @@ async fn called_over_the_socket(
 
 /// Fetch `path` at the socket that answered, the way a browser holding a published address
 /// does: anonymously, over the path alone, with the announced authority as the `Host`.
-async fn fetched_over_the_socket(port: u16, path: &str, host: &str) -> Answered {
+pub(crate) async fn fetched_over_the_socket(port: u16, path: &str, host: &str) -> Answered {
     let path = path.to_string();
     let host = host.to_string();
     tokio::task::spawn_blocking(move || exchange(port, "GET", &path, &host, &[], None))
@@ -155,7 +156,7 @@ async fn fetched_over_the_socket(port: u16, path: &str, host: &str) -> Answered 
 }
 
 /// The authority and the path of a published absolute URL, which is how a client addresses it.
-fn split_announced(url: &str) -> (String, String) {
+pub(crate) fn split_announced(url: &str) -> (String, String) {
     let without_scheme = url.split_once("://").map_or(url, |(_scheme, rest)| rest);
     match without_scheme.find('/') {
         Some(at) => (
@@ -168,7 +169,7 @@ fn split_announced(url: &str) -> (String, String) {
 
 /// RULE: a published address satisfies the `URL` shape's own constraints — `@length(1..2048)`
 /// and `@pattern ^https?://.*$` — and is published on `expected_base` and on nothing else.
-fn assert_announced_on(case: &str, member: &str, expected_base: &str, url: &str) {
+pub(crate) fn assert_announced_on(case: &str, member: &str, expected_base: &str, url: &str) {
     assert!(
         (url.starts_with("https://") || url.starts_with("http://"))
             && (1..=MAX_URL_LENGTH).contains(&url.len()),
@@ -184,21 +185,21 @@ fn assert_announced_on(case: &str, member: &str, expected_base: &str, url: &str)
 
 /// One row: how a client reaches the served socket, and the base the addresses of the answer
 /// it gets have to be published on.
-struct Reached {
+pub(crate) struct Reached {
     /// What this row is, for every assertion of it.
-    case: &'static str,
+    pub(crate) case: &'static str,
     /// Whether the `Host` the request carries is the served socket's own — which is what a
     /// front end re-addressing the request writes — or a host of the client's own choosing.
-    host: Host,
+    pub(crate) host: Host,
     /// What a front end states about the address the client dialled it at, if anything.
-    stated: &'static [(&'static str, &'static str)],
+    pub(crate) stated: &'static [(&'static str, &'static str)],
     /// The base the published addresses must carry, with `{served}` standing for the
     /// authority this process is served at (an ephemeral port, known only at run time).
-    expected_base: &'static str,
+    pub(crate) expected_base: &'static str,
 }
 
 /// Which host a row's request carries.
-enum Host {
+pub(crate) enum Host {
     /// The served socket's own authority, by its address.
     ServedSocket,
     /// The served socket by its loopback NAME, with the port the OS assigned.
@@ -212,7 +213,7 @@ enum Host {
 /// and a request a front end re-addressed here — stating the address the client dialled with
 /// its port, with the port stated separately, with the scheme the client dialled over, and
 /// stating an address that cannot lead a fetch back here.
-const ROWS: &[Reached] = &[
+pub(crate) const ROWS: &[Reached] = &[
     Reached {
         case: "dialled this socket by address",
         host: Host::ServedSocket,
@@ -263,6 +264,45 @@ const ROWS: &[Reached] = &[
     },
 ];
 
+/// ONE emulator SERVED on a socket of its own, as every suite that reads answers off a socket
+/// needs it: the port it is bound on, the authority it publishes itself at, and the router,
+/// which the caller keeps alive (and may dispatch in process for a reading the socket cannot
+/// give, such as a facet value the catalog offers).
+///
+/// The base the data port publishes itself at is the one the long-lived serve path hands the
+/// router when it binds (`EmulatorService::serving_at`): every listener of a served emulator
+/// terminates TLS, so that base is the `https` URL of the port bound here.
+pub(crate) async fn served_on_a_socket() -> (u16, String, MultiServiceRouter) {
+    let router = crate::catalog_drilldown::router();
+    let (endpoint, mut router) = emulator_server::serve_on_ephemeral_port(router).await;
+    let port: u16 = endpoint
+        .rsplit(':')
+        .next()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or_else(|| panic!("an endpoint with a port, got {endpoint:?}"));
+    let served = format!("127.0.0.1:{port}");
+    router.set_url_base(
+        smithy_server_runtime::EndpointUrl::parse(&format!("https://{served}"))
+            .expect("a base URL the router accepts"),
+    );
+    (port, served, router)
+}
+
+/// How the row `row` reaches the socket `served` is bound on: the `Host` its request carries,
+/// and the base every address that request's answer publishes has to be on.
+pub(crate) fn reached_as(row: &Reached, port: u16, served: &str) -> (String, String) {
+    let host = match row.host {
+        Host::ServedSocket => served.to_string(),
+        Host::ServedByName => format!("localhost:{port}"),
+        Host::Stated(host) => host.to_string(),
+    };
+    let expected_base = row
+        .expected_base
+        .replace("{served}", served)
+        .replace("{port}", &port.to_string());
+    (host, expected_base)
+}
+
 /// RULE, end to end over a socket: every published address of an answer is on the address the
 /// answering request arrived on, and the page that address names is served at the socket that
 /// answered.
@@ -273,21 +313,7 @@ const ROWS: &[Reached] = &[
 /// taken at that socket.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_served_answer_announces_its_addresses_on_the_address_the_request_arrived_on() {
-    let router = crate::catalog_drilldown::router();
-    let (endpoint, mut router) = emulator_server::serve_on_ephemeral_port(router).await;
-    let port: u16 = endpoint
-        .rsplit(':')
-        .next()
-        .and_then(|port| port.parse().ok())
-        .unwrap_or_else(|| panic!("an endpoint with a port, got {endpoint:?}"));
-    // The base the data port publishes itself at, which the long-lived serve path hands the
-    // router when it binds (`EmulatorService::serving_at`): every listener of a served
-    // emulator terminates TLS, so that base is the `https` URL of the port bound above.
-    let served = format!("127.0.0.1:{port}");
-    router.set_url_base(
-        smithy_server_runtime::EndpointUrl::parse(&format!("https://{served}"))
-            .expect("a base URL the router accepts"),
-    );
+    let (port, served, _router) = served_on_a_socket().await;
 
     // Which product's options to read is a property of the catalog, not of the row, so the
     // walk down to it is taken once, by a client that dialled this socket.
@@ -309,15 +335,7 @@ async fn a_served_answer_announces_its_addresses_on_the_address_the_request_arri
 
     let mut fetched_pages = 0_usize;
     for row in ROWS {
-        let host = match row.host {
-            Host::ServedSocket => served.clone(),
-            Host::ServedByName => format!("localhost:{port}"),
-            Host::Stated(host) => host.to_string(),
-        };
-        let expected_base = row
-            .expected_base
-            .replace("{served}", &served)
-            .replace("{port}", &port.to_string());
+        let (host, expected_base) = reached_as(row, port, &served);
 
         let listing = called_over_the_socket(
             port,
