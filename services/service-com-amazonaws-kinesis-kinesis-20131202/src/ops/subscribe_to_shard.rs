@@ -177,6 +177,11 @@ const SUBSCRIBE_TO_SHARD_EVENT: &str = "SubscribeToShardEvent";
 /// under its CMK is framed as (same source).
 const KMS_DISABLED_EVENT: &str = "KMSDisabledException";
 
+/// The `SubscribeToShardEventStream` member the refusal of this consumer's USE of the
+/// stream's CMK is framed as (same source): the key's authorities are a second authority over
+/// the subscription, and the union carries that refusal as well as the key's state.
+const KMS_ACCESS_DENIED_EVENT: &str = "KMSAccessDeniedException";
+
 /// The `SubscribeToShardEventStream` member the conflict between two subscriptions of one
 /// consumer to one shard is framed as (same source): "The resource is not available for this
 /// operation" is a member of the output union as well as one of this operation's errors, so a
@@ -862,12 +867,44 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
                 .and_then(|stream| stream.encryption_key().map(str::to_string))
         };
         let mut disabled_key: Option<String> = None;
+        let mut refused_use: Option<String> = None;
         if let Some(key_id) = encryption_key {
-            if let crate::state::KeyState::Disabled(key_arn) =
-                crate::state::key_state(ctx, region, &key_id).await
-            {
-                disabled_key = Some(key_arn);
+            // A record delivered off an encrypted stream is served by OPENING the data key it
+            // was sealed under, which this subscription performs on the consumer's behalf, so
+            // the key's own authorities decide whether it delivers anything at all: the
+            // decision and the sentence are KMS's own
+            // ([`crate::state::key_use_refusal`]).
+            refused_use = crate::state::key_use_refusal(
+                &*self.engine,
+                ctx,
+                region,
+                &key_id,
+                crate::state::DECRYPT_OPERATION,
+            );
+            if refused_use.is_none() {
+                if let crate::state::KeyState::Disabled(key_arn) =
+                    crate::state::key_state(ctx, region, &key_id).await
+                {
+                    disabled_key = Some(key_arn);
+                }
             }
+        }
+
+        // A consumer the stream's CMK does not let open its records delivers none of them.
+        // `KMSAccessDeniedException` is a member of the output union and NOT one of this
+        // operation's own errors, so — exactly as for a disabled key below — it travels as an
+        // in-band exception frame of the established stream rather than as a refusal of the
+        // call.
+        if let Some(refusal) = refused_use {
+            let event = KMSAccessDeniedException {
+                message: Some(refusal),
+            };
+            return Self::faulted_stream(
+                svc.definition().protocol(),
+                KMS_ACCESS_DENIED_EVENT,
+                &event,
+                &SCHEMA_KMS_ACCESS_DENIED_EXCEPTION,
+            );
         }
 
         // A stream whose CMK the data plane may no longer use delivers no record. The

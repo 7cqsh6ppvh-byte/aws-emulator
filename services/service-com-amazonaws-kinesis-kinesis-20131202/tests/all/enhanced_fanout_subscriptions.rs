@@ -62,16 +62,16 @@ use crate::stream_tags::{
 };
 
 /// The media type an event-stream body carries.
-const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
+pub(crate) const EVENT_STREAM: &str = "application/vnd.amazon.eventstream";
 
 /// The `:event-type` of the frame an event-stream response opens with, which carries the
 /// output's non-stream members (source:
 /// `service_common::event_stream::INITIAL_RESPONSE_EVENT`).
-const INITIAL_RESPONSE: &str = "initial-response";
+pub(crate) const INITIAL_RESPONSE: &str = "initial-response";
 
 /// The `SubscribeToShardEventStream` member a data event is framed as (source:
 /// `smithy_query(query="shape",shape="SubscribeToShardEventStream")`).
-const DATA_EVENT: &str = "SubscribeToShardEvent";
+pub(crate) const DATA_EVENT: &str = "SubscribeToShardEvent";
 
 /// The shard id a one-shard stream's only shard is laid down under.
 const FIRST_SHARD: &str = "shardId-000000000000";
@@ -146,14 +146,18 @@ async fn put(emulator: &Emulator, case: &str, stream: &str, payload: &str) -> St
 
 /// One decoded event-stream frame: whether it is an event or an in-band exception, the union
 /// member it is framed as, and its payload.
-struct Frame {
-    message_type: String,
-    event_type: String,
-    payload: Value,
+///
+/// `pub(crate)` with [`decode_frames`] because every suite that drives this operation decodes
+/// the same frames, whatever the subscription's outcome
+/// (`crate::encrypted_data_plane`) — one decoder for one framing.
+pub(crate) struct Frame {
+    pub(crate) message_type: String,
+    pub(crate) event_type: String,
+    pub(crate) payload: Value,
 }
 
 /// Decode an event-stream body, asserting the frame headers an SDK decoder requires.
-fn decode_frames(case: &str, body: &[u8]) -> Vec<Frame> {
+pub(crate) fn decode_frames(case: &str, body: &[u8]) -> Vec<Frame> {
     let mut buffer = bytes::Bytes::copy_from_slice(body);
     let mut frames = Vec::new();
     while !buffer.is_empty() {

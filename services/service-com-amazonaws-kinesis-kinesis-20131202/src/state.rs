@@ -25,7 +25,9 @@
 //! ([`channels`]), the per-shard WRITE quota a producer is metered by ([`write_quota`]), what
 //! KMS says about the key a stream is encrypted with ([`kms_key`]), whether this service can
 //! assume a channel's service execution role at all ([`service_execution_role`]), whether
-//! that role may use that key ([`channel_key_access`]), where in a shard a reader starts and
+//! that role may use that key ([`channel_key_access`]), whether the CALLER of a data-plane
+//! call may use the key the stream it addresses is encrypted under ([`stream_key_use`]), where
+//! in a shard a reader starts and
 //! what one read of it from there delivers ([`shard_reading`]), the destination streaming
 //! table a channel's create provisions in S3 Tables ([`streaming_table`]), and the delivery
 //! of a channel's source records to its general purpose bucket destination
@@ -58,8 +60,10 @@ mod reserved_tag_keys;
 mod service_execution_role;
 mod shard_reading;
 mod stream_filter;
+mod stream_key_use;
 mod stream_metrics;
 mod streaming_table;
+mod via_service;
 mod write_quota;
 mod subscriptions;
 pub use subscriptions::*;
@@ -78,8 +82,10 @@ pub use reserved_tag_keys::*;
 pub use service_execution_role::*;
 pub use shard_reading::*;
 pub use stream_filter::*;
+pub use stream_key_use::*;
 pub use stream_metrics::*;
 pub use streaming_table::*;
+pub use via_service::*;
 pub use write_quota::*;
 
 use std::collections::HashMap;

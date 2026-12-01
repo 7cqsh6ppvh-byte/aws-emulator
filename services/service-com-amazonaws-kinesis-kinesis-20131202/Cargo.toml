@@ -68,6 +68,10 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # What that principal may do: the identity-based policy documents and the permissions
 # boundary IAM holds for it, read through IAM's own accessors.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# Whether the caller of a data-plane call may USE the key the stream it addresses is encrypted
+# under: that decision is KMS's own, taken against the key policy, the caller's identity
+# policies and the grants KMS holds (`crate::state::stream_key_use`).
+service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -77,9 +81,6 @@ sha2 = { workspace = true }
 # Decodes one `application/vnd.amazon.eventstream` frame, so the enhanced fan-out suite reads
 # the frames `SubscribeToShard` answers with the way an SDK's decoder does.
 aws-smithy-eventstream = "0.60"
-# The encryption suites mount the KMS service beside Kinesis on one engine, because
-# `StartStreamEncryption` resolves the `KeyId` it is given by calling it.
-service-com-amazonaws-kms-trentservice = { workspace = true }
 
 [lints]
 workspace = true

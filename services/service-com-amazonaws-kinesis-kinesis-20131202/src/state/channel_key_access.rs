@@ -96,7 +96,7 @@ async fn action_is_withheld(
     // The condition context this use carries, so a statement conditioned on the service
     // making the call or on the account it is made under can be decided at all.
     let context = [
-        (VIA_SERVICE_KEY.to_string(), via_service(region)),
+        (VIA_SERVICE_KEY.to_string(), super::via_service(region)),
         (
             CALLER_ACCOUNT_KEY.to_string(),
             ::engine::emulator_account_id().to_string(),
@@ -131,10 +131,4 @@ async fn action_is_withheld(
         .await;
     }
     true
-}
-
-/// The service principal this service calls KMS as, in the Regional spelling a key policy
-/// scoped to one Region's channels names.
-fn via_service(region: &str) -> String {
-    format!("{}.{region}.amazonaws.com", super::SERVICE_ARN_NAMESPACE)
 }

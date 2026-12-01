@@ -266,12 +266,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let named = crate::state::ShardIteratorToken::decode(&input.shard_iterator);
 
         // The stream's own CMK decides whether its data plane serves this read at all, so
-        // the key is resolved against KMS first: a record of an encrypted stream is served
-        // by unwrapping it under that key, and a disabled key is the modelled
-        // `KMSDisabledException`. The store guard is taken only to read which key the
-        // iterator's stream carries, because no guard is held across an await; every refusal
-        // about the iterator itself is answered by the body below, which reads the store
-        // again.
+        // the key is weighed first: a record of an encrypted stream is served by OPENING the
+        // data key it was sealed under, which this read performs on the caller's behalf — a
+        // use the caller is not allowed is the modelled `KMSAccessDeniedException` and a
+        // disabled key the modelled `KMSDisabledException`. The store guard is taken only to
+        // read which key the iterator's stream carries, because no guard is held across an
+        // await; every refusal about the iterator itself is answered by the body below, which
+        // reads the store again.
         let encryption_key = {
             let store = state.lock();
             named.as_ref().and_then(|token| {
@@ -281,6 +282,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         };
         if let Some(key_id) = encryption_key {
+            // The decision and the sentence are KMS's own
+            // ([`crate::state::key_use_refusal`]), carried by the modelled
+            // `KMSAccessDeniedException` this operation declares for exactly that refusal:
+            // nothing of the shard is served to a caller the stream's key refuses.
+            if let Some(refusal) = crate::state::key_use_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &key_id,
+                crate::state::DECRYPT_OPERATION,
+            ) {
+                return Err(GetRecordsErrorModeled::KMSAccessDeniedException(
+                    KMSAccessDeniedException {
+                        message: Some(refusal),
+                    },
+                )
+                .into());
+            }
             if let crate::state::KeyState::Disabled(key_arn) =
                 crate::state::key_state(ctx, &region, &key_id).await
             {

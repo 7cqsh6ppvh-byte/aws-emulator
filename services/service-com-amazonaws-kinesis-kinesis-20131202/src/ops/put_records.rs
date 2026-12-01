@@ -241,6 +241,19 @@ fn kms_disabled(key_arn: &str) -> PutRecordsError {
     .into()
 }
 
+/// The modelled refusal for a caller the stream's CMK does not let seal the batch's records
+/// under it: "the ciphertext references a key that doesn't exist or that you don't have access
+/// to" (`KMSAccessDeniedException`), carrying the sentence KMS worded for the use it refused.
+/// The whole call is refused rather than an entry being reported as failed, because
+/// `PutRecordsResultEntry$ErrorCode` is "either ProvisionedThroughputExceededException or
+/// InternalFailure" and the key is the same for every entry.
+fn kms_access_denied(message: String) -> PutRecordsError {
+    PutRecordsErrorModeled::KMSAccessDeniedException(KMSAccessDeniedException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// How an entry this stream cannot place is refused. `PutRecordsResultEntry$ErrorCode` is
 /// "either ProvisionedThroughputExceededException or InternalFailure", neither of which a
 /// malformed entry is, so the whole request is refused rather than the entry being reported
@@ -330,9 +343,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
 
         // The stream's own CMK decides whether its data plane serves this call at all, so
-        // the key is resolved against KMS BEFORE anything is written: "KMS: Use server-side
-        // encryption on the records using a customer-managed Amazon Web Services KMS key"
-        // (`PutRecordsOutput$EncryptionType`), and a disabled key is the modelled
+        // the key is weighed BEFORE anything is written: "KMS: Use server-side encryption on
+        // the records using a customer-managed Amazon Web Services KMS key"
+        // (`PutRecordsOutput$EncryptionType`) — a use of the key the caller is not allowed is
+        // the modelled `KMSAccessDeniedException` and a disabled key the modelled
         // `KMSDisabledException`. The store guard is taken only to read which key the
         // addressed stream carries, because no guard is held across an await; every refusal
         // about the request itself is answered by the body below, which resolves the stream
@@ -350,6 +364,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|stream| stream.encryption_key().map(str::to_string))
         };
         if let Some(key_id) = encryption_key {
+            // Every record of this batch is sealed under a data key the service asks KMS for
+            // ON THIS CALLER'S BEHALF, so the caller has to be allowed that use of the
+            // stream's key before any of them is written: the decision and the sentence are
+            // KMS's own ([`crate::state::key_use_refusal`]), carried by the modelled
+            // `KMSAccessDeniedException` this operation declares for exactly that refusal.
+            if let Some(refusal) = crate::state::key_use_refusal(
+                &*self.engine,
+                ctx,
+                &region,
+                &key_id,
+                crate::state::GENERATE_DATA_KEY_OPERATION,
+            ) {
+                return Err(kms_access_denied(refusal));
+            }
             if let crate::state::KeyState::Disabled(key_arn) =
                 crate::state::key_state(ctx, &region, &key_id).await
             {
