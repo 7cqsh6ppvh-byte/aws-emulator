@@ -136,15 +136,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        let region = crate::state::request_region(ctx.parts());
+        // Classified by FORM before anything is read, the way `crate::ops::stop_build`
+        // classifies the single build's identifier: `id` is typed only `NonEmptyString`, so a
+        // value that is neither a batch build id nor the ARN carrying one addresses no batch
+        // build that could ever exist, and an ARN naming another Region than this call was
+        // signed for addresses no batch build this call could reach — both refused ahead of
+        // the lookup rather than reported as a batch build this account does not hold, which
+        // would invite a caller to wait for a resource that can never appear
+        // (`crate::state::build_batch_identifier_violation`).
+        if let Some(message) = crate::state::build_batch_identifier_violation(&input.id, &region) {
+            return Err(StopBuildBatchErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // A batch build is named by its ARN wherever this service reports one, so an id
+        // given in that form names the same record (`crate::state::build_batch_store_id`).
+        let batch_id = crate::state::build_batch_store_id(&input.id).to_string();
+
         // The runs the clock owes are performed first, from here, where the object store
         // they reach can be reached (`crate::state::build_run::settle_due_builds`).
-        crate::state::settle_due_builds(
-            ctx.callback(),
-            &*self.engine,
-            &state,
-            &crate::state::request_region(ctx.parts()),
-        )
-        .await;
+        crate::state::settle_due_builds(ctx.callback(), &*self.engine, &state, &region).await;
         let now = crate::state::now_millis();
         let mut guard = state.lock();
 
@@ -152,8 +167,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the builds it started are materialised before the stop decides on it: a
         // batch build the clock already finished keeps the outcome it reached, which is
         // `crate::ops::stop_build`'s rule for the single build.
-        guard.settle_build_batch(&input.id, now);
-        let Some(stored) = guard.build_batches.get_mut(&input.id) else {
+        guard.settle_build_batch(&batch_id, now);
+        let Some(stored) = guard.build_batches.get_mut(&batch_id) else {
             drop(guard);
             crate::state::audit(
                 Self::NAME,
@@ -197,7 +212,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Self::NAME,
                 ctx.parts(),
                 crate::state::AuditOutcome::BuildBatchStopped,
-                Some(&input.id),
+                Some(&batch_id),
             );
         }
 

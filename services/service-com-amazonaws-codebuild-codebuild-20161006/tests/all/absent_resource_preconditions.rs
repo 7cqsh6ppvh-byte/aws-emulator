@@ -9,8 +9,9 @@
 //!
 //! 1. A request addressed by a per-project resource id (`<projectName>:<uuid>`) resolves
 //!    the PROJECT that id names first: with that project absent the refusal reports the
-//!    project, whether or not a record is held under the id. An id that carries no uuid
-//!    half names no project, so such a request is answered on the record it addresses.
+//!    project, whether or not a record is held under the id. A value that carries no uuid
+//!    half addresses no such resource at all, so it is refused as bad input before any
+//!    record is read.
 //! 2. An operation that addresses a project's webhook resolves the project before the
 //!    webhook: an absent project is reported with CodeBuild's fixed absent-project
 //!    sentence, and only a project that IS held can report its webhook as the absent
@@ -184,19 +185,23 @@ async fn a_retry_whose_project_is_absent_is_refused_on_the_project() {
     }
 }
 
-/// RULE 1, the boundary: a value that carries no uuid half names no project, so the
-/// request is answered on the record it addresses — the BUILD — and not on a project
-/// the id does not name.
+/// RULE 1, the boundary: an identifier is resolved by FORM before any record is read, so a
+/// value that carries no uuid half names no build at all and is refused as bad input — never
+/// reported as a build this account does not hold. A value that DOES address a build is
+/// answered on the record it addresses: the build, and not on a project the id does not name.
 ///
-/// The table spans the forms such a value takes: a bare project name, a project name
-/// with a second half that is not a uuid, and the build's ARN form.
+/// The table spans the forms a value of neither form takes (a bare project name, a project
+/// name with a second half that is not a uuid, one a hex digit short of a uuid) against the
+/// build's own ARN form, which NAMES the build and resolves to it. The form rule itself, over
+/// every operation that addresses one build or batch build, is
+/// `build_identifier_form_refusals`.
 #[tokio::test]
-async fn an_id_that_names_no_project_is_answered_on_the_build() {
+async fn an_id_that_names_no_build_is_refused_before_any_record_is_read() {
     let router = emulator();
     create_project(&router, "retry-boundary", json!({})).await;
     let held = start_build(&router, "retry-boundary").await;
 
-    let cases: &[(&str, String)] = &[
+    let malformed: &[(&str, String)] = &[
         ("a bare project name", "retry-boundary".to_string()),
         (
             "a second half that is not a uuid",
@@ -206,13 +211,9 @@ async fn an_id_that_names_no_project_is_answered_on_the_build() {
             "a second half one hex digit short of a uuid",
             "retry-boundary:00000000-0000-8000-8000-00000000000".to_string(),
         ),
-        (
-            "the build's ARN form",
-            expected_arn(&format!("build/{held}")),
-        ),
     ];
 
-    for (case, requested) in cases {
+    for (case, requested) in malformed {
         let (status, body) = call(&router, "RetryBuild", json!({"id": requested})).await;
         assert_eq!(
             status, 400,
@@ -220,25 +221,42 @@ async fn an_id_that_names_no_project_is_answered_on_the_build() {
         );
         assert_eq!(
             error_type(&body),
-            "ResourceNotFoundException",
-            "case {case:?}: expected ResourceNotFoundException, got {body}"
+            "InvalidInputException",
+            "case {case:?}: expected InvalidInputException, got {body}"
         );
         assert_eq!(
             body["message"],
-            json!(format!(
-                "Build cannot be found: {}",
-                expected_arn(&format!("build/{requested}"))
-            )),
-            "case {case:?}: the refusal must name the build the id addresses, got {body}"
+            json!(state::INVALID_BUILD_ID_MESSAGE),
+            "case {case:?}: the refusal must state CodeBuild's invalid-build-id sentence, \
+             got {body}"
         );
     }
 
-    // The one build that was started is untouched, and nothing was minted beside it.
+    // Nothing was minted by any refused retry: the account still holds the one build that
+    // was started, read back through the store the handlers write.
     let (_, listed) = call(&router, "ListBuilds", json!({})).await;
     assert_eq!(
         listed_ids(&listed),
-        vec![held],
+        vec![held.clone()],
         "a refused retry must persist no build, got {listed}"
+    );
+
+    // The build's ARN form names that build, so a retry addressed by it restarts it: the
+    // value is an identifier, not a malformed one.
+    let (status, retried) = call(
+        &router,
+        "RetryBuild",
+        json!({"id": expected_arn(&format!("build/{held}"))}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a retry addressed by the build's ARN: expected 200, got {status} with {retried}"
+    );
+    assert_eq!(
+        retried["build"]["projectName"],
+        json!("retry-boundary"),
+        "the retry must build the project the ARN's build belongs to, got {retried}"
     );
 }
 

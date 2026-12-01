@@ -242,12 +242,14 @@ async fn an_identifier_list_naming_nothing_is_refused_in_codebuilds_own_words() 
     // The same member NAME on another operation carries another kind of identifier
     // (`BatchGetFleetsInput$names` targets `FleetNames`, not `ProjectNames`), and
     // CodeBuild's sentence for that list is not recorded — so it keeps the shared
-    // constraint envelope naming the member and the constraint it failed.
+    // constraint envelope naming the member and the constraint it failed. The value that
+    // envelope states is the LIST the request carried, which for a request that carried
+    // nothing in it is the empty list.
     for (form, body, expected) in [
         (
             "an empty list",
             json!({"names": []}),
-            "1 validation error detected: Value '0 items' at 'names' failed to satisfy \
+            "1 validation error detected: Value '[]' at 'names' failed to satisfy \
              constraint: Member must have length greater than or equal to 1",
         ),
         (

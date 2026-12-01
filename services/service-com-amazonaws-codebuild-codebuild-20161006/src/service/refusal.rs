@@ -27,6 +27,16 @@ use aws_smithy_schema_server::{Violation, ViolationKind};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
+/// The error CODE every refusal of a request this service could not accept carries.
+///
+/// CodeBuild states such a request as `InvalidInputException` ("The input value that was
+/// provided is not valid"), the client-input error every operation in its model declares;
+/// the framework's default code is a synthetic `ValidationException` no CodeBuild client
+/// branches on. Named once, because two seams answer such a refusal —
+/// `Service::override_refusal` and the collection-quoting pass
+/// ([`super::quoted_collection`]) — and one request must not be given two codes.
+pub(super) const REFUSAL_CODE: &str = "InvalidInputException";
+
 /// The whole message for a request refused by the constraint walk, as CodeBuild words
 /// it.
 ///
@@ -36,16 +46,50 @@ use std::sync::LazyLock;
 /// walk's own order decides the sentence. Everything else is the shared envelope, with
 /// each clause rendered as this service renders it ([`stated_clause`]).
 pub(super) fn message(violations: &[Violation]) -> String {
-    if let Some(stated) = violations.iter().find_map(codebuild_sentence) {
+    let stated: Vec<(Violation, Option<String>)> = violations
+        .iter()
+        .map(|violation| (violation.clone(), None))
+        .collect();
+    message_quoting(&stated, super::served_operation::served_input())
+}
+
+/// [`message`] for the seam that holds the input shape the violations were found against — and
+/// the COLLECTION a clause about a collection member quotes, which only the request carries.
+///
+/// Each violation is paired with the collection a clause stated at its member quotes, or `None`
+/// where the framework's own rendering of the value stands
+/// (`service_common::validation_message::quoting_the_submitted_collection` is what decides
+/// which). The pairing is what keeps the two halves apart: a sentence of CodeBuild's OWN is
+/// chosen from the violation as the WALK found it — the walk's `<n> items` summary is how an
+/// empty list and an over-long one are told apart — while the shared envelope's clause states
+/// the quoted collection.
+///
+/// The one seam the collection-quoting layer needs ([`super::quoted_collection`]): it re-reads
+/// the request for ITS operation, so both the input and the collections are in hand there, and
+/// a sentence keyed to a member of one operation's input must be reachable from both seams or
+/// the two would word one refusal differently. `input` of `None` is "no operation's input" —
+/// the refusal the router raises before any operation is reached — where the shared envelope
+/// stands.
+pub(super) fn message_quoting(
+    violations: &[(Violation, Option<String>)],
+    input: Option<&'static Schema>,
+) -> String {
+    if let Some(stated) = violations
+        .iter()
+        .find_map(|(violation, _)| codebuild_sentence(violation, input))
+    {
         return stated;
     }
-    let stated: Vec<Violation> = violations.iter().map(stated_clause).collect();
+    let stated: Vec<Violation> = violations
+        .iter()
+        .map(|(violation, quoted)| stated_clause(violation, quoted.as_deref()))
+        .collect();
     aws_smithy_schema_server::envelope(&stated).unwrap_or_else(|| "Invalid input".to_string())
 }
 
 /// The sentence CodeBuild states for `violation`, when that violation is of a rule it
 /// words itself rather than through the constraint envelope.
-fn codebuild_sentence(violation: &Violation) -> Option<String> {
+fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> Option<String> {
     let path = member_path_of(&violation.path);
     match &violation.kind {
         // A request that carries no project identifier at all on an operation whose input
@@ -72,8 +116,8 @@ fn codebuild_sentence(violation: &Violation) -> Option<String> {
         // states in one sentence naming the KIND of identifier the list holds. A project
         // NAME that is itself empty is the sibling rule: an identifier of no resource.
         ViolationKind::MissingRequiredMember | ViolationKind::MinLength(_) => {
-            empty_identifier_list_sentence(violation, &path)
-                .or_else(|| empty_project_name_sentence(violation, &path))
+            empty_identifier_list_sentence(violation, &path, input)
+                .or_else(|| empty_project_name_sentence(violation, &path, input))
                 .map(str::to_string)
         }
         // An input list of resource identifiers longer than the model lets a request
@@ -353,7 +397,11 @@ const PROJECT_NAME_LIST_MEMBERS: [(&str, &str); 1] = [("BatchGetProjectsInput", 
 /// name on the operations that create or change one — `CreateProject$name` carries the model's
 /// own `@pattern` and `@length(min: 2)`, whose refusals are stated by the rules keyed to those
 /// traits, and nothing records this sentence for them.
-fn empty_project_name_sentence(violation: &Violation, path: &str) -> Option<&'static str> {
+fn empty_project_name_sentence(
+    violation: &Violation,
+    path: &str,
+    input: Option<&'static Schema>,
+) -> Option<&'static str> {
     if !matches!(violation.kind, ViolationKind::MinLength(_))
         || violation.value.as_deref() != Some("")
     {
@@ -362,8 +410,7 @@ fn empty_project_name_sentence(violation: &Violation, path: &str) -> Option<&'st
     if path == PROJECT_IDENTIFIER_PATH {
         return Some(EMPTY_PROJECT_NAME_MESSAGE);
     }
-    let input = super::served_operation::served_input()?;
-    let shape = input.shape_id().shape_name();
+    let shape = input?.shape_id().shape_name();
     PROJECT_NAME_LIST_MEMBERS
         .iter()
         .any(|(input_shape, member)| *input_shape == shape && *member == path)
@@ -377,7 +424,11 @@ fn empty_project_name_sentence(violation: &Violation, path: &str) -> Option<&'st
 /// violation of another kind, a list of identifiers whose sentence is not recorded, a
 /// member of another input, and — outside a served request — any violation at all, since
 /// which input the path names is then unknown.
-fn empty_identifier_list_sentence(violation: &Violation, path: &str) -> Option<&'static str> {
+fn empty_identifier_list_sentence(
+    violation: &Violation,
+    path: &str,
+    input: Option<&'static Schema>,
+) -> Option<&'static str> {
     match &violation.kind {
         // Omitted, or sent as JSON `null`: the deserializer reports the member absent.
         ViolationKind::MissingRequiredMember => {}
@@ -388,8 +439,7 @@ fn empty_identifier_list_sentence(violation: &Violation, path: &str) -> Option<&
         ViolationKind::MinLength(_) if collection_size(violation) == Some(0) => {}
         _ => return None,
     }
-    let input = super::served_operation::served_input()?;
-    let shape = input.shape_id().shape_name();
+    let shape = input?.shape_id().shape_name();
     EMPTY_IDENTIFIER_LIST_SENTENCES
         .iter()
         .find(|(input_shape, member, _)| *input_shape == shape && *member == path)
@@ -422,20 +472,22 @@ const SORT_KEY_PATH: &str = "sortBy";
 ///
 /// Every batch operation of this service takes exactly one such member, and these are
 /// their names: `ids` (`BuildIds` on the build read and delete, `BuildBatchIds`,
-/// `SandboxIds`), `names` (`ProjectNames`, `FleetNames`), `reportGroupArns`,
-/// `reportArns` and `commandExecutionIds`. Keyed to them rather than applied to every
-/// collection the model bounds, because this service bounds lists that are NOT identifier
-/// lists — a project's `tags` (`TagList`, max 50), its `secondarySources`
-/// (`ProjectSources`, max 12) and their siblings — and a request refused for one of those
-/// is not a request whose resource list was too long, so it keeps the shared constraint
-/// envelope naming the member and the constraint it failed.
-const IDENTIFIER_LIST_PATHS: [&str; 5] = [
-    "ids",
-    "names",
-    "reportGroupArns",
-    "reportArns",
-    "commandExecutionIds",
-];
+/// `SandboxIds`), `names` (`ProjectNames`, `FleetNames`), `reportGroupArns` and
+/// `reportArns`. Keyed to them rather than applied to every collection the model bounds,
+/// because this service bounds lists that are NOT identifier lists — a project's `tags`
+/// (`TagList`, max 50), its `secondarySources` (`ProjectSources`, max 12) and their
+/// siblings — and a request refused for one of those is not a request whose resource list
+/// was too long, so it keeps the shared constraint envelope naming the member and the
+/// constraint it failed.
+///
+/// The command executions a sandbox ran are addressed by a list of their own
+/// (`BatchGetCommandExecutionsInput$commandExecutionIds`, `CommandExecutionIds`) and are NOT
+/// among them: recorded behaviour refuses a list of them past its maximum with the shared
+/// constraint envelope — naming the member, quoting the list the request sent and stating
+/// the model's bound — rather than with this sentence, so the sandbox operations keep that
+/// envelope.
+const IDENTIFIER_LIST_PATHS: [&str; 4] =
+    ["ids", "names", "reportGroupArns", "reportArns"];
 
 /// `true` when `violation` is a value outside the model's `SortOrderType` value set.
 ///
@@ -579,8 +631,9 @@ fn range_of(member: &Schema) -> Option<RangeTrait> {
     carried.as_any().downcast_ref::<RangeTrait>().copied()
 }
 
-/// `violation` with the offending value rendered in the wire form of the member's
-/// own modelled type, and an enumerated value set stated in the order CodeBuild
+/// `violation` with the three halves this service states its own way: the COLLECTION a clause
+/// about a collection member quotes, the offending value rendered in the wire form of the
+/// member's own modelled type, and an enumerated value set stated in the order CodeBuild
 /// states it.
 ///
 /// AWS states a constraint violation as `Value '<value>' at '<member path>' failed
@@ -592,8 +645,22 @@ fn range_of(member: &Schema) -> Option<RangeTrait> {
 /// for exactly the members [`floating_point_member_paths`] reports as floating
 /// point. Every other violation — and any value that is not a number — keeps the value
 /// the framework worded it with.
-fn stated_clause(violation: &Violation) -> Violation {
-    let stated = sorted_value_set(violation);
+///
+/// `quoted` is the collection the request submitted at this member, where a clause about a
+/// collection states one ([`message_quoting`]): the framework's walk checks a `@length` on the
+/// member before it descends into the elements, so the value it stores there is a SUMMARY of
+/// the collection's size and not a value any caller sent. A collection quoted on purpose is
+/// not a value the walk withheld, so the clause states it.
+fn stated_clause(violation: &Violation, quoted: Option<&str>) -> Violation {
+    let stated = stated_value_set(violation);
+    let stated = match quoted {
+        Some(collection) => Violation {
+            value: Some(collection.to_string()),
+            sensitive: false,
+            ..stated
+        },
+        None => stated,
+    };
     let Some(shown) = stated.value.as_deref() else {
         return stated;
     };
@@ -611,23 +678,22 @@ fn stated_clause(violation: &Violation) -> Violation {
     }
 }
 
-/// `violation` with an enumerated value set stated in ascending order.
+/// `violation` with an enumerated type's value set stated in the order CodeBuild lists it:
+/// the order the front door's own TABLE of those values is walked, which is
+/// `::service_common::validation_message::in_hashed_enum_order`.
 ///
-/// CodeBuild lists the values of an enumerated type in that order rather than in the
-/// order its model declares them (recorded behaviour: `ProjectVisibilityType` is
-/// declared `PUBLIC_READ, PRIVATE` and stated as `[PRIVATE, PUBLIC_READ]`), and the
-/// order is part of the sentence a client matches on. A violation of any other kind is
-/// left exactly as the framework worded it.
-fn sorted_value_set(violation: &Violation) -> Violation {
-    let ViolationKind::EnumValue(allowed) = &violation.kind else {
-        return violation.clone();
-    };
-    let mut stated: Vec<String> = allowed.clone();
-    stated.sort();
-    Violation {
-        kind: ViolationKind::EnumValue(stated),
-        ..violation.clone()
-    }
+/// Neither the order the model declares a type's values in nor a sorted one: the admissible
+/// values are held in a table keyed on each value's own text, and the refusal enumerates that
+/// table. Recorded behaviour for both types a recording of this service pins —
+/// `RetryBuildBatchType`, declared `RETRY_ALL_BUILDS, RETRY_FAILED_BUILDS` and stated
+/// `[RETRY_FAILED_BUILDS, RETRY_ALL_BUILDS]`, and `ProjectVisibilityType`, declared
+/// `PUBLIC_READ, PRIVATE` and stated `[PRIVATE, PUBLIC_READ]` — and the order is part of the
+/// sentence a client matches on. Computed from the declared values themselves, so it belongs
+/// to the enumerated TYPE rather than to a member or an operation: one type is listed alike
+/// wherever it is carried, and a type the model gains needs no entry anywhere. A violation of
+/// any other kind is left exactly as the framework worded it.
+fn stated_value_set(violation: &Violation) -> Violation {
+    ::service_common::validation_message::in_hashed_enum_order(violation)
 }
 
 /// The validation paths, across every input in [`super::INPUT_SCHEMAS`], of the members

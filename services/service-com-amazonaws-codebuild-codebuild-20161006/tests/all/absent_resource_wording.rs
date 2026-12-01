@@ -283,9 +283,10 @@ async fn acting_on_one_absent_project_states_that_operations_terminated_sentence
 /// named by its MODELLED shape name, the id echoed exactly as the request sent it, and no
 /// trailing period.
 ///
-/// The rows span the forms such an id takes: the documented `<project>:<uuid>` shape, one
-/// of a project that was never created, a bare project name, a batch build's ARN form, and
-/// a held batch build's id with a suffix.
+/// The rows span the forms such an id takes: the documented `<project>:<uuid>` shape, one of a
+/// project that was never created, and the batch build's own ARN form carrying such an id. A
+/// value that is no batch build identifier at all is the OTHER class entirely — refused as bad
+/// input before any lookup, which `build_identifier_form_refusals` covers — so none is here.
 #[tokio::test]
 async fn an_absent_batch_build_is_named_by_its_modelled_shape_name() {
     let router = emulator();
@@ -300,21 +301,20 @@ async fn an_absent_batch_build_is_named_by_its_modelled_shape_name() {
         .unwrap_or_else(|| panic!("StartBuildBatch must report an id, got {answer}"))
         .to_string();
 
-    let cases: [(&str, String); 5] = [
+    let never_minted = "batch-proj:00000000-0000-8000-8000-000000000000";
+    let cases: [(&str, String); 3] = [
         (
             "the documented shape, never minted",
-            "batch-proj:00000000-0000-8000-8000-000000000000".to_string(),
+            never_minted.to_string(),
         ),
         (
             "a project that was never created",
             "no-such-proj:3f3ec2b3-57b1-4a16-9a6a-4a4d2b9c9a11".to_string(),
         ),
-        ("a bare project name", "batch-proj".to_string()),
         (
-            "a batch build's ARN form",
-            expected_arn(&format!("build/{held}")),
+            "a batch build's ARN form, never minted",
+            expected_arn(&format!("build-batch/{never_minted}")),
         ),
-        ("a held id with a suffix", format!("{held}-not-this-one")),
     ];
 
     for (case, id) in &cases {

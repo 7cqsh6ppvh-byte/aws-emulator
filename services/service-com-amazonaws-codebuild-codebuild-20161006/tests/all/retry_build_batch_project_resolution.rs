@@ -9,14 +9,15 @@
 //! resolves the PROJECT that id names before the record the id addresses, because what a
 //! retry runs again is that project's work — so with the project absent the refusal reports
 //! the project by its ARN, whether or not a record is held under the id, and the batch half
-//! of the id is never named. A value that carries no uuid half names no project, so such a
-//! request is answered on the record it addresses; a project that IS held reports the batch
-//! build as the absent resource.
+//! of the id is never named; a project that IS held reports the batch build as the absent
+//! resource. A value that carries no uuid half addresses no batch build at all, so it is
+//! refused as bad input before any record is read.
 //!
 //! Every refusal is read back against the store: what a refused call must not change is
 //! asserted through the implemented readers.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_codebuild_codebuild_20161006::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::project_build_lifecycle::{
@@ -178,40 +179,34 @@ async fn a_batch_retry_whose_project_is_absent_is_refused_on_the_project() {
     }
 }
 
-/// The boundary of the same rule: a value that carries no uuid half names no project, and
-/// a project that IS held has nothing absent but the batch build — so both are answered on
-/// the BATCH, by the identifier the request gave exactly as given.
+/// The boundary of the same rule: an identifier is resolved by FORM before any record is read,
+/// so a value that carries no uuid half addresses no batch build at all and is refused as bad
+/// input, while a value that DOES address one — a well-formed id of a held project, or the
+/// batch build's own ARN form — is answered on the BATCH.
 ///
-/// The table spans the forms such a value takes: a well-formed id of a held project
-/// denoting no batch build, a bare project name, a second half that is not a uuid, one a
-/// hex digit short of one, and the batch build's ARN form.
+/// The table spans both halves: a well-formed id of a held project denoting no batch build and
+/// the ARN form of such an id, against the forms a value of neither form takes. The form rule
+/// itself, over every operation that addresses one build or batch build, is
+/// `build_identifier_form_refusals`.
 #[tokio::test]
 async fn an_id_whose_project_is_held_is_answered_on_the_batch_build() {
     let router = emulator();
     create_project(&router, "retry-batch-held", batch_project_running("false")).await;
     let held = start_build_batch(&router, "retry-batch-held").await;
 
-    let cases: &[(&str, String)] = &[
+    let absent = format!("retry-batch-held:{}", synthetic_uuid(1));
+    let addressing: &[(&str, String)] = &[
         (
             "a well-formed id of a held project denoting no batch build",
-            format!("retry-batch-held:{}", synthetic_uuid(1)),
-        ),
-        ("a bare project name", "retry-batch-held".to_string()),
-        (
-            "a second half that is not a uuid",
-            "retry-batch-held:not-a-uuid".to_string(),
+            absent.clone(),
         ),
         (
-            "a second half one hex digit short of a uuid",
-            "retry-batch-held:00000000-0000-8000-8000-00000000000".to_string(),
-        ),
-        (
-            "the batch build's ARN form",
-            expected_arn(&format!("build-batch/{held}")),
+            "the ARN form of such an id",
+            expected_arn(&format!("build-batch/{absent}")),
         ),
     ];
 
-    for (case, requested) in cases {
+    for (case, requested) in addressing {
         let (status, body) = call(&router, "RetryBuildBatch", json!({"id": requested})).await;
         assert_eq!(
             status, 400,
@@ -226,6 +221,37 @@ async fn an_id_whose_project_is_held_is_answered_on_the_batch_build() {
             body["message"],
             json!(format!("BuildBatch cannot be found: {requested}")),
             "case {case:?}: the refusal must name the batch build the id addresses, got {body}"
+        );
+    }
+
+    let malformed: &[(&str, String)] = &[
+        ("a bare project name", "retry-batch-held".to_string()),
+        (
+            "a second half that is not a uuid",
+            "retry-batch-held:not-a-uuid".to_string(),
+        ),
+        (
+            "a second half one hex digit short of a uuid",
+            "retry-batch-held:00000000-0000-8000-8000-00000000000".to_string(),
+        ),
+    ];
+
+    for (case, requested) in malformed {
+        let (status, body) = call(&router, "RetryBuildBatch", json!({"id": requested})).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_type(&body),
+            "InvalidInputException",
+            "case {case:?}: expected InvalidInputException, got {body}"
+        );
+        assert_eq!(
+            body["message"],
+            json!(state::INVALID_BUILD_BATCH_ID_MESSAGE),
+            "case {case:?}: the refusal must state CodeBuild's invalid-batch-id sentence, \
+             got {body}"
         );
     }
 

@@ -136,22 +136,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        let region = crate::state::request_region(ctx.parts());
+        // Classified by FORM before anything is read: `id` is typed only `NonEmptyString`,
+        // so a value that is neither a build id nor the ARN carrying one addresses no build
+        // that could ever exist, and there is nothing to stop — refused ahead of the lookup
+        // rather than reported as a build this account does not hold, which would invite a
+        // caller to wait for a resource that can never appear. An ARN naming another Region
+        // than the one this call was signed for is refused there too: it addresses no build
+        // this call could reach. The rule is `crate::state::build_identifier_violation`,
+        // shared with every other build-addressing operation.
+        if let Some(message) = crate::state::build_identifier_violation(&input.id, &region) {
+            return Err(StopBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // A build is named by its ARN wherever this service reports one, so an id given in
+        // that form names the same record (`crate::state::build_store_id`) — the rewrite
+        // `BatchGetBuilds` applies to every entry it resolves.
+        let build_id = crate::state::build_store_id(&input.id).to_string();
+
         // A build the clock already finished keeps the outcome it reached, so the runs it
         // owes are performed before this call decides anything — from here, where the
         // object store those runs reach can be reached.
-        crate::state::settle_due_builds(
-            ctx.callback(),
-            &*self.engine,
-            &state,
-            &crate::state::request_region(ctx.parts()),
-        )
-        .await;
+        crate::state::settle_due_builds(ctx.callback(), &*self.engine, &state, &region).await;
         // The stop itself is one critical section, taken as a BLOCK so the guard is
         // released at its end — before the publications below, which reach other services.
         let (build, stopped) = {
             let mut guard = state.lock();
 
-            let Some(stored) = guard.builds.get_mut(&input.id) else {
+            let Some(stored) = guard.builds.get_mut(&build_id) else {
                 return Err(StopBuildErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         // CodeBuild names an absent build by the id the request gave,
@@ -177,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .project_name
                 .clone()
                 .or_else(|| {
-                    crate::state::project_name_from_resource_id(&input.id).map(str::to_string)
+                    crate::state::project_name_from_resource_id(&build_id).map(str::to_string)
                 })
                 .unwrap_or_default();
             let stopped = stored.stop(&project_name, now);
@@ -188,12 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::publish_completed_builds(&*self.engine, stopped.as_slice());
         // The status this call moved the build into is published onto the account's default
         // event bus, with the guard no longer held (`crate::state::build_events`).
-        crate::state::publish_build_state_changes(
-            ctx.callback(),
-            &state,
-            &crate::state::request_region(ctx.parts()),
-        )
-        .await;
+        crate::state::publish_build_state_changes(ctx.callback(), &state, &region).await;
 
         Ok(StopBuildOutput { build: Some(build) })
     }

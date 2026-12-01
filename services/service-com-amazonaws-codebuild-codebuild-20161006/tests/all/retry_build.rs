@@ -720,13 +720,20 @@ async fn a_retry_with_nothing_to_restart_is_refused() {
             "ResourceNotFoundException",
         ),
         (
+            // No build is keyed by a bare project name, so the value addresses no build at
+            // all and is refused on FORM ahead of the lookup
+            // (`build_identifier_form_refusals`).
             "a project name used as a build id",
             json!({"id": "retry-refused"}),
-            "ResourceNotFoundException",
+            "InvalidInputException",
         ),
         (
-            "the id of another account's ARN form",
-            json!({"id": expected_arn(&format!("build/{}", live["id"].as_str().unwrap_or_default()))}),
+            // The ARN form DOES name a build, so it is resolved: this one names a build
+            // nobody started, which is the absent-resource class.
+            "the ARN form of a build nobody started",
+            json!({
+                "id": expected_arn("build/retry-refused:00000000-0000-0000-0000-000000000001")
+            }),
             "ResourceNotFoundException",
         ),
         (

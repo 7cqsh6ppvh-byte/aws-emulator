@@ -157,13 +157,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The model puts no `@required` on `id`, so the boundary validator lets a request
         // without one through: "Specifies the identifier of the batch build to restart" is
-        // the whole request, and there is no batch build to restart without it, so it is
-        // refused here naming the member.
-        let Some(batch_id) = input.id.clone() else {
+        // the whole request, and there is no batch build to restart without it. CodeBuild
+        // enforces it at the SERVICE level and states what the member takes — the batch
+        // build's id or its ARN — rather than the structural required-member clause, which
+        // would claim a model constraint the model does not declare
+        // (`crate::state::BUILD_BATCH_IDENTIFIER_REQUIRED_MESSAGE`).
+        let Some(requested_id) = input.id.clone() else {
             return Err(invalid_input(
-                "Value at 'id' failed to satisfy constraint: Member must not be null".to_string(),
+                crate::state::BUILD_BATCH_IDENTIFIER_REQUIRED_MESSAGE.to_string(),
             ));
         };
+        // Classified by FORM before anything is read, the way `crate::ops::retry_build`
+        // classifies the single build's identifier: a value that is neither a batch build id
+        // nor the ARN carrying one addresses no batch build that could ever exist, and an ARN
+        // naming another Region than this call was signed for addresses no batch build this
+        // call could reach, so both are refused ahead of the lookup rather than reported as a
+        // batch build this account does not hold
+        // (`crate::state::build_batch_identifier_violation`).
+        if let Some(message) =
+            crate::state::build_batch_identifier_violation(&requested_id, &region)
+        {
+            return Err(invalid_input(message));
+        }
+        // An id given as the batch build's ARN names the same record its id does
+        // (`crate::state::build_batch_store_id`), so the retry resolves either form.
+        let batch_id = crate::state::build_batch_store_id(&requested_id).to_string();
 
         // The runs the clock owes are performed BEFORE the critical section, from here,
         // where the object store those runs reach can be reached: the record this retry is
@@ -204,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .settled_build_batch(&batch_id, now)
                 .map(|stored| stored.build_batch.clone())
             else {
-                return Err(build_batch_not_found(&batch_id));
+                return Err(build_batch_not_found(&requested_id));
             };
 
             // Every batch build this service mints belongs to a project: that project is
@@ -429,7 +447,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Unreachable: the record was read above under this very guard, which has
                 // not been released since. It is answered rather than assumed, so no success
                 // is reported for a restart nothing persisted.
-                return Err(build_batch_not_found(&batch_id));
+                return Err(build_batch_not_found(&requested_id));
             };
             stored.build_batch = build_batch.clone();
             stored.start_millis = now;

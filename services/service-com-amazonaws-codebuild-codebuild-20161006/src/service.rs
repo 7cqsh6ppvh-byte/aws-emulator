@@ -44,12 +44,16 @@
 
 use aws_smithy_schema::Schema;
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
 /// How this service words a request the framework refused before any handler ran.
 mod refusal;
+
+/// The one half of such a refusal the seam above cannot state: the COLLECTION a clause about
+/// a collection member is about, which only the request carries.
+mod quoted_collection;
 
 /// Which operation is serving the request, for the refusal wording that is a fact about
 /// the operation rather than about the constraint alone.
@@ -66,6 +70,12 @@ mod unreadable_body;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The operations served through the collection-quoting pass ([`quoted_collection`]),
+    /// held here because [`Service::override_operation`] hands the router a BORROW of one of
+    /// them. The wrappers hold no engine and no operation instance: a request none of them
+    /// refuses is served by the generated table's own instance, so there is no second copy of
+    /// any operation and no second store.
+    quoted_collections: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -75,6 +85,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            quoted_collections: quoted_collection::quoting_submitted_collections::<Eng>(),
         }
     }
 }
@@ -116,7 +127,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Every other request is served exactly as the generated table serves it, with the
         // operation it named in scope for the run — which is what lets [`refusal`] state a
         // sentence that depends on WHICH operation's member was refused
-        // ([`served_operation`]).
+        // ([`served_operation`]). An operation whose input declares a collection the model
+        // BOUNDS is served through one layer more, so a clause about that collection states
+        // the collection the request carried rather than the framework's count of it
+        // ([`quoted_collection`]); that layer serves every request it does not refuse through
+        // the same scope, so nothing else about such a request differs.
+        if let Some(quoting) = self
+            .entry
+            .protocol()
+            .routing_key(req)
+            .ok()
+            .and_then(|key| self.quoted_collections.get(key))
+        {
+            return Some(quoting);
+        }
         if ::service_common::restated_refusal::routes(self.definition(), req) {
             return Some(&served_operation::SERVED_OPERATION_LAYER);
         }
@@ -134,7 +158,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // envelope naming the member and the constraint it failed.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
-                code: "InvalidInputException".to_string(),
+                code: refusal::REFUSAL_CODE.to_string(),
                 message: refusal::message(violations),
             }),
             // Authentication is the framework's answer to give, not this service's.

@@ -157,18 +157,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The model puts no `@required` on `id`, so the boundary validator lets a
         // request without one through: "Specifies the identifier of the build to
         // restart" is the whole request, and there is no build to restart without
-        // it, so it is refused here naming the member.
-        let Some(build_id) = input.id.clone() else {
+        // it. CodeBuild enforces it at the SERVICE level and states what the member
+        // takes — a build's id or its ARN — rather than the structural
+        // required-member clause, which would claim a model constraint the model does
+        // not declare (`crate::state::BUILD_IDENTIFIER_REQUIRED_MESSAGE`).
+        let Some(requested_id) = input.id.clone() else {
             return Err(RetryBuildErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(
-                        "Value at 'id' failed to satisfy constraint: Member must not be null"
-                            .to_string(),
-                    ),
+                    message: Some(crate::state::BUILD_IDENTIFIER_REQUIRED_MESSAGE.to_string()),
                 },
             )
             .into());
         };
+        // Classified by FORM before anything is read, the way `crate::ops::stop_build`
+        // classifies the identifier it is given: a value that is neither a build id nor the
+        // ARN carrying one addresses no build that could ever exist, and an ARN naming
+        // another Region than this call was signed for addresses no build this call could
+        // reach, so both are refused ahead of the lookup rather than reported as a build this
+        // account does not hold.
+        if let Some(message) = crate::state::build_identifier_violation(&requested_id, &region) {
+            return Err(RetryBuildErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // An id given as the build's ARN names the same record its id does
+        // (`crate::state::build_store_id`), so the retry resolves either form.
+        let build_id = crate::state::build_store_id(&requested_id).to_string();
 
         // ONE critical section: reading the build to retry, allocating the new
         // build's number, linking the two and recording the token have to be atomic

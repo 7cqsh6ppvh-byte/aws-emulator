@@ -1488,18 +1488,24 @@ async fn retry_build_batch_refuses_a_batch_build_it_cannot_restart() {
             ),
             Target::Unnamed => (
                 "InvalidInputException",
-                "Value at 'id' failed to satisfy constraint: Member must not be null".to_string(),
+                // The model marks `id` neither `@required` nor with a message, so CodeBuild
+                // enforces the identifier at the SERVICE level and states what the member
+                // takes rather than a structural required-member clause.
+                state::BUILD_BATCH_IDENTIFIER_REQUIRED_MESSAGE.to_string(),
             ),
             // `retryType` is the modelled enum `RetryBuildBatchType`, so a value outside
             // its set is refused by the shared constraint envelope before the handler
-            // runs — the retry is never performed for one.
+            // runs — the retry is never performed for one. The envelope lists the type's
+            // values in the order CodeBuild lists them, which is neither the model's
+            // declaration order nor a sorted one; that order is pinned as a literal by
+            // `build_identifier_form_refusals`, which this row reads it from.
             Target::UnmodelledRetryType => (
                 "InvalidInputException",
                 format!(
                     "1 validation error detected: Value '{UNMODELLED_RETRY_TYPE}' at \
                      'retryType' failed to satisfy constraint: Member must satisfy enum \
                      value set: [{}]",
-                    RETRY_BUILD_BATCH_TYPE_VALUES.join(", ")
+                    crate::build_identifier_form_refusals::STATED_RETRY_TYPE_VALUE_SET
                 ),
             ),
         };
