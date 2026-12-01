@@ -18,7 +18,9 @@
 //! size and the shape of the resource; and the wording is per-operation, so
 //! `GetMatchingWorkflow`'s not-found text, `DeleteMatchingWorkflow`'s and
 //! `StartMatchingJob`'s are three different strings, and two `Delete*` success texts
-//! need not even share their capitalization.
+//! need not even share their capitalization. The paths that address a workflow's JOBS
+//! answer the sentence form for an absent workflow, invariant over the form of the
+//! `workflowName` label and over the page the caller asked for.
 //!
 //! Each table row differs along what the rule generalises over: the resource name
 //! (every character class the modelled `EntityName` pattern `^[a-zA-Z_0-9-]*$`
@@ -31,9 +33,13 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use crate::id_mapping_workflow_lifecycle::{
+    create_id_mapping_workflow, get_id_mapping_workflow, list_id_mapping_jobs, rule_based,
+    ATTRIBUTE_MATCHING_MODELS, ID_NAMESPACE_TYPES, RECORD_MATCHING_MODELS, RULE_DEFINITION_TYPES,
+};
 use crate::matching_job_lifecycle::start_matching_job;
 use crate::schema_mapping_workflow_lifecycle::{
-    assert_error_shape, glue_table_arn, role_arn, string_member, Emulator, Reply,
+    assert_error_shape, expected_arn, glue_table_arn, role_arn, string_member, Emulator, Reply,
 };
 
 /// The message AWS returns for each path, as a literal here so this suite pins the
@@ -56,6 +62,14 @@ const ID_NAMESPACE_DELETED: &str = "IdNamespace deleted.";
 /// spelling the resource `Workflow`, which is NOT the reader's
 /// [`MATCHING_WORKFLOW_NOT_FOUND`] for the very same missing workflow.
 const START_MATCHING_JOB_WORKFLOW_NOT_FOUND: &str = "Workflow not found.";
+/// `ListIdMappingJobs`'s not-found text, as AWS words it for the jobs collection of an
+/// ID mapping workflow: the same sentence form the START paths answer, spelling the
+/// resource `Workflow`, and NOT the workflow reader's
+/// [`ID_MAPPING_WORKFLOW_NOT_FOUND`] for the very same missing workflow.
+const LIST_ID_MAPPING_JOBS_WORKFLOW_NOT_FOUND: &str = "Workflow not found.";
+/// `GetIdMappingWorkflow`'s own not-found text: the READER form, which names the
+/// resource type the API spells for an ID mapping workflow.
+const ID_MAPPING_WORKFLOW_NOT_FOUND: &str = "IdMappingWorkflow Not Found";
 
 /// A DELETE path's text is a template over the request: the `@httpLabel` the caller
 /// asked for is substituted into it.
@@ -195,6 +209,151 @@ fn assert_error(case: &str, reply: &Reply, status: u16, code: &str, message: &st
         message,
         "case {case:?}: expected the message {message:?}, got {:?}",
         reply.body
+    );
+}
+
+/// The paging query strings the jobs listing is asked with. `maxResults` is modelled
+/// `range 1..25`, so the two bounds and "no bound at all" are the forms a caller sends;
+/// a `nextToken` is deliberately not among them, because an unissued token is refused
+/// before any workflow is looked up.
+const JOBS_LISTING_QUERIES: &[&str] = &["", "?maxResults=1", "?maxResults=25"];
+
+/// A `CreateIdMappingWorkflow` request for `name` over `sources` ID namespaces, so the
+/// workflow it creates references no schema mapping of its own.
+fn id_mapping_workflow_request(name: &str, sources: usize) -> Value {
+    let input_sources: Vec<Value> = (0..sources)
+        .map(|index| {
+            json!({
+                "inputSourceARN": expected_arn("idnamespace", &format!("ns_{index}")),
+                "type": ID_NAMESPACE_TYPES[index % ID_NAMESPACE_TYPES.len()],
+            })
+        })
+        .collect();
+    json!({
+        "workflowName": name,
+        "inputSourceConfig": Value::Array(input_sources),
+        "idMappingTechniques": rule_based(
+            RULE_DEFINITION_TYPES[0],
+            ATTRIBUTE_MATCHING_MODELS[0],
+            RECORD_MATCHING_MODELS[0],
+            Some(json!([{ "ruleName": "by email", "matchingKeys": ["email"] }])),
+        ),
+        "roleArn": role_arn(),
+    })
+}
+
+#[tokio::test]
+async fn list_id_mapping_jobs_answers_its_own_not_found_text_not_the_readers() {
+    let emulator = Emulator::new();
+    let mut listing_texts = BTreeSet::new();
+
+    for case in name_cases() {
+        let label = case.case;
+        // Either form of the `workflowName` @httpLabel addresses the same workflow
+        // (`EntityNameOrIdMappingWorkflowArn`), so a name and the ARN of a workflow this
+        // account does not hold both name nothing.
+        let labels = [
+            case.name.clone(),
+            expected_arn("idmappingworkflow", &case.name).replace('/', "%2F"),
+        ];
+        for addressed in &labels {
+            for query in JOBS_LISTING_QUERIES {
+                let refused = list_id_mapping_jobs(&emulator, addressed, query).await;
+                assert_error(
+                    label,
+                    &refused,
+                    404,
+                    "ResourceNotFoundException",
+                    LIST_ID_MAPPING_JOBS_WORKFLOW_NOT_FOUND,
+                );
+                let message = string_member(&refused.body, "message");
+                assert!(
+                    !message.contains(case.name.as_str()),
+                    "case {label:?} {query:?}: the jobs listing's not-found text must not be \
+                     composed from the requested name, got {message:?}"
+                );
+                listing_texts.insert(message);
+            }
+        }
+
+        // The READER of the same missing workflow answers a DIFFERENT string, so no one
+        // constant can serve both paths.
+        let read = get_id_mapping_workflow(&emulator, &case.name).await;
+        assert_error(
+            label,
+            &read,
+            404,
+            "ResourceNotFoundException",
+            ID_MAPPING_WORKFLOW_NOT_FOUND,
+        );
+        assert_ne!(
+            string_member(&read.body, "message"),
+            LIST_ID_MAPPING_JOBS_WORKFLOW_NOT_FOUND,
+            "case {label:?}: ListIdMappingJobs and GetIdMappingWorkflow must not answer the \
+             same not-found text"
+        );
+    }
+
+    assert_eq!(
+        listing_texts.len(),
+        1,
+        "ListIdMappingJobs' not-found message must not depend on the workflow it was asked \
+         for, on the form of the label, or on the page it was asked for, saw {listing_texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_workflow_with_no_runs_lists_an_empty_page_not_the_not_found_text() {
+    let emulator = Emulator::new();
+    let mut listing_texts = BTreeSet::new();
+
+    for case in name_cases() {
+        let label = case.case;
+        let request = id_mapping_workflow_request(&case.name, case.sources);
+        let created = create_id_mapping_workflow(&emulator, &request).await;
+        assert_eq!(
+            created.status, 200,
+            "case {label:?}: expected HTTP 200 from CreateIdMappingWorkflow, got {created:?}"
+        );
+
+        // A workflow that exists but was never run is an EMPTY page, not a refusal: the
+        // 404 is about the workflow, never about the number of jobs it holds.
+        for query in JOBS_LISTING_QUERIES {
+            let listed = list_id_mapping_jobs(&emulator, &case.name, query).await;
+            assert_eq!(
+                (listed.status, listed.body["jobs"].as_array().map(Vec::len)),
+                (200, Some(0)),
+                "case {label:?} {query:?}: a workflow with no runs lists an empty page, \
+                 got {listed:?}"
+            );
+        }
+
+        // And once the workflow is gone the listing is refused with the operation's own
+        // text again, whatever page was asked for.
+        let deleted = emulator
+            .call("DELETE", &format!("/idmappingworkflows/{}", case.name), None)
+            .await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {label:?}: expected HTTP 200 from DeleteIdMappingWorkflow, got {deleted:?}"
+        );
+        for query in JOBS_LISTING_QUERIES {
+            let refused = list_id_mapping_jobs(&emulator, &case.name, query).await;
+            assert_error(
+                label,
+                &refused,
+                404,
+                "ResourceNotFoundException",
+                LIST_ID_MAPPING_JOBS_WORKFLOW_NOT_FOUND,
+            );
+            listing_texts.insert(string_member(&refused.body, "message"));
+        }
+    }
+
+    assert_eq!(
+        listing_texts.len(),
+        1,
+        "the refusal after a delete must be the same one text, saw {listing_texts:?}"
     );
 }
 

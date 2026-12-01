@@ -712,8 +712,13 @@ pub(crate) async fn get_id_mapping_job(
 }
 
 /// `GET /idmappingworkflows/{workflowName}/jobs` — `ListIdMappingJobs`, with the query
-/// string a paging caller sends.
-async fn list_id_mapping_jobs(emulator: &Emulator, workflow_name: &str, query: &str) -> Reply {
+/// string a paging caller sends. `pub(crate)` so the sibling message-text suite asks
+/// over the SAME request builder.
+pub(crate) async fn list_id_mapping_jobs(
+    emulator: &Emulator,
+    workflow_name: &str,
+    query: &str,
+) -> Reply {
     emulator
         .call(
             "GET",

@@ -1131,10 +1131,15 @@ pub mod messages {
 
     /// `ListIdMappingJobs`'s `ResourceNotFoundException$message` (HTTP 404) when the
     /// `workflowName` names no ID mapping workflow. The jobs are listed ON a workflow,
-    /// so a missing workflow is reported as such rather than as an empty page; this
-    /// reader's own constant, in the same `<ResourceType> Not Found` form as
-    /// [`GET_ID_MAPPING_JOB_WORKFLOW_NOT_FOUND`].
-    pub const LIST_ID_MAPPING_JOBS_WORKFLOW_NOT_FOUND: &str = "IdMappingWorkflow Not Found";
+    /// so a missing workflow is reported as such rather than as an empty page.
+    ///
+    /// The whole string is this operation's own fixed text as the corpus shows AWS
+    /// wording it: a sentence, spelling the resource `Workflow`, with nothing of the
+    /// request or of the store composed into it — neither the name nor the ARN that was
+    /// asked for. It is deliberately NOT the reader form the workflow readers answer,
+    /// which the same missing workflow reads as
+    /// [`GET_ID_MAPPING_WORKFLOW_NOT_FOUND`] from `GetIdMappingWorkflow`.
+    pub const LIST_ID_MAPPING_JOBS_WORKFLOW_NOT_FOUND: &str = "Workflow not found.";
 
     /// `DeleteIdMappingWorkflowOutput$message` — modelled @required, target `String`,
     /// doc "A successful operation message"

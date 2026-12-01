@@ -1430,7 +1430,8 @@ async fn an_unknown_workflow_or_job_is_refused_with_resource_not_found() {
         unknown_workflow.raw()
     );
     // The jobs are listed ON a workflow, so a workflow that does not exist is reported
-    // as missing rather than as an empty page.
+    // as missing rather than as an empty page — in the jobs collection's OWN text, which
+    // is not the job reader's.
     let unlistable = list_jobs(&router, "never_created", "").await;
     assert_eq!(
         (
@@ -1441,7 +1442,7 @@ async fn an_unknown_workflow_or_job_is_refused_with_resource_not_found() {
         (
             404,
             Some("ResourceNotFoundException"),
-            "IdMappingWorkflow Not Found".to_string(),
+            "Workflow not found.".to_string(),
         ),
         "case listing an unknown workflow: expected the missing workflow, got {} {}",
         unlistable.status,
@@ -1493,7 +1494,7 @@ async fn an_unknown_workflow_or_job_is_refused_with_resource_not_found() {
     let orphan_listing = list_jobs(&router, &workflow, "").await;
     assert_eq!(
         (orphan_listing.status, orphan_listing.text("message")),
-        (404, "IdMappingWorkflow Not Found".to_string()),
+        (404, "Workflow not found.".to_string()),
         "case a deleted workflow: nothing of it is listed, got {} {}",
         orphan_listing.status,
         orphan_listing.raw()
