@@ -211,7 +211,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetOfferTermsOutput {
             locale: Some(locale.to_string()),
-            offer_terms: page.to_vec(),
+            // The document a legal term names is an address a buyer DEREFERENCES before it
+            // accepts the offer, and this emulator serves that document itself, so it is
+            // announced on the address this request arrived on
+            // (`crate::state::catalog_pages`). Every other term carries no address.
+            offer_terms: crate::state::announced_offer_terms(
+                page,
+                &crate::state::announced_page_base(ctx),
+            ),
             next_token,
         })
     }

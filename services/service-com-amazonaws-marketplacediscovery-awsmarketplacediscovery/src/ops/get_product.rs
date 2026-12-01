@@ -199,8 +199,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = store.lock();
 
-        // Where the logo thumbnail this response announces is served: the address THIS
-        // process answers requests at, because this emulator serves that image itself.
+        // Where the addresses this response announces are served — the logo thumbnail, and
+        // every document and image the record publishes (its documentation and other resource
+        // links, its engagement forms and its promotional media): the address THIS process
+        // answers requests at, because this emulator serves them itself.
         let announced = crate::state::announced_page_base(ctx);
 
         let preferred = crate::state::resolve_requested_locale(input.locale.as_deref())
@@ -232,9 +234,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             fulfillment_option_summaries: product.fulfillment_option_summaries(),
             categories: product.categories.clone(),
             highlights: product.highlights.clone(),
-            promotional_media: product.promotional_media.clone(),
-            resources: product.resources.clone(),
-            seller_engagements: product.seller_engagements.clone(),
+            promotional_media: crate::state::announced_promotional_media(
+                &product.promotional_media,
+                &announced,
+            ),
+            resources: crate::state::announced_resources(&product.resources, &announced),
+            seller_engagements: crate::state::announced_engagements(
+                &product.seller_engagements,
+                &announced,
+            ),
             // The listing whose `associatedEntities` name this product: stored on the
             // product as the back-pointer to it, so the two directions cannot disagree.
             listing_id: product.listing_id.clone(),

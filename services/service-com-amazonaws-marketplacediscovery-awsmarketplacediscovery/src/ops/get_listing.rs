@@ -215,8 +215,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = store.lock();
 
-        // Where the addresses this response announces — the listing's logo thumbnail and the
-        // reviews page of each review source that keeps one — are served: the address THIS
+        // Where the addresses this response announces — the listing's logo thumbnail, the
+        // reviews page of each review source that keeps one, and every document and image the
+        // record publishes (its documentation and other resource links, its engagement forms,
+        // its promotional media and its integration guide) — are served: the address THIS
         // process answers requests at, because this emulator serves those pages itself.
         let announced = crate::state::announced_page_base(ctx);
 
@@ -288,21 +290,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             categories: listing.categories.clone(),
             fulfillment_option_summaries: state.listing_fulfillment_option_summaries(listing),
             highlights: listing.highlights.clone(),
-            integration_guide: listing.integration_guide.clone(),
+            integration_guide: listing
+                .integration_guide
+                .as_deref()
+                .map(|guide| crate::state::announced_page(guide, &announced)),
             listing_id: listing.listing_id.clone(),
             listing_name: text.name.clone(),
             logo_thumbnail_url: listing.logo.announced(&announced),
             long_description: text.long_description.clone(),
             pricing_models: state.listing_pricing_models(listing),
             pricing_units: state.listing_pricing_units(listing),
-            promotional_media: listing.promotional_media.clone(),
+            promotional_media: crate::state::announced_promotional_media(
+                &listing.promotional_media,
+                &announced,
+            ),
             publisher: listing.publisher.clone(),
-            resources: listing.resources.clone(),
+            resources: crate::state::announced_resources(&listing.resources, &announced),
             review_summary: listing
                 .reviews
                 .as_ref()
                 .map(|reviews| reviews.announced(&announced)),
-            seller_engagements: listing.seller_engagements.clone(),
+            seller_engagements: crate::state::announced_engagements(
+                &listing.seller_engagements,
+                &announced,
+            ),
             short_description: text.short_description.clone(),
             use_cases: listing.use_cases.clone(),
             // Derived from the offers this listing is sold through, the single record of

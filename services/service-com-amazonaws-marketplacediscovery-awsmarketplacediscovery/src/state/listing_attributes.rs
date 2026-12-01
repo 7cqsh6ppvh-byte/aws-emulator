@@ -31,15 +31,17 @@
 //!   seller publishes the security posture of the service it runs. A listing a buyer deploys
 //!   and runs itself has none.
 //!
-//! The certification mark a trust center names is the one member of an attribute a client
-//! FETCHES rather than displays. It belongs to the certifying BODY rather than to the
-//! marketplace, so it is published at that body's own address, exactly as this catalog
-//! publishes every other piece of media it does not itself host — a listing's promotional
-//! images, the documentation and support links of a `Resource`, a legal term's document, a
-//! trust center's own portal. What the marketplace hosts, and what this emulator therefore
-//! serves and announces on the address this process answers requests at, is a record's logo
-//! thumbnail and the reviews page of a review source ([`listing_logo`],
-//! [`listing_reviews`]).
+//! Four members of an attribute carry an address a client FETCHES rather than displays: the
+//! account a case study is read in full at, the portal a trust center is read at, each
+//! document it publishes, and the mark of a certification it names. On AWS each of those
+//! lives on the seller's or the certifying body's own host, none of which this emulator owns
+//! or is reached on, so each is published here on the address this process answers requests
+//! at and served by `crate::service` from the record it belongs to — the one thing such an
+//! address can be is one a client can really dereference ([`catalog_pages`]), exactly as a
+//! record's logo thumbnail and the reviews page of a review source already are
+//! ([`listing_logo`], [`listing_reviews`]). The attributes below therefore hold each such
+//! member's PATH, and [`ListingAttributes::announced`] stamps the answering request's own
+//! authority on it.
 
 use super::*;
 
@@ -71,47 +73,23 @@ const HAS_TRUST_CENTER_DISPLAY_NAME: &str = "Publishes a trust center";
 /// buyer deploys into its own account.
 const SELLER_OPERATED_FULFILLMENT: &[&str] = &["SAAS", "API"];
 
-/// The certification schemes this catalog records, as `(certificationType, displayName, the
-/// address the certifying body publishes the scheme's mark at)`.
+/// The certification schemes this catalog records, as `(certificationType, displayName)`.
 ///
 /// `TrustCenterCertificationAttribute$certificationType` is an open `NonEmptyString` rather
 /// than an enum, and `SearchFilter$filterValues` names `ISO_27001` and `SOC2_TYPE_2` as
 /// `CERTIFICATES` filter values, so the identifiers are spelled the way that documentation
 /// spells them. The order is the order a trust center reports them in, so two listings never
-/// disagree about where a scheme appears. The mark is the BODY's own image (see the module
-/// docs), one address per scheme, inside `URL`'s `@length(1..2048)` and `@pattern
+/// disagree about where a scheme appears. The mark of a scheme is one image per scheme,
+/// served by this emulator at the page the scheme's own record names (see the module docs),
+/// and the address it is announced at is inside `URL`'s `@length(1..2048)` and `@pattern
 /// ^https?://.*$`.
-const CERTIFICATIONS: &[(&str, &str, &str)] = &[
-    (
-        "ISO_27001",
-        "ISO/IEC 27001",
-        "https://example.com/certifications/iso-27001.png",
-    ),
-    (
-        "SOC2_TYPE_2",
-        "SOC 2 Type 2",
-        "https://example.com/certifications/soc2-type-2.png",
-    ),
-    (
-        "PCI_DSS",
-        "PCI DSS",
-        "https://example.com/certifications/pci-dss.png",
-    ),
-    (
-        "HIPAA",
-        "HIPAA",
-        "https://example.com/certifications/hipaa.png",
-    ),
-    (
-        "FEDRAMP_MODERATE",
-        "FedRAMP Moderate",
-        "https://example.com/certifications/fedramp-moderate.png",
-    ),
-    (
-        "ISO_42001",
-        "ISO/IEC 42001",
-        "https://example.com/certifications/iso-42001.png",
-    ),
+const CERTIFICATIONS: &[(&str, &str)] = &[
+    ("ISO_27001", "ISO/IEC 27001"),
+    ("SOC2_TYPE_2", "SOC 2 Type 2"),
+    ("PCI_DSS", "PCI DSS"),
+    ("HIPAA", "HIPAA"),
+    ("FEDRAMP_MODERATE", "FedRAMP Moderate"),
+    ("ISO_42001", "ISO/IEC 42001"),
 ];
 
 /// How many certifications the trust center SUMMARY carries.
@@ -268,7 +246,8 @@ const ENGAGEMENT_SPACING_DAYS: i64 = 120;
 const ENGAGEMENT_LENGTH_DAYS: i64 = 60;
 
 /// One certification of a trust center, as the catalog holds it: the scheme, the name it is
-/// displayed by, and the address its mark is published at.
+/// displayed by, and the PATH its mark is served at — the authority a client fetches it on is
+/// the answering request's own ([`ListingAttributes::announced`]).
 #[derive(Debug, Clone)]
 pub struct Certification {
     certification_type: String,
@@ -319,6 +298,92 @@ pub struct ListingAttributes {
 }
 
 impl ListingAttributes {
+    /// These attributes as they are ANNOUNCED on `endpoint_base`: every member that carries an
+    /// address a client DEREFERENCES — a case study's resource, the trust center's portal, each
+    /// of its documents and the mark of each certification it names — names the address this
+    /// emulator serves that page at, which is the one address a client holding it can fetch
+    /// ([`catalog_pages`]). Every other member is the stored record's, unchanged.
+    ///
+    /// Called by the projections a client is SERVED ([`Self::results`],
+    /// [`Self::trust_center_summary`] through
+    /// [`ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState::listing_summary`]); the
+    /// facet and filter values ([`Self::facet_values`]) read identifiers and display names and
+    /// no address at all, so they are computed off the stored attributes directly.
+    #[must_use]
+    pub fn announced(&self, endpoint_base: &str) -> Self {
+        let mut announced = self.clone();
+        for case_study in &mut announced.case_studies {
+            for resource in case_study.resources.iter_mut().flatten() {
+                resource.value = announced_page(&resource.value, endpoint_base);
+            }
+        }
+        if let Some(trust_center) = &mut announced.trust_center {
+            for source in &mut trust_center.sources {
+                source.value = announced_page(&source.value, endpoint_base);
+            }
+            for document in &mut trust_center.documents {
+                document.value = announced_page(&document.value, endpoint_base);
+            }
+            for certification in &mut trust_center.certifications {
+                certification.logo_url = announced_page(&certification.logo_url, endpoint_base);
+            }
+        }
+        announced
+    }
+
+    /// Every page these attributes publish for a client to fetch, as the record `record_id`
+    /// named `record_name` publishes them: the pages behind the four members above.
+    ///
+    /// The one statement of which pages the attributes of a listing put on this service's
+    /// catalog-page plane, read by
+    /// [`ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState::published_pages`] so a
+    /// fetch of such an address is answered from the record that published it.
+    #[must_use]
+    pub fn published_pages(&self, record_id: &str, record_name: &str) -> Vec<PublishedPage> {
+        let mut pages: Vec<PublishedPage> = Vec::new();
+        for case_study in &self.case_studies {
+            for resource in case_study.resources.iter().flatten() {
+                pages.extend(PublishedPage::of_value(
+                    &resource.value,
+                    record_id,
+                    record_name,
+                    &case_study.case_study_name,
+                ));
+            }
+        }
+        let Some(trust_center) = &self.trust_center else {
+            return pages;
+        };
+        for source in &trust_center.sources {
+            pages.extend(PublishedPage::of_value(
+                &source.value,
+                record_id,
+                record_name,
+                source.display_name.as_deref().unwrap_or(&source.provider),
+            ));
+        }
+        for document in &trust_center.documents {
+            pages.extend(PublishedPage::of_value(
+                &document.value,
+                record_id,
+                record_name,
+                document
+                    .display_name
+                    .as_deref()
+                    .unwrap_or(&document.access_type),
+            ));
+        }
+        for certification in &trust_center.certifications {
+            pages.extend(PublishedPage::of_value(
+                &certification.logo_url,
+                record_id,
+                record_name,
+                &certification.display_name,
+            ));
+        }
+        pages
+    }
+
     /// The attributes of the types `attribute_types` names, in the order the REQUEST named
     /// them.
     ///
@@ -537,7 +602,6 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
     /// One case study per use case the listing states, most recent engagement first.
     fn listing_case_studies(&self, listing: &Listing, locale: &str) -> Vec<CaseStudy> {
         let listing_name = &listing.text.text(locale).name;
-        let seller = &listing.publisher.seller_profile_id;
         listing
             .use_cases
             .iter()
@@ -578,9 +642,9 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
                     )),
                     resources: Some(vec![CaseStudyResource {
                         content_type: "LINK".to_string(),
-                        value: format!(
-                            "https://example.com/{seller}/case-studies/{}",
-                            use_case.value
+                        value: catalog_page_path(
+                            CatalogPageKind::CaseStudy,
+                            &format!("{}/{}", listing.listing_id, use_case.value),
                         ),
                         display_name: Some("Read the case study".to_string()),
                         resource_type: "CASE_STUDY_WEBSITE".to_string(),
@@ -631,7 +695,7 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
             return None;
         }
         let seller = &listing.publisher.seller_profile_id;
-        let portal = format!("https://example.com/{seller}/trust-center");
+        let portal = catalog_page_path(CatalogPageKind::TrustCenter, seller);
         let governs_models = listing
             .categories
             .iter()
@@ -661,7 +725,10 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
                     |(display_name, subject_area, access_type, slug)| {
                         TrustCenterDocumentAttribute {
                             content_type: "LINK".to_string(),
-                            value: format!("{portal}/{slug}"),
+                            value: catalog_page_path(
+                                CatalogPageKind::TrustCenterDocument,
+                                &format!("{seller}/{slug}"),
+                            ),
                             display_name: Some((*display_name).to_string()),
                             subject_area: Some((*subject_area).to_string()),
                             access_type: (*access_type).to_string(),
@@ -752,13 +819,11 @@ fn certifications_of(listing: &Listing) -> Vec<Certification> {
     CERTIFICATIONS
         .iter()
         .take(held)
-        .map(
-            |(certification_type, display_name, logo_url)| Certification {
-                certification_type: (*certification_type).to_string(),
-                display_name: (*display_name).to_string(),
-                logo_url: (*logo_url).to_string(),
-            },
-        )
+        .map(|(certification_type, display_name)| Certification {
+            certification_type: (*certification_type).to_string(),
+            display_name: (*display_name).to_string(),
+            logo_url: catalog_page_path(CatalogPageKind::CertificationMark, certification_type),
+        })
         .collect()
 }
 

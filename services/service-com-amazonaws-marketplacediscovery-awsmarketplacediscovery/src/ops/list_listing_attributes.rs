@@ -219,8 +219,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // when the catalog holds a translation of this listing for it (`Locale`
         // documentation).
         let locale = listing.text.content_locale(preferred);
+        // The attributes as they are ANNOUNCED on the address this request arrived on: a case
+        // study's resource, the trust center's portal, each of its documents and the mark of
+        // each certification it names are addresses a client DEREFERENCES, and this emulator
+        // serves each of those pages itself (`crate::state::catalog_pages`).
         let results = state
             .listing_attributes(listing, locale)
+            .announced(&crate::state::announced_page_base(ctx))
             .results(&input.attribute_types);
 
         let identity = query_identity(locale, &listing.listing_id, &input.attribute_types);

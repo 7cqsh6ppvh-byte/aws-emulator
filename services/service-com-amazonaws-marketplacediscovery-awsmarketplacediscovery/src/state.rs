@@ -19,9 +19,10 @@
 //!   [`ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState::purchase_options`]);
 //! * the addresses a record publishes for a client to FETCH — its logo thumbnail image
 //!   ([`listing_logo`]) and the reviews page of a review source ([`listing_reviews`]), beside
-//!   the buyer-facing pages of a SaaS fulfillment option ([`saas_fulfillment`]) — each
-//!   announced on the address this process answers requests at ([`announced_page_base`]) and
-//!   served by `crate::service`;
+//!   the buyer-facing pages of a SaaS fulfillment option ([`saas_fulfillment`]) and the
+//!   documents and images a record publishes elsewhere ([`catalog_pages`]) — each announced on
+//!   the address this process answers requests at ([`announced_page_base`]) and served by
+//!   `crate::service`;
 //! * the listing match set `SearchListings` pages over and `SearchFacets` counts facets
 //!   from ([`ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState::search_matches`],
 //!   [`matches_every_search_filter`]);
@@ -46,6 +47,10 @@ mod taxonomy_features;
 /// Where this emulator serves the buyer-facing pages a SaaS fulfillment option's record
 /// names, and the addresses it announces them at.
 mod saas_fulfillment;
+
+/// Where this emulator serves the documents and images a catalog record publishes beside its
+/// logo and its reviews page, and the addresses it announces them at.
+mod catalog_pages;
 
 /// The scheme and authority every address this service publishes for a client to FETCH is
 /// announced on: the one this process answers requests at.
@@ -86,6 +91,13 @@ pub use search_filters::*;
 pub use page_cursor::{decode_page_token, encode_page_token, page, PageCursorKey};
 
 pub use announced_address::announced_page_base;
+
+pub use catalog_pages::{
+    announced_engagements, announced_offer_terms, announced_page, announced_promotional_media,
+    announced_resources, catalog_page_not_found_page, catalog_page_path, catalog_page_route,
+    CatalogPageAddress, CatalogPageKind, PublishedPage, ServedCatalogPage,
+    CATALOG_PAGE_IMAGE_MEDIA_TYPE, CATALOG_PAGE_MEDIA_TYPE,
+};
 
 pub use saas_fulfillment::{
     saas_page_not_found_page, saas_page_path, saas_page_route, saas_page_url,
@@ -855,8 +867,10 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
     /// is composed here from the record's own stored media ([`LogoMedia::announced`]) and
     /// reviews ([`ReviewRecord::announced`]) on the address this process answers requests at,
     /// and
-    /// `sourceUrl` is absent for a source holding no reviews of the listing. Every other
-    /// member is the stored record's, unchanged ([`Self::listing_content`]).
+    /// `sourceUrl` is absent for a source holding no reviews of the listing. The engagement
+    /// forms a summary carries and the addresses its trust center summary names are announced
+    /// the same way ([`catalog_pages`]). Every other member is the stored record's, unchanged
+    /// ([`Self::listing_content`]).
     pub fn listing_summary(
         &self,
         listing: &Listing,
@@ -872,7 +886,12 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
                 .unwrap_or_default(),
             trust_center_summary: self
                 .listing_attributes(listing, listing.text.content_locale(preferred))
+                .announced(endpoint_base)
                 .trust_center_summary(),
+            seller_engagements: Some(announced_engagements(
+                &listing.seller_engagements,
+                endpoint_base,
+            )),
             ..self.listing_content(listing, preferred)
         }
     }
@@ -880,7 +899,7 @@ impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
     /// The CONTENT of a listing's summary: every member that is the stored record's, in
     /// `preferred` locale.
     ///
-    /// The two members that are ADDRESSES this emulator serves are left at their default
+    /// The members that are ADDRESSES this emulator serves are left at their stored form
     /// here, because what they are depends on the address this process answers requests at,
     /// which only [`Self::listing_summary`] is handed — so this projection
     /// is never served to a client on its own. It exists because the keyword haystack
@@ -2416,7 +2435,11 @@ fn text(name: &str, short_description: &str, long_description: &str) -> Localize
 ///
 /// The telephone numbers the callers pass are in the `555-01xx` range reserved for
 /// fictional use.
-fn support_resources(support_email: &str, support_phone: &str, docs_url: &str) -> Vec<Resource> {
+/// `record` is the catalog record the documentation belongs to, which is what the page this
+/// emulator serves it at is addressed by ([`catalog_pages`]); the `LINK` resource therefore
+/// stores that page's PATH and the read that reports it stamps the answering request's own
+/// authority on it.
+fn support_resources(support_email: &str, support_phone: &str, record: &str) -> Vec<Resource> {
     vec![
         Resource {
             resource_type: "MANUFACTURER_SUPPORT".to_string(),
@@ -2433,50 +2456,65 @@ fn support_resources(support_email: &str, support_phone: &str, docs_url: &str) -
         Resource {
             resource_type: "MANUFACTURER_INSTRUCTIONS".to_string(),
             content_type: "LINK".to_string(),
-            value: docs_url.to_string(),
+            value: catalog_page_path(CatalogPageKind::Documentation, record),
             display_name: Some("Documentation".to_string()),
         },
         Resource {
             resource_type: "MANUFACTURER_INSTRUCTIONS".to_string(),
             content_type: "OTHER".to_string(),
-            value: format!(
-                "Subscribe, then follow the getting-started steps of the documentation at \
-                 {docs_url}."
-            ),
+            // Instruction text rather than an address: `OTHER` is the content type of a
+            // resource a client RENDERS, so it names no page and points a buyer at the
+            // documentation resource beside it.
+            value: "Subscribe, then follow the getting-started steps in the documentation this \
+                    record links."
+                .to_string(),
             display_name: Some("Getting started".to_string()),
         },
     ]
 }
 
-fn engagements(form_url: &str) -> Vec<SellerEngagement> {
+/// The engagements a record offers a buyer: the private-offer request and the demo request,
+/// each the form this emulator serves for the record `record` ([`catalog_pages`]), stored as
+/// that page's path.
+fn engagements(record: &str) -> Vec<SellerEngagement> {
     vec![
         SellerEngagement {
             engagement_type: "REQUEST_FOR_PRIVATE_OFFER".to_string(),
             content_type: "LINK".to_string(),
-            value: form_url.to_string(),
+            value: catalog_page_path(CatalogPageKind::PrivateOfferRequest, record),
         },
         SellerEngagement {
             engagement_type: "REQUEST_FOR_DEMO".to_string(),
             content_type: "LINK".to_string(),
-            value: format!("{form_url}/demo"),
+            value: catalog_page_path(CatalogPageKind::DemoRequest, record),
         },
     ]
 }
 
-fn promotional_image(title: &str, url: &str, description: &str) -> PromotionalMedia {
+/// One promotional image of a record, held under `subject` — the record and which image of it
+/// this is — which is what the page this emulator serves the image at is addressed by.
+fn promotional_image(title: &str, subject: &str, description: &str) -> PromotionalMedia {
     PromotionalMedia::embeddedImage(PromotionalEmbeddedImage {
         title: title.to_string(),
-        url: url.to_string(),
+        url: catalog_page_path(CatalogPageKind::PromotionalImage, subject),
         description: Some(description.to_string()),
     })
 }
 
-fn promotional_video(title: &str, url: &str) -> PromotionalMedia {
+/// One promotional video of a record, held under `subject`: the video's own page and the two
+/// stills of it (`preview`, `thumbnail`), each served by this emulator at a page of its own.
+fn promotional_video(title: &str, subject: &str) -> PromotionalMedia {
     PromotionalMedia::embeddedVideo(PromotionalEmbeddedVideo {
         title: title.to_string(),
-        url: url.to_string(),
-        preview: format!("{url}/preview"),
-        thumbnail: format!("{url}/thumbnail"),
+        url: catalog_page_path(CatalogPageKind::PromotionalVideo, subject),
+        preview: catalog_page_path(
+            CatalogPageKind::PromotionalVideoStill,
+            &format!("{subject}/preview"),
+        ),
+        thumbnail: catalog_page_path(
+            CatalogPageKind::PromotionalVideoStill,
+            &format!("{subject}/thumbnail"),
+        ),
         description: None,
     })
 }
@@ -2501,13 +2539,20 @@ fn validity_term(id: &str, duration: &str, start: i64, end: i64) -> OfferTerm {
     })
 }
 
-fn legal_term(id: &str, document_type: &str, url: &str) -> OfferTerm {
+/// A legal term, whose `documents` name the agreement document the buyer reads before it
+/// accepts the offer: a page this emulator serves for that term ([`catalog_pages`]), stored as
+/// that page's path so the read that reports it announces the answering request's own
+/// authority.
+fn legal_term(id: &str, document_type: &str) -> OfferTerm {
     OfferTerm::legalTerm(LegalTerm {
         id: id.to_string(),
         r#type: "LegalTerm".to_string(),
         documents: vec![DocumentItem {
             r#type: document_type.to_string(),
-            url: url.to_string(),
+            url: catalog_page_path(
+                CatalogPageKind::AgreementDocument,
+                &format!("{id}/{document_type}"),
+            ),
             version: Some("1".to_string()),
         }],
     })
@@ -2661,7 +2706,10 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             listing_id: "l-0001-analytics".to_string(),
             text: analytics_text,
             logo: LogoMedia::of_listing("l-0001-analytics"),
-            integration_guide: Some("https://example.com/docs/acme-analytics/integrate".to_string()),
+            integration_guide: Some(catalog_page_path(
+                CatalogPageKind::IntegrationGuide,
+                "l-0001-analytics",
+            )),
             categories: classified_under(&["business-applications", "data-products"]),
             highlights: vec![
                 "Connects to 40 data sources".to_string(),
@@ -2675,15 +2723,15 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             publisher: acme.clone(),
             promotional_media: vec![promotional_image(
                 "Dashboard builder",
-                "https://example.com/media/acme-analytics/dashboard.png",
+                "l-0001-analytics/dashboard",
                 "Building a dashboard from a modelled data source.",
             )],
             resources: support_resources(
                 "support@example.com",
                 "+1-206-555-0101",
-                "https://example.com/docs/acme-analytics",
+                "l-0001-analytics",
             ),
-            seller_engagements: engagements("https://example.com/acme/contact"),
+            seller_engagements: engagements("l-0001-analytics"),
             use_cases: vec![use_case(
                 "operational-reporting",
                 "Operational reporting",
@@ -2725,15 +2773,15 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             highlights: vec!["Hosted by the seller".to_string()],
             promotional_media: vec![promotional_image(
                 "Query engine",
-                "https://example.com/media/acme-analytics/engine.png",
+                "p-0001-analytics-core/engine",
                 "The modelling layer of Acme Analytics Core.",
             )],
             resources: support_resources(
                 "support@example.com",
                 "+1-206-555-0101",
-                "https://example.com/docs/acme-analytics",
+                "p-0001-analytics-core",
             ),
-            seller_engagements: engagements("https://example.com/acme/contact"),
+            seller_engagements: engagements("p-0001-analytics-core"),
             fulfillment_options: vec![
                 saas_option(
                     "fo-0001-analytics-saas",
@@ -2803,11 +2851,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             // An annual contract that renews automatically, which is what this offer's
             // AUTO_RENEW badge restates.
             renewal_term("t-0001-renewal", Some(3)),
-            legal_term(
-                "t-0001-legal",
-                "StandardEula",
-                "https://example.com/legal/standard-eula",
-            ),
+            legal_term("t-0001-legal", "StandardEula"),
             support_term("t-0001-support", "Pro-rated refunds within 30 days."),
         ],
     );
@@ -2835,11 +2879,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
         vec![
             validity_term("t-0002-validity", "P30D", next_month, next_year),
             usage_based_term("t-0002-usage", "ActiveUser", "Active user", "Users", "12.00"),
-            legal_term(
-                "t-0002-legal",
-                "StandardEula",
-                "https://example.com/legal/standard-eula",
-            ),
+            legal_term("t-0002-legal", "StandardEula"),
         ],
     );
     state.offer_sets.insert(
@@ -2894,9 +2934,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "help@example.com",
                 "+1-206-555-0102",
-                "https://example.com/docs/nimbus-firewall",
+                "l-0002-firewall",
             ),
-            seller_engagements: engagements("https://example.com/nimbus/contact"),
+            seller_engagements: engagements("l-0002-firewall"),
             use_cases: vec![use_case(
                 "perimeter-security",
                 "Perimeter security",
@@ -2927,9 +2967,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "help@example.com",
                 "+1-206-555-0102",
-                "https://example.com/docs/nimbus-firewall",
+                "p-0002-firewall-appliance",
             ),
-            seller_engagements: engagements("https://example.com/nimbus/contact"),
+            seller_engagements: engagements("p-0002-firewall-appliance"),
             fulfillment_options: vec![
                 ami_option(
                     "fo-0003-firewall-ami",
@@ -3013,9 +3053,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "data@example.com",
                 "+1-206-555-0103",
-                "https://example.com/docs/orion-feed",
+                "l-0003-datafeed",
             ),
-            seller_engagements: engagements("https://example.com/orion/contact"),
+            seller_engagements: engagements("l-0003-datafeed"),
             use_cases: vec![use_case(
                 "portfolio-valuation",
                 "Portfolio valuation",
@@ -3046,9 +3086,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "data@example.com",
                 "+1-206-555-0103",
-                "https://example.com/docs/orion-feed",
+                "p-0003-datafeed-equities",
             ),
-            seller_engagements: engagements("https://example.com/orion/contact"),
+            seller_engagements: engagements("p-0003-datafeed-equities"),
             fulfillment_options: vec![data_exchange_option(
                 "fo-0006-datafeed-dataset",
                 "arn:aws:dataexchange:us-east-1::data-sets/orion-equities-reference-prices",
@@ -3080,11 +3120,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
         "o-0004-datafeed-contract".to_string(),
         vec![
             validity_term("t-0004-validity", "P365D", year_ago, month_ago),
-            legal_term(
-                "t-0004-legal",
-                "StandardDsa",
-                "https://example.com/legal/standard-dsa",
-            ),
+            legal_term("t-0004-legal", "StandardDsa"),
         ],
     );
 
@@ -3104,7 +3140,10 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
                 translations: BTreeMap::new(),
             },
             logo: LogoMedia::of_listing("l-0004-mlkit"),
-            integration_guide: Some("https://example.com/docs/zephyr/integrate".to_string()),
+            integration_guide: Some(catalog_page_path(
+                CatalogPageKind::IntegrationGuide,
+                "l-0004-mlkit",
+            )),
             categories: classified_under(&["machine-learning"]),
             highlights: vec![
                 "12 pre-trained models".to_string(),
@@ -3119,20 +3158,17 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             promotional_media: vec![
                 promotional_image(
                     "Defect detection",
-                    "https://example.com/media/zephyr/defects.png",
+                    "l-0004-mlkit/defects",
                     "Detected defects on a production line frame.",
                 ),
-                promotional_video(
-                    "Toolkit walkthrough",
-                    "https://example.com/media/zephyr/walkthrough",
-                ),
+                promotional_video("Toolkit walkthrough", "l-0004-mlkit/walkthrough"),
             ],
             resources: support_resources(
                 "ml@example.com",
                 "+1-206-555-0104",
-                "https://example.com/docs/zephyr",
+                "l-0004-mlkit",
             ),
-            seller_engagements: engagements("https://example.com/zephyr/contact"),
+            seller_engagements: engagements("l-0004-mlkit"),
             use_cases: vec![
                 use_case(
                     "document-understanding",
@@ -3168,14 +3204,14 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             highlights: vec!["GPU and CPU variants".to_string()],
             promotional_media: vec![promotional_video(
                 "Vision models in SageMaker",
-                "https://example.com/media/zephyr/vision",
+                "p-0004-mlkit-vision/overview",
             )],
             resources: support_resources(
                 "ml@example.com",
                 "+1-206-555-0104",
-                "https://example.com/docs/zephyr",
+                "p-0004-mlkit-vision",
             ),
-            seller_engagements: engagements("https://example.com/zephyr/contact"),
+            seller_engagements: engagements("p-0004-mlkit-vision"),
             fulfillment_options: vec![
                 sagemaker_model_option(
                     "fo-0007-mlkit-vision-model",
@@ -3214,9 +3250,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "ml@example.com",
                 "+1-206-555-0104",
-                "https://example.com/docs/zephyr",
+                "p-0005-mlkit-nlp",
             ),
-            seller_engagements: engagements("https://example.com/zephyr/contact"),
+            seller_engagements: engagements("p-0005-mlkit-nlp"),
             fulfillment_options: vec![container_option(
                 "fo-0009-mlkit-nlp-container",
                 "Zephyr Language Models",
@@ -3282,9 +3318,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "dev@example.com",
                 "+1-206-555-0105",
-                "https://example.com/docs/helios",
+                "l-0005-devtools",
             ),
-            seller_engagements: engagements("https://example.com/helios/contact"),
+            seller_engagements: engagements("l-0005-devtools"),
             use_cases: vec![use_case(
                 "release-automation",
                 "Release automation",
@@ -3315,9 +3351,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "dev@example.com",
                 "+1-206-555-0105",
-                "https://example.com/docs/helios",
+                "p-0006-devtools-pipeline",
             ),
-            seller_engagements: engagements("https://example.com/helios/contact"),
+            seller_engagements: engagements("p-0006-devtools-pipeline"),
             fulfillment_options: vec![
                 helm_option(
                     "fo-0010-devtools-helm",
@@ -3362,11 +3398,7 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
     );
     state.offer_terms.insert(
         "o-0006-devtools-byol".to_string(),
-        vec![legal_term(
-            "t-0006-legal",
-            "CustomEula",
-            "https://example.com/legal/helios-eula",
-        )],
+        vec![legal_term("t-0006-legal", "CustomEula")],
     );
 
     // ---- l-0006-backup ---------------------------------------------------
@@ -3395,9 +3427,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "backup@example.com",
                 "+1-206-555-0106",
-                "https://example.com/docs/vertex",
+                "l-0006-backup",
             ),
-            seller_engagements: engagements("https://example.com/vertex/contact"),
+            seller_engagements: engagements("l-0006-backup"),
             use_cases: vec![use_case(
                 "backup-reporting",
                 "Backup reporting",
@@ -3428,9 +3460,9 @@ fn seed_catalog() -> ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryStat
             resources: support_resources(
                 "backup@example.com",
                 "+1-206-555-0106",
-                "https://example.com/docs/vertex",
+                "p-0007-backup-agent",
             ),
-            seller_engagements: engagements("https://example.com/vertex/contact"),
+            seller_engagements: engagements("p-0007-backup-agent"),
             fulfillment_options: vec![
                 saas_option(
                     "fo-0013-backup-saas",
@@ -4633,12 +4665,10 @@ fn seed_rows(
             translations: BTreeMap::new(),
         };
         let logo = LogoMedia::of_listing(&listing_id);
-        let docs = format!("https://example.com/docs/{slug}");
         let support_email = format!("support@{slug}.example.com");
         // The row's own number in the `555-01xx` range reserved for fictional use, so the
         // `PHONE_NUMBER` resource of two rows is never the same number.
         let support_phone = row.support_phone;
-        let contact = format!("https://example.com/{slug}/contact");
 
         // Neither a badge nor the listing's pricing is seeded: `listing_badges`,
         // `listing_pricing_models` and `listing_pricing_units` derive each from the records
@@ -4664,13 +4694,13 @@ fn seed_rows(
                     .map(|(index, image)| {
                         promotional_image(
                             image.title,
-                            &format!("https://example.com/media/{slug}/{}.png", index + 1),
+                            &format!("{listing_id}/{}", index + 1),
                             image.description,
                         )
                     })
                     .collect(),
-                resources: support_resources(&support_email, support_phone, &docs),
-                seller_engagements: engagements(&contact),
+                resources: support_resources(&support_email, support_phone, &listing_id),
+                seller_engagements: engagements(&listing_id),
                 // The use cases the record states, each as stated: `UseCase$description`
                 // describes a scenario the product applies to, so it is the record's own
                 // prose rather than its short description with a feature appended.
@@ -4701,8 +4731,8 @@ fn seed_rows(
                 // neither view shortens the other's.
                 highlights,
                 promotional_media: Vec::new(),
-                resources: support_resources(&support_email, support_phone, &docs),
-                seller_engagements: engagements(&contact),
+                resources: support_resources(&support_email, support_phone, &product_id),
+                seller_engagements: engagements(&product_id),
                 fulfillment_options: option_types
                     .iter()
                     .map(|option_type| {
@@ -4774,11 +4804,7 @@ fn seed_rows(
             // nothing at all.
             _ => {}
         }
-        terms.push(legal_term(
-            &format!("t-{sequence:04}-legal"),
-            "StandardEula",
-            "https://example.com/legal/standard-eula",
-        ));
+        terms.push(legal_term(&format!("t-{sequence:04}-legal"), "StandardEula"));
         state.offer_terms.insert(offer_id.clone(), terms);
 
         if let Some(offer_set_id) = offer_set_id {
