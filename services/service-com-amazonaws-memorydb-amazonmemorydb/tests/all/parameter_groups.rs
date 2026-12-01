@@ -39,7 +39,8 @@ use aws_smithy_cbor::data::Type;
 use aws_smithy_cbor::{Decoder, Encoder};
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
-    default_parameter_groups, PARAMETER_PAGE_SIZE_WINDOW,
+    default_parameter_groups, MAX_PARAMETER_GROUP_NAME_LEN, MAX_RESOURCE_NAME_LEN,
+    PARAMETER_PAGE_SIZE_WINDOW,
 };
 use service_com_amazonaws_memorydb_amazonmemorydb::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1556,6 +1557,235 @@ async fn an_event_instant_is_carried_in_each_framings_own_form() {
              and {:?} over awsJson",
             instants[0],
             instants[1]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// How LONG a parameter-group name may be
+//
+// A name-length ceiling belongs to the kind of identifier it bounds rather than to the
+// service as a whole: the parameter-group surface accepts a name of up to
+// `MAX_PARAMETER_GROUP_NAME_LEN` characters and refuses a longer one with the
+// identifier-too-long sentence naming the request member, while the access-control and
+// cluster identifiers stop at the much shorter `MAX_RESOURCE_NAME_LEN` (whose own
+// sentence `refusal_messages` pins, kind by kind).
+// ---------------------------------------------------------------------------
+
+/// A well-formed parameter-group name of exactly `length` characters: a letter, then
+/// hyphen-free filler, so the rows differ only in LENGTH and never in spelling.
+fn name_of_length(length: usize) -> String {
+    std::iter::once('a')
+        .chain(std::iter::repeat_n('b', length - 1))
+        .collect()
+}
+
+/// The `message` of a refusal body, under either spelling of the member.
+fn refusal_message(body: &Value, case: &str) -> String {
+    body.get("message")
+        .or_else(|| body.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: expected a message in {body}"))
+        .to_string()
+}
+
+/// Every well-formed name up to the ceiling the parameter-group surface publishes
+/// addresses a group through every operation that names one.
+///
+/// The rows differ along the LENGTH the rule generalises over: the bound the other
+/// identifier surfaces stop at, one character past it, a middling length and the ceiling
+/// itself. Each row is driven through the whole round trip — created, described, its
+/// parameters read, deleted — so a length the create accepts is a length every reader and
+/// the delete can address, and none of them is reported as an absent group.
+#[tokio::test]
+async fn a_parameter_group_name_is_accepted_up_to_its_own_surfaces_ceiling() {
+    const DESCRIPTION: &str = "named at a length the surface admits";
+    let router = router();
+    let family = CASES[0].family;
+
+    for length in [
+        MAX_RESOURCE_NAME_LEN,
+        MAX_RESOURCE_NAME_LEN + 1,
+        128,
+        MAX_PARAMETER_GROUP_NAME_LEN,
+    ] {
+        let name = name_of_length(length);
+        let case = format!("a name of {length} characters");
+        let expected = json!({
+            "Name": &name,
+            "Family": family,
+            "Description": DESCRIPTION,
+            "ARN": format!("arn:aws:memorydb:{REGION}:{ACCOUNT}:parametergroup/{name}"),
+        });
+
+        let created = ok(
+            &router,
+            "CreateParameterGroup",
+            &json!({
+                "ParameterGroupName": &name,
+                "Family": family,
+                "Description": DESCRIPTION,
+            }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            created["ParameterGroup"], expected,
+            "case {case:?}: the create must answer the record it persisted, got {created}"
+        );
+
+        // Read back through the describe: the group the create persisted, and only it.
+        let described = ok(
+            &router,
+            "DescribeParameterGroups",
+            &json!({ "ParameterGroupName": &name }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            described["ParameterGroups"],
+            json!([expected]),
+            "case {case:?}: the describe must report the one group that name holds, got \
+             {described}"
+        );
+
+        // The group's own parameters are addressable by that name too.
+        let listed = ok(
+            &router,
+            "DescribeParameters",
+            &json!({ "ParameterGroupName": &name }),
+            &case,
+        )
+        .await;
+        let count = listed["Parameters"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected Parameters in {listed}"))
+            .len();
+        assert!(
+            count > 0,
+            "case {case:?}: the group must publish its family's parameters, got {listed}"
+        );
+
+        // And it is the caller's to tear down again: the delete echoes the record it
+        // removed, and the reader then answers the modelled not-found fault.
+        let deleted = ok(
+            &router,
+            "DeleteParameterGroup",
+            &json!({ "ParameterGroupName": &name }),
+            &case,
+        )
+        .await;
+        assert_eq!(
+            deleted["ParameterGroup"], expected,
+            "case {case:?}: the delete must answer the record it removed, got {deleted}"
+        );
+        let (status, refused) = call(
+            &router,
+            "DescribeParameterGroups",
+            &json!({ "ParameterGroupName": &name }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (400, "ParameterGroupNotFoundFault"),
+            "case {case:?}: a deleted group must be reported absent, got {status} with \
+             {refused}"
+        );
+    }
+}
+
+/// A name past that ceiling is the modelled invalid-value refusal, stated BEFORE any
+/// lookup — never reported as an absent group — by every operation that names a
+/// parameter group.
+///
+/// The sentence is the service's template for an identifier that is too long: its text is
+/// fixed, and the only part taken from the request is the member the name arrived in. The
+/// rows differ in how far past the ceiling the name sits, which the sentence does not
+/// report: it names the ceiling.
+#[tokio::test]
+async fn a_parameter_group_name_past_the_ceiling_is_refused_before_any_lookup() {
+    let router = router();
+    let family = CASES[0].family;
+    let wanted = format!(
+        "The parameter ParameterGroupName is not a valid identifier because it is longer \
+         than {MAX_PARAMETER_GROUP_NAME_LEN} characters."
+    );
+    // A group that IS there, so the rows below are refused on the name they carry rather
+    // than on an empty store.
+    ok(
+        &router,
+        "CreateParameterGroup",
+        &json!({ "ParameterGroupName": "ceiling-neighbour", "Family": family }),
+        "setup",
+    )
+    .await;
+    let before = group_names(
+        &ok(&router, "DescribeParameterGroups", &json!({}), "setup").await,
+        "setup",
+    );
+
+    for length in [
+        MAX_PARAMETER_GROUP_NAME_LEN + 1,
+        MAX_PARAMETER_GROUP_NAME_LEN + 2,
+        MAX_PARAMETER_GROUP_NAME_LEN * 2,
+    ] {
+        let name = name_of_length(length);
+        let requests: Vec<(&str, Value)> = vec![
+            (
+                "CreateParameterGroup",
+                json!({ "ParameterGroupName": &name, "Family": family }),
+            ),
+            (
+                "DescribeParameterGroups",
+                json!({ "ParameterGroupName": &name }),
+            ),
+            ("DescribeParameters", json!({ "ParameterGroupName": &name })),
+            (
+                "DeleteParameterGroup",
+                json!({ "ParameterGroupName": &name }),
+            ),
+            (
+                "UpdateParameterGroup",
+                json!({
+                    "ParameterGroupName": &name,
+                    "ParameterNameValues": [
+                        { "ParameterName": "maxmemory-policy", "ParameterValue": "allkeys-lru" },
+                    ],
+                }),
+            ),
+            (
+                "ResetParameterGroup",
+                json!({ "ParameterGroupName": &name, "AllParameters": true }),
+            ),
+        ];
+
+        for (operation, body) in &requests {
+            let case = format!("{operation}/a name of {length} characters");
+            let (status, answered) = call(&router, operation, body).await;
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "InvalidParameterValueException"),
+                "case {case:?}: expected the modelled invalid-value refusal rather than a \
+                 lookup miss, got {status} with {answered}"
+            );
+            assert_eq!(
+                refusal_message(&answered, &case),
+                wanted,
+                "case {case:?}: expected the service's identifier-too-long sentence, got \
+                 {answered}"
+            );
+        }
+
+        // A refused request wrote nothing and removed nothing: the store holds exactly
+        // the groups it held before the row ran.
+        let case = format!("a name of {length} characters");
+        let after = group_names(
+            &ok(&router, "DescribeParameterGroups", &json!({}), &case).await,
+            &case,
+        );
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused request must leave the store exactly as it was"
         );
     }
 }

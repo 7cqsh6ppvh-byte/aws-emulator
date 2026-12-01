@@ -36,7 +36,8 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
     DEFAULT_PARAMETER_GROUP_DESCRIPTION, DEFAULT_USER_NAME, ENGINE_VERSIONS,
-    MAX_RESOURCE_NAME_LEN, MAX_USERS_PER_ACL, OPEN_ACCESS_ACL_NAME,
+    MAX_PARAMETER_GROUP_NAME_LEN, MAX_RESOURCE_NAME_LEN, MAX_USERS_PER_ACL,
+    OPEN_ACCESS_ACL_NAME,
 };
 
 // The suite-wide helpers: ONE SigV4 request builder and ONE error-code reader for every
@@ -280,28 +281,25 @@ async fn an_omitted_parameter_group_description_reads_back_as_the_service_defaul
     }
 }
 
-/// A name is accepted exactly when it is at most [`MAX_RESOURCE_NAME_LEN`] characters,
+/// A name is accepted exactly when it is at most as long as the ceiling that KIND of
+/// identifier publishes ([`ResourceKind::max_name_len`] — [`MAX_RESOURCE_NAME_LEN`] for
+/// a user, ACL or cluster, [`MAX_PARAMETER_GROUP_NAME_LEN`] for a parameter group),
 /// begins with a letter, holds only ASCII letters, digits and hyphens, and neither ends
 /// with a hyphen nor carries two consecutive hyphens — for EVERY resource kind that
 /// takes a name, with a refused name creating nothing.
+///
+/// [`ResourceKind::max_name_len`]: service_com_amazonaws_memorydb_amazonmemorydb::state::ResourceKind::max_name_len
 #[tokio::test]
 async fn a_name_outside_the_services_rule_is_refused_for_every_resource_kind() {
     let router = router();
-    let at_max: String = std::iter::once('a')
-        .chain(std::iter::repeat_n('b', MAX_RESOURCE_NAME_LEN - 1))
-        .collect();
-    let past_max: String = std::iter::once('a')
-        .chain(std::iter::repeat_n('b', MAX_RESOURCE_NAME_LEN))
-        .collect();
-    // (case, name, accepted) — the rows differ along every clause of the rule. Each
-    // name is used once per resource kind, and the kinds keep separate stores, so no
-    // two rows can collide.
-    let cases: Vec<(&str, String, bool)> = vec![
+    // (case, name, accepted) — the rows differ along every clause of the SPELLING half
+    // of the rule; the length rows are built per kind below, from that kind's own
+    // ceiling. Each name is used once per resource kind, and the kinds keep separate
+    // stores, so no two rows can collide.
+    let spelling: Vec<(&str, String, bool)> = vec![
         ("a plain name", "plain".to_string(), true),
         ("digits and hyphens", "a1-b2-c3".to_string(), true),
         ("a single letter", "z".to_string(), true),
-        ("at the length bound", at_max, true),
-        ("one past the length bound", past_max, false),
         ("beginning with a digit", "9lives".to_string(), false),
         ("beginning with a hyphen", "-leading".to_string(), false),
         ("holding an underscore", "under-score-x_y".to_string(), false),
@@ -316,17 +314,28 @@ async fn a_name_outside_the_services_rule_is_refused_for_every_resource_kind() {
         ("empty", String::new(), false),
     ];
 
-    // One row per name-taking create: how its request carries the name, and how to
-    // read every name its store holds.
-    let kinds: &[(&str, &str, &str)] = &[
-        ("CreateUser", "DescribeUsers", "Users"),
-        ("CreateACL", "DescribeACLs", "ACLs"),
+    // One row per name-taking create: how its request carries the name, how to read
+    // every name its store holds, and the ceiling THAT kind of identifier publishes.
+    let kinds: &[(&str, &str, &str, usize)] = &[
+        (
+            "CreateUser",
+            "DescribeUsers",
+            "Users",
+            MAX_RESOURCE_NAME_LEN,
+        ),
+        ("CreateACL", "DescribeACLs", "ACLs", MAX_RESOURCE_NAME_LEN),
         (
             "CreateParameterGroup",
             "DescribeParameterGroups",
             "ParameterGroups",
+            MAX_PARAMETER_GROUP_NAME_LEN,
         ),
-        ("CreateCluster", "DescribeClusters", "Clusters"),
+        (
+            "CreateCluster",
+            "DescribeClusters",
+            "Clusters",
+            MAX_RESOURCE_NAME_LEN,
+        ),
     ];
     let request_for = |operation: &str, name: &str| -> Value {
         match operation {
@@ -343,8 +352,18 @@ async fn a_name_outside_the_services_rule_is_refused_for_every_resource_kind() {
         }
     };
 
-    for (case, name, accepted) in &cases {
-        for (create, reader, items) in kinds {
+    for (create, reader, items, max_len) in kinds {
+        let at_max: String = std::iter::once('a')
+            .chain(std::iter::repeat_n('b', max_len - 1))
+            .collect();
+        let past_max: String = std::iter::once('a')
+            .chain(std::iter::repeat_n('b', *max_len))
+            .collect();
+        let mut cases = spelling.clone();
+        cases.push(("at the length bound", at_max, true));
+        cases.push(("one past the length bound", past_max, false));
+
+        for (case, name, accepted) in &cases {
             let case = format!("{create} {case}");
             let (status, response) = call(&router, create, &request_for(create, name)).await;
             if *accepted {

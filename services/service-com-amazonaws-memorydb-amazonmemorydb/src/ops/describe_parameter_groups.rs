@@ -183,6 +183,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .parameter_group_name
             .as_deref()
             .map(crate::state::fold_name);
+        // ITS LENGTH FIRST, when the request named a group at all: a name past the
+        // ceiling this surface publishes names no group the service could hold, so it is
+        // a refused parameter VALUE rather than a group that happens to be missing — and
+        // the caller learns which member it was. Only the LENGTH clause applies here:
+        // this reader also answers for the `default.<family>` groups MemoryDB owns,
+        // whose dotted names no spelling rule admits.
+        if let Some(message) = parameter_group_name.as_deref().and_then(|name| {
+            crate::state::resource_name_length_rejection(
+                crate::state::ResourceKind::ParameterGroup,
+                name,
+            )
+        }) {
+            return Err(
+                DescribeParameterGroupsErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
         let region = crate::state::request_region(ctx);
         let mut state = state.lock();
         // The writes a describe makes, neither of them asked for by this caller: the

@@ -30,6 +30,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_memorydb_amazonmemorydb::state::MAX_PARAMETER_GROUP_NAME_LEN;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{call, error_code, ok, router};
@@ -468,8 +469,20 @@ const NOT_AN_IDENTIFIER: &str = "The parameter ParameterGroupName is not a valid
 /// reports back no name.
 const NOT_FOUND: &str = "Parameter Group not found.";
 
-/// A name one character past the service's 40-character identifier bound.
-const OVERLONG_NAME: &str = "pg-reset-name-that-is-one-character-too-l";
+/// The sentence a reset answers a `ParameterGroupName` longer than the ceiling the
+/// parameter-group surface publishes with: the request MEMBER at fault, the identifier
+/// verdict, and the length it exceeded — all of it fixed text
+/// (`crate::parameter_groups` pins the same sentence for the create and the reads).
+const IDENTIFIER_TOO_LONG: &str = "The parameter ParameterGroupName is not a valid \
+                                   identifier because it is longer than 255 characters.";
+
+/// A well-formed parameter-group name of exactly `length` characters, for the rows that
+/// sit AT the ceiling the surface publishes and one character past it.
+fn name_of_length(length: usize) -> String {
+    std::iter::once('a')
+        .chain(std::iter::repeat_n('b', length - 1))
+        .collect()
+}
 
 /// A name list of `repeats` copies of `repeated` followed by `last`, for the rows about
 /// how LONG a list the service takes rather than what the names say.
@@ -662,12 +675,27 @@ const REFUSAL_WORDING: &[RefusalCase] = &[
         message: NOT_AN_IDENTIFIER,
     },
     RefusalCase {
-        // ONE character past the bound, so the length rule is what it breaks rather than
-        // the spelling rule — the 40-character name below is refused as absent instead.
-        case: "a name one character too long",
-        request: |_| json!({ "ParameterGroupName": OVERLONG_NAME, "AllParameters": true }),
+        // ONE character past the ceiling, so the length rule is what it breaks rather
+        // than the spelling rule — the names AT and below the ceiling further down are
+        // refused as absent instead.
+        case: "a name one character past the ceiling",
+        request: |_| json!({
+            "ParameterGroupName": name_of_length(MAX_PARAMETER_GROUP_NAME_LEN + 1),
+            "AllParameters": true,
+        }),
         code: "InvalidParameterValueException",
-        message: "Parameter group name length must be less than 40.",
+        message: IDENTIFIER_TOO_LONG,
+    },
+    RefusalCase {
+        // Far past the ceiling: the same sentence, which names the ceiling and not the
+        // length the request happened to carry.
+        case: "a name far past the ceiling",
+        request: |_| json!({
+            "ParameterGroupName": name_of_length(MAX_PARAMETER_GROUP_NAME_LEN * 2),
+            "AllParameters": true,
+        }),
+        code: "InvalidParameterValueException",
+        message: IDENTIFIER_TOO_LONG,
     },
     // A well-formed name this store holds no group for, whatever the request asks of it.
     RefusalCase {
@@ -686,11 +714,23 @@ const REFUSAL_WORDING: &[RefusalCase] = &[
         message: NOT_FOUND,
     },
     RefusalCase {
+        // A name past the 40 characters the access-control and cluster identifiers stop
+        // at: this surface's ceiling is its own, so the name reaches the lookup and is
+        // answered as absent rather than as too long.
+        case: "an absent group named past the access-control bound",
+        request: |_| json!({
+            "ParameterGroupName": "pg-reset-name-that-is-forty-one-characters",
+            "AllParameters": true,
+        }),
+        code: "ParameterGroupNotFoundFault",
+        message: NOT_FOUND,
+    },
+    RefusalCase {
         // The longest name the service admits: still absent, so still the not-found
         // sentence rather than a length refusal.
-        case: "an absent group named at the length bound",
+        case: "an absent group named at the ceiling",
         request: |_| json!({
-            "ParameterGroupName": "pg-reset-name-that-is-exactly-forty-char",
+            "ParameterGroupName": name_of_length(MAX_PARAMETER_GROUP_NAME_LEN),
             "AllParameters": true,
         }),
         code: "ParameterGroupNotFoundFault",
@@ -713,12 +753,13 @@ async fn a_refused_reset_states_the_rule_it_broke() {
         "case {group:?}: expected the update to answer 200, got {status} with {body}"
     );
     let before = parameters(&router, group).await;
+    let past_ceiling = name_of_length(MAX_PARAMETER_GROUP_NAME_LEN + 1);
     assert_eq!(
-        OVERLONG_NAME.chars().count(),
-        41,
-        "case {:?}: the overlong row must sit one character past the bound, it is {}",
-        "a name one character too long",
-        OVERLONG_NAME.chars().count()
+        past_ceiling.chars().count(),
+        MAX_PARAMETER_GROUP_NAME_LEN + 1,
+        "case {:?}: the over-long row must sit one character past the ceiling, it is {}",
+        "a name one character past the ceiling",
+        past_ceiling.chars().count()
     );
 
     for row in REFUSAL_WORDING {

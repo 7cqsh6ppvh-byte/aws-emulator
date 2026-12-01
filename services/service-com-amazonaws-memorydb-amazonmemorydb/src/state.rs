@@ -126,12 +126,28 @@ pub const MAX_PASSWORD_LEN: usize = 128;
 // `@pattern` on `PasswordListInput`'s members, so `validate_password` enforces only the
 // printable-ASCII and length rules above.
 
-/// The longest a MemoryDB user, ACL, cluster or parameter-group name may be.
+/// The longest a MemoryDB user, ACL, cluster or subnet-group name may be.
 ///
 /// The model caps none of them (`UserName` is `len 1..`, the other names are plain
 /// `String`), but the service refuses a longer name with its modelled
 /// `InvalidParameterValueException`; a name of exactly this length is accepted.
+///
+/// A PARAMETER-GROUP name is bounded by that surface's OWN, far higher ceiling
+/// ([`MAX_PARAMETER_GROUP_NAME_LEN`]): a name-length ceiling belongs to the kind of
+/// identifier it bounds rather than to the service as a whole, so each kind publishes
+/// its own through [`ResourceKind::max_name_len`] and nothing reads this constant for a
+/// kind it does not bound.
 pub const MAX_RESOURCE_NAME_LEN: usize = 40;
+
+/// The longest a MemoryDB PARAMETER-GROUP name may be.
+///
+/// No member a parameter-group name arrives in carries a `@length` (`smithy_query
+/// query="operation"` → `CreateParameterGroup$ParameterGroupName` and the rest target a
+/// plain `String`), so the ceiling is the SERVICE's: it accepts names far past the
+/// [`MAX_RESOURCE_NAME_LEN`] its access-control and cluster identifiers stop at, a name
+/// of exactly this length among them, and refuses a longer one with the
+/// identifier-too-long sentence [`ResourceKind::name_too_long_message`] builds.
+pub const MAX_PARAMETER_GROUP_NAME_LEN: usize = 255;
 
 /// The page sizes ONE MemoryDB resource surface serves for `MaxResults`, and the noun
 /// its refusal names the page size with.
@@ -2899,22 +2915,33 @@ pub fn fold_name(name: &str) -> String {
     name.to_ascii_lowercase()
 }
 
+/// Why `name` is too long to name a MemoryDB resource of this kind, or `None` when its
+/// length is within the ceiling that kind of identifier publishes
+/// ([`ResourceKind::max_name_len`]).
+///
+/// The LENGTH half of [`resource_name_rejection`], on its own because a name's length is
+/// checked by paths its spelling is not: a reader addressed by name resolves identifiers
+/// the service's own default resources carry (`default.<family>`, which no spelling rule
+/// admits), so it cannot apply the spelling clause — but an over-long name still names
+/// no resource, and is a refused parameter VALUE rather than a resource that happens to
+/// be missing, so it is refused BEFORE any lookup rather than reported as absent.
+pub fn resource_name_length_rejection(kind: ResourceKind, name: &str) -> Option<String> {
+    (name.chars().count() > kind.max_name_len()).then(|| kind.name_too_long_message())
+}
+
 /// Why `name` cannot name a MemoryDB resource of this kind, or `None` when it can.
 ///
-/// The service enforces a TIGHTER rule than the model's `^[a-zA-Z][a-zA-Z0-9\-]*$`:
-/// at most [`MAX_RESOURCE_NAME_LEN`] characters, beginning with a letter, only ASCII
+/// The service enforces a TIGHTER rule than the model's `^[a-zA-Z][a-zA-Z0-9\-]*$`: at
+/// most [`ResourceKind::max_name_len`] characters, beginning with a letter, only ASCII
 /// letters, digits and hyphens, and neither a trailing hyphen nor two consecutive
-/// hyphens. The length refusal names the identifier the way the SERVICE names it
-/// ([`ResourceKind::name_label`]); the spelling refusal is worded per kind by
-/// [`ResourceKind::identifier_rule_message`], because the parameter-group surface names
-/// the REQUEST MEMBER it rejected there. Either way the caller maps the refusal onto
-/// its own modelled `InvalidParameterValueException`.
+/// hyphens. The length refusal is the sentence that kind of identifier's over-long
+/// refusal is worded in ([`ResourceKind::name_too_long_message`]); the spelling refusal
+/// is worded per kind by [`ResourceKind::identifier_rule_message`], because the
+/// parameter-group surface names the REQUEST MEMBER it rejected there. Either way the
+/// caller maps the refusal onto its own modelled `InvalidParameterValueException`.
 pub fn resource_name_rejection(kind: ResourceKind, name: &str) -> Option<String> {
-    if name.chars().count() > MAX_RESOURCE_NAME_LEN {
-        return Some(format!(
-            "{} length must be less than {MAX_RESOURCE_NAME_LEN}.",
-            kind.name_label()
-        ));
+    if let Some(message) = resource_name_length_rejection(kind, name) {
+        return Some(message);
     }
     let well_formed = name.starts_with(|first: char| first.is_ascii_alphabetic())
         && name
@@ -3872,6 +3899,60 @@ impl ResourceKind {
             Self::SubnetGroup => "SubnetGroupName",
             Self::MultiRegionCluster => "MultiRegionClusterName",
             Self::MultiRegionParameterGroup => "MultiRegionParameterGroupName",
+        }
+    }
+
+    /// The longest name this kind of resource may be given.
+    ///
+    /// The ceiling belongs to the KIND of identifier, not to the service: the
+    /// parameter-group surface accepts names up to [`MAX_PARAMETER_GROUP_NAME_LEN`],
+    /// while a user, ACL, cluster, snapshot or subnet-group name stops at the much
+    /// shorter [`MAX_RESOURCE_NAME_LEN`]. A name AT the ceiling is accepted; one past it
+    /// is refused with [`name_too_long_message`].
+    ///
+    /// [`name_too_long_message`]: ResourceKind::name_too_long_message
+    pub fn max_name_len(self) -> usize {
+        match self {
+            Self::ParameterGroup | Self::MultiRegionParameterGroup => {
+                MAX_PARAMETER_GROUP_NAME_LEN
+            }
+            _ => MAX_RESOURCE_NAME_LEN,
+        }
+    }
+
+    /// How the service states that a name of this kind is longer than the ceiling
+    /// [`max_name_len`] publishes for it.
+    ///
+    /// Worded per kind, because the service words it per kind — the same split the
+    /// SPELLING refusal follows ([`identifier_rule_message`]):
+    ///
+    /// * a PARAMETER GROUP's names the request member the name arrived in
+    ///   ([`name_member`]), states the identifier verdict about it and then the length it
+    ///   exceeded, so tooling reading the message learns both the member and the limit;
+    /// * every other kind states the service's own label for the identifier
+    ///   ([`name_label`]) and the bound it must stay under, which is the form this
+    ///   service's recorded user- and ACL-name refusals carry.
+    ///
+    /// Either way the caller maps the sentence onto its own modelled
+    /// `InvalidParameterValueException`.
+    ///
+    /// [`max_name_len`]: ResourceKind::max_name_len
+    /// [`identifier_rule_message`]: ResourceKind::identifier_rule_message
+    /// [`name_member`]: ResourceKind::name_member
+    /// [`name_label`]: ResourceKind::name_label
+    pub fn name_too_long_message(self) -> String {
+        match self {
+            Self::ParameterGroup | Self::MultiRegionParameterGroup => format!(
+                "The parameter {} is not a valid identifier because it is longer than {} \
+                 characters.",
+                self.name_member(),
+                self.max_name_len()
+            ),
+            _ => format!(
+                "{} length must be less than {}.",
+                self.name_label(),
+                self.max_name_len()
+            ),
         }
     }
 

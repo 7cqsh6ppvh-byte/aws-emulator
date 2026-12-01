@@ -13,7 +13,8 @@
 //! test, each over a SET of inputs rather than one recorded request:
 //!
 //! * a name refusal states the service's ONE rule for that kind of resource: the length
-//!   clause names the identifier the way the service names it (`User id`, `ACL name`, …),
+//!   clause names the ceiling that KIND of identifier publishes and the identifier the
+//!   way the service names it (`User id`, `ACL name`, …),
 //!   and the spelling clause names the REQUEST MEMBER for a parameter group ("The
 //!   parameter ParameterGroupName is not a valid identifier. …"), the service's own label
 //!   plus that verdict for a cluster, and that label alone for the other kinds — and says
@@ -36,8 +37,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::{
-    DEFAULT_USER_NAME, MAX_PARAMETERS_PER_UPDATE, MAX_PASSWORDS_PER_USER, MAX_PASSWORD_LEN,
-    MAX_RESOURCE_NAME_LEN, MIN_PASSWORD_LEN, OPEN_ACCESS_ACL_NAME,
+    DEFAULT_USER_NAME, MAX_PARAMETERS_PER_UPDATE, MAX_PARAMETER_GROUP_NAME_LEN,
+    MAX_PASSWORDS_PER_USER, MAX_PASSWORD_LEN, MAX_RESOURCE_NAME_LEN, MIN_PASSWORD_LEN,
+    OPEN_ACCESS_ACL_NAME,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -120,58 +122,86 @@ fn create_body(operation: &str, name: &str) -> Value {
     }
 }
 
-/// A name refusal states the service's ONE name rule for that kind of resource: the
-/// length clause names the published bound, the spelling clause names every part of the
-/// rule, and each names what the SERVICE names when it refuses that kind of identifier —
-/// its own label, that label with the "is not a valid identifier" verdict, or, for a
-/// parameter group, the request member the name arrived in — for every kind of resource
-/// that takes a name, and whichever half of the rule the name broke (the model's
-/// `@pattern`, refused at the boundary, or the service's tighter rule, refused by the
-/// handler).
+/// A name refusal states the service's ONE rule for that kind of resource: the length
+/// clause names the ceiling that kind of identifier publishes — the parameter-group
+/// surface's own, far past the one the access-control and cluster identifiers stop at —
+/// and the spelling clause names every part of the rule, and each names what the SERVICE
+/// names when it refuses that kind of identifier: its own label, that label with the "is
+/// not a valid identifier" verdict, or, for a parameter group, the request member the
+/// name arrived in — for every kind of resource that takes a name, and whichever half of
+/// the rule the name broke (the model's `@pattern`, refused at the boundary, or the
+/// service's tighter rule, refused by the handler).
 #[tokio::test]
 async fn a_name_refusal_states_the_services_own_rule_for_that_resource() {
     let router = router();
-    let past_max: String = std::iter::once('a')
-        .chain(std::iter::repeat_n('b', MAX_RESOURCE_NAME_LEN))
-        .collect();
-    let at_max: String = std::iter::once('a')
-        .chain(std::iter::repeat_n('b', MAX_RESOURCE_NAME_LEN - 1))
-        .collect();
 
-    // Which clause of the rule each name breaks: `true` for the length clause, `false`
-    // for the spelling clause. The rows differ along every clause, and in whether the
-    // model's own pattern also refuses the name (a digit, an underscore, a dot or a
-    // space) or only the service's rule does (a trailing or doubled hyphen, a length).
-    let names: Vec<(&str, String, bool)> = vec![
-        ("one past the length bound", past_max.clone(), true),
-        ("beginning with a digit", "9lives".to_string(), false),
-        ("beginning with a hyphen", "-leading".to_string(), false),
-        ("holding an underscore", "under_score".to_string(), false),
-        ("holding a dot", "dotted.name".to_string(), false),
-        ("holding a space", "two words".to_string(), false),
-        ("ending with a hyphen", "trailing-".to_string(), false),
-        ("two consecutive hyphens", "double--hyphen".to_string(), false),
-    ];
     // One row per name-taking create, with the label the service gives that kind of
-    // resource's identifier and the SUBJECT its spelling refusal states the identifier
-    // rule about: the label alone, the label with the service's verdict after it, or the
-    // request member the name arrived in.
-    let kinds: &[(&str, &str, Subject)] = &[
-        ("CreateUser", "User id", Subject::Label),
-        ("CreateACL", "ACL name", Subject::Label),
+    // resource's identifier, the SUBJECT its spelling refusal states the identifier rule
+    // about, and the ceiling that kind of identifier publishes.
+    let kinds: &[(&str, &str, Subject, usize)] = &[
+        (
+            "CreateUser",
+            "User id",
+            Subject::Label,
+            MAX_RESOURCE_NAME_LEN,
+        ),
+        (
+            "CreateACL",
+            "ACL name",
+            Subject::Label,
+            MAX_RESOURCE_NAME_LEN,
+        ),
         (
             "CreateParameterGroup",
             "Parameter group name",
             Subject::Member("ParameterGroupName"),
+            MAX_PARAMETER_GROUP_NAME_LEN,
         ),
-        ("CreateCluster", "Cluster name", Subject::LabelAndVerdict),
+        (
+            "CreateCluster",
+            "Cluster name",
+            Subject::LabelAndVerdict,
+            MAX_RESOURCE_NAME_LEN,
+        ),
     ];
 
-    for (create, label, subject) in kinds {
+    for (create, label, subject, max_len) in kinds {
+        let past_max: String = std::iter::once('a')
+            .chain(std::iter::repeat_n('b', *max_len))
+            .collect();
+        let at_max: String = std::iter::once('a')
+            .chain(std::iter::repeat_n('b', max_len - 1))
+            .collect();
+
+        // Which clause of the rule each name breaks: `true` for the length clause,
+        // `false` for the spelling clause. The rows differ along every clause, and in
+        // whether the model's own pattern also refuses the name (a digit, an underscore,
+        // a dot or a space) or only the service's rule does (a trailing or doubled
+        // hyphen, a length).
+        let names: Vec<(&str, String, bool)> = vec![
+            ("one past the length bound", past_max.clone(), true),
+            ("far past the length bound", format!("{past_max}{past_max}"), true),
+            ("beginning with a digit", "9lives".to_string(), false),
+            ("beginning with a hyphen", "-leading".to_string(), false),
+            ("holding an underscore", "under_score".to_string(), false),
+            ("holding a dot", "dotted.name".to_string(), false),
+            ("holding a space", "two words".to_string(), false),
+            ("ending with a hyphen", "trailing-".to_string(), false),
+            ("two consecutive hyphens", "double--hyphen".to_string(), false),
+        ];
+
         for (name_case, name, breaks_length) in &names {
             let case = format!("{create}/{name_case}");
             let wanted = if *breaks_length {
-                format!("{label} length must be less than {MAX_RESOURCE_NAME_LEN}.")
+                match subject {
+                    // A parameter group states its length refusal about the request
+                    // member too, with the ceiling it exceeded.
+                    Subject::Member(member) => format!(
+                        "The parameter {member} is not a valid identifier because it is \
+                         longer than {max_len} characters."
+                    ),
+                    _ => format!("{label} length must be less than {max_len}."),
+                }
             } else {
                 match subject {
                     Subject::Label => format!("{label} {IDENTIFIER_RULE_CLAUSES}"),
@@ -198,8 +228,9 @@ async fn a_name_refusal_states_the_services_own_rule_for_that_resource() {
                 "case {case:?}: expected the service's own rule, got {message:?}"
             );
         }
-        // AT the bound the name is accepted, so the length clause states a bound the
-        // service really enforces.
+        // AT the ceiling the name is accepted, so the length clause states a bound the
+        // service really enforces — and, for the parameter-group surface, so does the
+        // ceiling being ITS own rather than the shorter one the other kinds stop at.
         let case = format!("{create}/at the length bound");
         ok(&router, create, &create_body(create, &at_max), &case).await;
     }

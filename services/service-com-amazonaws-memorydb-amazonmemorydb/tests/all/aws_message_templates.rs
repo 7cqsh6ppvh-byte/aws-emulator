@@ -40,7 +40,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::ops::types::SOURCE_TYPE_VALUES;
-use service_com_amazonaws_memorydb_amazonmemorydb::state::MAX_RESOURCE_NAME_LEN;
+use service_com_amazonaws_memorydb_amazonmemorydb::state::{
+    MAX_PARAMETER_GROUP_NAME_LEN, MAX_RESOURCE_NAME_LEN,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{call, error_code, ok, router};
@@ -473,10 +475,12 @@ async fn the_parameter_group_delete_validates_the_identifier_before_it_resolves_
         )
         .await;
     }
-    // A name past the length bound breaks the OTHER clause of the same rule, and is
-    // refused by it rather than by the lookup.
+    // A name past the length CEILING this surface publishes breaks the OTHER clause of
+    // the same rule, and is refused by it rather than by the lookup — the ceiling being
+    // the parameter-group surface's own, far past the one the access-control and cluster
+    // identifiers stop at.
     let past_bound: String = std::iter::once('a')
-        .chain(std::iter::repeat_n('b', MAX_RESOURCE_NAME_LEN))
+        .chain(std::iter::repeat_n('b', MAX_PARAMETER_GROUP_NAME_LEN))
         .collect();
     refused(
         &router,
@@ -484,7 +488,10 @@ async fn the_parameter_group_delete_validates_the_identifier_before_it_resolves_
         &json!({ "ParameterGroupName": &past_bound }),
         "DeleteParameterGroup names a name past the length bound",
         "InvalidParameterValueException",
-        &format!("Parameter group name length must be less than {MAX_RESOURCE_NAME_LEN}."),
+        &format!(
+            "The parameter ParameterGroupName is not a valid identifier because it is \
+             longer than {MAX_PARAMETER_GROUP_NAME_LEN} characters."
+        ),
     )
     .await;
 
