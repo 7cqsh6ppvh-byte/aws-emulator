@@ -34,9 +34,10 @@ use crate::ops::types::{
 use super::{
     ComAmazonawsEc2Amazonec2State, DEFAULT_GP3_THROUGHPUT, DEFAULT_VOLUME_TYPE,
     IMAGE_ROOT_DEVICE_TYPE_EBS, ImageSpec, MAX_BLOCK_DEVICE_MAPPINGS, MAX_STORED_VOLUMES,
-    THROUGHPUT_VOLUME_TYPE, TRANSITION_DELAY, VOLUME_ATTACHMENT_STATE_ATTACHED, VOLUME_ID_PREFIX,
-    VolumeRecord, VolumeView, default_volume_iops, region_of_zone_name, system_time_to_date_time,
-    unmanaged_operator, volume_payload_bytes, zone_id_for_zone_name,
+    TRANSITION_DELAY, VOLUME_ATTACHMENT_STATE_ATTACHED, VOLUME_ID_PREFIX, VolumeRecord, VolumeView,
+    default_trim_on_attach, default_volume_iops, multi_az_configuration_reported,
+    multi_az_configuration_resolved, provisions_throughput, region_of_zone_name,
+    system_time_to_date_time, unmanaged_operator, volume_payload_bytes, zone_id_for_zone_name,
 };
 
 impl ComAmazonawsEc2Amazonec2State {
@@ -162,6 +163,15 @@ impl ComAmazonawsEc2Amazonec2State {
                     .clone()
                     .or_else(|| image_device.availability_zone_id.clone()),
                 ebs_card_index: named.ebs_card_index.or(image_device.ebs_card_index),
+                // "To create a Multi-Availability Zone volume, specify the configuration
+                // type and the standby Availability Zone"
+                // (`EbsBlockDevice$MultiAvailabilityZoneConfiguration`): the launch's own
+                // entry for this device decides it, falling back to the image's mapping the
+                // way every other member of the device does.
+                multi_availability_zone_configuration: named
+                    .multi_availability_zone_configuration
+                    .clone()
+                    .or_else(|| image_device.multi_availability_zone_configuration.clone()),
             },
         };
         Some((device_name, self.encrypted_by_default_in(ebs, region)))
@@ -372,6 +382,11 @@ impl ComAmazonawsEc2Amazonec2State {
             .volume_type
             .clone()
             .unwrap_or_else(|| DEFAULT_VOLUME_TYPE.to_string());
+        // The TRIM support this volume reports to the operating system, through the ONE
+        // derivation of a volume type's own default ([`super::default_trim_on_attach`]): it is
+        // the volume's setting and the state of the attachment the launch makes, so both are
+        // read from one value here.
+        let trim_on_attach = default_trim_on_attach(&volume_type);
         let now = SystemTime::now();
         // The caller-chosen bytes THIS record will retain — the tags the launch asked for on
         // the volumes it creates, and the key its block device named — read before the record
@@ -402,7 +417,7 @@ impl ComAmazonawsEc2Amazonec2State {
             iops: ebs
                 .iops
                 .or_else(|| default_volume_iops(&volume_type, ebs.volume_size)),
-            throughput: ebs.throughput.or(if volume_type == THROUGHPUT_VOLUME_TYPE {
+            throughput: ebs.throughput.or(if provisions_throughput(&volume_type) {
                 Some(DEFAULT_GP3_THROUGHPUT)
             } else {
                 None
@@ -410,6 +425,19 @@ impl ComAmazonawsEc2Amazonec2State {
             volume_type: Some(volume_type),
             // Multi-Attach is asked for at creation and a launch asks for none.
             multi_attach_enabled: Some(false),
+            // "The Multi-Availability Zone configuration for the volume"
+            // (`EbsBlockDevice$MultiAvailabilityZoneConfiguration`): the mapping's own, so a
+            // launch that maps a Multi-Availability Zone device gets a volume with the standby
+            // replica it named, and a mapping that names none gets a single-zone volume.
+            multi_availability_zone_configuration: ebs
+                .multi_availability_zone_configuration
+                .as_ref()
+                .map(|configuration| multi_az_configuration_resolved(&region, configuration)),
+            // "Volumes created from a snapshot don't inherit the source volume's setting"
+            // (`Volume$TrimOnAttach`), and a block device mapping names none, so this volume
+            // reports the TRIM support its own type defaults to
+            // ([`super::default_trim_on_attach`]).
+            trim_on_attach: Some(trim_on_attach.to_string()),
             encrypted: Some(ebs.encrypted.unwrap_or(false)),
             kms_key_id: ebs.kms_key_id.clone(),
             // The tags the launch asked for on the volumes it creates, which is this one:
@@ -449,6 +477,15 @@ impl ComAmazonawsEc2Amazonec2State {
                 associated_resource: None,
                 instance_owning_service: None,
                 ebs_card_index: ebs.ebs_card_index.or(Some(0)),
+                // "The name of the Availability Zone of the attachment"
+                // (`VolumeAttachment$AvailabilityZone`): the zone the INSTANCE is in, which
+                // for a launch is the zone the volume is created in.
+                availability_zone: Some(zone_name.to_string()),
+                availability_zone_id: zone_id_for_zone_name(zone_name),
+                // "Amazon EBS sets this value from the volume's TrimOnAttach setting when the
+                // volume attaches" (`VolumeAttachment$TrimState`) — this volume's, as of this
+                // attachment, which is the only one it is launched with.
+                trim_state: Some(trim_on_attach.to_string()),
             }]),
         };
         self.volumes.insert(
@@ -493,6 +530,9 @@ fn default_root_device() -> (String, EbsBlockDevice) {
             volume_initialization_rate: None,
             availability_zone_id: None,
             ebs_card_index: None,
+            // A Multi-Availability Zone volume is one a mapping asks for, and this device is
+            // the image's own default.
+            multi_availability_zone_configuration: None,
         },
     )
 }
@@ -530,6 +570,16 @@ pub fn template_block_device_mapping(
             volume_initialization_rate: ebs.volume_initialization_rate,
             availability_zone_id: None,
             ebs_card_index: ebs.ebs_card_index,
+            // "The Multi-Availability Zone configuration for the volume"
+            // (`LaunchTemplateEbsBlockDeviceRequest$MultiAvailabilityZoneConfiguration`): the
+            // version's own, carried across as the template wrote it — the zones it names are
+            // resolved where the volume is minted
+            // ([`super::multi_az_configuration_resolved`]), which is the only place the
+            // Region those zones belong to is known.
+            multi_availability_zone_configuration: ebs
+                .multi_availability_zone_configuration
+                .as_ref()
+                .map(multi_az_configuration_reported),
         }),
     }
 }

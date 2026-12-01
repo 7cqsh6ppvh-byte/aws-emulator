@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SECONDARY NETWORK shapes of this service: a secondary network, the ACLs, subnets and
-//! CIDR associations it holds, and the virtual edge network gateways, route tables and route
-//! server peers a `virtual-edge` secondary network is built out of.
+//! The shapes of a secondary network: its CIDR associations, its network ACLs and
+//! their entries, and its subnets.
 //!
-//! Split out of `super` (the shapes more than one operation reaches) so that one file holds
-//! one concern; every name is re-exported from there, so nothing about how they are reached
-//! changes.
+//! A part of [`super`], which holds the shapes more than one operation reaches: the
+//! parent re-exports everything declared here, so every path that named one of these
+//! still resolves. Split off so no file in this crate runs past the project's length
+//! limit.
 #![allow(unused_imports)]
 
 use super::*;
@@ -131,133 +131,4 @@ pub struct SecondarySubnetIpv6CidrBlockAssociation {
     pub ipv6_cidr_block: Option<String>,
     pub state: Option<String>,
     pub state_reason: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGateway")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkGateway {
-    pub virtual_edge_network_gateway_id: Option<String>,
-    pub virtual_edge_network_gateway_arn: Option<String>,
-    pub owner_id: Option<String>,
-    pub secondary_network_id: Option<String>,
-    pub availability_zone_id: Option<String>,
-    pub availability_zone: Option<String>,
-    pub state: Option<String>,
-    pub state_reason: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayAllowedAdvertisement")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkGatewayAllowedAdvertisement {
-    pub virtual_edge_network_gateway_id: Option<String>,
-    pub ipam_pool_id: Option<String>,
-    pub ipv4_cidr_block: Option<String>,
-    pub ipv6_cidr_block: Option<String>,
-    pub owner_id: Option<String>,
-    pub state: Option<String>,
-    pub state_reason: Option<String>,
-    pub types: Option<Vec<String>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRoute")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkGatewayRoute {
-    pub virtual_edge_network_gateway_route_table_id: Option<String>,
-    pub ipv4_destination_cidr_block: Option<String>,
-    pub ipv6_destination_cidr_block: Option<String>,
-    pub target_type: Option<String>,
-    pub targets: Option<Vec<VirtualEdgeNetworkGatewayRouteTarget>>,
-    pub reachability_scopes: Option<Vec<String>>,
-    pub route_preference: Option<i32>,
-    pub mtu: Option<i32>,
-    pub owner_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTarget")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkGatewayRouteTarget {
-    pub secondary_subnet_id: Option<String>,
-    pub secondary_interface_id: Option<String>,
-    pub ipv4_address: Option<String>,
-    pub ipv6_address: Option<String>,
-    pub weight: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTable")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkGatewayRouteTable {
-    pub virtual_edge_network_gateway_route_table_id: Option<String>,
-    pub virtual_edge_network_gateway_route_table_arn: Option<String>,
-    pub virtual_edge_network_gateway_id: Option<String>,
-    pub owner_id: Option<String>,
-    pub address_type: Option<String>,
-    pub availability_zone_id: Option<String>,
-    pub availability_zone: Option<String>,
-    pub state: Option<String>,
-    pub state_reason: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTableAssociation")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkGatewayRouteTableAssociation {
-    pub virtual_edge_network_gateway_route_table_association_id: Option<String>,
-    pub virtual_edge_network_gateway_route_table_association_arn: Option<String>,
-    pub virtual_edge_network_gateway_route_table_id: Option<String>,
-    pub secondary_subnet_id: Option<String>,
-    pub owner_id: Option<String>,
-    pub availability_zone_id: Option<String>,
-    pub availability_zone: Option<String>,
-    pub bgp_options: Option<VirtualEdgeNetworkGatewayRouteTableAssociationBgpOptions>,
-    pub state: Option<String>,
-    pub state_reason: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTableAssociationBgpOptions")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkGatewayRouteTableAssociationBgpOptions {
-    pub route_propagation_enabled: Option<bool>,
-    pub route_filter: Option<VirtualEdgeNetworkGatewayRouteTableAssociationRouteFilter>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTableAssociationRouteFilter")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkGatewayRouteTableAssociationRouteFilter {
-    pub max_prefix_length: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkRouteServerPeer")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkRouteServerPeer {
-    pub virtual_edge_network_route_server_peer_id: Option<String>,
-    pub virtual_edge_network_route_server_peer_arn: Option<String>,
-    pub secondary_subnet_id: Option<String>,
-    pub owner_id: Option<String>,
-    pub availability_zone_id: Option<String>,
-    pub availability_zone: Option<String>,
-    pub amazon_side_asn: Option<i64>,
-    pub ipv4_peer_address_range: Option<String>,
-    pub ipv6_peer_address_range: Option<String>,
-    pub bgp_options: Option<VirtualEdgeNetworkRouteServerPeerBgpOptions>,
-    pub state: Option<String>,
-    pub state_reason: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub route_server_endpoint: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkRouteServerPeerBgpOptions")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkRouteServerPeerBgpOptions {
-    pub peer_asn: Option<i64>,
-    pub peer_liveness_detection: Option<String>,
-    pub bfd_configuration: Option<VirtualEdgeNetworkRouteServerPeerBfdConfiguration>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkRouteServerPeerBfdConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct VirtualEdgeNetworkRouteServerPeerBfdConfiguration {
-    pub duration: Option<i32>,
-    pub multiplier: Option<i32>,
 }

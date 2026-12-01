@@ -1,17 +1,68 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The LAUNCH-TEMPLATE shapes of this service: the launch parameters a template's version
-//! holds as a request states them and as a response reports them, the template and the
-//! version themselves, and the validation warning a write reports its findings in.
+//! The shapes of a launch template's data: the request form a version is created
+//! from and the response form a version is reported as.
 //!
-//! Split out of `super` (the shapes more than one operation reaches) so that one file holds
-//! one concern; every name is re-exported from there, so nothing about how they are reached
-//! changes.
+//! A part of [`super`], which holds the shapes more than one operation reaches: the
+//! parent re-exports everything declared here, so every path that named one of these
+//! still resolves. Split off so no file in this crate runs past the project's length
+//! limit.
 #![allow(unused_imports)]
 
 use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
+
+// `skip_validation = ["InstanceType"]`: a launch template holds launch PARAMETERS rather
+// than a launch, and "the error codes and error messages that are returned for the
+// parameters or parameter combinations that are not valid when a new launch template or new
+// version of a launch template is created" (`ValidationWarning`) is the channel an instance
+// type outside the modelled catalog is answered on — so the write stores it, answers 200 and
+// reports it as a finding, and the LAUNCH that tries to use it is what refuses it. See
+// `crate::service::launch_template_instance_types`, whose test pins both halves of this
+// exception. `skip_validation` drops only this member's constraint traits; every other
+// member of these parameters is still judged at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.ec2#RequestLaunchTemplateData",
+    skip_validation = ["InstanceType"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct RequestLaunchTemplateData {
+    pub kernel_id: Option<String>,
+    pub ebs_optimized: Option<bool>,
+    pub iam_instance_profile: Option<LaunchTemplateIamInstanceProfileSpecificationRequest>,
+    pub block_device_mappings: Option<Vec<LaunchTemplateBlockDeviceMappingRequest>>,
+    pub network_interfaces: Option<Vec<LaunchTemplateInstanceNetworkInterfaceSpecificationRequest>>,
+    pub image_id: Option<String>,
+    pub instance_type: Option<String>,
+    pub key_name: Option<String>,
+    pub monitoring: Option<LaunchTemplatesMonitoringRequest>,
+    pub placement: Option<LaunchTemplatePlacementRequest>,
+    pub ram_disk_id: Option<String>,
+    pub disable_api_termination: Option<bool>,
+    pub instance_initiated_shutdown_behavior: Option<String>,
+    pub user_data: Option<String>,
+    pub tag_specifications: Option<Vec<LaunchTemplateTagSpecificationRequest>>,
+    pub elastic_gpu_specifications: Option<Vec<ElasticGpuSpecification>>,
+    pub elastic_inference_accelerators: Option<Vec<LaunchTemplateElasticInferenceAccelerator>>,
+    pub security_group_ids: Option<Vec<String>>,
+    pub security_groups: Option<Vec<String>>,
+    pub instance_market_options: Option<LaunchTemplateInstanceMarketOptionsRequest>,
+    pub credit_specification: Option<CreditSpecificationRequest>,
+    pub cpu_options: Option<LaunchTemplateCpuOptionsRequest>,
+    pub capacity_reservation_specification: Option<LaunchTemplateCapacityReservationSpecificationRequest>,
+    pub license_specifications: Option<Vec<LaunchTemplateLicenseConfigurationRequest>>,
+    pub hibernation_options: Option<LaunchTemplateHibernationOptionsRequest>,
+    pub metadata_options: Option<LaunchTemplateInstanceMetadataOptionsRequest>,
+    pub enclave_options: Option<LaunchTemplateEnclaveOptionsRequest>,
+    pub instance_requirements: Option<InstanceRequirementsRequest>,
+    pub private_dns_name_options: Option<LaunchTemplatePrivateDnsNameOptionsRequest>,
+    pub maintenance_options: Option<LaunchTemplateInstanceMaintenanceOptionsRequest>,
+    pub disable_api_stop: Option<bool>,
+    pub operator: Option<OperatorRequest>,
+    pub network_performance_options: Option<LaunchTemplateNetworkPerformanceOptionsRequest>,
+    pub secondary_interfaces: Option<Vec<LaunchTemplateInstanceSecondaryInterfaceSpecificationRequest>>,
+}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplateIamInstanceProfileSpecificationRequest")]
 #[derive(Debug, Clone, Default)]
@@ -42,6 +93,7 @@ pub struct LaunchTemplateEbsBlockDeviceRequest {
     pub throughput: Option<i32>,
     pub volume_initialization_rate: Option<i32>,
     pub ebs_card_index: Option<i32>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfigurationRequest>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplateInstanceNetworkInterfaceSpecificationRequest")]
@@ -396,6 +448,7 @@ pub struct LaunchTemplateEbsBlockDevice {
     pub throughput: Option<i32>,
     pub volume_initialization_rate: Option<i32>,
     pub ebs_card_index: Option<i32>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LaunchTemplateInstanceNetworkInterfaceSpecification")]

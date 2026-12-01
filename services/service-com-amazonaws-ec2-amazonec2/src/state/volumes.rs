@@ -160,15 +160,17 @@ pub const MAX_KMS_KEY_ID_CHARS: usize = 2048;
 
 /// The size range, in GiB, each volume type accepts, as `(type, min, max)`.
 ///
-/// Source: `CreateVolumeRequest$Size` — "Valid sizes: gp2: 1 - 16,384 GiB gp3: 1 -
-/// 65,536 GiB io1: 4 - 16,384 GiB io2: 4 - 65,536 GiB st1 and sc1: 125 - 16,384 GiB
-/// standard: 1 - 1024 GiB". Every value of the modelled `VolumeType` enum
-/// ([`crate::ops::types::VOLUME_TYPE_VALUES`]) appears exactly once.
-pub const VOLUME_SIZE_RANGES: [(&str, i32, i32); 7] = [
+/// Source: `CreateVolumeRequest$Size` — "Valid sizes: gp2: 1 - 16,384 GiB gp3: 1 - 65,536
+/// GiB gp3a: 1 - 65,536 GiB io1: 4 - 16,384 GiB io2: 4 - 65,536 GiB io2a: 4 - 65,536 GiB
+/// st1 and sc1: 125 - 16,384 GiB standard: 1 - 1024 GiB". Every value of the modelled
+/// `VolumeType` enum ([`crate::ops::types::VOLUME_TYPE_VALUES`]) appears exactly once.
+pub const VOLUME_SIZE_RANGES: [(&str, i32, i32); 9] = [
     ("gp2", 1, 16_384),
     ("gp3", 1, 65_536),
+    ("gp3a", 1, 65_536),
     ("io1", 4, 16_384),
     ("io2", 4, 65_536),
+    ("io2a", 4, 65_536),
     ("sc1", 125, 16_384),
     ("st1", 125, 16_384),
     ("standard", 1, 1_024),
@@ -186,12 +188,18 @@ pub fn volume_size_range(volume_type: &str) -> Option<(i32, i32)> {
 /// The IOPS range each volume type that provisions IOPS accepts, as
 /// `(type, min, max)`.
 ///
-/// Source: `CreateVolumeRequest$Iops` — "Required for io1 and io2 volumes. Optional
-/// for gp3 volumes. Omit for all other volume types. Valid ranges: gp3: 3,000
-/// (default) - 80,000 IOPS io1: 100 - 64,000 IOPS io2: 100 - 256,000 IOPS". A type
-/// absent from this table takes no `Iops` at all.
-pub const VOLUME_IOPS_RANGES: [(&str, i32, i32); 3] =
-    [("gp3", 3_000, 80_000), ("io1", 100, 64_000), ("io2", 100, 256_000)];
+/// Source: `CreateVolumeRequest$Iops` — "Required for io1, io2, and io2a volumes. Optional
+/// for gp3 and gp3a volumes. Omit for all other volume types. Valid ranges: gp3: 3,000
+/// (default) - 80,000 IOPS gp3a: 1,000 - 80,000 IOPS io1: 100 - 64,000 IOPS io2: 100 -
+/// 256,000 IOPS io2a: 100 - 256,000 IOPS". A type absent from this table takes no `Iops`
+/// at all.
+pub const VOLUME_IOPS_RANGES: [(&str, i32, i32); 5] = [
+    ("gp3", 3_000, 80_000),
+    ("gp3a", 1_000, 80_000),
+    ("io1", 100, 64_000),
+    ("io2", 100, 256_000),
+    ("io2a", 100, 256_000),
+];
 
 /// The IOPS range `volume_type` accepts, or `None` for a type that takes none.
 pub fn volume_iops_range(volume_type: &str) -> Option<(i32, i32)> {
@@ -201,14 +209,40 @@ pub fn volume_iops_range(volume_type: &str) -> Option<(i32, i32)> {
         .map(|(_, min, max)| (*min, *max))
 }
 
-/// The volume types `Iops` is REQUIRED for: "Required for io1 and io2 volumes"
-/// (`CreateVolumeRequest$Iops`) — and the same two types Multi-Attach is supported
-/// with: "This parameter is supported with io1 and io2 volumes only"
+/// The volume types `Iops` is REQUIRED for: "Required for io1, io2, and io2a volumes"
+/// (`CreateVolumeRequest$Iops`) — and the same three types Multi-Attach is supported
+/// with: "This parameter is supported with io1, io2, and io2a volumes only"
 /// (`CreateVolumeRequest$MultiAttachEnabled`).
-pub const PROVISIONED_IOPS_VOLUME_TYPES: [&str; 2] = ["io1", "io2"];
+pub const PROVISIONED_IOPS_VOLUME_TYPES: [&str; 3] = ["io1", "io2", "io2a"];
 
-/// The IOPS a `gp3` volume gets when the request names none: "gp3: 3,000 (default)"
-/// (`CreateVolumeRequest$Iops`).
+/// The volume types `Throughput` applies to: "Supported for gp3 and gp3a volumes only. Omit
+/// for all other volume types" (`CreateVolumeRequest$Throughput`) — and the same types whose
+/// `Iops` a request may omit for the documented default ([`DEFAULT_GP3_IOPS`]).
+pub const THROUGHPUT_VOLUME_TYPES: [&str; 2] = ["gp3", "gp3a"];
+
+/// Whether a volume of `volume_type` provisions throughput: the ONE reading of
+/// [`THROUGHPUT_VOLUME_TYPES`], so the create, the copy, the modify and the launch path
+/// cannot each decide the question for themselves.
+pub fn provisions_throughput(volume_type: &str) -> bool {
+    THROUGHPUT_VOLUME_TYPES.contains(&volume_type)
+}
+
+/// The volume types in `volume_types` as a sentence lists them: `gp3`, `gp3 and gp3a`,
+/// `io1, io2 and io2a`.
+///
+/// One rendering, so a refusal that names the types a parameter is supported for reads the
+/// same whichever operation words it and cannot fall behind the table it is read from.
+pub fn volume_types_phrase(volume_types: &[&str]) -> String {
+    match volume_types {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// The IOPS a `gp3` or `gp3a` volume gets when the request names none: "gp3: 3,000
+/// (default)" and "gp3a: 1,000 - 80,000 IOPS. Default: 3,000"
+/// (`CreateVolumeRequest$Iops`) — one figure for both types that provision throughput.
 pub const DEFAULT_GP3_IOPS: i32 = 3_000;
 
 /// The volume type whose IOPS are a BASELINE derived from the volume's size rather than a
@@ -255,7 +289,7 @@ pub const GP2_MAXIMUM_IOPS: i32 = 16_000;
 /// A size of `None` is a volume whose size is not known yet, which has no baseline to derive;
 /// the type's own documented default still applies.
 pub fn default_volume_iops(volume_type: &str, size: Option<i32>) -> Option<i32> {
-    if volume_type == THROUGHPUT_VOLUME_TYPE {
+    if provisions_throughput(volume_type) {
         return Some(DEFAULT_GP3_IOPS);
     }
     baseline_volume_iops(volume_type, size)
@@ -279,11 +313,7 @@ pub fn baseline_volume_iops(volume_type: &str, size: Option<i32>) -> Option<i32>
     )
 }
 
-/// The one volume type `Throughput` applies to: "Supported for gp3 volumes only. Omit
-/// for all other volume types" (`CreateVolumeRequest$Throughput`).
-pub const THROUGHPUT_VOLUME_TYPE: &str = "gp3";
-
-/// The throughput range a `gp3` volume accepts, in MiB/s: "Valid Range: 125 - 2000
+/// The throughput range a `gp3` or `gp3a` volume accepts, in MiB/s: "Valid Range: 125 - 2000
 /// MiB/s" (`CreateVolumeRequest$Throughput`).
 pub const GP3_THROUGHPUT_RANGE: (i32, i32) = (125, 2_000);
 
@@ -311,9 +341,257 @@ pub const VOLUME_ATTRIBUTE_PRODUCT_CODES: &str = "productCodes";
 /// auto-enabled until a caller says so.
 pub const AUTO_ENABLE_IO_AT_CREATION: bool = false;
 
+/// The one Multi-Availability Zone configuration a volume can be created with:
+/// `MultiAzConfigurationType`'s `multi-az-1`, for which "the volume is synchronously
+/// replicated to a standby replica in a second Availability Zone"
+/// (`MultiAvailabilityZoneVolumeConfiguration$ConfigurationType`).
+pub const MULTI_AZ_CONFIGURATION_TYPE: &str = "multi-az-1";
+
+/// How many standby Availability Zones one such configuration names: "The standby
+/// Availability Zone for the Multi-Availability Zone volume. You must specify exactly one"
+/// (`MultiAvailabilityZoneVolumeConfigurationRequest$StandbyAvailabilityZones`).
+pub const MULTI_AZ_STANDBY_ZONE_COUNT: usize = 1;
+
+/// `TrimOnAttach`'s and `TrimState`'s `enabled`: "The volume reports TRIM support to the
+/// operating system" (`CreateVolumeRequest$TrimOnAttach`). Both enums carry the same two
+/// members (`smithy_query(query="shape",shape="TrimOnAttach,TrimState")`), and an
+/// attachment's `TrimState` is the volume's `TrimOnAttach` as of the attach, so one pair of
+/// names serves both.
+pub const TRIM_ENABLED: &str = "enabled";
+
+/// The other member of those two enums: "The volume does not report TRIM support to the
+/// operating system".
+pub const TRIM_DISABLED: &str = "disabled";
+
+/// The volume types that report TRIM support to the operating system when the request names
+/// no `TrimOnAttach`: "If you omit this parameter, the default is enabled for gp3a and io2a
+/// volumes, and disabled for gp2, gp3, io1, io2, sc1, and st1 volumes"
+/// (`CreateVolumeRequest$TrimOnAttach`).
+pub const TRIM_ENABLED_BY_DEFAULT_VOLUME_TYPES: [&str; 2] = ["gp3a", "io2a"];
+
+/// The `TrimOnAttach` a volume of `volume_type` is created with when the request names none.
+///
+/// The ONE derivation of that default, so a volume a create mints, a volume a copy mints and
+/// a volume a launch's block device mapping materialises cannot report three answers for one
+/// type. Every type the member does not list as defaulting to enabled defaults to disabled,
+/// which is the answer for a type that table has yet to learn as well.
+pub fn default_trim_on_attach(volume_type: &str) -> &'static str {
+    if TRIM_ENABLED_BY_DEFAULT_VOLUME_TYPES.contains(&volume_type) {
+        TRIM_ENABLED
+    } else {
+        TRIM_DISABLED
+    }
+}
+
+/// The standby Availability Zones of the volume `view` describes: the zones its standby
+/// replicas are in, and none at all for a volume that is not a Multi-Availability Zone one.
+///
+/// "The Multi-Availability Zone configuration of the volume. Returned only for
+/// Multi-Availability Zone volumes" (`Volume$MultiAvailabilityZoneConfiguration`), so the
+/// configuration's absence is what makes a volume single-zone — read here rather than beside
+/// each caller, so the attach, the failover and the status report read one answer.
+pub fn volume_standby_zones(view: &VolumeView) -> Vec<StandbyVolumeAvailabilityZone> {
+    view.multi_availability_zone_configuration
+        .iter()
+        .flat_map(|configuration| configuration.standby_availability_zones.iter().flatten())
+        .cloned()
+        .collect()
+}
+
+/// Whether the volume `view` describes has a replica in the Availability Zone `zone_name`.
+///
+/// "The volume and instance must be within the same Availability Zone"
+/// (`AttachVolumeRequest$VolumeId`) — for a Multi-Availability Zone volume that zone is
+/// either of the two its replicas are in: an attachment reports the zone it was made in so a
+/// caller can "compare this value with the volume's AvailabilityZone (the active Availability
+/// Zone) and the standby Availability Zone in its MultiAvailabilityZoneConfiguration to
+/// determine whether the instance is in the active or the standby Availability Zone"
+/// (`VolumeAttachment$AvailabilityZone`), which only arises where an instance in the standby
+/// zone may hold one.
+pub fn volume_serves_zone(view: &VolumeView, zone_name: &str) -> bool {
+    view.availability_zone.as_deref() == Some(zone_name)
+        || volume_standby_zones(view)
+            .iter()
+            .any(|standby| standby.availability_zone.as_deref() == Some(zone_name))
+}
+
+/// The Multi-Availability Zone configuration a request asks a volume to have, as the volume
+/// will REPORT it — both spellings of each zone — or the refusal EC2 answers for one it
+/// cannot serve.
+///
+/// The ONE reading of that request, shared by the create that gives a volume its standby
+/// replica and the modify that moves one, so the two cannot admit different configurations.
+/// `configuration_type` and `standby_zones` are the two members both request shapes carry
+/// (`MultiAvailabilityZoneVolumeConfigurationRequest` and
+/// `…ModifyRequest`), and `active_zone` is the zone the volume's active replica is in.
+///
+/// * "Valid values: `multi-az-1`. For this configuration, the volume is synchronously
+///   replicated to a standby replica in a second Availability Zone"
+///   (`…$ConfigurationType`) — the modelled enum admits that one value, and a request that
+///   names none asks for the only configuration there is.
+/// * "The standby Availability Zone for the Multi-Availability Zone volume. You must specify
+///   exactly one" (`…$StandbyAvailabilityZones`).
+/// * "Either `AvailabilityZone` or `AvailabilityZoneId` must be specified, but not both"
+///   (`StandbyVolumeAvailabilityZoneRequest$AvailabilityZone`), and the zone is resolved
+///   against the Region's own zones, so the standby replica reports a zone the Region really
+///   has under both names.
+/// * The standby replica is "in a SECOND Availability Zone", so a request naming the zone the
+///   active replica is in asks for no second zone at all.
+pub fn multi_az_configuration_requested<E>(
+    zones: &[AvailabilityZoneRecord],
+    region: &str,
+    active_zone: &str,
+    configuration_type: Option<&str>,
+    standby_zones: &[StandbyVolumeAvailabilityZoneRequest],
+) -> Result<MultiAvailabilityZoneVolumeConfiguration, crate::scaffolded::Scaffolded<E>> {
+    let Some(requested) = standby_zones
+        .first()
+        .filter(|_| standby_zones.len() == MULTI_AZ_STANDBY_ZONE_COUNT)
+    else {
+        return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+            format!(
+                "Invalid value '{}' for the standby Availability Zones of \
+                 multiAvailabilityZoneConfiguration. A Multi-Availability Zone volume has \
+                 exactly {MULTI_AZ_STANDBY_ZONE_COUNT} standby Availability Zone",
+                standby_zones.len()
+            ),
+        ));
+    };
+    let standby = match (
+        requested
+            .availability_zone
+            .as_deref()
+            .filter(|zone_name| !zone_name.is_empty()),
+        requested
+            .availability_zone_id
+            .as_deref()
+            .filter(|zone_id| !zone_id.is_empty()),
+    ) {
+        (Some(_), Some(_)) => {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_combination(
+                "Either standbyAvailabilityZone.availabilityZone or \
+                 standbyAvailabilityZone.availabilityZoneId may be specified, not both",
+            ));
+        }
+        (None, None) => {
+            return Err(crate::scaffolded::Scaffolded::missing_parameter(
+                "Either standbyAvailabilityZone.availabilityZone or \
+                 standbyAvailabilityZone.availabilityZoneId must be specified",
+            ));
+        }
+        (Some(zone_name), None) => availability_zone_of_region(
+            zones,
+            region,
+            "standbyAvailabilityZone.availabilityZone",
+            zone_name,
+            |zone| zone.zone_name.as_str(),
+        )?,
+        (None, Some(zone_id)) => availability_zone_of_region(
+            zones,
+            region,
+            "standbyAvailabilityZone.availabilityZoneId",
+            zone_id,
+            |zone| zone.zone_id.as_str(),
+        )?,
+    };
+    if standby.zone_name == active_zone {
+        return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+            format!(
+                "Invalid value '{}' for standbyAvailabilityZone.availabilityZone. \
+                 A Multi-Availability Zone volume's standby replica is in a second \
+                 Availability Zone",
+                standby.zone_name
+            ),
+        ));
+    }
+    Ok(MultiAvailabilityZoneVolumeConfiguration {
+        configuration_type: Some(
+            configuration_type
+                .unwrap_or(MULTI_AZ_CONFIGURATION_TYPE)
+                .to_string(),
+        ),
+        standby_availability_zones: Some(vec![StandbyVolumeAvailabilityZone {
+            availability_zone: Some(standby.zone_name.clone()),
+            availability_zone_id: Some(standby.zone_id.clone()),
+        }]),
+    })
+}
+
+/// The Multi-Availability Zone configuration `configuration` describes, with BOTH spellings
+/// of each standby zone filled in from the zones `region` has, and without an entry naming a
+/// zone that Region does not have.
+///
+/// For a writer handed a configuration whose zones were named one way — a launch's block
+/// device mapping, which carries the configuration as the request wrote it — so the volume it
+/// stores reports its standby replica the way a volume created through
+/// [`multi_az_configuration_requested`] reports it, and no reader has to resolve a zone for
+/// itself.
+pub fn multi_az_configuration_resolved(
+    region: &str,
+    configuration: &MultiAvailabilityZoneVolumeConfiguration,
+) -> MultiAvailabilityZoneVolumeConfiguration {
+    let zones = availability_zones_in_region(region);
+    MultiAvailabilityZoneVolumeConfiguration {
+        configuration_type: Some(
+            configuration
+                .configuration_type
+                .clone()
+                .unwrap_or_else(|| MULTI_AZ_CONFIGURATION_TYPE.to_string()),
+        ),
+        standby_availability_zones: Some(
+            configuration
+                .standby_availability_zones
+                .iter()
+                .flatten()
+                .filter_map(|standby| {
+                    zones
+                        .iter()
+                        .find(|zone| {
+                            standby.availability_zone.as_deref() == Some(zone.zone_name.as_str())
+                                || standby.availability_zone_id.as_deref()
+                                    == Some(zone.zone_id.as_str())
+                        })
+                        .map(|zone| StandbyVolumeAvailabilityZone {
+                            availability_zone: Some(zone.zone_name.clone()),
+                            availability_zone_id: Some(zone.zone_id.clone()),
+                        })
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// The Multi-Availability Zone configuration the REQUEST shape `requested` carries, in the
+/// shape a response reports one with.
+///
+/// The two shapes differ only in the form of their standby zone entries
+/// (`StandbyVolumeAvailabilityZoneRequest`, which names a zone by its name OR its id, against
+/// `StandbyVolumeAvailabilityZone`, which carries both), so what a request named travels
+/// across under whichever spelling it used. ONE conversion, for the places that REPORT a
+/// configuration a request wrote — a launch template version's block device mapping — rather
+/// than store a volume with it; a writer that knows the Region those zones belong to fills
+/// both spellings instead ([`multi_az_configuration_resolved`]).
+pub fn multi_az_configuration_reported(
+    requested: &MultiAvailabilityZoneVolumeConfigurationRequest,
+) -> MultiAvailabilityZoneVolumeConfiguration {
+    MultiAvailabilityZoneVolumeConfiguration {
+        configuration_type: requested.configuration_type.clone(),
+        standby_availability_zones: Some(
+            requested
+                .standby_availability_zones
+                .iter()
+                .flatten()
+                .map(|standby| StandbyVolumeAvailabilityZone {
+                    availability_zone: standby.availability_zone.clone(),
+                    availability_zone_id: standby.availability_zone_id.clone(),
+                })
+                .collect(),
+        ),
+    }
+}
+
 /// One stored EBS volume: the modelled [`VolumeView`] every operation that reports
-/// one answers with, plus the instant the clock owes it its `creating` ->
-/// `available` move.
+/// one answers with, plus the instant the clock owes it its `creating` -> `available` move.
 ///
 /// The view holds no `State`: the state is a fact of the volume's age, so
 /// [`VolumeRecord::view_at`] derives it rather than letting two writers store two
@@ -729,6 +1007,57 @@ impl VolumeRecord {
     pub fn product_codes(&self) -> Vec<ProductCode> {
         Vec::new()
     }
+
+    /// Promote this volume's standby replica to its active one, and report the failover.
+    ///
+    /// "During a failover, EBS promotes the standby replica to the active replica. After the
+    /// failover, the volume's active and standby Availability Zones are swapped"
+    /// (`FailoverVolumes`) — so the zone the volume reports as its own becomes the zone its
+    /// standby replica was in, and the standby replica is in the zone the active one was. The
+    /// ONE writer of that swap: the failover of the volume a request names and the failover of
+    /// every volume an instance it names holds reach it, so the two cannot swap differently.
+    ///
+    /// `None` for a volume with no standby replica to promote, which is every volume that is
+    /// not a Multi-Availability Zone one ([`volume_standby_zones`]): nothing is written for
+    /// one, and a caller is told it failed nothing over rather than being answered a swap that
+    /// did not happen.
+    ///
+    /// An attachment keeps the zone it was made in — "the name of the Availability Zone of the
+    /// attachment" (`VolumeAttachment$AvailabilityZone`) is the INSTANCE's zone, which a
+    /// failover does not move — so what changes for a caller comparing the two is which of
+    /// them is now the active zone.
+    pub fn fail_over(&mut self) -> Option<VolumeFailoverInfo> {
+        let standby = volume_standby_zones(&self.view).into_iter().next()?;
+        let source_active = self.view.availability_zone.clone();
+        let source_active_id = self.view.availability_zone_id.clone();
+        self.view
+            .availability_zone
+            .clone_from(&standby.availability_zone);
+        self.view
+            .availability_zone_id
+            .clone_from(&standby.availability_zone_id);
+        if let Some(configuration) = self.view.multi_availability_zone_configuration.as_mut() {
+            configuration.standby_availability_zones = Some(vec![StandbyVolumeAvailabilityZone {
+                availability_zone: source_active.clone(),
+                availability_zone_id: source_active_id.clone(),
+            }]);
+        }
+        Some(VolumeFailoverInfo {
+            volume_id: self.view.volume_id.clone(),
+            source_active_availability_zone: source_active.clone(),
+            source_active_availability_zone_id: source_active_id.clone(),
+            source_standby_availability_zones: Some(vec![FailoverAvailabilityZone {
+                availability_zone: standby.availability_zone.clone(),
+                availability_zone_id: standby.availability_zone_id.clone(),
+            }]),
+            target_active_availability_zone: standby.availability_zone,
+            target_active_availability_zone_id: standby.availability_zone_id,
+            target_standby_availability_zones: Some(vec![FailoverAvailabilityZone {
+                availability_zone: source_active,
+                availability_zone_id: source_active_id,
+            }]),
+        })
+    }
 }
 
 /// The caller-chosen bytes one stored volume holds: its tags, the KMS key the request
@@ -822,6 +1151,14 @@ pub struct VolumeSpec {
     /// Whether the volume is Multi-Attach enabled. `None` is the `false` a writer that does
     /// not ask for it gets.
     pub multi_attach_enabled: Option<bool>,
+    /// The Multi-Availability Zone configuration the volume has, for one whose data is
+    /// "synchronously replicated to a standby replica in a second Availability Zone"
+    /// ([`multi_az_configuration_requested`] is where a request for one is read). `None` is a
+    /// volume with one replica, in the zone named above.
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
+    /// Whether the volume reports TRIM support to the operating system it is attached to, or
+    /// `None` to take its type's documented default ([`default_trim_on_attach`]).
+    pub trim_on_attach: Option<String>,
     /// The `ClientToken` the call that created the volume carried, for a create that is
     /// idempotent: it is kept against the minted id, so a replay of that call answers with
     /// this volume instead of creating a second one.
@@ -1186,7 +1523,7 @@ impl ComAmazonawsEc2Amazonec2State {
             .volume_type
             .clone()
             .unwrap_or_else(|| DEFAULT_VOLUME_TYPE.to_string());
-        let takes_gp3_defaults = volume_type == THROUGHPUT_VOLUME_TYPE;
+        let takes_gp3_defaults = provisions_throughput(&volume_type);
         // "If you create a volume from a snapshot and you don't specify a volume size, the
         // default is the snapshot size" (`CreateVolumeRequest$Size`) — read off the snapshot
         // this store holds, so the volume reports the size of the data it really restores.
@@ -1226,6 +1563,23 @@ impl ComAmazonawsEc2Amazonec2State {
             // (`CreateVolumeRequest$MultiAttachEnabled`): a writer that does not ask for
             // Multi-Attach gets a volume without it.
             multi_attach_enabled: Some(spec.multi_attach_enabled.unwrap_or(false)),
+            // "The Multi-Availability Zone configuration of the volume. Returned only for
+            // Multi-Availability Zone volumes"
+            // (`Volume$MultiAvailabilityZoneConfiguration`): the configuration the writer
+            // asked for, and none at all for a volume with a single replica.
+            multi_availability_zone_configuration: spec
+                .multi_availability_zone_configuration
+                .clone(),
+            // "If you omit this parameter, the default is enabled for gp3a and io2a volumes,
+            // and disabled for gp2, gp3, io1, io2, sc1, and st1 volumes"
+            // (`CreateVolumeRequest$TrimOnAttach`) — through the ONE derivation of that
+            // default, so every path that mints a volume reports the TRIM support its type
+            // really has.
+            trim_on_attach: Some(
+                spec.trim_on_attach
+                    .clone()
+                    .unwrap_or_else(|| default_trim_on_attach(&volume_type).to_string()),
+            ),
             // "After you enable encryption by default, the EBS volumes that you create are
             // always encrypted" (`EnableEbsEncryptionByDefault`): the Region's setting
             // raises the state the writer asked for and never lowers it, the same reading

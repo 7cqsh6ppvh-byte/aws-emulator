@@ -9,14 +9,18 @@
 
 use super::*;
 mod wire_value_sets;
-mod launch_template_shapes;
-mod reachability_analysis_shapes;
-mod secondary_network_shapes;
 mod site_to_site_vpn_shapes;
-pub use site_to_site_vpn_shapes::*;
-pub use secondary_network_shapes::*;
-pub use reachability_analysis_shapes::*;
+mod secondary_network_shapes;
+mod routing_shapes;
+mod network_interface_shapes;
+mod reachability_analysis_shapes;
+mod launch_template_shapes;
 pub use launch_template_shapes::*;
+pub use reachability_analysis_shapes::*;
+pub use network_interface_shapes::*;
+pub use routing_shapes::*;
+pub use secondary_network_shapes::*;
+pub use site_to_site_vpn_shapes::*;
 pub use wire_value_sets::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
@@ -612,6 +616,9 @@ pub struct AttachVolumeOutput {
     pub associated_resource: Option<String>,
     pub instance_owning_service: Option<String>,
     pub ebs_card_index: Option<i32>,
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub trim_state: Option<String>,
     pub volume_id: Option<String>,
     pub instance_id: Option<String>,
     pub device: Option<String>,
@@ -800,6 +807,8 @@ pub struct CreateVolumeOutput {
     pub volume_initialization_rate: Option<i32>,
     pub volume_arn: Option<String>,
     pub owner_id: Option<String>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
+    pub trim_on_attach: Option<String>,
     pub volume_id: Option<String>,
     pub size: Option<i32>,
     pub snapshot_id: Option<String>,
@@ -817,6 +826,20 @@ pub struct OperatorResponse {
     pub managed: Option<bool>,
     pub principal: Option<String>,
     pub hidden_by_default: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#MultiAvailabilityZoneVolumeConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct MultiAvailabilityZoneVolumeConfiguration {
+    pub configuration_type: Option<String>,
+    pub standby_availability_zones: Option<Vec<StandbyVolumeAvailabilityZone>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#StandbyVolumeAvailabilityZone")]
+#[derive(Debug, Clone, Default)]
+pub struct StandbyVolumeAvailabilityZone {
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#HealthCheckPathRequestObject")]
@@ -1523,6 +1546,21 @@ pub struct FleetEbsBlockDeviceRequest {
     pub snapshot_id: Option<String>,
     pub volume_size: Option<i32>,
     pub volume_type: Option<String>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfigurationRequest>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#MultiAvailabilityZoneVolumeConfigurationRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct MultiAvailabilityZoneVolumeConfigurationRequest {
+    pub configuration_type: Option<String>,
+    pub standby_availability_zones: Option<Vec<StandbyVolumeAvailabilityZoneRequest>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#StandbyVolumeAvailabilityZoneRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct StandbyVolumeAvailabilityZoneRequest {
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#FleetIamInstanceProfileSpecificationRequest")]
@@ -1719,6 +1757,7 @@ pub struct EbsBlockDeviceResponse {
     pub snapshot_id: Option<String>,
     pub volume_size: Option<i32>,
     pub volume_type: Option<String>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#BlockDeviceMapping")]
@@ -1742,6 +1781,7 @@ pub struct EbsBlockDevice {
     pub throughput: Option<i32>,
     pub outpost_arn: Option<String>,
     pub availability_zone: Option<String>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
     pub encrypted: Option<bool>,
     pub volume_initialization_rate: Option<i32>,
     pub availability_zone_id: Option<String>,
@@ -2071,55 +2111,6 @@ pub struct IpamScopeExternalAuthorityConfiguration {
     pub external_resource_identifier: Option<String>,
 }
 
-// `skip_validation = ["InstanceType"]`: a launch template holds launch PARAMETERS rather
-// than a launch, and a parameter that is not valid is answered on the template's own
-// `ValidationWarning` channel on a 200 rather than refused at the dispatch boundary — see
-// `crate::service::launch_template_instance_types`, which records why, and
-// `crate::ops::run_instances`, which is what refuses the type when a launch tries to use it.
-// `skip_validation` drops only this member's constraint traits; every other member of these
-// launch parameters is still judged at the boundary.
-#[smithy_macros::smithy(
-    shape = "com.amazonaws.ec2#RequestLaunchTemplateData",
-    skip_validation = ["InstanceType"]
-)]
-#[derive(Debug, Clone, Default)]
-pub struct RequestLaunchTemplateData {
-    pub kernel_id: Option<String>,
-    pub ebs_optimized: Option<bool>,
-    pub iam_instance_profile: Option<LaunchTemplateIamInstanceProfileSpecificationRequest>,
-    pub block_device_mappings: Option<Vec<LaunchTemplateBlockDeviceMappingRequest>>,
-    pub network_interfaces: Option<Vec<LaunchTemplateInstanceNetworkInterfaceSpecificationRequest>>,
-    pub image_id: Option<String>,
-    pub instance_type: Option<String>,
-    pub key_name: Option<String>,
-    pub monitoring: Option<LaunchTemplatesMonitoringRequest>,
-    pub placement: Option<LaunchTemplatePlacementRequest>,
-    pub ram_disk_id: Option<String>,
-    pub disable_api_termination: Option<bool>,
-    pub instance_initiated_shutdown_behavior: Option<String>,
-    pub user_data: Option<String>,
-    pub tag_specifications: Option<Vec<LaunchTemplateTagSpecificationRequest>>,
-    pub elastic_gpu_specifications: Option<Vec<ElasticGpuSpecification>>,
-    pub elastic_inference_accelerators: Option<Vec<LaunchTemplateElasticInferenceAccelerator>>,
-    pub security_group_ids: Option<Vec<String>>,
-    pub security_groups: Option<Vec<String>>,
-    pub instance_market_options: Option<LaunchTemplateInstanceMarketOptionsRequest>,
-    pub credit_specification: Option<CreditSpecificationRequest>,
-    pub cpu_options: Option<LaunchTemplateCpuOptionsRequest>,
-    pub capacity_reservation_specification: Option<LaunchTemplateCapacityReservationSpecificationRequest>,
-    pub license_specifications: Option<Vec<LaunchTemplateLicenseConfigurationRequest>>,
-    pub hibernation_options: Option<LaunchTemplateHibernationOptionsRequest>,
-    pub metadata_options: Option<LaunchTemplateInstanceMetadataOptionsRequest>,
-    pub enclave_options: Option<LaunchTemplateEnclaveOptionsRequest>,
-    pub instance_requirements: Option<InstanceRequirementsRequest>,
-    pub private_dns_name_options: Option<LaunchTemplatePrivateDnsNameOptionsRequest>,
-    pub maintenance_options: Option<LaunchTemplateInstanceMaintenanceOptionsRequest>,
-    pub disable_api_stop: Option<bool>,
-    pub operator: Option<OperatorRequest>,
-    pub network_performance_options: Option<LaunchTemplateNetworkPerformanceOptionsRequest>,
-    pub secondary_interfaces: Option<Vec<LaunchTemplateInstanceSecondaryInterfaceSpecificationRequest>>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#LocalGatewayRoute")]
 #[derive(Debug, Clone, Default)]
 pub struct LocalGatewayRoute {
@@ -2377,241 +2368,6 @@ pub struct PcxFlexCostAllocationPolicyDocument {
     pub cidr_range_specifications: Option<FlexCostAllocationCidrRangeSpecifications>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInsightsAccessScope")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInsightsAccessScope {
-    pub network_insights_access_scope_id: Option<String>,
-    pub network_insights_access_scope_arn: Option<String>,
-    pub created_date: Option<::aws_smithy_types::DateTime>,
-    pub updated_date: Option<::aws_smithy_types::DateTime>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInsightsAccessScopeContent")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInsightsAccessScopeContent {
-    pub network_insights_access_scope_id: Option<String>,
-    pub match_paths: Option<Vec<AccessScopePath>>,
-    pub exclude_paths: Option<Vec<AccessScopePath>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AccessScopePath")]
-#[derive(Debug, Clone, Default)]
-pub struct AccessScopePath {
-    pub source: Option<PathStatement>,
-    pub destination: Option<PathStatement>,
-    pub through_resources: Option<Vec<ThroughResourcesStatement>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PathStatement")]
-#[derive(Debug, Clone, Default)]
-pub struct PathStatement {
-    pub packet_header_statement: Option<PacketHeaderStatement>,
-    pub resource_statement: Option<ResourceStatement>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PacketHeaderStatement")]
-#[derive(Debug, Clone, Default)]
-pub struct PacketHeaderStatement {
-    pub source_addresses: Option<Vec<String>>,
-    pub destination_addresses: Option<Vec<String>>,
-    pub source_ports: Option<Vec<String>>,
-    pub destination_ports: Option<Vec<String>>,
-    pub source_prefix_lists: Option<Vec<String>>,
-    pub destination_prefix_lists: Option<Vec<String>>,
-    pub protocols: Option<Vec<String>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ResourceStatement")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceStatement {
-    pub resources: Option<Vec<String>>,
-    pub resource_types: Option<Vec<String>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ThroughResourcesStatement")]
-#[derive(Debug, Clone, Default)]
-pub struct ThroughResourcesStatement {
-    pub resource_statement: Option<ResourceStatement>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInsightsPath")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInsightsPath {
-    pub network_insights_path_id: Option<String>,
-    pub network_insights_path_arn: Option<String>,
-    pub created_date: Option<::aws_smithy_types::DateTime>,
-    pub source: Option<String>,
-    pub destination: Option<String>,
-    pub source_arn: Option<String>,
-    pub destination_arn: Option<String>,
-    pub source_ip: Option<String>,
-    pub destination_ip: Option<String>,
-    pub protocol: Option<String>,
-    pub destination_port: Option<i32>,
-    pub tags: Option<Vec<Tag>>,
-    pub filter_at_source: Option<PathFilter>,
-    pub filter_at_destination: Option<PathFilter>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PathFilter")]
-#[derive(Debug, Clone, Default)]
-pub struct PathFilter {
-    pub source_address: Option<String>,
-    pub source_port_range: Option<FilterPortRange>,
-    pub destination_address: Option<String>,
-    pub destination_port_range: Option<FilterPortRange>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#FilterPortRange")]
-#[derive(Debug, Clone, Default)]
-pub struct FilterPortRange {
-    pub from_port: Option<i32>,
-    pub to_port: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInterface")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInterface {
-    pub association: Option<NetworkInterfaceAssociation>,
-    pub attachment: Option<NetworkInterfaceAttachment>,
-    pub availability_zone: Option<String>,
-    pub connection_tracking_configuration: Option<ConnectionTrackingConfiguration>,
-    pub description: Option<String>,
-    pub groups: Option<Vec<GroupIdentifier>>,
-    pub interface_type: Option<String>,
-    pub ipv6_addresses: Option<Vec<NetworkInterfaceIpv6Address>>,
-    pub mac_address: Option<String>,
-    pub network_interface_id: Option<String>,
-    pub outpost_arn: Option<String>,
-    pub owner_id: Option<String>,
-    pub private_dns_name: Option<String>,
-    pub public_dns_name: Option<String>,
-    pub public_ip_dns_name_options: Option<PublicIpDnsNameOptions>,
-    pub private_ip_address: Option<String>,
-    pub private_ip_addresses: Option<Vec<NetworkInterfacePrivateIpAddress>>,
-    pub ipv4_prefixes: Option<Vec<Ipv4PrefixSpecification>>,
-    pub ipv6_prefixes: Option<Vec<Ipv6PrefixSpecification>>,
-    pub requester_id: Option<String>,
-    pub requester_managed: Option<bool>,
-    pub source_dest_check: Option<bool>,
-    pub status: Option<String>,
-    pub subnet_id: Option<String>,
-    pub tag_set: Option<Vec<Tag>>,
-    pub vpc_id: Option<String>,
-    pub deny_all_igw_traffic: Option<bool>,
-    pub ipv6_native: Option<bool>,
-    pub ipv6_address: Option<String>,
-    pub operator: Option<OperatorResponse>,
-    pub associated_subnets: Option<Vec<String>>,
-    pub availability_zone_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInterfaceAssociation")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInterfaceAssociation {
-    pub allocation_id: Option<String>,
-    pub association_id: Option<String>,
-    pub ip_owner_id: Option<String>,
-    pub public_dns_name: Option<String>,
-    pub public_ip: Option<String>,
-    pub customer_owned_ip: Option<String>,
-    pub carrier_ip: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInterfaceAttachment")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInterfaceAttachment {
-    pub attach_time: Option<::aws_smithy_types::DateTime>,
-    pub attachment_id: Option<String>,
-    pub delete_on_termination: Option<bool>,
-    pub device_index: Option<i32>,
-    pub network_card_index: Option<i32>,
-    pub instance_id: Option<String>,
-    pub instance_owner_id: Option<String>,
-    pub status: Option<String>,
-    pub ena_srd_specification: Option<AttachmentEnaSrdSpecification>,
-    pub ena_queue_count: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AttachmentEnaSrdSpecification")]
-#[derive(Debug, Clone, Default)]
-pub struct AttachmentEnaSrdSpecification {
-    pub ena_srd_enabled: Option<bool>,
-    pub ena_srd_udp_specification: Option<AttachmentEnaSrdUdpSpecification>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AttachmentEnaSrdUdpSpecification")]
-#[derive(Debug, Clone, Default)]
-pub struct AttachmentEnaSrdUdpSpecification {
-    pub ena_srd_udp_enabled: Option<bool>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#ConnectionTrackingConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct ConnectionTrackingConfiguration {
-    pub tcp_established_timeout: Option<i32>,
-    pub udp_stream_timeout: Option<i32>,
-    pub udp_timeout: Option<i32>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#GroupIdentifier")]
-#[derive(Debug, Clone, Default)]
-pub struct GroupIdentifier {
-    pub group_id: Option<String>,
-    pub group_name: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInterfaceIpv6Address")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInterfaceIpv6Address {
-    pub ipv6_address: Option<String>,
-    pub public_ipv6_dns_name: Option<String>,
-    pub is_primary_ipv6: Option<bool>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PublicIpDnsNameOptions")]
-#[derive(Debug, Clone, Default)]
-pub struct PublicIpDnsNameOptions {
-    pub dns_hostname_type: Option<String>,
-    pub public_ipv4_dns_name: Option<String>,
-    pub public_ipv6_dns_name: Option<String>,
-    pub public_dual_stack_dns_name: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInterfacePrivateIpAddress")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInterfacePrivateIpAddress {
-    pub association: Option<NetworkInterfaceAssociation>,
-    pub primary: Option<bool>,
-    pub private_dns_name: Option<String>,
-    pub private_ip_address: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#Ipv6PrefixSpecification")]
-#[derive(Debug, Clone, Default)]
-pub struct Ipv6PrefixSpecification {
-    pub ipv6_prefix: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInterfacePermission")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInterfacePermission {
-    pub network_interface_permission_id: Option<String>,
-    pub network_interface_id: Option<String>,
-    pub aws_account_id: Option<String>,
-    pub aws_service: Option<String>,
-    pub permission: Option<String>,
-    pub permission_state: Option<NetworkInterfacePermissionState>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInterfacePermissionState")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkInterfacePermissionState {
-    pub state: Option<String>,
-    pub status_message: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#PlacementGroup")]
 #[derive(Debug, Clone, Default)]
 pub struct PlacementGroup {
@@ -2640,132 +2396,6 @@ pub struct ReplaceRootVolumeTask {
     pub image_id: Option<String>,
     pub snapshot_id: Option<String>,
     pub delete_replaced_root_volume: Option<bool>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RouteServer")]
-#[derive(Debug, Clone, Default)]
-pub struct RouteServer {
-    pub route_server_id: Option<String>,
-    pub amazon_side_asn: Option<i64>,
-    pub state: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-    pub persist_routes_state: Option<String>,
-    pub persist_routes_duration: Option<i64>,
-    pub sns_notifications_enabled: Option<bool>,
-    pub sns_topic_arn: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RouteServerEndpoint")]
-#[derive(Debug, Clone, Default)]
-pub struct RouteServerEndpoint {
-    pub route_server_id: Option<String>,
-    pub route_server_endpoint_id: Option<String>,
-    pub vpc_id: Option<String>,
-    pub subnet_id: Option<String>,
-    pub eni_id: Option<String>,
-    pub eni_address: Option<String>,
-    pub state: Option<String>,
-    pub failure_reason: Option<String>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RouteServerPeer")]
-#[derive(Debug, Clone, Default)]
-pub struct RouteServerPeer {
-    pub route_server_peer_id: Option<String>,
-    pub route_server_endpoint_id: Option<String>,
-    pub route_server_id: Option<String>,
-    pub vpc_id: Option<String>,
-    pub subnet_id: Option<String>,
-    pub state: Option<String>,
-    pub failure_reason: Option<String>,
-    pub endpoint_eni_id: Option<String>,
-    pub endpoint_eni_address: Option<String>,
-    pub peer_address: Option<String>,
-    pub bgp_options: Option<RouteServerBgpOptions>,
-    pub bgp_status: Option<RouteServerBgpStatus>,
-    pub bfd_status: Option<RouteServerBfdStatus>,
-    pub tags: Option<Vec<Tag>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RouteServerBgpOptions")]
-#[derive(Debug, Clone, Default)]
-pub struct RouteServerBgpOptions {
-    pub peer_asn: Option<i64>,
-    pub peer_liveness_detection: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RouteServerBgpStatus")]
-#[derive(Debug, Clone, Default)]
-pub struct RouteServerBgpStatus {
-    pub status: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RouteServerBfdStatus")]
-#[derive(Debug, Clone, Default)]
-pub struct RouteServerBfdStatus {
-    pub status: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RouteTable")]
-#[derive(Debug, Clone, Default)]
-pub struct RouteTable {
-    pub associations: Option<Vec<RouteTableAssociation>>,
-    pub propagating_vgws: Option<Vec<PropagatingVgw>>,
-    pub route_table_id: Option<String>,
-    pub routes: Option<Vec<Route>>,
-    pub tags: Option<Vec<Tag>>,
-    pub vpc_id: Option<String>,
-    pub owner_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RouteTableAssociation")]
-#[derive(Debug, Clone, Default)]
-pub struct RouteTableAssociation {
-    pub main: Option<bool>,
-    pub route_table_association_id: Option<String>,
-    pub route_table_id: Option<String>,
-    pub subnet_id: Option<String>,
-    pub gateway_id: Option<String>,
-    pub public_ipv4_pool: Option<String>,
-    pub association_state: Option<RouteTableAssociationState>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PropagatingVgw")]
-#[derive(Debug, Clone, Default)]
-pub struct PropagatingVgw {
-    pub gateway_id: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#Route")]
-#[derive(Debug, Clone, Default)]
-pub struct Route {
-    pub destination_cidr_block: Option<String>,
-    pub destination_ipv6_cidr_block: Option<String>,
-    pub destination_prefix_list_id: Option<String>,
-    pub egress_only_internet_gateway_id: Option<String>,
-    pub gateway_id: Option<String>,
-    pub instance_id: Option<String>,
-    pub instance_owner_id: Option<String>,
-    pub nat_gateway_id: Option<String>,
-    pub transit_gateway_id: Option<String>,
-    pub local_gateway_id: Option<String>,
-    pub carrier_gateway_id: Option<String>,
-    pub network_interface_id: Option<String>,
-    pub origin: Option<String>,
-    pub state: Option<String>,
-    pub vpc_peering_connection_id: Option<String>,
-    pub core_network_arn: Option<String>,
-    pub odb_network_arn: Option<String>,
-    pub ip_address: Option<String>,
-    pub igw_firewall: Option<IgwFirewall>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ec2#IgwFirewall")]
-#[derive(Debug, Clone, Default)]
-pub struct IgwFirewall {
-    pub firewall_arn: Option<String>,
-    pub status: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#Snapshot")]
@@ -3283,6 +2913,135 @@ pub struct VerifiedAccessGroup {
     pub sse_specification: Option<VerifiedAccessSseSpecificationResponse>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGateway")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkGateway {
+    pub virtual_edge_network_gateway_id: Option<String>,
+    pub virtual_edge_network_gateway_arn: Option<String>,
+    pub owner_id: Option<String>,
+    pub secondary_network_id: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub availability_zone: Option<String>,
+    pub state: Option<String>,
+    pub state_reason: Option<String>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayAllowedAdvertisement")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkGatewayAllowedAdvertisement {
+    pub virtual_edge_network_gateway_id: Option<String>,
+    pub ipam_pool_id: Option<String>,
+    pub ipv4_cidr_block: Option<String>,
+    pub ipv6_cidr_block: Option<String>,
+    pub owner_id: Option<String>,
+    pub state: Option<String>,
+    pub state_reason: Option<String>,
+    pub types: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRoute")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkGatewayRoute {
+    pub virtual_edge_network_gateway_route_table_id: Option<String>,
+    pub ipv4_destination_cidr_block: Option<String>,
+    pub ipv6_destination_cidr_block: Option<String>,
+    pub target_type: Option<String>,
+    pub targets: Option<Vec<VirtualEdgeNetworkGatewayRouteTarget>>,
+    pub reachability_scopes: Option<Vec<String>>,
+    pub route_preference: Option<i32>,
+    pub mtu: Option<i32>,
+    pub owner_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTarget")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkGatewayRouteTarget {
+    pub secondary_subnet_id: Option<String>,
+    pub secondary_interface_id: Option<String>,
+    pub ipv4_address: Option<String>,
+    pub ipv6_address: Option<String>,
+    pub weight: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTable")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkGatewayRouteTable {
+    pub virtual_edge_network_gateway_route_table_id: Option<String>,
+    pub virtual_edge_network_gateway_route_table_arn: Option<String>,
+    pub virtual_edge_network_gateway_id: Option<String>,
+    pub owner_id: Option<String>,
+    pub address_type: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub availability_zone: Option<String>,
+    pub state: Option<String>,
+    pub state_reason: Option<String>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTableAssociation")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkGatewayRouteTableAssociation {
+    pub virtual_edge_network_gateway_route_table_association_id: Option<String>,
+    pub virtual_edge_network_gateway_route_table_association_arn: Option<String>,
+    pub virtual_edge_network_gateway_route_table_id: Option<String>,
+    pub secondary_subnet_id: Option<String>,
+    pub owner_id: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub availability_zone: Option<String>,
+    pub bgp_options: Option<VirtualEdgeNetworkGatewayRouteTableAssociationBgpOptions>,
+    pub state: Option<String>,
+    pub state_reason: Option<String>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTableAssociationBgpOptions")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkGatewayRouteTableAssociationBgpOptions {
+    pub route_propagation_enabled: Option<bool>,
+    pub route_filter: Option<VirtualEdgeNetworkGatewayRouteTableAssociationRouteFilter>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkGatewayRouteTableAssociationRouteFilter")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkGatewayRouteTableAssociationRouteFilter {
+    pub max_prefix_length: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkRouteServerPeer")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkRouteServerPeer {
+    pub virtual_edge_network_route_server_peer_id: Option<String>,
+    pub virtual_edge_network_route_server_peer_arn: Option<String>,
+    pub secondary_subnet_id: Option<String>,
+    pub owner_id: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub availability_zone: Option<String>,
+    pub amazon_side_asn: Option<i64>,
+    pub ipv4_peer_address_range: Option<String>,
+    pub ipv6_peer_address_range: Option<String>,
+    pub bgp_options: Option<VirtualEdgeNetworkRouteServerPeerBgpOptions>,
+    pub state: Option<String>,
+    pub state_reason: Option<String>,
+    pub tags: Option<Vec<Tag>>,
+    pub route_server_endpoint: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkRouteServerPeerBgpOptions")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkRouteServerPeerBgpOptions {
+    pub peer_asn: Option<i64>,
+    pub peer_liveness_detection: Option<String>,
+    pub bfd_configuration: Option<VirtualEdgeNetworkRouteServerPeerBfdConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VirtualEdgeNetworkRouteServerPeerBfdConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct VirtualEdgeNetworkRouteServerPeerBfdConfiguration {
+    pub duration: Option<i32>,
+    pub multiplier: Option<i32>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#VpcBlockPublicAccessExclusion")]
 #[derive(Debug, Clone, Default)]
 pub struct VpcBlockPublicAccessExclusion {
@@ -3782,6 +3541,8 @@ pub struct EbsInstanceBlockDevice {
     pub volume_owner_id: Option<String>,
     pub operator: Option<OperatorResponse>,
     pub ebs_card_index: Option<i32>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
+    pub trim_state: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#AttributeBooleanValue")]
@@ -4116,6 +3877,298 @@ pub struct InstanceStatusEvent {
     pub not_after: Option<::aws_smithy_types::DateTime>,
     pub not_before: Option<::aws_smithy_types::DateTime>,
     pub not_before_deadline: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInsightsAccessScopeAnalysis")]
+#[derive(Debug, Clone, Default)]
+pub struct NetworkInsightsAccessScopeAnalysis {
+    pub network_insights_access_scope_analysis_id: Option<String>,
+    pub network_insights_access_scope_analysis_arn: Option<String>,
+    pub network_insights_access_scope_id: Option<String>,
+    pub status: Option<String>,
+    pub status_message: Option<String>,
+    pub warning_message: Option<String>,
+    pub start_date: Option<::aws_smithy_types::DateTime>,
+    pub end_date: Option<::aws_smithy_types::DateTime>,
+    pub findings_found: Option<String>,
+    pub analyzed_eni_count: Option<i32>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#NetworkInsightsAnalysis")]
+#[derive(Debug, Clone, Default)]
+pub struct NetworkInsightsAnalysis {
+    pub network_insights_analysis_id: Option<String>,
+    pub network_insights_analysis_arn: Option<String>,
+    pub network_insights_path_id: Option<String>,
+    pub additional_accounts: Option<Vec<String>>,
+    pub filter_in_arns: Option<Vec<String>>,
+    pub filter_out_arns: Option<Vec<String>>,
+    pub start_date: Option<::aws_smithy_types::DateTime>,
+    pub status: Option<String>,
+    pub status_message: Option<String>,
+    pub warning_message: Option<String>,
+    pub network_path_found: Option<bool>,
+    pub forward_path_components: Option<Vec<PathComponent>>,
+    pub return_path_components: Option<Vec<PathComponent>>,
+    pub explanations: Option<Vec<Explanation>>,
+    pub alternate_path_hints: Option<Vec<AlternatePathHint>>,
+    pub suggested_accounts: Option<Vec<String>>,
+    pub tags: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#PathComponent")]
+#[derive(Debug, Clone, Default)]
+pub struct PathComponent {
+    pub sequence_number: Option<i32>,
+    pub acl_rule: Option<AnalysisAclRule>,
+    pub attached_to: Option<AnalysisComponent>,
+    pub component: Option<AnalysisComponent>,
+    pub destination_vpc: Option<AnalysisComponent>,
+    pub outbound_header: Option<AnalysisPacketHeader>,
+    pub inbound_header: Option<AnalysisPacketHeader>,
+    pub route_table_route: Option<AnalysisRouteTableRoute>,
+    pub security_group_rule: Option<AnalysisSecurityGroupRule>,
+    pub source_vpc: Option<AnalysisComponent>,
+    pub subnet: Option<AnalysisComponent>,
+    pub vpc: Option<AnalysisComponent>,
+    pub additional_details: Option<Vec<AdditionalDetail>>,
+    pub transit_gateway: Option<AnalysisComponent>,
+    pub transit_gateway_route_table_route: Option<TransitGatewayRouteTableRoute>,
+    pub transit_gateway_policy_table_entry: Option<AnalysisTransitGatewayPolicyTableEntry>,
+    pub explanations: Option<Vec<Explanation>>,
+    pub elastic_load_balancer_listener: Option<AnalysisComponent>,
+    pub firewall_stateless_rule: Option<FirewallStatelessRule>,
+    pub firewall_stateful_rule: Option<FirewallStatefulRule>,
+    pub service_name: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AnalysisAclRule")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisAclRule {
+    pub cidr: Option<String>,
+    pub egress: Option<bool>,
+    pub port_range: Option<PortRange>,
+    pub protocol: Option<String>,
+    pub rule_action: Option<String>,
+    pub rule_number: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AnalysisComponent")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisComponent {
+    pub id: Option<String>,
+    pub arn: Option<String>,
+    pub name: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AnalysisPacketHeader")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisPacketHeader {
+    pub destination_addresses: Option<Vec<String>>,
+    pub destination_port_ranges: Option<Vec<PortRange>>,
+    pub protocol: Option<String>,
+    pub source_addresses: Option<Vec<String>>,
+    pub source_port_ranges: Option<Vec<PortRange>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AnalysisRouteTableRoute")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisRouteTableRoute {
+    pub destination_cidr: Option<String>,
+    pub destination_prefix_list_id: Option<String>,
+    pub egress_only_internet_gateway_id: Option<String>,
+    pub gateway_id: Option<String>,
+    pub instance_id: Option<String>,
+    pub nat_gateway_id: Option<String>,
+    pub network_interface_id: Option<String>,
+    pub origin: Option<String>,
+    pub transit_gateway_id: Option<String>,
+    pub vpc_peering_connection_id: Option<String>,
+    pub state: Option<String>,
+    pub carrier_gateway_id: Option<String>,
+    pub core_network_arn: Option<String>,
+    pub local_gateway_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AnalysisSecurityGroupRule")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisSecurityGroupRule {
+    pub cidr: Option<String>,
+    pub direction: Option<String>,
+    pub security_group_id: Option<String>,
+    pub port_range: Option<PortRange>,
+    pub prefix_list_id: Option<String>,
+    pub protocol: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AdditionalDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct AdditionalDetail {
+    pub additional_detail_type: Option<String>,
+    pub component: Option<AnalysisComponent>,
+    pub vpc_endpoint_service: Option<AnalysisComponent>,
+    pub rule_options: Option<Vec<RuleOption>>,
+    pub rule_group_type_pairs: Option<Vec<RuleGroupTypePair>>,
+    pub rule_group_rule_options_pairs: Option<Vec<RuleGroupRuleOptionsPair>>,
+    pub service_name: Option<String>,
+    pub load_balancers: Option<Vec<AnalysisComponent>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RuleOption")]
+#[derive(Debug, Clone, Default)]
+pub struct RuleOption {
+    pub keyword: Option<String>,
+    pub settings: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RuleGroupTypePair")]
+#[derive(Debug, Clone, Default)]
+pub struct RuleGroupTypePair {
+    pub rule_group_arn: Option<String>,
+    pub rule_group_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#RuleGroupRuleOptionsPair")]
+#[derive(Debug, Clone, Default)]
+pub struct RuleGroupRuleOptionsPair {
+    pub rule_group_arn: Option<String>,
+    pub rule_options: Option<Vec<RuleOption>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#TransitGatewayRouteTableRoute")]
+#[derive(Debug, Clone, Default)]
+pub struct TransitGatewayRouteTableRoute {
+    pub destination_cidr: Option<String>,
+    pub state: Option<String>,
+    pub route_origin: Option<String>,
+    pub prefix_list_id: Option<String>,
+    pub attachment_id: Option<String>,
+    pub resource_id: Option<String>,
+    pub resource_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AnalysisTransitGatewayPolicyTableEntry")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisTransitGatewayPolicyTableEntry {
+    pub rule_number: Option<i32>,
+    pub protocol: Option<String>,
+    pub source_cidr: Option<String>,
+    pub destination_cidr: Option<String>,
+    pub source_port_range: Option<PortRange>,
+    pub destination_port_range: Option<PortRange>,
+    pub target_route_table_id: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#Explanation")]
+#[derive(Debug, Clone, Default)]
+pub struct Explanation {
+    pub acl: Option<AnalysisComponent>,
+    pub acl_rule: Option<AnalysisAclRule>,
+    pub address: Option<String>,
+    pub addresses: Option<Vec<String>>,
+    pub attached_to: Option<AnalysisComponent>,
+    pub availability_zones: Option<Vec<String>>,
+    pub availability_zone_ids: Option<Vec<String>>,
+    pub cidrs: Option<Vec<String>>,
+    pub component: Option<AnalysisComponent>,
+    pub customer_gateway: Option<AnalysisComponent>,
+    pub destination: Option<AnalysisComponent>,
+    pub destination_vpc: Option<AnalysisComponent>,
+    pub direction: Option<String>,
+    pub explanation_code: Option<String>,
+    pub ingress_route_table: Option<AnalysisComponent>,
+    pub internet_gateway: Option<AnalysisComponent>,
+    pub load_balancer_arn: Option<String>,
+    pub classic_load_balancer_listener: Option<AnalysisLoadBalancerListener>,
+    pub load_balancer_listener_port: Option<i32>,
+    pub load_balancer_target: Option<AnalysisLoadBalancerTarget>,
+    pub load_balancer_target_group: Option<AnalysisComponent>,
+    pub load_balancer_target_groups: Option<Vec<AnalysisComponent>>,
+    pub load_balancer_target_port: Option<i32>,
+    pub elastic_load_balancer_listener: Option<AnalysisComponent>,
+    pub missing_component: Option<String>,
+    pub nat_gateway: Option<AnalysisComponent>,
+    pub network_interface: Option<AnalysisComponent>,
+    pub packet_field: Option<String>,
+    pub vpc_peering_connection: Option<AnalysisComponent>,
+    pub port: Option<i32>,
+    pub port_ranges: Option<Vec<PortRange>>,
+    pub prefix_list: Option<AnalysisComponent>,
+    pub protocols: Option<Vec<String>>,
+    pub route_table_route: Option<AnalysisRouteTableRoute>,
+    pub route_table: Option<AnalysisComponent>,
+    pub security_group: Option<AnalysisComponent>,
+    pub security_group_rule: Option<AnalysisSecurityGroupRule>,
+    pub security_groups: Option<Vec<AnalysisComponent>>,
+    pub source_vpc: Option<AnalysisComponent>,
+    pub state: Option<String>,
+    pub subnet: Option<AnalysisComponent>,
+    pub subnet_route_table: Option<AnalysisComponent>,
+    pub vpc: Option<AnalysisComponent>,
+    pub vpc_endpoint: Option<AnalysisComponent>,
+    pub vpn_connection: Option<AnalysisComponent>,
+    pub vpn_gateway: Option<AnalysisComponent>,
+    pub transit_gateway: Option<AnalysisComponent>,
+    pub transit_gateway_route_table: Option<AnalysisComponent>,
+    pub transit_gateway_route_table_route: Option<TransitGatewayRouteTableRoute>,
+    pub transit_gateway_policy_table: Option<AnalysisComponent>,
+    pub transit_gateway_policy_table_entry: Option<AnalysisTransitGatewayPolicyTableEntry>,
+    pub transit_gateway_attachment: Option<AnalysisComponent>,
+    pub component_account: Option<String>,
+    pub component_region: Option<String>,
+    pub firewall_stateless_rule: Option<FirewallStatelessRule>,
+    pub firewall_stateful_rule: Option<FirewallStatefulRule>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AnalysisLoadBalancerListener")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisLoadBalancerListener {
+    pub load_balancer_port: Option<i32>,
+    pub instance_port: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AnalysisLoadBalancerTarget")]
+#[derive(Debug, Clone, Default)]
+pub struct AnalysisLoadBalancerTarget {
+    pub address: Option<String>,
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub instance: Option<AnalysisComponent>,
+    pub port: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#FirewallStatelessRule")]
+#[derive(Debug, Clone, Default)]
+pub struct FirewallStatelessRule {
+    pub rule_group_arn: Option<String>,
+    pub sources: Option<Vec<String>>,
+    pub destinations: Option<Vec<String>>,
+    pub source_ports: Option<Vec<PortRange>>,
+    pub destination_ports: Option<Vec<PortRange>>,
+    pub protocols: Option<Vec<i32>>,
+    pub rule_action: Option<String>,
+    pub priority: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#FirewallStatefulRule")]
+#[derive(Debug, Clone, Default)]
+pub struct FirewallStatefulRule {
+    pub rule_group_arn: Option<String>,
+    pub sources: Option<Vec<String>>,
+    pub destinations: Option<Vec<String>>,
+    pub source_ports: Option<Vec<PortRange>>,
+    pub destination_ports: Option<Vec<PortRange>>,
+    pub protocol: Option<String>,
+    pub rule_action: Option<String>,
+    pub direction: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#AlternatePathHint")]
+#[derive(Debug, Clone, Default)]
+pub struct AlternatePathHint {
+    pub component_id: Option<String>,
+    pub component_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#PublicIpv4PoolRange")]
@@ -4481,6 +4534,10 @@ pub struct VolumeModification {
     pub start_time: Option<::aws_smithy_types::DateTime>,
     pub end_time: Option<::aws_smithy_types::DateTime>,
     pub operator: Option<OperatorResponse>,
+    pub original_multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
+    pub target_multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
+    pub target_trim_on_attach: Option<String>,
+    pub original_trim_on_attach: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#VpcBlockPublicAccessOptions")]

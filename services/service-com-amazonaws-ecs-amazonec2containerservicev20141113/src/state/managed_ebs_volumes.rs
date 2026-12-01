@@ -577,6 +577,7 @@ fn create_managed_volume(
             .map(|zone| zone.zone_name.clone())
     })?;
     let managed = &wanted.configuration;
+    let zone_name = zone.clone();
     let volume_id = ec2_store.insert_volume(ec2::VolumeSpec {
         availability_zone: zone,
         size: managed.size_in_gi_b,
@@ -593,6 +594,15 @@ fn create_managed_volume(
         // The volume is created for a task rather than by a `CreateVolume` call, so no
         // client token names it.
         client_token: None,
+        // A volume's standby replica in a second Availability Zone is asked for at creation
+        // and this configuration has no member for it, so the volume Amazon ECS creates has
+        // one replica, in the task's own zone.
+        multi_availability_zone_configuration: None,
+        // Whether the volume reports TRIM support to the operating system is asked for at
+        // creation too, and this configuration names it no more than the one above — so the
+        // volume takes its own type's documented default, as every volume created without
+        // that member does.
+        trim_on_attach: None,
     })?;
     let attachment = AttachVolumeOutput {
         volume_id: Some(volume_id.clone()),
@@ -610,6 +620,18 @@ fn create_managed_volume(
         // The EBS card is an instance's; a volume attached to a managed resource sits on
         // none.
         ebs_card_index: None,
+        // "The name of the Availability Zone of the attachment"
+        // (`VolumeAttachment$AvailabilityZone`): the zone the volume was created in, which is
+        // the task's own — the attachment is to the TASK, so its zone is the task's.
+        availability_zone: Some(zone_name.clone()),
+        availability_zone_id: ec2::zone_id_for_zone_name(&zone_name),
+        // "This value isn't returned for unattached volumes" and it is read "from the
+        // volume's TrimOnAttach setting when the volume attaches"
+        // (`VolumeAttachment$TrimState`): the setting the volume Amazon EC2 just stored has.
+        trim_state: ec2_store
+            .volumes
+            .get(&volume_id)
+            .and_then(|record| record.view.trim_on_attach.clone()),
     };
     ec2_store.attach_volume_to_managed_resource(&volume_id, attachment);
     Some(volume_id)

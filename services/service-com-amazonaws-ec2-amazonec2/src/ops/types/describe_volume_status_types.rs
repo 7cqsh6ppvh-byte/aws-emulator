@@ -42,6 +42,7 @@ pub struct VolumeStatusItem {
     pub initialization_status_details: Option<InitializationStatusDetails>,
     pub availability_zone_id: Option<String>,
     pub operator: Option<OperatorResponse>,
+    pub multi_availability_zone_status_details: Option<MultiAvailabilityZoneStatusDetails>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#VolumeStatusAction")]
@@ -91,5 +92,14 @@ pub struct InitializationStatusDetails {
     pub initialization_type: Option<String>,
     pub progress: Option<i64>,
     pub estimated_time_to_complete_in_seconds: Option<i64>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#MultiAvailabilityZoneStatusDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct MultiAvailabilityZoneStatusDetails {
+    pub replication_data_state: Option<String>,
+    pub failover_readiness: Option<String>,
+    pub catchup_progress: Option<i32>,
+    pub catchup_total_bytes: Option<i64>,
 }
 

@@ -610,6 +610,7 @@ pub mod export_client_vpn_client_configuration_types;
 pub mod export_image_types;
 pub mod export_transit_gateway_routes_types;
 pub mod export_verified_access_instance_client_configuration_types;
+pub mod failover_volumes_types;
 pub mod get_active_vpn_tunnel_status_types;
 pub mod get_allowed_images_settings_types;
 pub mod get_associated_enclave_certificate_iam_roles_types;
@@ -2069,6 +2070,8 @@ pub use export_image_types::*;
 pub use export_transit_gateway_routes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use export_verified_access_instance_client_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use failover_volumes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_active_vpn_tunnel_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

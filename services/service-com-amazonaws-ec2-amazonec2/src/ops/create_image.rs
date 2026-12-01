@@ -835,6 +835,11 @@ impl SourceDevice {
                 volume_initialization_rate: None,
                 availability_zone_id: None,
                 ebs_card_index: None,
+                // An AMI's device restores a SNAPSHOT, which carries no standby replica: a
+                // volume's Multi-Availability Zone configuration is asked for when the volume
+                // is created, so a launch from this AMI gets one only where its own mapping
+                // asks for it.
+                multi_availability_zone_configuration: None,
             }),
         }
     }

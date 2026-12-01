@@ -1472,6 +1472,7 @@ pub(super) fn attach_in_store(
         associated_resource: None,
         instance_owning_service: None,
         ebs_card_index: Some(0),
+        ..AttachVolumeOutput::default()
     };
     record
         .view

@@ -175,6 +175,29 @@ fn incorrect_modification_state(
     )
 }
 
+/// Refuse a relocation of a standby replica while an instance in the zone that replica is in
+/// still holds the volume: HTTP 400 `VolumeInUse`, the code EC2 answers wherever a request
+/// needs a volume no instance holds.
+///
+/// "Before EBS can relocate the standby replica, the volume must be detached from the current
+/// standby Availability Zone. Set this parameter to true to have EBS detach it for you instead
+/// of detaching it yourself first. If the volume is attached and you do not set this parameter,
+/// the request fails"
+/// (`MultiAvailabilityZoneVolumeConfigurationModifyRequest$ForceDetachStandby`) — so the
+/// refusal names the volume, the instances holding it in that zone, and the parameter that
+/// would have had EBS detach them.
+fn standby_still_attached(volume_id: &str, holders: &[String]) -> ModifyVolumeError {
+    crate::scaffolded::Scaffolded::service_error(
+        crate::state::VOLUME_IN_USE,
+        400,
+        format!(
+            "Volume {volume_id} is currently attached to {{{}}} in the standby \
+             Availability Zone; detach it or set forceDetachStandby",
+            holders.join(", ")
+        ),
+    )
+}
+
 /// The `ModifyVolume` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -214,16 +237,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             DEFAULT_GP3_IOPS, DEFAULT_GP3_THROUGHPUT, DEFAULT_VOLUME_TYPE, GP3_THROUGHPUT_RANGE,
-            PROVISIONED_IOPS_VOLUME_TYPES, THROUGHPUT_VOLUME_TYPE,
-            VOLUME_MODIFICATION_STATE_COMPLETED, VolumeModificationRecord,
-            baseline_volume_iops, invalid_volume_id_not_found, modify_volume_unreadable_id,
-            require_service_state, system_time_to_date_time, volume_id_is_readable,
-            volume_iops_range, volume_size_range,
+            PROVISIONED_IOPS_VOLUME_TYPES, THROUGHPUT_VOLUME_TYPES,
+            VOLUME_MODIFICATION_STATE_COMPLETED, VolumeModificationRecord, VolumeRecord,
+            availability_zones_in_region, baseline_volume_iops, invalid_volume_id_not_found,
+            modify_volume_unreadable_id, multi_az_configuration_requested, provisions_throughput,
+            request_region, require_service_state, system_time_to_date_time,
+            volume_id_is_readable, volume_iops_range, volume_size_range, volume_standby_zones,
+            volume_types_phrase,
         };
 
-        // `ctx` carries request metadata only; this operation reads none of it. The store
-        // is reached through the engine held on `self`.
-        let _ = ctx;
+        // Both the volume and the Availability Zones a Multi-Availability Zone configuration
+        // may name are resources of the Region this request was signed for.
+        let region = request_region(ctx.parts());
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
@@ -256,10 +281,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             && input.iops.is_none()
             && input.throughput.is_none()
             && input.multi_attach_enabled.is_none()
+            && input.trim_on_attach.is_none()
+            && input.multi_availability_zone_configuration.is_none()
         {
             return Err(Scaffolded::missing_parameter(
-                "At least one of size, volumeType, iops, throughput or multiAttachEnabled \
-                 must be specified",
+                "At least one of size, volumeType, iops, throughput, multiAttachEnabled, \
+                 trimOnAttach or multiAvailabilityZoneConfiguration must be specified",
             ));
         }
 
@@ -351,10 +378,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value is 125" (`ModifyVolumeRequest$Throughput`), inside the range that member
         // publishes.
         let (throughput_min, throughput_max) = GP3_THROUGHPUT_RANGE;
-        let target_throughput = if target_type == THROUGHPUT_VOLUME_TYPE {
+        let throughput_types = volume_types_phrase(&THROUGHPUT_VOLUME_TYPES);
+        let target_throughput = if provisions_throughput(&target_type) {
             let throughput = match input.throughput {
                 Some(throughput) => throughput,
-                None if current_type == THROUGHPUT_VOLUME_TYPE => {
+                None if provisions_throughput(&current_type) => {
                     current.throughput.unwrap_or(DEFAULT_GP3_THROUGHPUT)
                 }
                 None => DEFAULT_GP3_THROUGHPUT,
@@ -362,7 +390,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if throughput < throughput_min || throughput > throughput_max {
                 return Err(Scaffolded::invalid_parameter_value(format!(
                     "Invalid value '{throughput}' for throughput. \
-                     A {THROUGHPUT_VOLUME_TYPE} volume provisions from {throughput_min} to \
+                     A {target_type} volume provisions from {throughput_min} to \
                      {throughput_max} MiB/s"
                 )));
             }
@@ -371,7 +399,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(throughput) = input.throughput {
                 return Err(Scaffolded::invalid_parameter_value(format!(
                     "Invalid value '{throughput}' for throughput. It is valid only for \
-                     {THROUGHPUT_VOLUME_TYPE} volumes, not for a {target_type} volume"
+                     {throughput_types} volumes, not for a {target_type} volume"
                 )));
             }
             None
@@ -393,7 +421,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // "Specifies whether the volume reports TRIM support to the operating system when the
+        // volume is attached to an EC2 instance" and "if you use ModifyVolume to change this
+        // setting, you must detach and reattach the volume to the EC2 instance"
+        // (`ModifyVolumeRequest$TrimOnAttach`) — so the setting the volume is left with is the
+        // one the request names, and the attachments it already holds keep the `TrimState`
+        // they were made with ("the value doesn't change for the life of the attachment",
+        // `VolumeAttachment$TrimState`), which is what that sentence is about. The modelled
+        // enum has already refused any spelling that is not one of its two members.
+        let target_trim_on_attach = input
+            .trim_on_attach
+            .clone()
+            .or_else(|| current.trim_on_attach.clone());
+
+        // "The Multi-Availability Zone configuration for the volume. To move the standby
+        // replica to a different Availability Zone, specify the new standby Availability Zone
+        // in StandbyAvailabilityZones"
+        // (`ModifyVolumeRequest$MultiAvailabilityZoneConfiguration`): what this member asks
+        // for is the RELOCATION of a standby replica, so a volume that has none has nothing
+        // for it to move — the standby replica of a Multi-Availability Zone volume is asked
+        // for when the volume is created. The configuration it would be left with is read
+        // through the ONE reading of such a request
+        // ([`crate::state::multi_az_configuration_requested`]), so the zone a create admits
+        // as a standby and the zone a relocation admits are the same zones.
+        let active_zone = current.availability_zone.clone().unwrap_or_default();
+        let current_standby = volume_standby_zones(&current);
+        let target_multi_az = match input.multi_availability_zone_configuration.as_ref() {
+            None => current.multi_availability_zone_configuration.clone(),
+            Some(_) if current.multi_availability_zone_configuration.is_none() => {
+                return Err(Scaffolded::invalid_parameter_combination(format!(
+                    "multiAvailabilityZoneConfiguration moves the standby replica of a \
+                     Multi-Availability Zone volume, and volume '{volume_id}' has none"
+                )));
+            }
+            Some(requested) => Some(multi_az_configuration_requested(
+                &availability_zones_in_region(&region),
+                &region,
+                &active_zone,
+                requested.configuration_type.as_deref(),
+                requested
+                    .standby_availability_zones
+                    .as_deref()
+                    .unwrap_or_default(),
+            )?),
+        };
+
         let now = ::std::time::Instant::now();
+
+        // "Before EBS can relocate the standby replica, the volume must be detached from the
+        // current standby Availability Zone. Set this parameter to true to have EBS detach it
+        // for you instead of detaching it yourself first. If the volume is attached and you do
+        // not set this parameter, the request fails"
+        // (`MultiAvailabilityZoneVolumeConfigurationModifyRequest$ForceDetachStandby`) — the
+        // attachments that stand in the way are the ones made in the zone the standby replica
+        // is in NOW, read through the crate's one clock-aware reading of an attachment, so one
+        // whose detach is already finished holds nothing back.
+        let relocating_standby = input.multi_availability_zone_configuration.is_some();
+        let standby_attachments: Vec<AttachVolumeOutput> = if relocating_standby {
+            store
+                .volumes
+                .get(&volume_id)
+                .map(|record| record.attachments_at(now))
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|attachment| {
+                    current_standby.iter().any(|standby| {
+                        standby.availability_zone.is_some()
+                            && standby.availability_zone == attachment.availability_zone
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let force_detach_standby = input
+            .multi_availability_zone_configuration
+            .as_ref()
+            .and_then(|requested| requested.force_detach_standby)
+            == Some(true);
+        if !standby_attachments.is_empty() && !force_detach_standby {
+            return Err(standby_still_attached(
+                &volume_id,
+                &standby_attachments
+                    .iter()
+                    .map(|attachment| attachment.instance_id.clone().unwrap_or_default())
+                    .collect::<Vec<String>>(),
+            ));
+        }
 
         // "After you initiate a volume modification, you must wait for that modification
         // to reach the completed state before you can initiate another modification for
@@ -435,6 +549,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target_volume_type: Some(target_type.clone()),
             target_throughput,
             target_multi_attach_enabled: Some(target_multi_attach),
+            // "The Multi-Availability Zone configuration of the volume before the
+            // modification" and "the Multi-Availability Zone configuration that the volume is
+            // being modified to" (`VolumeModification$OriginalMultiAvailabilityZoneConfiguration`,
+            // `$TargetMultiAvailabilityZoneConfiguration`) — and the same pair for the TRIM
+            // setting, each read off the volume as it stands before the target configuration
+            // below is applied to it.
+            original_multi_availability_zone_configuration: current
+                .multi_availability_zone_configuration
+                .clone(),
+            target_multi_availability_zone_configuration: target_multi_az.clone(),
+            original_trim_on_attach: current.trim_on_attach.clone(),
+            target_trim_on_attach: target_trim_on_attach.clone(),
             start_time: Some(system_time_to_date_time(::std::time::SystemTime::now())),
             // "The service provider that manages the resource"
             // (`VolumeModification$Operator`): this volume is the caller's, not a
@@ -468,6 +594,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         volume.view.iops = target_iops;
         volume.view.throughput = target_throughput;
         volume.view.multi_attach_enabled = Some(target_multi_attach);
+        volume.view.trim_on_attach = target_trim_on_attach;
+        volume.view.multi_availability_zone_configuration = target_multi_az;
+        // The attachments in the zone the standby replica is LEAVING are taken down with it:
+        // "before EBS can relocate the standby replica, the volume must be detached from the
+        // current standby Availability Zone", which a request that set `ForceDetachStandby`
+        // asked EBS to do for it. Each one goes down through the crate's one writer of that
+        // move ([`crate::state::VolumeRecord::begin_detachment`]), so a detach EBS makes for
+        // a relocation and a detach a caller asks for take an attachment down the same way.
+        for attachment in &standby_attachments {
+            volume.begin_detachment(&VolumeRecord::attachment_key(attachment), now);
+        }
         // One record per volume: "the most recent volume modification request" is what
         // `DescribeVolumesModifications` reports, so a later modification of the same
         // volume replaces this one rather than piling up beside it.

@@ -464,6 +464,19 @@ const CHECK_FAILED: &str = "failed";
 /// I/O, so reporting one would be reporting a measurement nobody took.
 const CHECK_NOT_APPLICABLE: &str = "not-applicable";
 
+/// The `ReplicationDataState` enum's `in-sync` member: "the standby replica maintains the
+/// same data as the active replica"
+/// (`MultiAvailabilityZoneStatusDetails$ReplicationDataState`), which is every
+/// Multi-Availability Zone volume this emulator stores — nothing here stops the synchronous
+/// replication such a volume is configured for.
+const REPLICATION_DATA_STATE_IN_SYNC: &str = "in-sync";
+
+/// The `FailoverReadiness` enum's `ready` member: "the volume can fail over to its standby
+/// Availability Zone" (`MultiAvailabilityZoneStatusDetails$FailoverReadiness`), which follows
+/// from the replication state above — a volume whose replicas hold the same data has a standby
+/// replica `FailoverVolumes` can promote.
+const FAILOVER_READINESS_READY: &str = "ready";
+
 /// The filter names this operation documents, from `DescribeVolumeStatusRequest$Filters`:
 ///
 /// ```text
@@ -564,7 +577,35 @@ fn volume_status_item(
         // "Reserved for internal use": no volume this emulator stores is managed by a
         // service, the same answer `DescribeVolumes` gives for `Operator`.
         operator: None,
+        // "The status information related to the Multi-Availability Zone volume. Returned
+        // only for Multi-Availability Zone volumes"
+        // (`VolumeStatusItem$MultiAvailabilityZoneStatusDetails`): a volume with a standby
+        // replica reports it, and one with a single replica reports none at all.
+        multi_availability_zone_status_details: multi_az_status_details(volume),
     }
+}
+
+/// The Multi-Availability Zone status of the volume `view` describes, and `None` for a volume
+/// that is not a Multi-Availability Zone one.
+///
+/// A standby replica of a volume this emulator stores holds the same data as the active one:
+/// "the volume is synchronously replicated to a standby replica in a second Availability Zone"
+/// (`MultiAvailabilityZoneVolumeConfiguration$ConfigurationType`) and nothing here stops that
+/// replication, so the replication data state is `in-sync` — "the standby replica maintains
+/// the same data as the active replica" — and the volume is `ready` to fail over, "the volume
+/// can fail over to its standby Availability Zone", which is what `FailoverVolumes` then does.
+/// The catch-up members are reported only "when replicationDataState is catching-up", which no
+/// volume here is.
+fn multi_az_status_details(
+    view: &crate::state::VolumeView,
+) -> Option<MultiAvailabilityZoneStatusDetails> {
+    view.multi_availability_zone_configuration.as_ref()?;
+    Some(MultiAvailabilityZoneStatusDetails {
+        replication_data_state: Some(REPLICATION_DATA_STATE_IN_SYNC.to_string()),
+        failover_readiness: Some(FAILOVER_READINESS_READY.to_string()),
+        catchup_progress: None,
+        catchup_total_bytes: None,
+    })
 }
 
 /// The values the EC2 filter `name` compares against this status item.

@@ -1776,7 +1776,7 @@ impl ComAmazonawsEc2Amazonec2State {
             // reads the same mapping
             // ([`ComAmazonawsEc2Amazonec2State::launched_root_volume`]), so the AMI and the
             // volume restored from it cannot report the performance differently.
-            let provisions_throughput = spec.root_volume_type == THROUGHPUT_VOLUME_TYPE;
+            let provisions_gp3_defaults = provisions_throughput(&spec.root_volume_type);
             derived_root_snapshot_id
                 .map(|snapshot_id| BlockDeviceMapping {
                     ebs: Some(EbsBlockDevice {
@@ -1789,14 +1789,18 @@ impl ComAmazonawsEc2Amazonec2State {
                         // with: what the creation asked for, and unencrypted where nothing
                         // asked for encryption at all.
                         encrypted: Some(spec.root_volume_encrypted),
-                        iops: provisions_throughput.then_some(DEFAULT_GP3_IOPS),
+                        iops: provisions_gp3_defaults.then_some(DEFAULT_GP3_IOPS),
                         kms_key_id: None,
-                        throughput: provisions_throughput.then_some(DEFAULT_GP3_THROUGHPUT),
+                        throughput: provisions_gp3_defaults.then_some(DEFAULT_GP3_THROUGHPUT),
                         outpost_arn: None,
                         availability_zone: None,
                         volume_initialization_rate: None,
                         availability_zone_id: None,
                         ebs_card_index: None,
+                        // The device restores a SNAPSHOT, which carries no standby replica:
+                        // a volume's Multi-Availability Zone configuration is asked for when
+                        // the volume is created.
+                        multi_availability_zone_configuration: None,
                     }),
                     no_device: None,
                     device_name: Some(spec.root_device_name.clone()),

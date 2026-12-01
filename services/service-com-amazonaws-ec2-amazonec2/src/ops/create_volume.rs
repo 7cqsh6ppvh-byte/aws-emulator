@@ -235,13 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            availability_zones_in_region, request_region, require_service_state, tag_list,
-            validate_tag_size, volume_iops_range, volume_limit_exceeded, volume_payload_bytes,
-            volume_size_range, volume_source_snapshot_unresolvable,
+            availability_zones_in_region, default_trim_on_attach,
+            multi_az_configuration_requested, provisions_throughput, request_region,
+            require_service_state, tag_list, validate_tag_size, volume_iops_range,
+            volume_limit_exceeded, volume_payload_bytes, volume_size_range,
+            volume_source_snapshot_unresolvable, volume_types_phrase,
             DEFAULT_GP3_IOPS,
             DEFAULT_GP3_THROUGHPUT, DEFAULT_VOLUME_TYPE, GP3_THROUGHPUT_RANGE,
             MAX_CLIENT_TOKEN_CHARS, MAX_KMS_KEY_ID_CHARS, MAX_STORED_BYTES, MAX_STORED_VOLUMES,
-            MAX_TAGS_PER_RESOURCE, PROVISIONED_IOPS_VOLUME_TYPES, THROUGHPUT_VOLUME_TYPE,
+            MAX_TAGS_PER_RESOURCE, PROVISIONED_IOPS_VOLUME_TYPES, THROUGHPUT_VOLUME_TYPES,
             VOLUME_TAGGABLE_RESOURCE,
         };
 
@@ -340,27 +342,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, None) => None,
         };
 
-        // "Supported for gp3 volumes only. Omit for all other volume types. Valid
+        // "Supported for gp3 and gp3a volumes only. Omit for all other volume types. Valid
         // Range: 125 - 2000 MiB/s" (`CreateVolumeRequest$Throughput`).
         let (throughput_min, throughput_max) = GP3_THROUGHPUT_RANGE;
+        let throughput_types = volume_types_phrase(&THROUGHPUT_VOLUME_TYPES);
         let throughput = match input.throughput {
-            Some(_) if volume_type != THROUGHPUT_VOLUME_TYPE => {
+            Some(_) if !provisions_throughput(&volume_type) => {
                 return Err(Scaffolded::invalid_parameter_value(format!(
-                    "throughput is supported for {THROUGHPUT_VOLUME_TYPE} volumes only, \
+                    "throughput is supported for {throughput_types} volumes only, \
                      not for a {volume_type} volume"
                 )));
             }
             Some(throughput) if throughput < throughput_min || throughput > throughput_max => {
                 return Err(Scaffolded::invalid_parameter_value(format!(
                     "Invalid value '{throughput}' for throughput. \
-                     A {THROUGHPUT_VOLUME_TYPE} volume provisions from {throughput_min} to \
+                     A {volume_type} volume provisions from {throughput_min} to \
                      {throughput_max} MiB/s"
                 )));
             }
             Some(throughput) => Some(throughput),
-            None if volume_type == THROUGHPUT_VOLUME_TYPE => Some(DEFAULT_GP3_THROUGHPUT),
+            None if provisions_throughput(&volume_type) => Some(DEFAULT_GP3_THROUGHPUT),
             None => None,
         };
+
+        // "The Multi-Availability Zone configuration for the volume. To create a
+        // Multi-Availability Zone volume, specify the configuration type and the standby
+        // Availability Zone" (`CreateVolumeRequest$MultiAvailabilityZoneConfiguration`), read
+        // through the ONE reading of such a request
+        // ([`crate::state::multi_az_configuration_requested`]) so the standby replica this
+        // volume is created with and the one a later modify moves are admitted on the same
+        // terms. A request that names no configuration creates a volume with one replica.
+        let multi_az_configuration = match input.multi_availability_zone_configuration.as_ref() {
+            None => None,
+            Some(requested) => Some(multi_az_configuration_requested(
+                &zones,
+                &region,
+                &zone.zone_name,
+                requested.configuration_type.as_deref(),
+                requested
+                    .standby_availability_zones
+                    .as_deref()
+                    .unwrap_or_default(),
+            )?),
+        };
+
+        // "If you omit this parameter, the default is enabled for gp3a and io2a volumes, and
+        // disabled for gp2, gp3, io1, io2, sc1, and st1 volumes"
+        // (`CreateVolumeRequest$TrimOnAttach`) — the modelled enum has already refused any
+        // spelling that is not one of its two members, so what is left is the type's own
+        // default ([`crate::state::default_trim_on_attach`]).
+        let trim_on_attach = input
+            .trim_on_attach
+            .clone()
+            .unwrap_or_else(|| default_trim_on_attach(&volume_type).to_string());
 
         // "This parameter is supported with io1 and io2 volumes only"
         // (`CreateVolumeRequest$MultiAttachEnabled`). The flag and the volume type are each
@@ -602,6 +636,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 iops,
                 throughput,
                 multi_attach_enabled: Some(multi_attach_enabled),
+                multi_az_configuration: RequestedVolume::multi_az_of(
+                    multi_az_configuration.as_ref(),
+                ),
+                trim_on_attach: Some(trim_on_attach.clone()),
                 encrypted: Some(encrypted),
                 kms_key_id: input.kms_key_id.clone(),
                 tags: tags
@@ -670,6 +708,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // really restores.
                 snapshot_id: input.snapshot_id.clone(),
                 multi_attach_enabled: Some(multi_attach_enabled),
+                multi_availability_zone_configuration: multi_az_configuration,
+                trim_on_attach: Some(trim_on_attach),
                 client_token: input.client_token.clone(),
                 tags: tag_list(&tags),
             })
@@ -757,6 +797,12 @@ struct RequestedVolume {
     iops: Option<i32>,
     throughput: Option<i32>,
     multi_attach_enabled: Option<bool>,
+    /// The volume's Multi-Availability Zone configuration as the two members of it a request
+    /// decides: the configuration type, and the standby Availability Zones BY NAME, whichever
+    /// spelling the request named them by — so naming one standby zone by its name and then by
+    /// its id is not a difference. `None` for a volume with a single replica.
+    multi_az_configuration: Option<(String, Vec<String>)>,
+    trim_on_attach: Option<String>,
     encrypted: Option<bool>,
     kms_key_id: Option<String>,
     /// The volume's tags as a SET — sorted key/value pairs — because the order a request
@@ -786,9 +832,30 @@ impl RequestedVolume {
             iops: view.iops,
             throughput: view.throughput,
             multi_attach_enabled: view.multi_attach_enabled,
+            multi_az_configuration: Self::multi_az_of(
+                view.multi_availability_zone_configuration.as_ref(),
+            ),
+            trim_on_attach: view.trim_on_attach.clone(),
             encrypted: view.encrypted,
             kms_key_id: view.kms_key_id.clone(),
             tags,
         }
+    }
+
+    /// A Multi-Availability Zone configuration as the comparison reads it: its type and its
+    /// standby zone names, which is what two calls carrying one token must agree on.
+    fn multi_az_of(
+        configuration: Option<&MultiAvailabilityZoneVolumeConfiguration>,
+    ) -> Option<(String, Vec<String>)> {
+        let configuration = configuration?;
+        Some((
+            configuration.configuration_type.clone().unwrap_or_default(),
+            configuration
+                .standby_availability_zones
+                .iter()
+                .flatten()
+                .map(|standby| standby.availability_zone.clone().unwrap_or_default())
+                .collect(),
+        ))
     }
 }

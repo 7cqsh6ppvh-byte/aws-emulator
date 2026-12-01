@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The SITE-TO-SITE VPN shapes of this service: a VPN connection and its gateways, the
-//! options and the tunnel options a connection is brought up with (as a request states them
-//! and as a response reports them), the per-phase algorithm and key-exchange lists a tunnel
-//! negotiates over, and the telemetry and static routes it reports.
+//! The shapes of a Site-to-Site VPN connection: its tunnels, their IKE and IPsec
+//! options and the gateways either end of it.
 //!
-//! Split out of `super` (the shapes more than one operation reaches) so that one file holds
-//! one concern; every name is re-exported from there, so nothing about how they are reached
-//! changes.
+//! A part of [`super`], which holds the shapes more than one operation reaches: the
+//! parent re-exports everything declared here, so every path that named one of these
+//! still resolves. Split off so no file in this crate runs past the project's length
+//! limit.
 #![allow(unused_imports)]
 
 use super::*;

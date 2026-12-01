@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The value sets this model's enums accept on the wire: the generated catalogs every reader
-//! of one compares against.
+//! The wire value sets of this service's enums, as rendered from the model.
 //!
-//! Split out of `super` (the shapes more than one operation reaches) so that one file holds
-//! one concern; every name is re-exported from there, so nothing about how they are reached
-//! changes.
+//! A part of [`super`], which holds the shapes more than one operation reaches: the
+//! parent re-exports everything declared here, so every path that named one of these
+//! still resolves. Split off so no file in this crate runs past the project's length
+//! limit.
 #![allow(unused_imports)]
 
 use super::*;
+
+smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
 
 /// The values `AcceleratorManufacturer` accepts on the wire.
 pub const ACCELERATOR_MANUFACTURER_VALUES: &[&str] = &["amazon-web-services", "amd", "habana", "nvidia", "xilinx"];
@@ -552,6 +554,10 @@ pub const EXPORT_ENVIRONMENT_VALUES: &[&str] = &["citrix", "microsoft", "vmware"
 
 /// The values `ExportTaskState` accepts on the wire.
 pub const EXPORT_TASK_STATE_VALUES: &[&str] = &["active", "cancelled", "cancelling", "completed"];
+
+
+/// The values `FailoverReadiness` accepts on the wire.
+pub const FAILOVER_READINESS_VALUES: &[&str] = &["insufficient-data", "not-ready", "ready"];
 
 
 /// The values `FastLaunchResourceType` accepts on the wire.
@@ -1202,6 +1208,10 @@ pub const MONITORING_STATE_VALUES: &[&str] = &["disabled", "disabling", "enabled
 pub const MOVE_STATUS_VALUES: &[&str] = &["movingToVpc", "restoringToClassic"];
 
 
+/// The values `MultiAzConfigurationType` accepts on the wire.
+pub const MULTI_AZ_CONFIGURATION_TYPE_VALUES: &[&str] = &["multi-az-1"];
+
+
 /// The values `MulticastSupportValue` accepts on the wire.
 pub const MULTICAST_SUPPORT_VALUE_VALUES: &[&str] = &["disable", "enable"];
 
@@ -1392,6 +1402,10 @@ pub const REPLACE_ROOT_VOLUME_TASK_STATE_VALUES: &[&str] = &["failed", "failed-d
 
 /// The values `ReplacementStrategy` accepts on the wire.
 pub const REPLACEMENT_STRATEGY_VALUES: &[&str] = &["launch", "launch-before-terminate"];
+
+
+/// The values `ReplicationDataState` accepts on the wire.
+pub const REPLICATION_DATA_STATE_VALUES: &[&str] = &["catching-up", "in-sync", "insufficient-data", "out-of-sync"];
 
 
 /// The values `ReportInstanceReasonCodes` accepts on the wire.
@@ -1894,6 +1908,14 @@ pub const TRANSIT_GATEWAY_STATE_VALUES: &[&str] = &["available", "deleted", "del
 pub const TRANSPORT_PROTOCOL_VALUES: &[&str] = &["tcp", "udp"];
 
 
+/// The values `TrimOnAttach` accepts on the wire.
+pub const TRIM_ON_ATTACH_VALUES: &[&str] = &["disabled", "enabled"];
+
+
+/// The values `TrimState` accepts on the wire.
+pub const TRIM_STATE_VALUES: &[&str] = &["disabled", "enabled"];
+
+
 /// The values `TrustProviderType` accepts on the wire.
 pub const TRUST_PROVIDER_TYPE_VALUES: &[&str] = &["device", "user"];
 
@@ -2039,7 +2061,7 @@ pub const VOLUME_STATUS_NAME_VALUES: &[&str] = &["initialization-state", "io-ena
 
 
 /// The values `VolumeType` accepts on the wire.
-pub const VOLUME_TYPE_VALUES: &[&str] = &["gp2", "gp3", "io1", "io2", "sc1", "st1", "standard"];
+pub const VOLUME_TYPE_VALUES: &[&str] = &["gp2", "gp3", "gp3a", "io1", "io2", "io2a", "sc1", "st1", "standard"];
 
 
 /// The values `VpcAttributeName` accepts on the wire.

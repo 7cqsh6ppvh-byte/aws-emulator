@@ -21,8 +21,8 @@
 use std::time::Duration;
 
 use service_com_amazonaws_ec2_amazonec2::state::{
-    MAX_KMS_KEY_ID_CHARS, MAX_TAGS_PER_RESOURCE, TRANSITION_DELAY, VOLUME_IOPS_RANGES,
-    VOLUME_SIZE_RANGES, availability_zones_in_region,
+    MAX_KMS_KEY_ID_CHARS, MAX_TAGS_PER_RESOURCE, PROVISIONED_IOPS_VOLUME_TYPES, TRANSITION_DELAY,
+    VOLUME_IOPS_RANGES, VOLUME_SIZE_RANGES, availability_zones_in_region,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -116,12 +116,16 @@ async fn described_ids(
     elements(&body, "volumeId")
 }
 
-/// The IOPS a volume type needs on creation, as `Iops` parameters: "Required for io1 and
-/// io2 volumes" (`CreateVolumeRequest$Iops`), at the bottom of that type's range.
+/// The IOPS a volume type needs on creation, as `Iops` parameters: "Required for io1, io2,
+/// and io2a volumes" (`CreateVolumeRequest$Iops`), at the bottom of that type's range. Which
+/// types those are is the service's own catalog ([`PROVISIONED_IOPS_VOLUME_TYPES`]), read here
+/// rather than restated, so a type the model adds to it is covered by every row below.
 pub(super) fn required_iops(volume_type: &str) -> Vec<(String, String)> {
     VOLUME_IOPS_RANGES
         .iter()
-        .find(|(name, _, _)| *name == volume_type && matches!(*name, "io1" | "io2"))
+        .find(|(name, _, _)| {
+            *name == volume_type && PROVISIONED_IOPS_VOLUME_TYPES.contains(name)
+        })
         .map(|(_, min, _)| vec![p("Iops", min.to_string())])
         .unwrap_or_default()
 }

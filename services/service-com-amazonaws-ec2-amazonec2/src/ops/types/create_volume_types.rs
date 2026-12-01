@@ -29,6 +29,8 @@ pub struct CreateVolumeInput {
     pub client_token: Option<String>,
     pub volume_initialization_rate: Option<i32>,
     pub operator: Option<OperatorRequest>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfigurationRequest>,
+    pub trim_on_attach: Option<String>,
     pub dry_run: Option<bool>,
 }
 

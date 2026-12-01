@@ -409,6 +409,12 @@ fn launch_template_block_device_mapping(
             throughput: volume.and_then(|volume| volume.throughput),
             volume_initialization_rate: volume.and_then(|volume| volume.volume_initialization_rate),
             ebs_card_index: ebs.ebs_card_index,
+            // "The Multi-Availability Zone configuration for the volume"
+            // (`LaunchTemplateEbsBlockDevice$MultiAvailabilityZoneConfiguration`): the
+            // VOLUME's own, so launch data that recreates this device recreates a volume
+            // replicated across the zones this one is.
+            multi_availability_zone_configuration: volume
+                .and_then(|volume| volume.multi_availability_zone_configuration.clone()),
         }),
         no_device: None,
     }

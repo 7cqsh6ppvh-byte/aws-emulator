@@ -45,5 +45,6 @@ pub struct VolumeRecycleBinInfo {
     pub create_time: Option<::aws_smithy_types::DateTime>,
     pub recycle_bin_enter_time: Option<::aws_smithy_types::DateTime>,
     pub recycle_bin_exit_time: Option<::aws_smithy_types::DateTime>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
 }
 

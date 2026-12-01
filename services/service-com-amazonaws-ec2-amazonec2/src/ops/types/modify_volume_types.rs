@@ -21,6 +21,16 @@ pub struct ModifyVolumeInput {
     pub iops: Option<i32>,
     pub throughput: Option<i32>,
     pub multi_attach_enabled: Option<bool>,
+    pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfigurationModifyRequest>,
+    pub trim_on_attach: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#MultiAvailabilityZoneVolumeConfigurationModifyRequest")]
+#[derive(Debug, Clone, Default)]
+pub struct MultiAvailabilityZoneVolumeConfigurationModifyRequest {
+    pub configuration_type: Option<String>,
+    pub force_detach_standby: Option<bool>,
+    pub standby_availability_zones: Option<Vec<StandbyVolumeAvailabilityZoneRequest>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#ModifyVolumeResult")]

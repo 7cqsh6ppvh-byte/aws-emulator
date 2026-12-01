@@ -1149,6 +1149,14 @@ impl ComAmazonawsEc2Amazonec2State {
             // Bin", which is when the retention period that covered it runs out.
             recycle_bin_enter_time: Some(system_time_to_date_time(now)),
             recycle_bin_exit_time: Some(system_time_to_date_time(exit_at)),
+            // "The Multi-Availability Zone configuration of the volume when it was sent to
+            // the Recycle Bin. Returned only for Multi-Availability Zone volumes"
+            // (`VolumeRecycleBinInfo$MultiAvailabilityZoneConfiguration`): the volume's own,
+            // as this entry found it, so a volume restored from the bin comes back replicated
+            // across the zones it went in with.
+            multi_availability_zone_configuration: view
+                .multi_availability_zone_configuration
+                .clone(),
         };
         self.add_stored_bytes(volume_recycle_bin_entry_payload_bytes(&entry));
         self.volumes_in_recycle_bin.insert(

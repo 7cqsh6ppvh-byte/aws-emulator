@@ -191,14 +191,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            default_volume_iops, request_region, require_known_volume, require_service_state,
+            default_trim_on_attach, default_volume_iops, provisions_throughput, request_region,
+            require_known_volume, require_service_state,
             system_time_to_date_time, tag_list, unmanaged_operator, validate_tag_size,
             volume_iops_range, volume_limit_exceeded,
-            volume_payload_bytes, volume_size_range, VolumeRecord, VolumeView,
+            volume_payload_bytes, volume_size_range, volume_types_phrase, VolumeRecord, VolumeView,
             DEFAULT_GP3_THROUGHPUT,
             DEFAULT_VOLUME_TYPE, GP3_THROUGHPUT_RANGE, MAX_CLIENT_TOKEN_CHARS,
             MAX_KMS_KEY_ID_CHARS, MAX_STORED_BYTES, MAX_STORED_VOLUMES, MAX_TAGS_PER_RESOURCE,
-            PROVISIONED_IOPS_VOLUME_TYPES, THROUGHPUT_VOLUME_TYPE, TRANSITION_DELAY,
+            PROVISIONED_IOPS_VOLUME_TYPES, THROUGHPUT_VOLUME_TYPES, TRANSITION_DELAY,
             VOLUME_TAGGABLE_RESOURCE,
         };
 
@@ -293,25 +294,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, _) => default_volume_iops(&volume_type, Some(size)),
         };
 
-        // "Supported for gp3 volumes only. Omit for all other volume types. Valid Range:
-        // 125 - 2000 MiB/s" (`CopyVolumesRequest$Throughput`).
+        // "Supported for gp3 and gp3a volumes only. Omit for all other volume types. Valid
+        // Range: 125 - 2000 MiB/s" (`CopyVolumesRequest$Throughput`).
         let (throughput_min, throughput_max) = GP3_THROUGHPUT_RANGE;
+        let throughput_types = volume_types_phrase(&THROUGHPUT_VOLUME_TYPES);
         let throughput = match input.throughput {
-            Some(_) if volume_type != THROUGHPUT_VOLUME_TYPE => {
+            Some(_) if !provisions_throughput(&volume_type) => {
                 return Err(Scaffolded::invalid_parameter_value(format!(
-                    "throughput is supported for {THROUGHPUT_VOLUME_TYPE} volumes only, \
+                    "throughput is supported for {throughput_types} volumes only, \
                      not for a {volume_type} volume"
                 )));
             }
             Some(throughput) if throughput < throughput_min || throughput > throughput_max => {
                 return Err(Scaffolded::invalid_parameter_value(format!(
                     "Invalid value '{throughput}' for throughput. \
-                     A {THROUGHPUT_VOLUME_TYPE} volume provisions from {throughput_min} to \
+                     A {volume_type} volume provisions from {throughput_min} to \
                      {throughput_max} MiB/s"
                 )));
             }
             Some(throughput) => Some(throughput),
-            None if volume_type == THROUGHPUT_VOLUME_TYPE => Some(DEFAULT_GP3_THROUGHPUT),
+            None if provisions_throughput(&volume_type) => Some(DEFAULT_GP3_THROUGHPUT),
             None => None,
         };
 
@@ -482,6 +484,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 availability_zone_id: source.view.availability_zone_id.clone(),
                 create_time: Some(system_time_to_date_time(::std::time::SystemTime::now())),
                 size: Some(size),
+                // "The Multi-Availability Zone configuration of the volume. Returned only for
+                // Multi-Availability Zone volumes"
+                // (`Volume$MultiAvailabilityZoneConfiguration`): a volume's standby replica is
+                // asked for when the volume is created, and `CopyVolumes` has no member for
+                // one — so the copy is a volume with a single replica, in the source's zone,
+                // whatever the source itself is replicated across.
+                multi_availability_zone_configuration: None,
+                // "Volumes created from a snapshot don't inherit the source volume's setting"
+                // (`Volume$TrimOnAttach`), and this request names none either, so the copy
+                // reports the TRIM support its own type defaults to
+                // ([`crate::state::default_trim_on_attach`]).
+                trim_on_attach: Some(default_trim_on_attach(&volume_type).to_string()),
                 volume_type: Some(volume_type),
                 iops,
                 throughput,

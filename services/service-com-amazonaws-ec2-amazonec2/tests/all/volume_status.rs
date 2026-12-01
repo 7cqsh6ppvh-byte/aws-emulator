@@ -27,7 +27,7 @@ use std::time::Duration;
 use ec2::ops::types::AttachVolumeOutput;
 use ec2::state::{
     ComAmazonawsEc2Amazonec2State as Ec2State, MAX_FILTERS, MAX_FILTER_VALUES,
-    MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS, TRANSITION_DELAY,
+    MAX_FILTER_VALUE_BYTES, MAX_RESOURCE_IDS, PROVISIONED_IOPS_VOLUME_TYPES, TRANSITION_DELAY,
     VOLUME_IOPS_RANGES, VOLUME_SIZE_RANGES, availability_zones_in_region,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
@@ -74,12 +74,16 @@ async fn describe_status(router: &MultiServiceRouter, params: &[(String, String)
     call(router, REGION, "DescribeVolumeStatus", params).await
 }
 
-/// The IOPS a volume type needs on creation, as `Iops` parameters: "Required for io1 and
-/// io2 volumes" (`CreateVolumeRequest$Iops`), at the bottom of that type's range.
+/// The IOPS a volume type needs on creation, as `Iops` parameters: "Required for io1, io2,
+/// and io2a volumes" (`CreateVolumeRequest$Iops`), at the bottom of that type's range. Which
+/// types those are is the service's own catalog ([`PROVISIONED_IOPS_VOLUME_TYPES`]), read here
+/// rather than restated, so a type the model adds to it is covered by every row below.
 fn required_iops(volume_type: &str) -> Params {
     VOLUME_IOPS_RANGES
         .iter()
-        .find(|(name, _, _)| *name == volume_type && matches!(*name, "io1" | "io2"))
+        .find(|(name, _, _)| {
+            *name == volume_type && PROVISIONED_IOPS_VOLUME_TYPES.contains(name)
+        })
         .map(|(_, min, _)| vec![p("Iops", min.to_string())])
         .unwrap_or_default()
 }

@@ -205,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             invalid_volume_id_malformed, invalid_volume_zone_mismatch, require_held_volume,
             require_instance_record, require_service_state, require_volume_mut,
             system_time_to_date_time, volume_already_attached, volume_id_is_readable,
-            volume_id_is_well_formed,
+            volume_id_is_well_formed, volume_serves_zone, zone_id_for_zone_name,
         };
 
         // Both resources carry their own Availability Zone, and both are resources of the
@@ -298,9 +298,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let volume = require_held_volume(&store, &input.volume_id)?;
-        // "The volume and instance must be within the same Availability Zone" (`VolumeId`).
-        let volume_zone = volume.view.availability_zone.clone().unwrap_or_default();
-        if volume_zone != instance_zone {
+        // "The volume and instance must be within the same Availability Zone" (`VolumeId`) —
+        // for a Multi-Availability Zone volume, either of the two zones its replicas are in
+        // ([`crate::state::volume_serves_zone`], the one reading of which zones a volume
+        // serves).
+        if !volume_serves_zone(&volume.view, &instance_zone) {
             return Err(invalid_volume_zone_mismatch(
                 &input.volume_id,
                 &input.instance_id,
@@ -322,6 +324,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // attach it twice to the same instance, or take it past the number of instances it
         // may be attached to at once.
         let multi_attach = volume.view.multi_attach_enabled == Some(true);
+        // "Amazon EBS sets this value from the volume's TrimOnAttach setting when the volume
+        // attaches, and the value doesn't change for the life of the attachment"
+        // (`VolumeAttachment$TrimState`): read off the volume HERE, before the attachment is
+        // built, so the attachment carries the setting the volume had when it attached.
+        let trim_state = volume.view.trim_on_attach.clone();
         // WHICH refusal applies is decided by the instances holding the volume at this
         // instant, read off the attachments the volume holds rather than off the request:
         // whether the instance the request names is already one of them, and whether any
@@ -399,6 +406,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             associated_resource: None,
             instance_owning_service: None,
             ebs_card_index: Some(input.ebs_card_index.unwrap_or(DEFAULT_EBS_CARD_INDEX)),
+            // "The name of the Availability Zone of the attachment. For a
+            // Multi-Availability Zone volume, compare this value with the volume's
+            // AvailabilityZone (the active Availability Zone) and the standby Availability
+            // Zone in its MultiAvailabilityZoneConfiguration to determine whether the
+            // instance is in the active or the standby Availability Zone"
+            // (`VolumeAttachment$AvailabilityZone`): the zone the INSTANCE is in, which is
+            // the zone the volume is exposed in for this attachment.
+            availability_zone: Some(instance_zone.clone()),
+            availability_zone_id: zone_id_for_zone_name(&instance_zone),
+            // The volume's `TrimOnAttach` as of this attach, read above: "you can't set
+            // TrimState directly" (`VolumeAttachment$TrimState`).
+            trim_state,
         };
         // One reading of which attachment this is: `VolumeRecord::attachment_key`, the same
         // key the owed instant is stored under and the same one the detach path reads, so

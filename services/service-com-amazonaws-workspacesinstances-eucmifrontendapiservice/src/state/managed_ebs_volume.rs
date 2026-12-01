@@ -254,6 +254,14 @@ pub fn create_ebs_volume<Eng: Send + Sync + 'static>(
         // The `ClientToken` that admitted the call is THIS service's idempotency guard, not
         // the EBS create's, so the volume is stored without one.
         client_token: None,
+        // A volume's standby replica in a second Availability Zone is asked for at creation
+        // and this service's model has no member for it either, so the volume it provisions
+        // has one replica, in the zone above.
+        multi_availability_zone_configuration: None,
+        // Whether the volume reports TRIM support to the operating system is asked for at
+        // creation too, and this model names it no more than the two above — so the volume
+        // takes its own type's documented default.
+        trim_on_attach: None,
     })
 }
 
@@ -286,6 +294,17 @@ pub fn attach_ebs_volume<Eng: Send + Sync + 'static>(
     let Some(state) = ec2_store::service_state(engine) else {
         return false;
     };
+    let mut store = state.lock();
+    // "The name of the Availability Zone of the attachment"
+    // (`VolumeAttachment$AvailabilityZone`) and the volume's own `TrimOnAttach`, which
+    // "Amazon EBS sets this value from … when the volume attaches"
+    // (`VolumeAttachment$TrimState`): both are read off the volume in the owning store, so
+    // this attachment reports what one the EC2 API makes reports.
+    let volume = store
+        .volumes
+        .get(volume_id)
+        .map(|record| record.view.clone())
+        .unwrap_or_default();
     let attachment = AttachVolumeOutput {
         volume_id: Some(volume_id.to_string()),
         instance_id: Some(ec2_instance_id.to_string()),
@@ -298,8 +317,10 @@ pub fn attach_ebs_volume<Eng: Send + Sync + 'static>(
         associated_resource: None,
         instance_owning_service: None,
         ebs_card_index: Some(ec2_store::DEFAULT_EBS_CARD_INDEX),
+        availability_zone: volume.availability_zone.clone(),
+        availability_zone_id: volume.availability_zone_id.clone(),
+        trim_state: volume.trim_on_attach.clone(),
     };
-    let mut store = state.lock();
     store.attach_volume_to_instance(volume_id, attachment)
 }
 

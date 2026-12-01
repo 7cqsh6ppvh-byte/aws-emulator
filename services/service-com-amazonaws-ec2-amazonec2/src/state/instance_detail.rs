@@ -1062,8 +1062,13 @@ impl ComAmazonawsEc2Amazonec2State {
         let mut mappings: Vec<InstanceBlockDeviceMapping> = self
             .volumes
             .values()
-            .flat_map(|volume| volume.attachments_to_instance_at(instance_id, now))
-            .map(|attachment| InstanceBlockDeviceMapping {
+            .flat_map(|volume| {
+                volume
+                    .attachments_to_instance_at(instance_id, now)
+                    .into_iter()
+                    .map(move |attachment| (&volume.view, attachment))
+            })
+            .map(|(volume, attachment)| InstanceBlockDeviceMapping {
                 device_name: attachment.device.clone(),
                 ebs: Some(EbsInstanceBlockDevice {
                     attach_time: attachment.attach_time,
@@ -1079,6 +1084,20 @@ impl ComAmazonawsEc2Amazonec2State {
                     volume_owner_id: None,
                     operator: Some(unmanaged_operator()),
                     ebs_card_index: attachment.ebs_card_index,
+                    // "The Multi-Availability Zone configuration of the volume. Returned only
+                    // for Multi-Availability Zone volumes"
+                    // (`EbsInstanceBlockDevice$MultiAvailabilityZoneConfiguration`): the
+                    // VOLUME's own, so an instance report and `DescribeVolumes` cannot
+                    // disagree about the zones a volume is replicated across.
+                    multi_availability_zone_configuration: volume
+                        .multi_availability_zone_configuration
+                        .clone(),
+                    // "Amazon EBS sets this value from the volume's TrimOnAttach setting when
+                    // the volume attaches, and the value doesn't change for the life of the
+                    // attachment […] each attachment has its own TrimState"
+                    // (`EbsInstanceBlockDevice$TrimState`): the ATTACHMENT's, which is what
+                    // the attachment was made with.
+                    trim_state: attachment.trim_state.clone(),
                 }),
             })
             .collect();

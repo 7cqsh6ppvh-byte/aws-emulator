@@ -962,6 +962,15 @@ fn response_launch_template_data(
                         throughput: ebs.throughput,
                         volume_initialization_rate: ebs.volume_initialization_rate,
                         ebs_card_index: ebs.ebs_card_index,
+                        // "The Multi-Availability Zone configuration for the volume"
+                        // (`LaunchTemplateEbsBlockDevice$MultiAvailabilityZoneConfiguration`):
+                        // the version's own, as the template wrote it, through the one
+                        // conversion of a configuration a request carried
+                        // ([`crate::state::multi_az_configuration_reported`]).
+                        multi_availability_zone_configuration: ebs
+                            .multi_availability_zone_configuration
+                            .as_ref()
+                            .map(crate::state::multi_az_configuration_reported),
                     }),
                     no_device: mapping.no_device.clone(),
                 })

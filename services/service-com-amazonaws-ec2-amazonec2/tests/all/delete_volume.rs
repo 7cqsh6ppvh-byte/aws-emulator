@@ -178,6 +178,7 @@ fn managed_attachment(
         associated_resource: associated_resource.map(str::to_string),
         instance_owning_service: instance_owning_service.map(str::to_string),
         ebs_card_index: Some(0),
+        ..AttachVolumeOutput::default()
     }
 }
 

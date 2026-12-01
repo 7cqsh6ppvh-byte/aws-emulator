@@ -347,6 +347,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 associated_resource: held.associated_resource,
                 instance_owning_service: held.instance_owning_service,
                 ebs_card_index: held.ebs_card_index,
+                // The attachment reports the zone it was MADE in and the TRIM support it was
+                // made with — "the value doesn't change for the life of the attachment"
+                // (`VolumeAttachment$TrimState`) — so a detach reports them as the attachment
+                // carries them rather than reading the volume again, which a failover may
+                // since have moved.
+                availability_zone: held.availability_zone,
+                availability_zone_id: held.availability_zone_id,
+                trim_state: held.trim_state,
             })
             .ok_or_else(|| {
                 Scaffolded::internal_error(format!(
