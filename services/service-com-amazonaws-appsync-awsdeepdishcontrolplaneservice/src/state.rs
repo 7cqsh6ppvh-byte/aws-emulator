@@ -217,6 +217,12 @@ mod api_reference;
 pub use api_reference::*;
 pub use domain_certificate::*;
 
+/// The RESOLUTION a stored instant is REPORTED at: the one projection the stamps of an `Api`
+/// and of a `ChannelNamespace` go through, so no two operations publish one record's instants
+/// differently.
+mod reported_instant;
+pub use reported_instant::*;
+
 /// The MOCK CONTEXT a sandbox evaluation is run over, checked against the shape of a resolver
 /// context: which of its properties failed that check, and the sentence they are reported
 /// with.
@@ -1252,7 +1258,7 @@ impl EventApiRecord {
             tags: Some(map_out(&self.tags)),
             dns: Some(map_out(&self.dns)),
             api_arn: Some(self.api_arn.clone()),
-            created: Some(::aws_smithy_types::DateTime::from(self.created)),
+            created: Some(reported_instant(self.created)),
             xray_enabled: self.xray_enabled,
             waf_web_acl_arn: self.waf_web_acl_arn.clone(),
             event_config: Some(self.event_config.clone()),
@@ -1317,8 +1323,8 @@ impl ChannelNamespaceRecord {
             // [`EventApiRecord::to_api`] reports an API's.
             tags: Some(map_out(&self.tags)),
             channel_namespace_arn: Some(self.channel_namespace_arn.clone()),
-            created: Some(::aws_smithy_types::DateTime::from(self.created)),
-            last_modified: Some(::aws_smithy_types::DateTime::from(self.last_modified)),
+            created: Some(reported_instant(self.created)),
+            last_modified: Some(reported_instant(self.last_modified)),
             // An empty `HandlerConfigs` carries neither an `onPublish` nor an
             // `onSubscribe` handler, which is what a namespace that configures no
             // handler has.
