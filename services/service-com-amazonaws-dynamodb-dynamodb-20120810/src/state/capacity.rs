@@ -35,22 +35,24 @@ pub struct CapacityBudget {
 }
 
 impl CapacityBudget {
-    /// The budget of something nothing has consumed from: it holds the WHOLE allowance its
-    /// rate accumulates, whatever rate is in force by the time it is first spent from.
+    /// The budget of something that has gone the WHOLE window without consuming anything:
+    /// it holds the whole allowance its rate accumulates, whatever rate is in force by the
+    /// time it is first spent from.
     ///
     /// What a burst draws on is capacity that WENT UNUSED — "DynamoDB currently retains up
     /// to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB Developer
-    /// Guide, "Using burst capacity effectively") — and something nothing has read or
-    /// written has left every unit of that window unused, so the whole
-    /// [`BURST_CAPACITY_WINDOW`] worth of it stands behind its first request. Which is what
-    /// makes a BURST a burst: a resource funded only by the rate over the time it has existed
-    /// could never serve more than that rate, so the capacity it is observed to consume over
-    /// any period could never exceed the rate over that period either — and a utilisation
-    /// alarm, and the auto scaling built on one, measure exactly that consumption.
+    /// Guide, "Using burst capacity effectively") — so something that left every unit of the
+    /// window unused has the whole [`BURST_CAPACITY_WINDOW`] worth of it standing behind its
+    /// next request.
     ///
-    /// It is also what a per-key budget minted on the first request that addresses that key
-    /// starts from, since the key consumed nothing over the window behind it
-    /// ([`KeyWriteBudgets`]).
+    /// That is what a per-key budget minted on the first request that addresses that key
+    /// starts from: the ceiling behind a partition key is the storage layer's own rate, stated
+    /// per second, and a key nothing has written to has let every second of its window go by
+    /// unused ([`KeyWriteBudgets`]).
+    ///
+    /// A resource that has only just COME INTO BEING is the other case: the seconds before it
+    /// existed provisioned no capacity for it to leave unused, so its credit is what has
+    /// accrued since ([`Self::accrued_since`]).
     ///
     /// `now` is when that figure stands; it is what the refill below is counted from once
     /// something has been spent.
@@ -58,6 +60,30 @@ impl CapacityBudget {
         Self {
             remaining: None,
             measured_at: now,
+        }
+    }
+
+    /// The budget of a resource that CAME INTO BEING at `start` and has consumed nothing
+    /// since: it holds what has gone unused since that instant, which is its rate over the
+    /// time it has existed and never more than the whole window
+    /// ([`CapacityBudget::available`]).
+    ///
+    /// What a burst draws on is capacity that WENT UNUSED — "DynamoDB currently retains up
+    /// to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB Developer
+    /// Guide, "Using burst capacity effectively") — and the capacity of a second before the
+    /// resource existed was never provisioned at all, so it is not credit that went unused:
+    /// a resource holds its rate over its own age, and only one that has gone a whole window
+    /// without consuming anything holds the whole allowance ([`Self::new`]).
+    ///
+    /// It is still a BURST: the credit accumulates over the resource's life whether or not
+    /// anything asks for it, so a run arriving on an idle resource is served far past the
+    /// rate over the time the run takes, and what it consumes is reported as such. What it
+    /// is not is unbounded: a run longer than the credit behind it is served in part and
+    /// refused past that.
+    pub fn accrued_since(start: SystemTime) -> Self {
+        Self {
+            remaining: Some(0.0),
+            measured_at: start,
         }
     }
 

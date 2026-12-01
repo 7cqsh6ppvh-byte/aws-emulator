@@ -145,11 +145,11 @@ pub fn mint_table(minted: MintedTable) -> Table {
         stream,
         items: BTreeMap::new(),
         stored_bytes: 0,
-        // A new table has consumed none of the capacity it is provisioned for, so the whole
-        // burst allowance stands behind its first request ([`CapacityBudget::new`]), in reads
-        // as in writes.
-        write_budget: CapacityBudget::new(creation_date_time),
-        read_budget: CapacityBudget::new(creation_date_time),
+        // A new table has consumed none of the capacity it is provisioned for, so what
+        // stands behind its requests is everything that has gone unused since it came into
+        // being ([`CapacityBudget::accrued_since`]), in reads as in writes.
+        write_budget: CapacityBudget::accrued_since(creation_date_time),
+        read_budget: CapacityBudget::accrued_since(creation_date_time),
         key_write_budgets: KeyWriteBudgets::default(),
         // A new table has been metered once, at zero: `ItemCount`/`TableSizeBytes` are
         // refreshed "approximately every six hours", not by the writes that follow.

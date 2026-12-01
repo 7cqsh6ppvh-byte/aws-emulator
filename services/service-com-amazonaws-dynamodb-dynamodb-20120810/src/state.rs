@@ -640,10 +640,10 @@ pub const DEFAULT_TABLE_MAX_WRITE_CAPACITY_UNITS: i64 = 40_000;
 /// How much unused capacity a provisioned table keeps for a burst: "DynamoDB currently
 /// retains up to 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB
 /// Developer Guide, "Using burst capacity effectively"). It is the CEILING on what the
-/// budget in [`CapacityBudget`] can hold, so a table that has consumed none of its
-/// capacity admits a burst of this many seconds' worth of requests at once and no more
-/// ([`CapacityBudget::new`]), and one that has spent part of it admits what has refilled
-/// since.
+/// budget in [`CapacityBudget`] can hold, so a table accumulates credit for the capacity
+/// it has left unused since it came into being and holds at most this many seconds' worth
+/// of it ([`CapacityBudget::accrued_since`]), while one that has spent part of its credit
+/// admits what has refilled since.
 pub const BURST_CAPACITY_WINDOW: Duration = Duration::from_secs(300);
 
 /// The write capacity ONE partition key value can consume per second: "a single

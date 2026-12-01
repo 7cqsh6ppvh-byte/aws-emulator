@@ -494,11 +494,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // data from its first instant.
             reported_counters: crate::state::MeteredCounters::new(now),
             stored_bytes: item_bytes,
-            // A new table has consumed none of the capacity it is provisioned for, so the
-            // whole burst allowance stands behind its first request
-            // ([`crate::state::CapacityBudget::new`]).
-            write_budget: crate::state::CapacityBudget::new(now),
-            read_budget: crate::state::CapacityBudget::new(now),
+            // A new table has consumed none of the capacity it is provisioned for, so what
+            // stands behind its requests is everything that has gone unused since it came
+            // into being ([`crate::state::CapacityBudget::accrued_since`]).
+            write_budget: crate::state::CapacityBudget::accrued_since(now),
+            read_budget: crate::state::CapacityBudget::accrued_since(now),
             key_write_budgets: crate::state::KeyWriteBudgets::default(),
             contributor_insights: crate::state::ContributorInsights::default(),
             // TTL is one of the settings the doc above has a caller set up again on the
