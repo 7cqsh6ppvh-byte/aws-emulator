@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTrigger
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTrigger`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTrigger::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes the new status onto a stored Trigger in [`crate::state`], so
+//! `GetTrigger` reads back what this operation applied.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +145,93 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTrigger` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTriggerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTrigger"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateTriggerErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The identifier that names a Trigger is the identifier of the goal whose
+        // schedule it is, which `ResourceId` does not express — so an identifier
+        // without that form is refused as invalid BEFORE anything is looked up or
+        // written, rather than reported as an absent resource: it names no goal, so it
+        // names no Trigger in any agent space. The member the refusal names is the goal
+        // identifier the service validates, not the wire member it arrived on.
+        if !crate::state::is_goal_id(&input.trigger_id) {
+            return Err(UpdateTriggerErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::pattern_validation_message(
+                        crate::state::GOAL_ID_PATH,
+                        crate::state::GOAL_ID_PATTERN,
+                    ),
+                    field_list: Some(vec![ValidationExceptionField {
+                        path: crate::state::GOAL_ID_PATH.to_string(),
+                        message: crate::state::pattern_constraint_message(
+                            crate::state::GOAL_ID_PATTERN,
+                        ),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+        let now = ::std::time::SystemTime::now();
+
+        // `@idempotencyToken`: a repeat carrying the token a previous update of THIS
+        // Trigger recorded reports the Trigger as it stands and applies nothing a
+        // second time. A token names a previous REQUEST, and the Trigger that request
+        // addressed is part of it, so the same token presented for another Trigger is a
+        // different request: it applies, and the token comes to name that Trigger.
+        let replayed = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.replayed_id(Self::NAME, token, now))
+            .is_some_and(|trigger_id| trigger_id == input.trigger_id);
+
+        // A Trigger is reachable only through the agent space that owns it, and the
+        // caller is authorised against that space before anything inside it can be
+        // known, so an `agentSpaceId` that resolves to no space fails CLOSED rather
+        // than disclosing which spaces exist; only inside a space the caller reached is
+        // a missing resource reported as one — and what is resolved there is the goal
+        // the Trigger schedules.
+        let space = store
+            .agent_spaces
+            .get_mut(&input.agent_space_id)
+            .ok_or_else(|| {
+                UpdateTriggerErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                })
+            })?;
+        let trigger = space.triggers.get_mut(&input.trigger_id).ok_or_else(|| {
+            UpdateTriggerErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::goal_not_found_message(&input.trigger_id),
+            })
+        })?;
+
+        // This operation "updates the status of an existing Trigger", and `status` is
+        // the one member it can change: a request that names one sets it, and one that
+        // names none changes nothing at all — so it does not move `updatedAt` either.
+        if let Some(status) = input.status.filter(|_| !replayed) {
+            trigger.status = status;
+            trigger.updated_at = now;
+        }
+        // The response is read back off the stored record, so what the caller sees is
+        // what was persisted.
+        let output = UpdateTriggerOutput {
+            trigger: trigger.to_api(),
+        };
+
+        // The token names the Trigger this update applied to, so a repeat carrying it
+        // is recognised as the same request. Recorded only once the update was
+        // accepted: a refused request applied nothing for a repeat to replay.
+        if let Some(token) = input.client_token.as_deref() {
+            if !replayed {
+                store.record_client_token(Self::NAME, token, &input.trigger_id, now);
+            }
+        }
+
+        Ok(output)
     }
 }

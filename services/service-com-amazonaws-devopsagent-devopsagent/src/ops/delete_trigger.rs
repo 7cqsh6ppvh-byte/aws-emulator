@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteTrigger
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteTrigger`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteTrigger::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: removes a stored Trigger from [`crate::state`], so `GetTrigger` no
+//! longer reads it back. The delete is idempotent, as the service is observed to be:
+//! once the agent space holds no Trigger under the identifier, it reports success.
 //!
 //! ## Shape of an operation
 //!
@@ -148,18 +142,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteTrigger` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteTriggerErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteTrigger"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteTriggerErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The identifier that names a Trigger is the identifier of the goal whose
+        // schedule it is, which `ResourceId` does not express — so an identifier
+        // without that form is refused as invalid BEFORE anything is looked up or
+        // removed, rather than reported as an absent resource: it names no goal, so it
+        // names no Trigger in any agent space. The member the refusal names is the goal
+        // identifier the service validates, not the wire member it arrived on.
+        if !crate::state::is_goal_id(&input.trigger_id) {
+            return Err(DeleteTriggerErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::pattern_validation_message(
+                        crate::state::GOAL_ID_PATH,
+                        crate::state::GOAL_ID_PATTERN,
+                    ),
+                    field_list: Some(vec![ValidationExceptionField {
+                        path: crate::state::GOAL_ID_PATH.to_string(),
+                        message: crate::state::pattern_constraint_message(
+                            crate::state::GOAL_ID_PATTERN,
+                        ),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        let mut store = state.lock();
+
+        // A Trigger is reachable only through the agent space that owns it, and the
+        // caller is authorised against that space before anything inside it can be
+        // known, so an `agentSpaceId` that resolves to no space fails CLOSED rather
+        // than disclosing which spaces exist; what is removed inside a space the caller
+        // reached is the Trigger of the goal the identifier names.
+        let space = store
+            .agent_spaces
+            .get_mut(&input.agent_space_id)
+            .ok_or_else(|| {
+                DeleteTriggerErrorModeled::AccessDeniedException(AccessDeniedException {
+                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                })
+            })?;
+
+        // "Deletes a Trigger from the specified agent space": the Trigger is a record
+        // under the space that owns it, so removing it is what makes it gone for every
+        // later read. The delete is IDEMPOTENT, which is what the service is observed
+        // to do: a delete naming a goal identifier the reached space holds no Trigger
+        // under is answered as the deletion it asks for having already happened, not as
+        // a missing resource — so a caller retrying a delete, or cleaning up a Trigger
+        // it never created, gets the same success as the call that removed one. A read
+        // of that same identifier still reports it absent (`GetTrigger`).
+        let removed = space.triggers.remove(&input.trigger_id);
+
+        // The idempotency-token entries that named the Trigger can never replay
+        // anything now: reclaim them with it rather than leaving them to wait out
+        // their TTL.
+        if let Some(removed) = removed {
+            store.forget_client_tokens_for(&[removed.trigger_id]);
+        }
+
+        Ok(DeleteTriggerOutput {})
     }
 }
