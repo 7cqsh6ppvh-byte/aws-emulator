@@ -1,233 +1,140 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The portal ICON of an application-provider catalog entry: where a client fetches it, and
-//! the image this emulator serves there.
+//! The portal ICON of an application-provider catalog entry: the published address a client
+//! fetches it from.
 //!
 //! `DisplayData$IconUrl` is "a URL that points to an icon that represents the application
 //! provider" — not a label, but an absolute address the client that read the entry fetches
-//! NEXT, to render the provider's portal tile. IAM Identity Center publishes it on its own
-//! static asset host, which this emulator does not serve: an address handed to a caller has
-//! to lead back to the endpoint that caller is already talking to, or the fetch either leaves
-//! the emulator for the real AWS CDN (which a sandbox with no egress cannot reach) or renders
-//! nothing at all.
+//! NEXT, to render the provider's portal tile. IAM Identity Center publishes every catalog
+//! provider's icon as a STATIC ASSET of its own asset host, under the asset id the catalog
+//! entry carries: so that address is the entry's PUBLISHED DATA, and a read reports it
+//! ([`provider_icon_url`]) exactly as the service reports it, rather than an address derived
+//! from the listener a request happened to arrive on.
 //!
-//! So the catalog stores no absolute URL. The entry carries only WHETHER it publishes an icon
-//! ([`super::BuiltInApplicationProvider::publishes_icon`]), and a read composes the address
-//! from the endpoint the request arrived at plus the entry's own id ([`provider_icon_url`]) —
-//! under the reserved path namespace every data plane this emulator serves is addressed in
-//! (`service_common::data_plane_addressing`), so the path collides with no modelled route.
-//! The image itself is served at exactly that path (`crate::service`, over
-//! [`provider_icon_image`]), anonymously, as the published icon of a provider catalog is
-//! fetched.
-//!
-//! The emulator holds no artwork for an AWS-published catalog entry, so what answers is the
-//! image every service of this workspace serves for a record whose own picture it does not
-//! hold (`service_common::record_identicon`), derived from the entry's id: the same image on
-//! every fetch, a different one per provider, and a real PNG a client's decoder reads.
+//! What this emulator does with it is nothing: it opens no connection to the asset host, it
+//! holds no artwork for an AWS-published catalog entry, and it serves no asset route of its
+//! own (`crate::service::provider_icon`). The reported value carries no host-derived and no
+//! caller-derived text either — the host and the file name are fixed, and the asset id comes
+//! from the catalog entry — so the only thing a reported icon address can lead a client to is
+//! the published icon of the provider it read.
 
-use super::*;
-
-/// The segment under the emulator's reserved data-plane namespace that names this service's
-/// application-provider icons: a request path of the form
-/// `/_aws/<this>/<provider id>/icon.png`.
+/// The static asset host IAM Identity Center publishes every catalog provider's portal icon
+/// from.
 ///
-/// Shared by the URL a read hands out ([`provider_icon_url`]) and by the route that serves it
-/// ([`provider_icon_route`], read in `crate::service`), so an address this service published
-/// and the path it is served on cannot disagree.
-pub const PROVIDER_ICON_PLANE: &str = "sso-application-provider-icons";
+/// SOURCE: recorded behavior — the model constrains `DisplayData$IconUrl` only to
+/// `^(http|https)://.*$` (`smithy_query(query="shape",shape="IconUrl")`), and the recorded
+/// catalog reports every entry's icon on this host.
+pub const PROVIDER_ICON_ASSET_HOST: &str = "static.global.sso.amazonaws.com";
 
-/// The last path segment of every icon address. The entry's own id is what sits between the
-/// plane and this segment, so one provider's icon cannot be addressed as another's.
-const PROVIDER_ICON_FILE_NAME: &str = "icon.png";
+/// The first path segment of a published icon address: this prefix followed by the catalog
+/// entry's own asset id ([`crate::state::BuiltInApplicationProvider::icon_asset_id`]), which
+/// is the only part of the address that differs between two entries.
+const PROVIDER_ICON_ASSET_PREFIX: &str = "app-";
 
-/// The media type a provider icon is served as, and the format the shared renderer writes: a
-/// PNG, which is what the `.png` address names
-/// (`service_common::record_identicon::IDENTICON_MEDIA_TYPE`).
-pub const PROVIDER_ICON_MEDIA_TYPE: &str = ::service_common::record_identicon::IDENTICON_MEDIA_TYPE;
+/// Everything after the asset segment of a published icon address. The asset host serves one
+/// icon per asset, so the icon is the default image OF that asset rather than a file named
+/// per provider.
+const PROVIDER_ICON_FILE_PATH: &str = "icons/default.png";
 
-/// The path this emulator serves the icon of the catalog entry `provider_id` at.
+/// The path the icon of the asset `asset_id` is published on.
+pub fn provider_icon_path(asset_id: &str) -> String {
+    format!("/{PROVIDER_ICON_ASSET_PREFIX}{asset_id}/{PROVIDER_ICON_FILE_PATH}")
+}
+
+/// `DisplayData$IconUrl` for the catalog entry whose icon asset id is `asset_id`:
+/// [`provider_icon_path`] on the published asset host.
 ///
-/// The ONE statement of that layout: [`provider_icon_url`] addresses this path on the
-/// endpoint a request arrived at and [`provider_icon_route`] reads it back, so an address
-/// handed out and an address served cannot drift apart.
-///
-/// The id is written as it stands, which is a round trip: a provider id is a service slug or
-/// `catalog/<Name>`, and the model's `ApplicationProviderArn` pattern admits only
-/// `[a-zA-Z0-9-/]` in it, so every character it can carry is already a path character and the
-/// `/` of a `catalog/` id is simply a further segment the route reads back over.
-pub fn provider_icon_path(provider_id: &str) -> String {
+/// The host and the `icons/default.png` suffix are fixed; the asset id is the entry's own
+/// published data, so two entries differ in that segment alone.
+pub fn provider_icon_url(asset_id: &str) -> String {
     format!(
-        "/{}/{PROVIDER_ICON_PLANE}/{provider_id}/{PROVIDER_ICON_FILE_NAME}",
-        ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
+        "https://{PROVIDER_ICON_ASSET_HOST}{}",
+        provider_icon_path(asset_id)
     )
 }
 
-/// `DisplayData$IconUrl` for the catalog entry `provider_id`: [`provider_icon_path`] on the
-/// endpoint this request arrived at (`endpoint_base`, what `ctx.endpoint()` answers).
+/// The asset id the icon of the catalog entry `provider_id` is published under, for an entry
+/// whose published asset id the catalog does not record
+/// ([`crate::state::BuiltInApplicationProvider::icon_asset_id`]).
 ///
-/// Composed per read rather than stored, because the host is the one this emulator is reached
-/// on at the moment of the read, which the catalog cannot know. The icon the address leads to
-/// is the entry's own either way ([`provider_icon_image`]).
-pub fn provider_icon_url(endpoint_base: &str, provider_id: &str) -> String {
-    format!(
-        "{}{}",
-        endpoint_base.trim_end_matches('/'),
-        provider_icon_path(provider_id)
-    )
-}
-
-/// The provider id whose icon `uri` addresses, for a path of the form
-/// [`provider_icon_path`] builds, and `None` for every other path.
-///
-/// A provider id may itself carry `/` (a `catalog/<Name>` entry), so everything between this
-/// plane and the trailing file name is the id. Nothing about the catalog is consulted here:
-/// WHICH entry an address may reach is decided by the catalog itself
-/// ([`provider_icon_image`]), so a path naming no entry is answered exactly as one naming an
-/// entry that publishes no icon.
-pub fn provider_icon_route(uri: &str) -> Option<&str> {
-    let path = uri.split(['?', '#']).next().unwrap_or(uri);
-    let path = match path.split_once("://") {
-        Some((_scheme, authority_and_path)) => authority_and_path
-            .find('/')
-            .map(|at| &authority_and_path[at..])?,
-        None => path,
-    };
-    let (namespace, rest) = ::service_common::data_plane_addressing::first_segment(path)?;
-    if namespace != ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE {
-        return None;
-    }
-    let (plane, rest) = ::service_common::data_plane_addressing::first_segment(rest)?;
-    if plane != PROVIDER_ICON_PLANE {
-        return None;
-    }
-    let provider_id = rest
-        .strip_prefix('/')?
-        .strip_suffix(PROVIDER_ICON_FILE_NAME)?
-        .strip_suffix('/')?;
-    (!provider_id.is_empty()).then_some(provider_id)
-}
-
-/// The icon image the address of the catalog entry `provider_id` leads to, or `None` when
-/// this emulator serves no image there — an id the catalog does not hold, and an entry the
-/// catalog publishes no icon for, which are answered alike.
-///
-/// Resolved against the catalog the reporting operations read
-/// ([`BUILT_IN_APPLICATION_PROVIDERS`]), so an address is served an image exactly while
-/// `DescribeApplicationProvider` reports an `IconUrl` for the entry it belongs to, and the
-/// image is rendered from the STORED entry's id rather than from the requested text.
-pub fn provider_icon_image(provider_id: &str) -> Option<Vec<u8>> {
-    let provider = BUILT_IN_APPLICATION_PROVIDERS
-        .iter()
-        .find(|provider| provider.id == provider_id)
-        .filter(|provider| provider.publishes_icon)?;
-    ::service_common::record_identicon::identicon_png(provider.id)
+/// Derived from the entry's own id through this workspace's one stable mixing
+/// (`service_common::stable_hex_id`), which renders 16 hexadecimal digits — the width the
+/// published asset ids are written in — so the address of an entry is the same on every read
+/// and in every build, and no two entries are published under one asset.
+pub fn provider_icon_asset_id(provider_id: &str) -> String {
+    ::service_common::stable_hex_id(&[provider_id])
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::BUILT_IN_APPLICATION_PROVIDERS;
     use super::*;
 
-    /// The first eight bytes of every PNG file (RFC 2083 section 3.1).
-    const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-
     #[test]
-    fn an_icon_url_and_the_route_that_serves_it_read_the_same_path() {
-        // The rows span what the addressing generalises over: both id forms, an id whose
-        // `catalog/` segment carries the `/` the route reads back over, an endpoint base
-        // written with a trailing slash, and a base on a host with no port.
-        let cases: [(&str, &str); 5] = [
-            ("https://127.0.0.1:9297", "glue"),
-            ("https://127.0.0.1:9297", "catalog/DuoNetworkGateway"),
-            ("https://127.0.0.1:9297/", "catalog/DruvaInSync"),
-            ("https://emulator.invalid", "custom"),
-            ("https://[::1]:443", "catalog/15Five"),
+    fn a_published_icon_address_is_the_asset_host_and_the_entrys_own_asset_id() {
+        // The rows span what the addressing generalises over: an asset id the recorded
+        // catalog carries, and ids derived from both id forms an entry can have.
+        let cases: [&str; 4] = [
+            "d77638588eff9057",
+            &provider_icon_asset_id("glue"),
+            &provider_icon_asset_id("catalog/DuoNetworkGateway"),
+            &provider_icon_asset_id("custom"),
         ];
-        for (base, provider_id) in cases {
-            let case = format!("{base} {provider_id}");
-            let url = provider_icon_url(base, provider_id);
-            assert!(
-                url.starts_with(base.trim_end_matches('/')),
-                "case {case:?}: expected the URL on the endpoint base, got {url:?}"
+        for asset_id in cases {
+            let url = provider_icon_url(asset_id);
+            assert_eq!(
+                url,
+                format!("https://{PROVIDER_ICON_ASSET_HOST}/app-{asset_id}/icons/default.png"),
+                "case {asset_id:?}: expected the published asset address, got {url:?}"
             );
             assert_eq!(
-                provider_icon_route(&url),
-                Some(provider_id),
-                "case {case:?}: expected the route to read the provider back, got {:?}",
-                provider_icon_route(&url)
+                provider_icon_path(asset_id),
+                format!("/app-{asset_id}/icons/default.png"),
+                "case {asset_id:?}: expected the published asset path"
             );
-        }
-    }
-
-    #[test]
-    fn a_path_that_names_no_provider_icon_is_not_claimed() {
-        // The rows span the paths this route must leave alone: another plane's, the modelled
-        // control-plane route, this plane with no provider under it, a path with no file name
-        // segment, and the path the real asset host serves an icon on.
-        let cases: [&str; 6] = [
-            "/_aws/ecr-public-logos/123456789012/nginx/icon.png",
-            "/",
-            "/_aws/sso-application-provider-icons",
-            "/_aws/sso-application-provider-icons/icon.png",
-            "/_aws/sso-application-provider-icons/glue",
-            "/app-d77638588eff9057/icons/default.png",
-        ];
-        for path in cases {
-            let route = provider_icon_route(path);
             assert!(
-                route.is_none(),
-                "case {path:?}: expected no provider icon, got {route:?}"
+                (1..=768).contains(&url.chars().count()),
+                "case {asset_id:?}: an IconUrl is 1..768 characters, got {url:?}"
             );
         }
     }
 
     #[test]
-    fn an_image_is_served_for_exactly_the_entries_that_publish_one() {
-        // Every entry of the catalog, so both sides of the rule are covered whichever entries
-        // publish an icon, plus two ids the catalog does not hold at all.
-        let mut images: Vec<Vec<u8>> = Vec::new();
+    fn a_derived_asset_id_is_sixteen_hexadecimal_digits_and_its_entrys_own() {
+        // Every entry of the catalog, so the width and the per-entry uniqueness of a derived
+        // asset id hold over the whole published set rather than over one row of it.
+        let mut asset_ids: Vec<String> = Vec::new();
         for provider in BUILT_IN_APPLICATION_PROVIDERS {
             let case = provider.id;
-            let image = provider_icon_image(provider.id);
-            if !provider.publishes_icon {
-                assert!(
-                    image.is_none(),
-                    "case {case:?}: the catalog publishes no icon for this entry, so none may \
-                     be served, got {:?} bytes",
-                    image.map(|bytes| bytes.len())
-                );
-                continue;
-            }
-            let image = image
-                .unwrap_or_else(|| panic!("case {case:?}: expected the entry's icon image"));
+            let asset_id = provider.icon_asset_id();
+            assert_eq!(
+                asset_id.len(),
+                16,
+                "case {case:?}: an asset id is written in 16 digits, got {asset_id:?}"
+            );
             assert!(
-                image.starts_with(&PNG_SIGNATURE),
-                "case {case:?}: expected PNG bytes, got {} bytes starting {:?}",
-                image.len(),
-                image.get(..PNG_SIGNATURE.len())
+                asset_id
+                    .chars()
+                    .all(|digit| digit.is_ascii_hexdigit() && !digit.is_ascii_uppercase()),
+                "case {case:?}: an asset id is lowercase hexadecimal, got {asset_id:?}"
             );
             assert_eq!(
-                provider_icon_image(provider.id).as_ref(),
-                Some(&image),
-                "case {case:?}: the same entry must serve the same image on every fetch"
+                asset_id,
+                provider.icon_asset_id(),
+                "case {case:?}: an entry's asset id is the same on every read"
             );
             assert!(
-                !images.contains(&image),
-                "case {case:?}: every entry must serve an image of its own"
+                !asset_ids.contains(&asset_id),
+                "case {case:?}: every entry is published under an asset of its own, got \
+                 {asset_id:?} twice"
             );
-            images.push(image);
+            asset_ids.push(asset_id);
         }
         assert!(
-            images.len() > 1,
-            "the catalog must publish an icon for more than one entry for the per-entry rule \
-             to be observable, got {}",
-            images.len()
+            asset_ids.len() > 1,
+            "the catalog must hold more than one entry for the per-entry rule to be \
+             observable, got {}",
+            asset_ids.len()
         );
-        for unknown in ["catalog/NoSuchApplication", "no-such-service"] {
-            let image = provider_icon_image(unknown);
-            assert!(
-                image.is_none(),
-                "case {unknown:?}: the catalog holds no such entry, so no image may be served"
-            );
-        }
     }
 }

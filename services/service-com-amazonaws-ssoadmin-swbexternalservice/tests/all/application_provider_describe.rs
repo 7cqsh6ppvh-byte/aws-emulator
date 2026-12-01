@@ -8,7 +8,7 @@
 //! operation of this service creates one — so `DescribeApplicationProvider` REPORTS the
 //! catalogue entry THE REQUESTED ARN names, echoing the ARN asked for with that entry's
 //! `FederationProtocol`, its `DisplayData` (`DisplayName`, `Description` and the published
-//! `https` `IconUrl` of an entry the catalogue publishes an icon for) and a
+//! `https` `IconUrl` of that entry's portal icon) and a
 //! `ResourceServerConfig` exactly when the entry publishes
 //! access scopes, and refuses every other ARN the pattern admits with the modelled
 //! `ResourceNotFoundException`, at the HTTP 400 this awsJson1_1 service answers every

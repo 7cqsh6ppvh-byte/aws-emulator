@@ -11,9 +11,9 @@
 //! `DescribeApplicationProvider` answers from): every entry exactly once, in the
 //! CATALOGUE'S OWN order (the order of a service-published catalogue is the service's
 //! data, not something this read imposes), every entry carrying the `DisplayData` the
-//! record holds (`DisplayName`, `Description`, and \u2014 for the entries the catalogue
-//! publishes an icon for \u2014 the `IconUrl` address THIS EMULATOR serves that icon at) and a
-//! `ResourceServerConfig` exactly when the entry publishes access scopes. The enumeration
+//! record holds (`DisplayName`, `Description` and the `IconUrl` of the entry's portal icon
+//! on the published static asset host) and a `ResourceServerConfig` exactly when the entry
+//! publishes access scopes. The enumeration
 //! is PAGED: a response carries at most the effective page size — the caller's
 //! `MaxResults` when it named one, this service's default page size
 //! ([`state::MAX_PAGE_SIZE`]) when it named none — with a `NextToken` reported whenever
@@ -37,12 +37,6 @@ use service_com_amazonaws_ssoadmin_swbexternalservice::state;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ssoadmin_permission_sets::{call, error_code, router, seeded_instance_arn};
-
-/// The base URL this emulator reports itself at when it is not served on a socket
-/// ([`smithy_server_runtime::UNSERVED_URL_BASE`]): what `ctx.endpoint()` answers an
-/// in-process call, and so the endpoint every address a read of this harness hands out is
-/// composed on. Shared with the suites that assert on those addresses.
-pub(crate) const EMULATOR_BASE: &str = smithy_server_runtime::UNSERVED_URL_BASE;
 
 /// The model's `MaxResults` bounds for this operation: `range(min: 1, max: 100)`
 /// (`smithy_query(query="operation", operation="ListApplicationProviders")`).
@@ -360,14 +354,14 @@ async fn every_listed_entry_matches_the_catalogue_and_its_describe() {
 }
 
 /// RULE — `DisplayData` carries the record's display name, its display name as an
-/// application as the description, and — only for an entry the catalogue publishes an icon
-/// for — the address THIS EMULATOR serves that entry's icon at, each inside the member's
-/// modelled length (`DisplayName` 1..100, `Description` 1..128, `IconUrl` 1..768 matching
-/// `^(http|https)://.*$`).
+/// application as the description, and the `IconUrl` of the entry's portal icon on the
+/// published static asset host, each inside the member's modelled length (`DisplayName`
+/// 1..100, `Description` 1..128, `IconUrl` 1..768 matching `^(http|https)://.*$`).
 ///
 /// The description rule holds for EVERY entry, whichever of the two id forms it carries:
 /// `application_provider_display_data.rs` owns the suite that states it and the
-/// whole-provider structure the describe reports it in.
+/// whole-provider structure the describe reports it in;
+/// `application_provider_published_icons.rs` owns the suite that states the icon address.
 pub(crate) fn assert_display_data(
     display_data: &Value,
     provider: &state::BuiltInApplicationProvider,
@@ -405,29 +399,22 @@ pub(crate) fn assert_display_data(
          {description:?}"
     );
 
-    // `IconUrl` is reported exactly when the catalogue PUBLISHES an icon for the entry:
-    // the address this emulator serves that entry's icon at, and no member at all otherwise.
+    // `IconUrl` is the entry's portal icon on the static asset host every catalog
+    // provider's icon is published from, under the entry's own asset id.
     // `application_provider_published_icons.rs` owns the suite that states this rule.
-    let Some(published) = provider.icon_url(EMULATOR_BASE) else {
-        assert!(
-            display_data["IconUrl"].is_null(),
-            "case {id:?}: the catalogue publishes no icon for this entry, so none may be \
-             reported, got {display_data}"
-        );
-        return;
-    };
+    let published = provider.icon_url();
     let icon_url = display_data["IconUrl"].as_str().unwrap_or_else(|| {
         panic!("case {id:?}: expected the published IconUrl {published:?}, got {display_data}")
     });
     assert_eq!(
         icon_url, published,
-        "case {id:?}: expected the entry's icon on this emulator's endpoint {published:?}, got \
+        "case {id:?}: expected the entry's published icon address {published:?}, got \
          {icon_url:?}"
     );
     assert!(
-        icon_url.starts_with(&format!("{EMULATOR_BASE}/")),
-        "case {id:?}: an IconUrl must lead back to the endpoint the request arrived at \
-         ({EMULATOR_BASE}), got {icon_url:?}"
+        icon_url.starts_with(&format!("https://{}/", state::PROVIDER_ICON_ASSET_HOST)),
+        "case {id:?}: an IconUrl is published on the static asset host {:?}, got {icon_url:?}",
+        state::PROVIDER_ICON_ASSET_HOST
     );
     assert!(
         (1..=768).contains(&icon_url.chars().count()),
@@ -436,7 +423,8 @@ pub(crate) fn assert_display_data(
 }
 
 /// RULE — `ResourceServerConfig` is reported exactly when the record publishes access
-/// scopes, with each scope's own title and description.
+/// scopes, with each scope's own title and description: a propagation scope's consent text
+/// names the service an identity is propagated into.
 pub(crate) fn assert_resource_server_config(
     resource_server_config: &Value,
     provider: &state::BuiltInApplicationProvider,
@@ -455,13 +443,13 @@ pub(crate) fn assert_resource_server_config(
         let details = &resource_server_config["Scopes"][scope.name];
         assert_eq!(
             details["DetailedTitle"].as_str(),
-            Some(scope.detailed_title),
+            Some(scope.detailed_title().as_str()),
             "case {id:?}: expected scope {:?} with its title, got {resource_server_config}",
             scope.name
         );
         assert_eq!(
             details["LongDescription"].as_str(),
-            Some(scope.long_description),
+            Some(scope.long_description().as_str()),
             "case {id:?}: expected scope {:?} with its description, got \
              {resource_server_config}",
             scope.name
@@ -469,9 +457,67 @@ pub(crate) fn assert_resource_server_config(
     }
 }
 
-/// RULE — a provider's icon URL is composed from the catalogue record and the endpoint the
-/// read arrived at, so it is STABLE across reads and DISTINCT per provider: no two entries
-/// that publish an icon share one.
+/// RULE — the consent text of a provider's access scope is the sentence IAM Identity Center
+/// publishes for a trusted identity propagation scope, naming the service the identity is
+/// propagated INTO, in both `ResourceServerScopeDetails` members and inside their modelled
+/// 1..128.
+///
+/// The rows are every scope of every entry of the catalogue — the Glue scope the recorded
+/// case cites beside the scopes it does not — read over the wire.
+#[tokio::test]
+async fn every_published_scope_carries_the_published_propagation_consent_text() {
+    let router = router();
+    let (listed, _) = enumerate(&router, None, "the whole catalogue").await;
+    let mut scopes = 0usize;
+
+    for provider in state::BUILT_IN_APPLICATION_PROVIDERS {
+        let arn = format!("arn:aws:sso::aws:applicationProvider/{}", provider.id);
+        let entry = listed
+            .iter()
+            .find(|entry| entry["ApplicationProviderArn"].as_str() == Some(arn.as_str()))
+            .unwrap_or_else(|| panic!("case {:?}: the enumeration must list {arn}", provider.id));
+        for scope in provider.scopes {
+            scopes += 1;
+            let case = format!("{} {}", provider.id, scope.name);
+            let details = &entry["ResourceServerConfig"]["Scopes"][scope.name];
+            for (member, expected) in [
+                (
+                    "DetailedTitle",
+                    format!(
+                        "Permission to propagate trusted user-identity to {}",
+                        scope.service
+                    ),
+                ),
+                (
+                    "LongDescription",
+                    format!(
+                        "Enable trusted-identity propagation support in {}",
+                        scope.service
+                    ),
+                ),
+            ] {
+                assert_eq!(
+                    details[member].as_str(),
+                    Some(expected.as_str()),
+                    "case {case:?}: expected {member} {expected:?}, got {details}"
+                );
+                assert!(
+                    (1..=128).contains(&expected.chars().count()),
+                    "case {case:?}: {member} is 1..128 characters, got {expected:?}"
+                );
+            }
+        }
+    }
+
+    assert!(
+        scopes > 1,
+        "the catalogue must publish more than one access scope for this rule to be asserted \
+         over the class, got {scopes}"
+    );
+}
+
+/// RULE — a provider's icon address is the catalogue record's own, so it is STABLE across
+/// reads and DISTINCT per provider: no two entries of the catalogue share one.
 #[tokio::test]
 async fn every_published_icon_url_is_stable_and_its_own() {
     let router = router();
@@ -489,12 +535,8 @@ async fn every_published_icon_url_is_stable_and_its_own() {
     let total = urls.len();
     assert_eq!(
         total,
-        state::BUILT_IN_APPLICATION_PROVIDERS
-            .iter()
-            .filter(|provider| provider.publishes_icon)
-            .count(),
-        "an IconUrl is reported for exactly the entries the catalogue publishes one for, \
-         got {total}"
+        state::BUILT_IN_APPLICATION_PROVIDERS.len(),
+        "an IconUrl is reported for every entry of the catalogue, got {total}"
     );
     assert!(
         total > 0,
