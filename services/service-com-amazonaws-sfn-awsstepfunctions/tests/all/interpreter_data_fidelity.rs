@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use crate::execution_history::history;
 use crate::integration_failure_error_names::Emulator as WithTargets;
 use crate::state_machine_lifecycle::{
-    create_machine, describe_execution, start_execution, Emulator, ROLE_ARN,
+    create_machine, describe_execution, error_code, start_execution, Emulator, ROLE_ARN,
 };
 
 /// Long enough for any outcome the clock owed an execution to have become due,
@@ -88,6 +88,10 @@ async fn ran(emulator: &Emulator, name: &str, definition: &Value, input: &str) -
 
 /// Create a state machine from `definition`, requiring the create to be REFUSED, and
 /// report the status and error code it answered.
+///
+/// The code is the error SHAPE's own name: this service names it in the body's `__type` as
+/// a fully qualified shape id, and the shape's name is the segment after the `#`, which is
+/// what every SDK resolves it from (`state_machine_lifecycle::error_code`).
 async fn create_refused(emulator: &Emulator, name: &str, definition: &str) -> (u16, String) {
     let (status, body) = emulator
         .call(
@@ -99,13 +103,7 @@ async fn create_refused(emulator: &Emulator, name: &str, definition: &str) -> (u
         status, 200,
         "case {name}: expected the create to be refused, got 200 with {body:?}"
     );
-    (
-        status,
-        body.get("__type")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-    )
+    (status, error_code(&body))
 }
 
 /// The `output` of a described execution, parsed.

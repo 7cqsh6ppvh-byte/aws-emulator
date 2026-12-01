@@ -84,11 +84,13 @@ const ACTION_REFUSED: u16 = 400;
 
 /// The error the stream api names for a hash key it cannot place a record by
 /// (`smithy_query(query="operation", operation="PutRecord")` lists it as a client error), and
-/// the members a relayed refusal carries: the error shape, under the discriminator a JSON error
-/// envelope names a shape in, and the text that service stated.
+/// the members a relayed refusal carries, which are the ones the SERVING service's own error
+/// document names them in: the error shape under the discriminator a JSON error envelope
+/// names a shape in, and the text under the member that service's own error shape declares
+/// for it (`message` on the AWS JSON protocols).
 const INVALID_ARGUMENT: &str = "InvalidArgumentException";
 const SHAPE_MEMBER: &str = "__type";
-const DETAIL_MEMBER: &str = "Message";
+const DETAIL_MEMBER: &str = "message";
 
 /// The one route every api below carries, and the path a client posts to on it.
 const ROUTE_KEY: &str = "POST /put";

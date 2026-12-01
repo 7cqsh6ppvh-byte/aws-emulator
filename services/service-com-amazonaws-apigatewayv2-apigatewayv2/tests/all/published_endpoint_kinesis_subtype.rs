@@ -111,8 +111,10 @@ const CLIENT_REFUSAL: u16 = 400;
 const BAD_REQUEST: &str = "BadRequestException";
 const ACCESS_DENIED: &str = "AccessDeniedException";
 
-/// The member a relayed refusal states the owning service's own detail text under.
-const DETAIL_MEMBER: &str = "Message";
+/// The member a relayed refusal states the owning service's own detail text under: the
+/// member that service's own error shape declares it in — `message` on the AWS JSON
+/// protocols — since a relayed refusal is that service's own document.
+const DETAIL_MEMBER: &str = "message";
 
 /// The reserved stage "that serves an api's root", reached with no stage segment at all — so
 /// the invoke URL is the published value with the route path appended.

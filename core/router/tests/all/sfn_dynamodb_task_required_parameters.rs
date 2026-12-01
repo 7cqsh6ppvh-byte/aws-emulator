@@ -102,9 +102,13 @@ async fn the_assembled_emulator_judges_a_task_against_its_apis_required_members(
         }),
     )
     .await;
+    // The error SHAPE the refusal names, which is the segment of the body's `__type` after
+    // the `#`: Step Functions names an error shape of its model by its fully qualified shape
+    // id, and every SDK resolves the shape from that segment.
+    let named = answered["__type"].as_str().unwrap_or_default();
     assert_eq!(
-        (status, answered["__type"].as_str()),
-        (400, Some("InvalidDefinition")),
+        (status, named.rsplit('#').next().unwrap_or(named)),
+        (400, "InvalidDefinition"),
         "case {case:?}: expected 400 InvalidDefinition, got {status} with {answered:?}"
     );
     let message = answered["message"].as_str().unwrap_or_default();

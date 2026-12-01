@@ -119,10 +119,16 @@ const CLIENT_REFUSAL: u16 = 400;
 const ACCESS_DENIED: &str = "AccessDeniedException";
 const EXECUTION_DOES_NOT_EXIST: &str = "ExecutionDoesNotExist";
 
-/// The member a relayed refusal names the error SHAPE under, and the one it states the
-/// service's own detail text under.
+/// The member a relayed refusal names the error SHAPE under, and the one Step Functions' own
+/// error shapes state their detail text in: `message`, the member every error shape of that
+/// model declares — a refusal relayed by this gateway is that service's own document, so the
+/// member is the one that service wrote.
 const SHAPE_MEMBER: &str = "__type";
-const DETAIL_MEMBER: &str = "Message";
+const DETAIL_MEMBER: &str = "message";
+
+/// The media type Step Functions states a document under, which is the media type a relayed
+/// refusal of one of its actions carries: this emulator serves that api as `awsJson1_0`.
+const SFN_MEDIA_TYPE: &str = "application/x-amz-json-1.0";
 
 /// The statuses Step Functions reports for a run that has not finished, one a `StopExecution`
 /// ended, and one that ran to the end.
@@ -1158,8 +1164,9 @@ async fn a_route_whose_role_lacks_the_grant_starts_nothing_at_the_published_addr
     );
     assert_eq!(
         media_type(&answered),
-        JSON_MEDIA_TYPE,
-        "case {case:?}: expected a JSON refusal document, got {answered:?}"
+        SFN_MEDIA_TYPE,
+        "case {case:?}: expected the media type Step Functions stated its refusal under, got \
+         {answered:?}"
     );
     let relayed = answered.json();
     let named = relayed[SHAPE_MEMBER].as_str().unwrap_or_default();

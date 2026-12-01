@@ -25,9 +25,10 @@
 //! EVERY operation's response passes through it and no handler and no shape
 //! declaration mentions the discriminator at all.
 //!
-//! The same seam owns the STATUS a refused request is answered with, for the
-//! same reason — it is a property of this service's wire protocol rather than
-//! of any one operation. See [`error_status`].
+//! The same seam owns the STATUS a refused request is answered with, and the
+//! FORM its `__type` names the error shape in, for the same reason — each is a
+//! property of this service's wire protocol rather than of any one operation.
+//! See [`error_status`] and [`error_shape_id`].
 
 use aws_smithy_runtime_api::http::{Request, Response};
 use aws_smithy_schema::serde::{SerdeError, SerializableStruct, ShapeDeserializer, ShapeSerializer};
@@ -42,8 +43,8 @@ use aws_smithy_types::{BigDecimal, BigInteger, DateTime, Document};
 /// Step Functions' public model is `com.amazonaws.sfn`, but the wire
 /// discriminator carries AWS's internal SWF base-model namespace — the same
 /// lineage as the model's `xmlNamespace`
-/// (`http://swf.amazonaws.com/doc/2015-07-20/`), and the counterpart of the
-/// `com.amazonaws.swf.service.v2.model#…` an error's own `__type` carries.
+/// (`http://swf.amazonaws.com/doc/2015-07-20/`), and the counterpart of
+/// [`SWF_SERVICE_MODEL_NAMESPACE`], which an error's own `__type` carries.
 pub const SWF_BASE_MODEL_NAMESPACE: &str = "com.amazonaws.swf.base.model";
 
 /// The structures a response body serializes with a discriminator, by shape name.
@@ -88,6 +89,45 @@ pub const DISCRIMINATED_MEMBERS: &[(&str, &str)] = &[
 /// namespace.
 pub fn discriminator(shape_name: &str) -> String {
     format!("{SWF_BASE_MODEL_NAMESPACE}#{shape_name}")
+}
+
+/// The namespace the `__type` of a REFUSAL names an error shape of this service's
+/// own model in.
+///
+/// Step Functions is served by AWS's SWF code base, and a refused request names the
+/// error shape it was refused with as a FULLY QUALIFIED shape id in that base's
+/// service model namespace rather than as a bare shape name: every awsJson recording
+/// of a refusal of this API shows `com.amazonaws.swf.service.v2.model#<ShapeName>`
+/// there — `InvalidArn`, `InvalidDefinition`, `InvalidToken`, `StateMachineDoesNotExist`,
+/// `ValidationException` and `ExecutionAlreadyExists` among them. The namespace is not
+/// part of the shape's NAME (every SDK resolves the shape from the text after the
+/// '#'), but it is what this service's wire carries, and a client that reads the whole
+/// value sees it.
+pub const SWF_SERVICE_MODEL_NAMESPACE: &str = "com.amazonaws.swf.service.v2.model";
+
+/// The namespace THIS service's Smithy model declares its own shapes under
+/// (`smithy_query(query="service_info")`: the service shape is
+/// `com.amazonaws.sfn#AWSStepFunctions`).
+///
+/// It is how an error shape of the MODEL is told apart from one of the framework's
+/// synthetic shapes (`smithy.framework#…`, which no model declares): only the
+/// former is named in [`SWF_SERVICE_MODEL_NAMESPACE`].
+pub const SERVICE_MODEL_NAMESPACE: &str = "com.amazonaws.sfn";
+
+/// The `__type` a refusal serialized from `error_schema` names its error shape in,
+/// given the `error_code` the framework resolved for it (the shape's own name).
+///
+/// An error shape of this service's model is named by its shape id in
+/// [`SWF_SERVICE_MODEL_NAMESPACE`]; any other shape — a synthetic one the framework
+/// renders, which this model declares nowhere — keeps the name it was rendered with,
+/// because the namespace states where the shape is DECLARED and inventing one for a
+/// shape no model declares would name a shape that does not exist.
+pub fn error_shape_id(error_schema: &Schema, error_code: &str) -> String {
+    if error_schema.shape_id().namespace() == SERVICE_MODEL_NAMESPACE {
+        format!("{SWF_SERVICE_MODEL_NAMESPACE}#{error_code}")
+    } else {
+        error_code.to_string()
+    }
 }
 
 /// The HTTP status every CLIENT error of this service is answered with.
@@ -350,12 +390,14 @@ impl ServerProtocol for SwfJsonProtocol {
     ) -> Result<Self::Response, ProtocolError> {
         // The envelope is the framework's own `awsJson1_0`; what this service
         // decides is the STATUS, which is one value for the whole client-error
-        // class rather than the one each error shape's `@httpError` declares.
-        // See [`error_status`].
+        // class rather than the one each error shape's `@httpError` declares
+        // ([`error_status`]), and the FORM the body's `__type` names the error
+        // shape in, which is the shape id in AWS's SWF service model namespace
+        // ([`error_shape_id`]).
         self.inner.serialize_error(
             error,
             error_schema,
-            error_code,
+            &error_shape_id(error_schema, error_code),
             error_status(http_status),
         )
     }

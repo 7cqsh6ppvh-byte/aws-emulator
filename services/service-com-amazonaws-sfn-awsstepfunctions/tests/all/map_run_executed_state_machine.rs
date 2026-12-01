@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 
 use crate::map_run_child_state_machine::map_runs_once_settled;
 use crate::state_machine_lifecycle::{
-    create_machine, is_generated_label, map_run_label, start_execution, string, Emulator, ACCOUNT,
-    REGION,
+    create_machine, error_code, is_generated_label, map_run_label, start_execution, string,
+    Emulator, ACCOUNT, REGION,
 };
 
 /// The member every processor below writes `$$.StateMachine.Id` into, so each child
@@ -404,12 +404,12 @@ async fn the_arn_a_map_run_names_addresses_the_processor_it_executed() {
             assert_eq!(
                 (
                     status,
-                    body.get("__type").and_then(Value::as_str),
+                    error_code(&body),
                     body.get("reason").and_then(Value::as_str),
                 ),
                 (
                     400,
-                    Some("ValidationException"),
+                    "ValidationException".to_string(),
                     Some("API_DOES_NOT_SUPPORT_LABELED_ARNS"),
                 ),
                 "case {case:?}: {operation} must refuse a labeled ARN, got {status} {body:?}"

@@ -100,10 +100,16 @@ const INTEGRATION_FAULT_MESSAGE: &str = "Internal Server Error";
 const BAD_REQUEST: u16 = 400;
 const BAD_REQUEST_MESSAGE: &str = "Bad Request";
 
-/// The members a relayed refusal carries: the error shape, under the discriminator a JSON error
-/// envelope names a shape in, and the text that service stated.
+/// The members a relayed refusal carries, which are the ones the SERVING service's own error
+/// document names them in: the error shape under the discriminator a JSON error envelope
+/// names a shape in, and the text under the member that service's own error shape declares
+/// for it (`message` on the AWS JSON protocols).
 const SHAPE_MEMBER: &str = "__type";
-const DETAIL_MEMBER: &str = "Message";
+const DETAIL_MEMBER: &str = "message";
+
+/// The media type the stream api states a document under, which is the media type a relayed
+/// refusal of one of its actions carries: this emulator serves that api as `awsJson1_1`.
+const STREAM_MEDIA_TYPE: &str = "application/x-amz-json-1.1";
 
 /// How long a clock-owed transition is waited for, and how often it is looked at while waiting.
 /// Generous: the test waits for the CONDITION, and the budget is never the thing asserted.
@@ -824,8 +830,9 @@ async fn a_refused_put_is_the_stream_apis_own_answer_relayed() {
             "case {case:?}: expected the stream api's own status, got {status} with {answered}"
         );
         assert_eq!(
-            media_type, JSON_MEDIA_TYPE,
-            "case {case:?}: expected the relayed document's media type, got {media_type:?}"
+            media_type, STREAM_MEDIA_TYPE,
+            "case {case:?}: expected the media type that service stated its refusal under, got \
+             {media_type:?}"
         );
         assert!(
             answered[SHAPE_MEMBER]

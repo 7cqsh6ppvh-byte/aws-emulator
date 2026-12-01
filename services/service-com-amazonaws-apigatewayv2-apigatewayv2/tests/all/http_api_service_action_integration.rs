@@ -874,7 +874,8 @@ async fn a_subtype_route_performs_the_action_as_the_role_its_credentials_arn_nam
             // EventBridge's OWN refusal, relayed: the error shape it named, and the text it
             // stated — which names the action it refused and the principal it refused it
             // for, the assumed-role session of the integration's role, so the call really
-            // was made as that role.
+            // was made as that role. Both are read off that service's own document, under
+            // the member ITS own error shape states the text in (`Message`).
             let refusal = answered["__type"].as_str().unwrap_or_default();
             assert!(
                 refusal.ends_with(ACCESS_DENIED),
@@ -1258,12 +1259,14 @@ const DELETE_MESSAGE_ACTION: &str = "sqs:DeleteMessage";
 const PURGE_QUEUE_ACTION: &str = "sqs:PurgeQueue";
 const VISIBLE_COUNT: &str = "ApproximateNumberOfMessages";
 
-/// The status and error shape Amazon SQS answers a call the policies in force do not permit,
-/// which is what a relayed refusal of a queue action carries.
+/// The status and error SHAPE Amazon SQS answers a call the policies in force do not permit,
+/// which is what a relayed refusal of a queue action carries. The shape is what that
+/// service's own error document NAMES — the AWS-common authorization shape — rather than the
+/// legacy query error code a client that asked for one reads out of a header.
 const QUEUE_ACCESS_DENIED_STATUS: u16 = 403;
-const QUEUE_ACCESS_DENIED: &str = "AccessDenied";
+const QUEUE_ACCESS_DENIED: &str = "AccessDeniedException";
 
-/// The member a relayed refusal names the error shape under.
+/// The member a JSON error envelope names the error shape in.
 const SHAPE_MEMBER: &str = "__type";
 
 /// How long a poll waits for a condition to hold, and how long one turn of it waits before
@@ -1658,9 +1661,11 @@ async fn a_queue_subtype_route_is_performed_as_the_role_its_credentials_arn_name
             status, QUEUE_ACCESS_DENIED_STATUS,
             "case {case:?}: expected the service's own refusal, got {status} {answered}"
         );
-        assert_eq!(
-            answered[SHAPE_MEMBER].as_str().unwrap_or_default(),
-            QUEUE_ACCESS_DENIED,
+        // The refusal is that service's OWN document, relayed: the shape it names, as its own
+        // wire names it (a shape id, whose namespace is not part of the shape's name).
+        let named = answered[SHAPE_MEMBER].as_str().unwrap_or_default();
+        assert!(
+            named.ends_with(QUEUE_ACCESS_DENIED),
             "case {case:?}: expected the error shape that service named, got {answered}"
         );
         assert_eq!(

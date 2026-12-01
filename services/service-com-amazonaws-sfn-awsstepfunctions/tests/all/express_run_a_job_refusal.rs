@@ -32,7 +32,7 @@ use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
 };
 
 use crate::execution_history::history;
-use crate::state_machine_lifecycle::{create_machine, string, Emulator, ROLE_ARN};
+use crate::state_machine_lifecycle::{create_machine, error_code, string, Emulator, ROLE_ARN};
 use crate::sync_execution::create_express;
 
 /// One row of the table: the case, the state name, and the `Resource` that state's
@@ -184,8 +184,8 @@ async fn an_express_create_is_refused_a_run_a_job_task_of_another_service() {
             )
             .await;
         assert_eq!(
-            (status, body.get("__type").and_then(Value::as_str)),
-            (400, Some("InvalidDefinition")),
+            (status, error_code(&body).as_str()),
+            (400, "InvalidDefinition"),
             "case {case:?}: expected the create to be refused, got {status} with {body:?}"
         );
         let message = string(&body, "message");

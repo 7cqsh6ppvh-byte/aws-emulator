@@ -45,9 +45,12 @@
 //! for [`appconfig`] — whose action binds its result to the response's own payload — those
 //! bytes under the media type that interface stated for them. An
 //! action the service serving it
-//! ANSWERED a refusal for is that refusal, RELAYED: that service's own status, the error
-//! shape it named and the text it stated, which is what tells a client a missing permission
-//! from a malformed parameter. An action that reached no service at all, or whose parameters
+//! ANSWERED a refusal for is that refusal, RELAYED: that service's own status and its own
+//! error document, as it stated it, so the error shape is named the way that service's wire
+//! names it and the text travels under the member its own error shape declares — which is
+//! what tells a client a missing permission from a malformed parameter, read the way it would
+//! read it calling the action itself ([`ServiceAnswer`]). An action that reached no service at
+//! all, or whose parameters
 //! do not hold together, is the "integration produced no response" class [`super::dispatch`]
 //! owns; one the REQUEST carried no required parameter for is that module's bad-request
 //! class; and one that had not answered within the integration's own `TimeoutInMillis` is its
@@ -72,7 +75,7 @@ use std::time::Duration;
 
 use aws_smithy_runtime_api::http::{Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use smithy_server_runtime::OperationContext;
 
 use super::super::data_plane::UNPLACEABLE_STATUS;
@@ -92,12 +95,6 @@ const INTEGRATION_ROLE_PROVIDER: &str = "ApiGatewayIntegrationCredentials";
 const JSON_CONTENT_TYPE: &str = "application/json";
 const XML_CONTENT_TYPE: &str = "text/xml";
 const PERFORMED_STATUS: u16 = 200;
-
-/// The members the gateway relays a refused action's answer in: the error SHAPE the service
-/// named, under the discriminator a JSON error envelope names a shape in, and its DETAIL
-/// TEXT, under the member this endpoint reports a relayed service error's text in.
-const SHAPE_MEMBER: &str = "__type";
-const DETAIL_MEMBER: &str = "Message";
 
 /// The parameter every first-class subtype may map and no action's own request shape declares:
 /// the Region API Gateway sends the call to. An integration mapping none has the action called
@@ -192,54 +189,56 @@ impl Unperformed {
 /// The answer the service serving the action stated, as the gateway relays it to the caller.
 ///
 /// A first-class integration is the caller reaching that service THROUGH the api, so the
-/// answer the caller gets for a call the service refused is that service's own: its status,
-/// the error SHAPE it named and the detail text it stated — which is what tells a client
-/// which refusal its integration earned, a missing permission from a malformed parameter.
-/// The gateway relays those in its own error document ([`SHAPE_MEMBER`], [`DETAIL_MEMBER`]);
-/// nothing of the text is this gateway's wording, and nothing is added to it.
+/// answer the caller gets for a call the service refused is THAT SERVICE'S OWN ANSWER: its
+/// status, and the error document it stated, byte for byte, under the media type it stated
+/// it in. A client of such a route reads the refusal it would have read calling the action
+/// itself — the error shape as that service's own protocol NAMES it, which for a service
+/// whose wire carries a fully qualified shape id is that id, and the detail text under the
+/// member that service's own error shape declares it in — so the document is relayed rather
+/// than re-encoded into a shape of this gateway's own, exactly as a PERFORMED action's
+/// answer is ([`Performed`]). Nothing of the document is this gateway's wording, nothing is
+/// added to it and nothing is renamed in it.
+///
+/// The error shape and the detail text that service named are READ off it for the
+/// emulator's own log alone ([`reason`](Self::reason)), never to rebuild the body.
 #[derive(Debug, Clone)]
 pub struct ServiceAnswer {
-    /// The action that was refused, for the emulator's own log.
-    action: String,
     /// The status that service answered with.
     status: u16,
-    /// The error shape it named, as the relayed document's discriminator.
-    shape: Option<String>,
-    /// The detail text it stated.
-    detail: Option<String>,
+    /// One sentence about that answer for the emulator's own log, worded where the answer
+    /// was read ([`unperformed`]).
+    reason: String,
+    /// The document that service answered, as it sent it.
+    document: Vec<u8>,
+    /// The media type it stated that document under, and `None` for an answer that stated
+    /// none — which is then relayed under the media type a JSON error document carries,
+    /// since that is the form this gateway states an answer of its own in.
+    content_type: Option<String>,
 }
 
 impl ServiceAnswer {
     /// One sentence about that answer for the emulator's own log.
     fn reason(&self) -> String {
-        format!(
-            "{} was refused with {} {}: {}",
-            self.action,
-            self.status,
-            self.shape.as_deref().unwrap_or("an unnamed error"),
-            self.detail.as_deref().unwrap_or_default()
-        )
+        self.reason.clone()
     }
 
-    /// That answer, as the response the caller receives.
+    /// That answer, as the response the caller receives: the status and the document that
+    /// service stated, unchanged.
     pub fn relayed(&self) -> RtResponse {
-        let mut document = Map::new();
-        if let Some(shape) = &self.shape {
-            document.insert(SHAPE_MEMBER.to_string(), Value::String(shape.clone()));
-        }
-        if let Some(detail) = &self.detail {
-            document.insert(DETAIL_MEMBER.to_string(), Value::String(detail.clone()));
-        }
-        let body = Value::Object(document).to_string().into_bytes();
-        let length = body.len();
+        let length = self.document.len();
         let mut response = RtResponse::new(
             StatusCode::try_from(self.status).unwrap_or(
                 StatusCode::try_from(UNPLACEABLE_STATUS).expect("500 is a valid status code"),
             ),
-            SdkBody::from(body),
+            SdkBody::from(self.document.clone()),
         );
         let headers = response.headers_mut();
-        let _ = headers.try_insert("content-type", JSON_CONTENT_TYPE);
+        let _ = headers.try_insert(
+            "content-type",
+            self.content_type
+                .clone()
+                .unwrap_or_else(|| JSON_CONTENT_TYPE.to_string()),
+        );
         let _ = headers.try_insert("content-length", length.to_string());
         response
     }
@@ -550,13 +549,20 @@ where
         ));
     }
     Unperformed::Answered(ServiceAnswer {
-        action: action.to_string(),
         status: answered.status().as_u16(),
         // The error SHAPE that service named and the TEXT it stated, read off the answer it
-        // sent: `ProvideErrorMetadata` is the one reading of either, so a relayed refusal
-        // carries what the service itself said and nothing of this gateway's.
-        shape: error.code().map(str::to_string),
-        detail: error.message().map(str::to_string),
+        // sent: `ProvideErrorMetadata` is the one reading of either, and both are for the
+        // emulator's own log, since the document the CALLER receives is that answer's own.
+        reason: format!(
+            "{action} was refused with {} {}: {}",
+            answered.status().as_u16(),
+            error.code().unwrap_or("an unnamed error"),
+            error.message().unwrap_or_default()
+        ),
+        // The answer itself, as that service stated it: the document it sent and the media
+        // type it stated for it, which is what the caller is relayed.
+        content_type: answered.headers().get("content-type").map(str::to_string),
+        document: body,
     })
 }
 

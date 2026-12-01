@@ -101,6 +101,21 @@ const ACCESS_DENIED: &str = "AccessDeniedException";
 const TYPE_NOT_SUPPORTED: &str = "StateMachineTypeNotSupported";
 const EXECUTION_DOES_NOT_EXIST: &str = "ExecutionDoesNotExist";
 
+/// The error Step Functions names a start that reuses an existing run's name under a
+/// DIFFERENT input (`smithy_query(query="operation", operation="StartExecution")` lists
+/// `ExecutionAlreadyExists`, "The execution has the same name as another execution (but a
+/// different input)").
+const EXECUTION_ALREADY_EXISTS: &str = "ExecutionAlreadyExists";
+
+/// The namespace Step Functions names a refused request's error shape in, read off that
+/// service's own wire rule rather than restated here: the gateway relays the document that
+/// service stated, so the shape id a relayed refusal carries is that service's.
+const SFN_ERROR_NAMESPACE: &str =
+    service_com_amazonaws_sfn_awsstepfunctions::service::wire::SWF_SERVICE_MODEL_NAMESPACE;
+
+/// The member `StartExecutionOutput` names the run it started in.
+const EXECUTION_ARN_MEMBER: &str = "executionArn";
+
 /// Another Region of the same partition, which a row below maps for the one parameter every
 /// first-class subtype may map.
 const ANOTHER_REGION: &str = "us-west-2";
@@ -109,10 +124,18 @@ const ANOTHER_REGION: &str = "us-west-2";
 /// (`smithy_query(query="operation", operation="StartExecution")` lists `InvalidArn`).
 const INVALID_ARN: &str = "InvalidArn";
 
-/// The member a relayed refusal names the error SHAPE under, and the one it states the
-/// service's own detail text under.
+/// The member a relayed refusal names the error SHAPE under, and the one Step Functions'
+/// own error shapes state their detail text in: `message`, the member every error shape of
+/// that model declares (`smithy_query(query="shape", shape="ExecutionAlreadyExists")`), as
+/// a refusal RELAYED by this gateway states it — the document is that service's own, so the
+/// member is the one that service wrote.
 const SHAPE_MEMBER: &str = "__type";
-const DETAIL_MEMBER: &str = "Message";
+const DETAIL_MEMBER: &str = "message";
+
+/// The media type Step Functions states a document under, which is the media type a relayed
+/// refusal of one of its actions carries: this emulator serves that api as `awsJson1_0`
+/// (`smithy_query(query="digest")` reports the one protocol `awsJson1_0`).
+const SFN_MEDIA_TYPE: &str = "application/x-amz-json-1.0";
 
 /// How long a poll waits for a STANDARD run to reach a terminal status.
 ///
@@ -501,6 +524,12 @@ fn standard_execution_arn(machine: &str, execution: &str) -> String {
     service_com_amazonaws_sfn_awsstepfunctions::state::execution_arn(REGION, machine, execution)
 }
 
+/// The ARN Step Functions gives a state machine of this suite's Region, spelled by the owner
+/// of that form — for a row that names one nothing was created under.
+fn standard_state_machine_arn(machine: &str) -> String {
+    service_com_amazonaws_sfn_awsstepfunctions::state::state_machine_arn(REGION, machine)
+}
+
 /// RULE: a route whose integration names `StepFunctions-StartExecution` starts an execution of
 /// the state machine its `RequestParameters` map, named and fed by the same mapping, and
 /// answers that action's own document — `executionArn` and `startDate` — so what the client
@@ -877,8 +906,9 @@ async fn a_role_without_the_action_is_refused_by_step_functions_and_starts_nothi
         "case {case:?}: expected the service's own status, got {status} {relayed}"
     );
     assert_eq!(
-        media_type, JSON_MEDIA_TYPE,
-        "case {case:?}: expected a JSON refusal document, got {media_type:?}"
+        media_type, SFN_MEDIA_TYPE,
+        "case {case:?}: expected the media type Step Functions stated its refusal under, got \
+         {media_type:?}"
     );
     assert_eq!(
         relayed[SHAPE_MEMBER],
@@ -1318,5 +1348,286 @@ async fn a_stop_execution_subtype_route_stops_the_run_its_request_parameters_map
                 );
             }
         }
+    }
+}
+
+/// The mapping expression selecting the whole request body, which the rows below feed the
+/// action's `Input` from (`Integration$RequestParameters`).
+const REQUEST_BODY: &str = "$request.body";
+
+/// The same call, as Step Functions' own wire takes it: every parameter the integration maps
+/// under the member name that operation's input shape declares
+/// (`smithy_query(query="operation", operation="StartExecution")`: `stateMachineArn`, `name`,
+/// `input`), with the one mapping expression these rows use resolved to what the request
+/// carried.
+///
+/// This is how a row below is made twice — once THROUGH the route and once directly against
+/// Step Functions — so what is asserted is that both answers are the same answer rather than
+/// a document written out here.
+fn direct_start(parameters: &Value, body: &str) -> Value {
+    let mapped = parameters
+        .as_object()
+        .expect("the mapped parameters are an object");
+    let mut request = json!({});
+    for (parameter, value) in mapped {
+        let member = format!(
+            "{}{}",
+            parameter[..1].to_lowercase(),
+            &parameter[1..]
+        );
+        let stated = value.as_str().unwrap_or_default();
+        let resolved = if stated == REQUEST_BODY { body } else { stated };
+        request[member] = json!(resolved);
+    }
+    request
+}
+
+/// RULE: an action the serving service REFUSED is relayed to the caller as that service
+/// stated it — the status it answered and the error document it sent, as it sent it, so the
+/// shape is named the way that service's own wire names it and the refusal's text travels
+/// under the member that service's own error shape declares — never re-encoded into a
+/// document of this gateway's own.
+///
+/// The rows differ along the refusal CLASS, and so along the error shape and what its text is
+/// about: a name already taken under a different input, a state machine that does not exist,
+/// an ARN that is not one, a name outside the name rule and input that is not JSON. Each is
+/// asserted against the answer the SAME call gets made directly against Step Functions, which
+/// is the whole of the rule.
+#[tokio::test]
+async fn a_refused_action_is_relayed_as_the_service_stated_it() {
+    /// One case: the parameters the integration maps, the body the client posts, and the
+    /// error shape Step Functions names the refusal with.
+    struct Row {
+        case: &'static str,
+        parameters: fn(&str) -> Value,
+        body: &'static str,
+        shape: &'static str,
+    }
+    let rows: &[Row] = &[
+        Row {
+            case: "a name already taken, under a different input",
+            parameters: |machine| {
+                json!({
+                    "StateMachineArn": machine,
+                    "Name": "taken",
+                    "Input": REQUEST_BODY,
+                })
+            },
+            body: r#"{"n":2}"#,
+            shape: "ExecutionAlreadyExists",
+        },
+        Row {
+            case: "a state machine that was never created",
+            parameters: |_machine| {
+                json!({
+                    "StateMachineArn": standard_state_machine_arn("never-created"),
+                    "Name": "absent-run",
+                    "Input": REQUEST_BODY,
+                })
+            },
+            body: r#"{"n":1}"#,
+            shape: "StateMachineDoesNotExist",
+        },
+        Row {
+            case: "text that is not an ARN",
+            parameters: |_machine| {
+                json!({
+                    "StateMachineArn": "not-an-arn",
+                    "Name": "malformed-run",
+                    "Input": REQUEST_BODY,
+                })
+            },
+            body: r#"{"n":1}"#,
+            shape: "InvalidArn",
+        },
+        Row {
+            case: "a name carrying a character the name rule forbids",
+            parameters: |machine| {
+                json!({
+                    "StateMachineArn": machine,
+                    "Name": "two words",
+                    "Input": REQUEST_BODY,
+                })
+            },
+            body: r#"{"n":1}"#,
+            shape: "InvalidName",
+        },
+        Row {
+            case: "input that is not a JSON document",
+            parameters: |machine| {
+                json!({
+                    "StateMachineArn": machine,
+                    "Name": "bad-input",
+                    "Input": REQUEST_BODY,
+                })
+            },
+            body: "{",
+            shape: "InvalidExecutionInput",
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let machine_arn = emulator
+            .state_machine(case, "orders", "STANDARD", ECHO_DEFINITION)
+            .await;
+        // The name one row collides with is a run this suite really started, so that row is
+        // about a name this store holds.
+        emulator
+            .sfn_ok(
+                case,
+                "StartExecution",
+                &json!({
+                    "stateMachineArn": &machine_arn,
+                    "name": "taken",
+                    "input": r#"{"n":1}"#,
+                }),
+            )
+            .await;
+        let role = emulator
+            .role(
+                case,
+                "apigateway-starts-runs",
+                GATEWAY_PRINCIPAL,
+                Some(grant(START_EXECUTION_ACTION)),
+            )
+            .await;
+        let parameters = (row.parameters)(&machine_arn);
+        let integration = subtype_integration(START_EXECUTION, Some(&role), parameters.clone());
+        let host = emulator.api(case, &[("POST /start", integration)]).await;
+        let (status, media_type, relayed) = emulator.invoke(&host, "/start", &[], row.body).await;
+
+        // The same call, made directly: its answer is what the route must have relayed.
+        let (direct_status, direct) = emulator
+            .sfn("StartExecution", &direct_start(&parameters, row.body))
+            .await;
+        assert_eq!(
+            direct_status, CLIENT_REFUSAL,
+            "case {case:?}: expected Step Functions itself to refuse the call, got \
+             {direct_status} with {direct}"
+        );
+        assert_eq!(
+            status, direct_status,
+            "case {case:?}: expected the status that service answered, got {status} with \
+             {relayed}"
+        );
+        assert_eq!(
+            relayed, direct,
+            "case {case:?}: expected the document that service stated, got {relayed}"
+        );
+        assert_eq!(
+            media_type, SFN_MEDIA_TYPE,
+            "case {case:?}: expected the media type it stated it under, got {media_type:?}"
+        );
+        // Which is: the shape named as that service's own wire names it — the shape id, not a
+        // bare name — and the text under the member its error shape declares.
+        let named = relayed[SHAPE_MEMBER].as_str().unwrap_or_default();
+        assert_eq!(
+            named,
+            format!("{SFN_ERROR_NAMESPACE}#{}", row.shape),
+            "case {case:?}: expected the shape id Step Functions names, got {relayed}"
+        );
+        let detail = relayed[DETAIL_MEMBER].as_str().unwrap_or_default();
+        assert!(
+            !detail.is_empty(),
+            "case {case:?}: expected the service's own sentence under {DETAIL_MEMBER:?}, got \
+             {relayed}"
+        );
+    }
+}
+
+/// RULE: `StartExecution` is idempotent for a STANDARD workflow — the same name and the same
+/// input answer the FIRST run's own answer — and the same name under a DIFFERENT input is
+/// refused, so a client replaying a request through such a route is never given a second run.
+///
+/// The rows differ along the input the run is started on and along the name it is given,
+/// which is what the rule generalises over.
+#[tokio::test]
+async fn a_replayed_start_answers_the_first_run_and_a_different_input_is_refused() {
+    // (case, the execution name the integration maps, the body the client posts, another body)
+    let rows: &[(&str, &str, &str, &str)] = &[
+        ("an empty document", "empty-run", "{}", r#"{"n":1}"#),
+        (
+            "a nested document",
+            "nested-run",
+            r#"{"order":{"id":"o-1","lines":[1,2]}}"#,
+            r#"{"order":{"id":"o-2","lines":[1,2]}}"#,
+        ),
+        (
+            "a document carrying a non-ASCII value",
+            "unicode-run",
+            r#"{"note":"café"}"#,
+            r#"{"note":"cafe"}"#,
+        ),
+    ];
+    for (case, name, body, other) in rows {
+        let emulator = Emulator::new();
+        let machine_arn = emulator
+            .state_machine(case, "orders", "STANDARD", ECHO_DEFINITION)
+            .await;
+        let role = emulator
+            .role(
+                case,
+                "apigateway-replays-runs",
+                GATEWAY_PRINCIPAL,
+                Some(grant(START_EXECUTION_ACTION)),
+            )
+            .await;
+        let integration = subtype_integration(
+            START_EXECUTION,
+            Some(&role),
+            json!({
+                "StateMachineArn": &machine_arn,
+                "Name": "$request.header.x-execution-name",
+                "Input": REQUEST_BODY,
+            }),
+        );
+        let host = emulator.api(case, &[("POST /start", integration)]).await;
+        let named = &[("x-execution-name", *name)];
+
+        let (status, _media_type, first) = emulator.invoke(&host, "/start", named, body).await;
+        assert_eq!(
+            status, PERFORMED,
+            "case {case:?}: expected the run to start, got {status} with {first}"
+        );
+        let (status, _media_type, replayed) = emulator.invoke(&host, "/start", named, body).await;
+        assert_eq!(
+            (status, &replayed),
+            (PERFORMED, &first),
+            "case {case:?}: expected the first run's own answer, got {status} with {replayed}"
+        );
+
+        // A DIFFERENT input under that name is Step Functions' own refusal, relayed: the
+        // shape it names and the sentence it states about the execution the name resolves to.
+        let (status, _media_type, refused) = emulator.invoke(&host, "/start", named, other).await;
+        assert_eq!(
+            status, CLIENT_REFUSAL,
+            "case {case:?}: expected the service's own status, got {status} with {refused}"
+        );
+        assert_eq!(
+            refused[SHAPE_MEMBER].as_str().unwrap_or_default(),
+            format!("{SFN_ERROR_NAMESPACE}#{EXECUTION_ALREADY_EXISTS}"),
+            "case {case:?}: expected the shape id Step Functions names, got {refused}"
+        );
+        let execution_arn = first[EXECUTION_ARN_MEMBER].as_str().unwrap_or_default();
+        assert_eq!(
+            refused[DETAIL_MEMBER].as_str().unwrap_or_default(),
+            format!("Execution Already Exists: '{execution_arn}'"),
+            "case {case:?}: expected the sentence naming the run the name resolves to, got \
+             {refused}"
+        );
+        // Only one run was ever started under that name.
+        let listed = emulator
+            .sfn_ok(
+                case,
+                "ListExecutions",
+                &json!({ "stateMachineArn": &machine_arn }),
+            )
+            .await;
+        assert_eq!(
+            listed["executions"].as_array().map(Vec::len),
+            Some(1),
+            "case {case:?}: expected the replays to have started no second run, got {listed}"
+        );
     }
 }

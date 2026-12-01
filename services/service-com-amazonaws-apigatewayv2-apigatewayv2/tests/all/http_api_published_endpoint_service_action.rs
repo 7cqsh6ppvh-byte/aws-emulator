@@ -261,7 +261,8 @@ async fn the_published_api_endpoint_drives_the_subtype_route_end_to_end() {
             // The serving service's own refusal, relayed: the error shape it named, and the
             // text naming the action it refused and the session of the integration's role it
             // refused it for — so the call really was made as that role, and no publication
-            // was reported for one nobody made.
+            // was reported for one nobody made. Both are read off that service's own
+            // document, under the member ITS own error shape states the text in (`Message`).
             let refusal = answered["__type"].as_str().unwrap_or_default();
             assert!(
                 refusal.ends_with(ACCESS_DENIED),
