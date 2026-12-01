@@ -87,6 +87,10 @@ use crate::state::{scalar_text, StoredResource};
 /// this one ([`policy_and_key_resources`]), reached through the same seam.
 mod policy_and_key_resources;
 
+/// What CloudFront reports a stack's resource to BE now, which is the ACTUAL side of the
+/// comparison drift detection carries out ([`reported_configuration`]).
+mod reported_configuration;
+
 /// The three types whose create takes the declaration's own properties as the request — a key
 /// value store, a connection function and a connection group — and the monitoring
 /// subscription a stack turns on for one distribution: each another per-type half beside this
@@ -751,6 +755,18 @@ pub(super) async fn removal(
         // validates certificates against ([`trust_store::remove`]).
         Kind::TrustStore => Ok(Removal::Gone),
     }
+}
+
+/// The configuration Amazon CloudFront reports for one of these resources NOW, for drift
+/// detection — see [`reported_configuration::actual_configuration`] for which types are read
+/// and why the rest are checks this emulator does not make.
+pub(super) async fn actual_configuration(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+) -> Result<Option<Value>, Refusal> {
+    reported_configuration::actual_configuration(ctx, region, kind, resource).await
 }
 
 /// Create the distribution an `AWS::CloudFront::Distribution` declares.

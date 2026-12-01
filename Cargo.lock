@@ -12911,6 +12911,7 @@ dependencies = [
  "rust_iso3166",
  "serde_json",
  "service-com-amazonaws-acm-certificatemanager",
+ "service-com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",
  "service-com-amazonaws-firehose-firehose-20150804",

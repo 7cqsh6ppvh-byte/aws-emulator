@@ -145,20 +145,55 @@ pub(super) async fn create(
     resource: &StoredResource,
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
-    match kind {
+    let created = match kind {
         Kind::KeyValueStore => create_key_value_store(ctx, region, resource, propagated).await,
         Kind::Function => create_function(ctx, region, resource, propagated).await,
         Kind::ConnectionFunction => {
             create_connection_function(ctx, region, resource, propagated).await
         }
         Kind::ConnectionGroup => create_connection_group(ctx, region, resource, propagated).await,
+    };
+    created.map_err(|refusal| provider_exception(resource, refusal))
+}
+
+/// One refusal CloudFront answered, as the EXCEPTION this type's provider raises for it — which
+/// is what CloudFormation quotes on the failed resource's event
+/// ([`super::super::handler_failure_reason`]).
+///
+/// Each of these types is managed by a provider written against the CloudFormation
+/// resource-provider plugin, so a refusal of the REQUEST is re-raised as that plugin's
+/// invalid-request exception ([`super::super::invalid_request_exception`]) with the TYPE the
+/// handler manages as its label — `Invalid request provided: <the declared resource type>:
+/// <that service's sentence and its SDK's diagnostic of the call>` — exactly as the trust
+/// store's provider beside this one words it ([`super::trust_store`]).
+///
+/// A refusal this module raised about the DECLARATION itself, rather than one CloudFront
+/// answered, is already CloudFormation's own wording of what the template asked for and is
+/// passed on as it reads; so is a refusal of any other class.
+fn provider_exception(resource: &StoredResource, refusal: Refusal) -> Refusal {
+    if refusal.code == super::MISSING_PROPERTY || refusal.code == super::NOT_IMPLEMENTED {
+        return refusal;
     }
+    super::super::invalid_request_exception(&format!("{}: ", resource.resource_type), refusal)
 }
 
 /// Apply a CHANGED declaration to the resource the stack already has, through CloudFront's own
 /// update — the call that takes the resource's identity, so it keeps it and nothing is
 /// replaced.
 pub(super) async fn update(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kind: Kind,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    updated(ctx, region, kind, resource, declared)
+        .await
+        .map_err(|refusal| provider_exception(resource, refusal))
+}
+
+/// [`update`] itself, whose refusals that caller re-raises as this provider's own exception.
+async fn updated(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kind: Kind,
@@ -201,7 +236,7 @@ pub(super) async fn update(
                     code_element(declared, resource, "FunctionCode")?
                 ),
             );
-            let (answered, headers) = super::call_cloudfront_versioned(
+            let answered = super::call_cloudfront(
                 ctx,
                 region,
                 "PUT",
@@ -210,8 +245,14 @@ pub(super) async fn update(
                 version.as_deref(),
             )
             .await?;
-            let published_summary =
-                published(ctx, region, declared, &function_path(&name), &headers).await?;
+            let published_summary = published(
+                ctx,
+                region,
+                declared,
+                &function_path(&name),
+                &function_describe_path(&name),
+            )
+            .await?;
             Ok(Some(Created::attributes(with_published_stage(
                 function_attributes(&answered),
                 published_summary.as_deref(),
@@ -231,7 +272,7 @@ pub(super) async fn update(
                     code_element(declared, resource, "ConnectionFunctionCode")?
                 ),
             );
-            let (answered, headers) = super::call_cloudfront_versioned(
+            let answered = super::call_cloudfront(
                 ctx,
                 region,
                 "PUT",
@@ -240,7 +281,14 @@ pub(super) async fn update(
                 version.as_deref(),
             )
             .await?;
-            let published_summary = published(ctx, region, declared, &path, &headers).await?;
+            let published_summary = published(
+                ctx,
+                region,
+                declared,
+                &path,
+                &connection_function_describe_path(&id),
+            )
+            .await?;
             Ok(Some(Created::attributes(with_published_connection_stage(
                 connection_function_attributes(&answered),
                 published_summary.as_deref(),
@@ -411,9 +459,8 @@ async fn create_function(
         tags_element(&resource.properties, propagated),
     );
     let body = request_document("CreateFunctionRequest", &members);
-    let (answered, headers) =
-        super::call_cloudfront_versioned(ctx, region, "POST", "/function", Some(&body), None)
-            .await?;
+    let answered =
+        super::call_cloudfront(ctx, region, "POST", "/function", Some(&body), None).await?;
     let attributes = function_attributes(&answered);
     let arn = attributes.get("FunctionARN").cloned().ok_or_else(|| Refusal {
         code: "UnidentifiedFailure".to_string(),
@@ -424,7 +471,7 @@ async fn create_function(
         region,
         &resource.properties,
         &function_path(&name),
-        &headers,
+        &function_describe_path(&name),
     )
     .await?;
     Ok(Created {
@@ -473,7 +520,7 @@ async fn create_connection_function(
         tags_element(&resource.properties, propagated),
     );
     let body = request_document("CreateConnectionFunctionRequest", &members);
-    let (answered, headers) = super::call_cloudfront_versioned(
+    let answered = super::call_cloudfront(
         ctx,
         region,
         "POST",
@@ -498,7 +545,7 @@ async fn create_connection_function(
         region,
         &resource.properties,
         &connection_function_path(&id),
-        &headers,
+        &connection_function_describe_path(&id),
     )
     .await?;
     Ok(Created {
@@ -663,9 +710,17 @@ fn code_element(
 ///
 /// `AutoPublish` is "a flag that determines whether to automatically publish the function to
 /// the LIVE stage": a declaration that does not state it asks for no publish, and the publish
-/// is conditional on the version the call that just wrote the function answered — which is the
-/// version that call reported in its `ETag`. `path` is the function's own resource path, which
-/// the publish hangs off for either kind of function.
+/// is conditional on the version the function is reported under. `path` is the function's own
+/// resource path, which the publish hangs off for either kind of function, and `version_path`
+/// is that function's own READ — the operation whose answer reports its version.
+///
+/// The version comes from that read rather than from the write that just happened, because a
+/// write reports its version only where the model binds a header for it: `PublishFunction`
+/// "must provide the function's name and version (ETag value). To get these values, you can
+/// use ListFunctions and DescribeFunction", and `UpdateFunction` binds its own version member
+/// to no header a response carries one in (`UpdateFunctionResult$ETag`'s `httpHeader` is
+/// `ETtag`), so a publish that took the preceding write's header travelled with no `If-Match`
+/// at all and addressed no route.
 ///
 /// What it answers is the summary of the stage it WROTE, so a function the stack published
 /// reports the stage it is in now rather than the one its create left it in.
@@ -674,14 +729,14 @@ async fn published(
     region: &str,
     properties: &Value,
     path: &str,
-    headers: &BTreeMap<String, String>,
+    version_path: &str,
 ) -> Result<Option<String>, Refusal> {
     let publish = declared_text(properties, "AutoPublish")
         .is_some_and(|flag| flag.trim().eq_ignore_ascii_case("true"));
     if !publish {
         return Ok(None);
     }
-    let version = headers.get(super::ETAG_HEADER).cloned();
+    let (_, version) = super::read_version(ctx, region, version_path).await?;
     super::call_cloudfront(
         ctx,
         region,

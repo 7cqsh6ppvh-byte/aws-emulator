@@ -61,8 +61,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ::rquickjs::function::Func;
-use ::rquickjs::{CatchResultExt, Context, Ctx, Function, Runtime, Value};
+use ::rquickjs::loader::{ImportAttributes, Loader, Resolver};
+use ::rquickjs::{CatchResultExt, Context, Ctx, Function, Module, Runtime, Value};
 use ::serde_json::{Map, Value as Json};
+
+use super::function_environment::{
+    cloudfront_module_source, FunctionEnvironment, CLOUDFRONT_MODULE,
+};
 
 /// The global a CloudFront function's code declares and CloudFront calls: "the function code
 /// ... declares a function named `handler`", which is handed the event object and whose
@@ -382,9 +387,17 @@ impl Model {
 /// Run the CloudFront function `code` over the event object `event` (the JSON text of it),
 /// reporting what its handler returned as the event object a `TestResult` carries.
 ///
+/// `environment` is what the stored configuration says the code runs under: which programming
+/// model its runtime loads it as, and the key value store its association resolves to
+/// ([`FunctionEnvironment`]).
+///
 /// See [`run_on_engine`] for what bounds the run.
-pub async fn run_function(code: Vec<u8>, event: String) -> FunctionRun {
-    run_on_engine(code, event, Model::Handler).await
+pub async fn run_function(
+    code: Vec<u8>,
+    event: String,
+    environment: FunctionEnvironment,
+) -> FunctionRun {
+    run_on_engine(code, event, Model::Handler, environment).await
 }
 
 /// Run the connection function `code` over the connection object `connection_object` (the
@@ -396,7 +409,13 @@ pub async fn run_function(code: Vec<u8>, event: String) -> FunctionRun {
 /// bounds ([`run_on_engine`]); what differs is the programming model: the code decides about
 /// the connection in scope, rather than returning an event object.
 pub async fn run_connection_function(code: Vec<u8>, connection_object: String) -> FunctionRun {
-    run_on_engine(code, connection_object, Model::ConnectionScript).await
+    run_on_engine(
+        code,
+        connection_object,
+        Model::ConnectionScript,
+        FunctionEnvironment::default(),
+    )
+    .await
 }
 
 /// Run `code` over the document `argument` (the JSON text of the object the run is handed),
@@ -419,7 +438,12 @@ pub async fn run_connection_function(code: Vec<u8>, connection_object: String) -
 /// slot comes back only when the engine thread ends, so [`MAX_CONCURRENT_RUNS`] bounds the
 /// engines that exist whatever a caller does; a caller that finds every slot still taken is
 /// answered as a run that did not happen.
-async fn run_on_engine(code: Vec<u8>, argument: String, model: Model) -> FunctionRun {
+async fn run_on_engine(
+    code: Vec<u8>,
+    argument: String,
+    model: Model,
+    environment: FunctionEnvironment,
+) -> FunctionRun {
     let waited = ::tokio::time::timeout(
         RUN_PERMIT_WAIT,
         ::std::sync::Arc::clone(function_runs()).acquire_owned(),
@@ -438,7 +462,7 @@ async fn run_on_engine(code: Vec<u8>, argument: String, model: Model) -> Functio
     let running = ::tokio::task::spawn_blocking(move || {
         // The slot is released where the RUN ends, on every path out of it.
         let _slot = permit;
-        run(code, &argument, model)
+        run(code, &argument, model, &environment)
     });
     match ::tokio::time::timeout(CALLER_WAIT_CEILING, running).await {
         Ok(Ok(run)) => run,
@@ -454,7 +478,12 @@ async fn run_on_engine(code: Vec<u8>, argument: String, model: Model) -> Functio
 
 /// Run `code` over the document `argument` on THIS thread, under every bound this module
 /// declares and under the programming model `model`.
-fn run(code: Vec<u8>, argument: &str, model: Model) -> FunctionRun {
+fn run(
+    code: Vec<u8>,
+    argument: &str,
+    model: Model,
+    environment: &FunctionEnvironment,
+) -> FunctionRun {
     let collected = Arc::new(Mutex::new(Collected::default()));
     // The code is a blob on the wire, so it may be bytes no engine can read at all. That is
     // a property of the code rather than of this emulator, so it is the function failing.
@@ -473,6 +502,18 @@ fn run(code: Vec<u8>, argument: &str, model: Model) -> FunctionRun {
     };
     runtime.set_memory_limit(RUN_MEMORY_BYTES);
     runtime.set_max_stack_size(RUN_STACK_BYTES);
+    // The MODULES this runtime provides, for code it loads as an ES module: the one built-in
+    // `cloudfront` module, declared from this crate's own source with THIS run's key value
+    // store in it ([`cloudfront_module_source`]). Every other specifier is refused, so an
+    // `import` reaches nothing but that module and no host path is opened.
+    if environment.modules {
+        runtime.set_loader(
+            ProvidedResolver,
+            ProvidedLoader {
+                cloudfront: cloudfront_module_source(environment.key_value_store.as_ref()),
+            },
+        );
+    }
     let bounds = Arc::new(Bounds::new());
     let watched = Arc::clone(&bounds);
     // The only thing that can stop code with no exit: a timeout cannot preempt a loop
@@ -486,8 +527,9 @@ fn run(code: Vec<u8>, argument: &str, model: Model) -> FunctionRun {
     };
 
     let answer: Arc<Mutex<Option<Answered>>> = Arc::new(Mutex::new(None));
-    let (invoked, mut elapsed) =
-        context.with(|ctx| invoke(&ctx, &source, argument, &collected, &answer, model));
+    let (invoked, mut elapsed) = context.with(|ctx| {
+        invoke(&ctx, &source, argument, &collected, &answer, model, environment)
+    });
     // Code that has not answered yet may have queued the work that answers for it — a handler
     // that returned a promise, a script that decided inside one — and nothing else of this run
     // drives those jobs.
@@ -608,12 +650,13 @@ fn invoke(
     collected: &Arc<Mutex<Collected>>,
     answer: &Arc<Mutex<Option<Answered>>>,
     model: Model,
+    environment: &FunctionEnvironment,
 ) -> (Invoked, Duration) {
     if let Err(reason) = install_console(ctx, collected) {
         return (Invoked::Unavailable(reason), Duration::ZERO);
     }
     match model {
-        Model::Handler => invoke_handler(ctx, source, argument, answer),
+        Model::Handler => invoke_handler(ctx, source, argument, answer, environment),
         Model::ConnectionScript => invoke_script(ctx, source, argument, answer),
     }
 }
@@ -655,6 +698,7 @@ fn invoke_handler(
     source: &str,
     event: &str,
     answer: &Arc<Mutex<Option<Answered>>>,
+    environment: &FunctionEnvironment,
 ) -> (Invoked, Duration) {
     // Held BEFORE any of the caller's code is compiled, so the invoker this run reads its
     // answer through is this module's own however the code rebinds the global object.
@@ -674,11 +718,21 @@ fn invoke_handler(
 
     // From here on the clock is the FUNCTION's: its compile, and the call of its handler.
     let started = Instant::now();
-    if let Err(caught) = ctx.eval::<Value<'_>, _>(source).catch(ctx) {
-        return (Invoked::Failed(raised_message(&caught)), started.elapsed());
-    }
-    let Ok(handler) = ctx.globals().get::<_, Function<'_>>(HANDLER_NAME) else {
-        return (Invoked::Failed(NO_HANDLER.to_string()), started.elapsed());
+    let handler = if environment.modules {
+        // The runtime that loads the code as an ES MODULE: the handler is the module's own
+        // rather than a global ([`module_handler`]).
+        match module_handler(ctx, source) {
+            Ok(handler) => handler,
+            Err(invoked) => return (invoked, started.elapsed()),
+        }
+    } else {
+        if let Err(caught) = ctx.eval::<Value<'_>, _>(source).catch(ctx) {
+            return (Invoked::Failed(raised_message(&caught)), started.elapsed());
+        }
+        let Ok(handler) = ctx.globals().get::<_, Function<'_>>(HANDLER_NAME) else {
+            return (Invoked::Failed(NO_HANDLER.to_string()), started.elapsed());
+        };
+        handler
     };
     let settle = Func::from(settle_channel(answer));
     if let Err(caught) = invoker.call::<_, ()>((handler, argument, settle)).catch(ctx) {
@@ -696,6 +750,133 @@ fn invoke_handler(
         Invoked::Settled
     };
     (invoked, started.elapsed())
+}
+
+/// The handler of code loaded as an ES MODULE — the programming model the
+/// `cloudfront-js-2.0` runtime runs a function's code under.
+///
+/// That runtime loads the code as a module, so an `import` of the built-in `cloudfront`
+/// module is a statement the code may open with, and the `handler` the code DECLARES is a
+/// binding of that module rather than a global: nothing of a module's scope is reachable from
+/// outside it, so the module is loaded with the EXPORT of that declared binding appended
+/// ([`DECLARED_HANDLER_EXPORT`]) and the handler is read off what it exported. Code that
+/// declares no such binding does not compile with that export, and is loaded exactly as it
+/// was written instead — so what IT exports is what is called (a module's `default`, or a
+/// `handler` it exported itself), and code that exports no handler at all is reported as
+/// declaring none, exactly as it is under the script model.
+///
+/// The compile error reported for code that does not compile is the one the code ITSELF
+/// produced, never one the appended export caused: that export is only ever tried first, and
+/// the message comes from compiling the code as written.
+fn module_handler<'js>(ctx: &Ctx<'js>, source: &str) -> Result<Function<'js>, Invoked> {
+    let exported = format!("{source}{DECLARED_HANDLER_EXPORT}");
+    let declared = match Module::declare(ctx.clone(), CODE_MODULE_NAME, exported) {
+        Ok(declared) => declared,
+        Err(_) => {
+            // Either the code declares no `handler` binding to export, or it does not
+            // compile at all: loading it as written is what tells the two apart, and its own
+            // compile error is what a run that cannot compile reports.
+            let _ = ctx.catch();
+            match Module::declare(ctx.clone(), CODE_MODULE_NAME, source.to_string()).catch(ctx) {
+                Ok(declared) => declared,
+                Err(caught) => return Err(Invoked::Failed(raised_message(&caught))),
+            }
+        }
+    };
+    let (module, settled) = declared
+        .eval()
+        .catch(ctx)
+        .map_err(|caught| Invoked::Failed(raised_message(&caught)))?;
+    // A module's body is evaluated through a promise, so a body that RAISED is read off that
+    // promise here rather than lost. A body that has not settled is waiting on work nothing
+    // of this run drives yet; its declarations are in place either way, so the handler it
+    // hoisted is still what the run calls.
+    if let Err(caught) = settled.finish::<()>().catch(ctx) {
+        if !module_pending(&caught) {
+            return Err(Invoked::Failed(raised_message(&caught)));
+        }
+    }
+    for exported in [DECLARED_HANDLER_NAME, MODULE_DEFAULT_EXPORT, HANDLER_NAME] {
+        if let Ok(handler) = module.get::<_, Function<'js>>(exported) {
+            return Ok(handler);
+        }
+    }
+    Err(Invoked::Failed(NO_HANDLER.to_string()))
+}
+
+/// Whether `caught` is the engine saying a module's evaluation has not settled, which is not
+/// a failure of the code.
+fn module_pending(caught: &::rquickjs::CaughtError<'_>) -> bool {
+    matches!(
+        caught,
+        ::rquickjs::CaughtError::Error(::rquickjs::Error::WouldBlock)
+    )
+}
+
+/// The name the code's own module is loaded under, which is the base an `import` inside it
+/// resolves against.
+const CODE_MODULE_NAME: &str = "cloudfront-function";
+
+/// The export appended to code loaded as a module, which hands out the `handler` that code
+/// DECLARES ([`module_handler`]). The name is this module's own, so it cannot collide with an
+/// export the code wrote.
+const DECLARED_HANDLER_EXPORT: &str = "\n;export { handler as __cloudfrontDeclaredHandler };\n";
+
+/// The name [`DECLARED_HANDLER_EXPORT`] exports the declared handler under.
+const DECLARED_HANDLER_NAME: &str = "__cloudfrontDeclaredHandler";
+
+/// The export a module's `export default` writes, which is where a module that exports its
+/// handler rather than declaring one carries it.
+const MODULE_DEFAULT_EXPORT: &str = "default";
+
+/// How an `import` specifier is resolved for a run: to the ONE built-in module this runtime
+/// provides, and to nothing else.
+///
+/// A specifier naming any other module is refused with the engine's own resolution failure,
+/// which names what this runtime provides — so no specifier is ever looked for on a host
+/// path.
+#[derive(Debug, Clone, Copy)]
+struct ProvidedResolver;
+
+impl Resolver for ProvidedResolver {
+    fn resolve<'js>(
+        &mut self,
+        _ctx: &Ctx<'js>,
+        base: &str,
+        name: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> ::rquickjs::Result<String> {
+        if name == CLOUDFRONT_MODULE {
+            return Ok(name.to_string());
+        }
+        Err(::rquickjs::Error::new_resolving_message(
+            base.to_string(),
+            name.to_string(),
+            format!("the only module this runtime provides is '{CLOUDFRONT_MODULE}'"),
+        ))
+    }
+}
+
+/// How the built-in module is loaded: from the source this run carries for it, which holds
+/// the key value store the function's own association resolved to. No path is opened.
+#[derive(Debug, Clone)]
+struct ProvidedLoader {
+    /// The source the `cloudfront` module is declared from for this run.
+    cloudfront: String,
+}
+
+impl Loader for ProvidedLoader {
+    fn load<'js>(
+        &mut self,
+        ctx: &Ctx<'js>,
+        path: &str,
+        _attributes: Option<ImportAttributes<'js>>,
+    ) -> ::rquickjs::Result<Module<'js>> {
+        if path != CLOUDFRONT_MODULE {
+            return Err(::rquickjs::Error::new_loading(path.to_string()));
+        }
+        Module::declare(ctx.clone(), path.to_string(), self.cloudfront.clone())
+    }
 }
 
 /// Put the connection in scope, run the code over it and report what it decided — the

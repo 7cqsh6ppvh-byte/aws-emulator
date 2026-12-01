@@ -1557,7 +1557,7 @@ pub async fn serve<Eng: Send + Sync + 'static>(
         store.settle(now);
         cf_id = store.mint_edge_request_id();
         staging = continuous_deployment::staging_distribution(&mut store, req, now);
-        edge_functions = associated_functions(&store, req, staging.as_deref());
+        edge_functions = associated_functions(engine, &store, req, staging.as_deref());
         (served_for, plan) = plan_request(&store, req, &cf_id, now, staging.as_deref());
         // WHETHER this answer carries the response headers policy's `Server-Timing` header is
         // that policy's `SamplingRate` to decide, and it is decided HERE, over the sequence of
@@ -2164,7 +2164,8 @@ struct EdgeFunctions {
 /// Read off the distribution that SERVES the request, which `staging` names when a continuous
 /// deployment policy routed it to a staging distribution: the functions a request runs are the
 /// serving distribution's own ([`continuous_deployment`]).
-fn associated_functions(
+fn associated_functions<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     store: &ComAmazonawsCloudfrontCloudfront20200531State,
     req: &RtRequest,
     staging: Option<&str>,
@@ -2176,7 +2177,8 @@ fn associated_functions(
     // is the one the viewer asked for — so which function runs is the viewer's own path to
     // decide, whatever that function then rewrites.
     let behavior = select_behavior(resolved.distribution, resolved.viewer_path);
-    let associations = functions::associations(store, behavior.function_associations.as_ref());
+    let associations =
+        functions::associations(engine, store, behavior.function_associations.as_ref());
     let lambda = lambda_edge::associations(behavior.lambda_function_associations.as_ref());
     (!associations.is_empty() || !lambda.is_empty()).then(|| EdgeFunctions {
         distribution_id: resolved.distribution.id.clone(),

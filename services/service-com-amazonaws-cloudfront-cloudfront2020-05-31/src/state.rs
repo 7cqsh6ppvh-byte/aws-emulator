@@ -132,6 +132,13 @@ pub use functions::*;
 pub mod function_runtime;
 pub use function_runtime::*;
 
+/// What a RUNNING function reaches of this account: which programming model its runtime loads
+/// the stored code under, and the key value store its one association resolves to — the
+/// built-in `cloudfront` module's own data. A SUBMODULE for the same reason [`functions`] is
+/// one; `pub use` keeps every name reachable as `crate::state::<name>`.
+pub mod function_environment;
+pub use function_environment::*;
+
 /// The CONNECTION FUNCTION slice of this store: the connection function record, its two
 /// stages, their quotas, the id, ARN and path one is addressed by, and the modelled errors
 /// the connection function operations answer with. A SUBMODULE for the same reason

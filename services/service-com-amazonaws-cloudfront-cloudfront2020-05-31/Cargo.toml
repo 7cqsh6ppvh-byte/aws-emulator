@@ -111,14 +111,23 @@ form_urlencoded = "1"
 # ceilings, a wall-clock and a step budget spent by its interrupt handler, a latch the running
 # code cannot reach, caps on what one run may report, a concurrency permit and a caller-wait
 # ceiling, the run on a blocking thread, and ONE host function reachable from the engine (the
-# console's writer). The `loader` feature is left OUT, so no module resolver is built at all
-# and an `import` reaches nothing; `dyn-load` is left out too, so no host library can be
-# loaded. QuickJS itself registers no filesystem, process, environment, network or thread API.
+# console's writer). The `loader` feature is ON, because the `cloudfront-js-2.0` runtime loads
+# a function's code as an ES MODULE and provides the built-in `cloudfront` module to it: the
+# resolver and the loader installed for such a run serve THAT one specifier out of this crate's
+# own source and refuse every other, so no host path is ever opened; `dyn-load` is left out, so
+# no host library can be loaded. QuickJS itself registers no filesystem, process, environment,
+# network or thread API.
 # It is also a NATIVE component: `rquickjs-sys` compiles the QuickJS C sources with `cc` inside
 # this build, so nothing is fetched or started outside this process, and the C it compiles is
 # the engine's own. 0.14 is the version this workspace's other services already run it at, and
 # it carries no advisory.
-rquickjs = "0.14"
+rquickjs = { version = "0.14", features = ["loader"] }
+# The key value store DATA PLANE's own store: a `cloudfront-js-2.0` function's `cf.kvs()` binds
+# to the store its one `KeyValueStoreAssociation` names, and the pairs that handle reads are
+# the ones `PutKey`/`GetKey` wrote — read out of that service's record over the shared engine
+# (`state::function_environment`), so a function at the edge cannot see a store different from
+# the one that data plane serves.
+service-com-amazonaws-cloudfrontkeyvaluestore-cloudfrontkeyvaluestore = { workspace = true }
 # The account's S3 OBJECT a trust store's CA certificates bundle is: `CreateTrustStore`
 # reads the bundle in the one object store this emulator holds, over the in-process
 # callback, so the certificate count it reports comes from those bytes

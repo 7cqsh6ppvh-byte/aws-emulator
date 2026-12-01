@@ -1975,10 +1975,12 @@ impl Owner {
             Self::IotTopicRule => {
                 iot_topic_rule::actual_configuration(ctx, region, resource).await?
             }
-            // Neither CloudFront type reports a configuration of its own to compare yet: this
-            // arm reads nothing back for drift detection, so neither one's configuration is
-            // guessed at.
-            Self::CloudFrontResource(_) => return Ok(ActualConfiguration::Unchecked),
+            // Each CloudFront type whose declared configuration that service's own read
+            // answers is compared against that read; for the rest the arm reports a check
+            // this emulator does not make ([`cloudfront_resources::actual_configuration`]).
+            Self::CloudFrontResource(kind) => {
+                cloudfront_resources::actual_configuration(ctx, region, kind, resource).await?
+            }
             // A task-definition revision is immutable — every property of the type requires
             // the resource to be replaced, and Amazon ECS publishes no call that edits one —
             // so nothing of it can have drifted from its declaration.

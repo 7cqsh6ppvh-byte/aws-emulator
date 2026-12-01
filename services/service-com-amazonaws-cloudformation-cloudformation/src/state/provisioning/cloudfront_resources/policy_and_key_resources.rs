@@ -236,7 +236,8 @@ pub(super) async fn create(
         Some(&body),
         None,
     )
-    .await?;
+    .await
+    .map_err(|refusal| provider_exception(resource, refusal))?;
     let id = super::answered_identifier(&answered, shape.element, shape.create)?;
     let mut attributes = reported(&answered, shape);
     attributes.insert("Id".to_string(), id.clone());
@@ -286,14 +287,18 @@ pub(super) async fn update(
     // The DECLARED document, not the record's: the resource carries the properties it was
     // CREATED with, so a property the new declaration introduces is only in `declared`.
     let body = config_document(kind, declared, resource, propagated)?;
-    let (_, version) = super::read_version(ctx, region, &config_path(kind, id)).await?;
+    let (_, version) = super::read_version(ctx, region, &config_path(kind, id))
+        .await
+        .map_err(|refusal| provider_exception(resource, refusal))?;
     let path = if shape.update_on_config_path {
         config_path(kind, id)
     } else {
         resource_path(kind, id)
     };
     let answered =
-        super::call_cloudfront(ctx, region, "PUT", &path, Some(&body), version.as_deref()).await?;
+        super::call_cloudfront(ctx, region, "PUT", &path, Some(&body), version.as_deref())
+            .await
+            .map_err(|refusal| provider_exception(resource, refusal))?;
     // The instant the update left on the resource, which is what the type publishes beside its
     // id: the change moved it, so the record carries what the call answered.
     Ok(Some(Created::attributes(reported(&answered, shape))))
@@ -315,7 +320,7 @@ pub(super) async fn delete(
     let version = match super::read_version(ctx, region, &config_path(kind, id)).await {
         Ok((_, version)) => version,
         Err(refusal) if refusal.code == shape.not_found => return Ok(()),
-        Err(refusal) => return Err(refusal),
+        Err(refusal) => return Err(provider_exception(resource, refusal)),
     };
     match super::call_cloudfront(
         ctx,
@@ -329,8 +334,25 @@ pub(super) async fn delete(
     {
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == shape.not_found => Ok(()),
-        Err(refusal) => Err(refusal),
+        Err(refusal) => Err(provider_exception(resource, refusal)),
     }
+}
+
+/// One refusal CloudFront answered, as the EXCEPTION this type's provider raises for it — which
+/// is what CloudFormation quotes on the failed resource's event
+/// ([`super::super::handler_failure_reason`]).
+///
+/// Each of these types is managed by a provider written against the CloudFormation
+/// resource-provider plugin, so a refusal of the REQUEST is re-raised as that plugin's
+/// invalid-request exception ([`super::super::invalid_request_exception`]) with the TYPE the
+/// handler manages as its label: the reason reads `Invalid request provided:
+/// <the declared resource type>: <that service's sentence and its SDK's diagnostic of the
+/// call>`, exactly as the trust store's provider beside this one words it
+/// ([`super::trust_store`]). The label is the type the TEMPLATE declared, so one wording serves
+/// every type this module provisions. A refusal of any OTHER class is passed on as that
+/// service worded it.
+fn provider_exception(resource: &StoredResource, refusal: Refusal) -> Refusal {
+    super::super::invalid_request_exception(&format!("{}: ", resource.resource_type), refusal)
 }
 
 /// Whether CloudFront has finished removing a deleted resource.
@@ -434,4 +456,21 @@ fn resource_path(kind: Kind, id: &str) -> String {
 /// of it is conditional on.
 fn config_path(kind: Kind, id: &str) -> String {
     format!("{}/config", resource_path(kind, id))
+}
+
+/// What a drift check READS for one of these resources: the property the type publishes, the
+/// URI of the configuration read that answers it, and the code CloudFront refuses that read
+/// with for a resource it no longer holds.
+///
+/// The property a type publishes IS the element its configuration read answers
+/// (`GetCachePolicyConfig` answers `CachePolicyConfig`, which is the one property
+/// `AWS::CloudFront::CachePolicy` publishes), so the read is the resource's declared
+/// configuration as CloudFront holds it now
+/// ([`super::reported_configuration::actual_configuration`]).
+pub(super) fn reported_configuration_read(
+    kind: Kind,
+    id: &str,
+) -> (&'static str, String, &'static str) {
+    let shape = shape(kind);
+    (shape.config, config_path(kind, id), shape.not_found)
 }

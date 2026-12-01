@@ -241,10 +241,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (
                 stage.to_string(),
                 tested.code.clone(),
+                tested.config.clone(),
                 tested.to_summary(&function.name, &function.arn),
             )
         };
-        let (stage, code, function_summary) = prepared;
+        let (stage, code, config, function_summary) = prepared;
+
+        // WHAT the stored code runs under: the programming model its runtime loads it as, and
+        // the key value store its one association resolves to, read off the stored
+        // configuration and the data plane that holds that store
+        // ([`crate::state::FunctionEnvironment`]). Resolved with no store lock held, before
+        // the run, so the handle the code reads is the store as it stands as the run starts.
+        let environment = crate::state::FunctionEnvironment::of(&*self.engine, &config);
 
         // "You provide an event object that represents an HTTP request or response that your
         // CloudFront distribution could receive in production", and the function is handed
@@ -263,7 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The run itself: the code the store holds, over that event object, under every bound
         // the runtime module declares, on a blocking thread.
-        let run = crate::state::run_function(code, event).await;
+        let run = crate::state::run_function(code, event, environment).await;
         let compute_utilization = run.compute_utilization();
 
         // One record per invocation: which function and stage ran and what the run came to.

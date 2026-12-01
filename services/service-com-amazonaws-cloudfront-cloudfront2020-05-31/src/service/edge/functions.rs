@@ -134,14 +134,18 @@ pub(super) const READ_ONLY_RESPONSE_HEADERS: [&str; 4] = [
 pub(super) const MIN_STATUS: u64 = 100;
 pub(super) const MAX_STATUS: u64 = 599;
 
-/// The code of one function association: which function, and the bytes of the `LIVE` stage
-/// that run.
+/// The code of one function association: which function, the bytes of the `LIVE` stage that
+/// run, and the configuration they run under.
 #[derive(Debug, Clone)]
 pub struct Associated {
     /// `FunctionAssociation$FunctionARN` — the function this behaviour named.
     pub arn: String,
     /// The `LIVE` stage's code, as the store holds it.
     pub code: Vec<u8>,
+    /// What that code runs UNDER: the programming model its runtime loads it as, and the key
+    /// value store its one association resolves to
+    /// ([`crate::state::FunctionEnvironment`]).
+    pub environment: crate::state::FunctionEnvironment,
 }
 
 /// The functions one matched cache behaviour associates, by the event each one runs on.
@@ -171,7 +175,8 @@ impl Associations {
 /// (`function_association_without_live_stage` refuses it), so this is a configuration that
 /// lost its function, and a request under it is served the way one under a behaviour with no
 /// association is.
-pub fn associations(
+pub fn associations<Eng: Send + Sync + 'static>(
+    engine: &Eng,
     store: &ComAmazonawsCloudfrontCloudfront20200531State,
     associations: Option<&FunctionAssociations>,
 ) -> Associations {
@@ -198,6 +203,12 @@ pub fn associations(
             *slot = Some(Associated {
                 arn: association.function_arn.clone(),
                 code: live.code.clone(),
+                // WHAT the published code runs under, resolved from the stage's own stored
+                // configuration: the `cloudfront-js-2.0` runtime loads it as an ES module and
+                // provides the built-in `cloudfront` module over the key value store this
+                // function associates, so an edge run reaches the same store its data plane
+                // serves.
+                environment: crate::state::FunctionEnvironment::of(engine, &live.config),
             });
         } else {
             ::tracing::warn!(
@@ -411,7 +422,12 @@ pub async fn run_viewer_response(
 
 /// Run one association's code over `object` and read the event object it returned.
 async fn returned_event(associated: &Associated, event_type: &str, object: String) -> Option<Json> {
-    let run = run_function(associated.code.clone(), object).await;
+    let run = run_function(
+        associated.code.clone(),
+        object,
+        associated.environment.clone(),
+    )
+    .await;
     for line in &run.logs {
         // What the function logged, where a CloudFront function's log lines go: the account's
         // own log destination is the standard logging plane, and a line is the caller's own
