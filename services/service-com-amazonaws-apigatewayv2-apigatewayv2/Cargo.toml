@@ -206,6 +206,11 @@ service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 # `tests/all/http_api_step_functions_subtype.rs` reads the execution back through its own
 # `DescribeExecution`. DEV-ONLY.
 service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
+# Amazon Kinesis Data Streams, mounted beside this one in the test harness: a route whose
+# integration names the `Kinesis-PutRecord` subtype puts the mapped record on a stream THAT
+# service holds, and `tests/all/published_endpoint_kinesis_subtype.rs` reads the record back
+# through its own `GetShardIterator`/`GetRecords` rather than planting it. DEV-ONLY.
+service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 # AppConfig, mounted beside this one in the test harness: a route whose integration names the
 # `AppConfig-GetConfiguration` subtype reads a configuration THAT service holds and deployed,
 # and `tests/all/http_api_appconfig_subtype.rs` deploys it through AppConfig's own operations
