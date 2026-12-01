@@ -64,18 +64,28 @@ fn is_data_catalog_id_character(character: char) -> bool {
 }
 
 /// Whether `catalog_id` is spelled the way a `CatalogId` that selects a DATA CATALOG is:
-/// the holding account's own number ([`ACCOUNT_ID_DIGITS`]), alone or followed by the path
-/// of a catalog inside it, written in the characters a catalog id carries
+/// an account number ([`is_account_number_shaped`]), alone or followed by the path of a
+/// catalog inside it, written in the characters a catalog id carries
 /// ([`is_data_catalog_id_character`]).
 ///
-/// The account-id prefix is what makes the id address a Data Catalog at all — every Data
-/// Catalog belongs to one account, and an id carrying no such prefix names none — so a bare
-/// path, a value of some other shape, or a path carrying characters outside the id's own
-/// character set is no catalog id and can never become one, however the store changes.
-/// That makes it a verdict on the REQUEST, which is why it is answered as invalid input
-/// ([`messages::CATALOG_ID_INVALID`]) rather than as the miss a well-formed id that names
-/// no catalog earns ([`messages::CATALOG_NOT_FOUND`]) or the authorization refusal an id of
-/// another account earns.
+/// What this measures is the id's SPELLING, and only what the service's own grammar
+/// sentence states ([`messages::CATALOG_ID_INVALID`]) — the account-id prefix, and the
+/// characters an id may carry after it. The account-id prefix is what makes the id address
+/// a Data Catalog at all — every Data Catalog belongs to one account, and an id carrying no
+/// such prefix names none — so a bare path, a value of some other shape, or a path carrying
+/// characters outside the id's own character set is no catalog id and can never become one,
+/// however the store changes. That makes it a verdict on the REQUEST, which is why it is
+/// answered as invalid input ([`messages::CATALOG_ID_INVALID`]) rather than as the miss a
+/// well-formed id that names no catalog earns ([`messages::CATALOG_NOT_FOUND`]) or the
+/// authorization refusal an id of another account earns.
+///
+/// How many digits that prefix carries is NOT part of the spelling: a digit count decides
+/// WHICH account's Data Catalog an id designates ([`is_account_id`]), and so whether the
+/// answer is this endpoint's own catalog, another account's — the authorization refusal —
+/// or none at all, which are questions resolution answers against the store
+/// ([`catalog_refusal`]) rather than verdicts on the request. An id spelled as a number
+/// that is no account number designates no account's catalog and names no catalog this
+/// account holds, so it earns the catalog miss.
 ///
 /// This is a narrower grammar than the one a catalog's own `Name` satisfies
 /// ([`is_catalog_name`], which admits the upper case and every character but the path
@@ -91,7 +101,7 @@ pub fn is_data_catalog_id(catalog_id: &str) -> bool {
             Some((account_id, path)) => (account_id, Some(path)),
             None => (catalog_id, None),
         };
-    is_account_id(account_id)
+    is_account_number_shaped(account_id)
         && path.is_none_or(|path| {
             !path.is_empty() && path.chars().all(is_data_catalog_id_character)
         })
@@ -422,8 +432,23 @@ pub(super) const ACCOUNT_ID_DIGITS: usize = 12;
 
 /// Whether `value` is spelled as an Amazon Web Services account number: twelve decimal
 /// digits ([`ACCOUNT_ID_DIGITS`]).
+///
+/// This is the question of WHICH account an id designates — the one that tells this
+/// endpoint's own Data Catalog from another account's ([`parse_catalog_reference`],
+/// [`catalog_refusal`]) — and not the question a `CatalogId`'s grammar asks, which is only
+/// whether the id OPENS with a number at all ([`is_account_number_shaped`]).
 pub(super) fn is_account_id(value: &str) -> bool {
     value.len() == ACCOUNT_ID_DIGITS && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// Whether `value` is spelled the way an account number is: a non-empty run of decimal
+/// digits, of any length.
+///
+/// The SPELLING of the account-id prefix a `CatalogId` opens with, which is what that id's
+/// grammar measures ([`is_data_catalog_id`]); whether the digits are an account number this
+/// endpoint serves is [`is_account_id`], asked when the id is resolved.
+fn is_account_number_shaped(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// The resource portion of a Data Catalog's ARN: the catalog itself, which is the

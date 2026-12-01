@@ -433,6 +433,13 @@ async fn a_catalog_id_naming_no_catalog_is_a_miss_before_authorization() {
             "a nested path this account holds no catalog under",
             format!("{ACCOUNT_ID}:never-created/inner"),
         ),
+        (
+            // A digit run that is no account number designates no account's Data Catalog and
+            // names no catalog this one holds, so it is a miss and not a grammar fault
+            // ([`crate::catalog_id_account_number_shape`]).
+            "too few digits for an account number",
+            "12345".to_string(),
+        ),
     ];
     for (case, catalog_id) in &misses {
         for (operation, request) in &operations {
@@ -458,7 +465,6 @@ async fn a_catalog_id_naming_no_catalog_is_a_miss_before_authorization() {
     // resolve a `CatalogId`.)
     let malformed = [
         ("a bare name nothing created", "never-created".to_string()),
-        ("too few digits for an account number", "12345".to_string()),
         ("a Region-shaped value", REGION.to_string()),
         ("a name in another casing", "NEVER-CREATED".to_string()),
         (

@@ -481,12 +481,15 @@ async fn the_named_catalog_id_and_the_default_address_one_catalog() {
 #[tokio::test]
 async fn a_catalog_id_this_account_does_not_hold_is_refused_by_both_operations() {
     // The rows differ along the SHAPE of the id: another twelve-digit account, a catalog of
-    // another account, digits too few for an account number, and a name-shaped id carrying
-    // no account prefix at all.
+    // another account, a digit run that is no account number, and a name-shaped id carrying
+    // no account prefix at all. The first three are spelled the way a catalog id is, so this
+    // surface — which models no entity miss — can say only that the caller may not act on a
+    // catalog that is not its own; the last is no catalog id at all, which is the grammar
+    // verdict ([`crate::catalog_id_account_number_shape`]).
     let foreign_ids = [
         ("210987654321", "AccessDeniedException"),
         ("210987654321:other-catalog", "AccessDeniedException"),
-        ("1234", "InvalidInputException"),
+        ("1234", "AccessDeniedException"),
         ("other-catalog", "InvalidInputException"),
     ];
 

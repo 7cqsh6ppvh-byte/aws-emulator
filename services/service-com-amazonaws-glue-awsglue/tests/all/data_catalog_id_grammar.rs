@@ -7,11 +7,11 @@
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
 //! RULE under test: a `CatalogId` that selects the Data Catalog an entity lives in is a
-//! constrained identifier, not a free-form name — the holding account's own twelve-digit
-//! number, alone or followed by the path of a catalog inside it written in the characters a
-//! catalog id carries (lowercase letters, digits, underscores, hyphens and the nesting
-//! separator) — so an id outside that form selects no catalog any account could hold, now or
-//! after any create. That makes it a verdict on the REQUEST: every surface that resolves a
+//! constrained identifier, not a free-form name — the holding account's number, alone or
+//! followed by the path of a catalog inside it written in the characters a catalog id
+//! carries (lowercase letters, digits, underscores, hyphens and the nesting separator) — so
+//! an id outside that form selects no catalog any account could hold, now or after any
+//! create. That makes it a verdict on the REQUEST: every surface that resolves a
 //! `CatalogId` refuses such an id as invalid input (HTTP 400 `InvalidInputException` with the
 //! service's fixed grammar sentence), decided BEFORE the cross-account authorization decision
 //! and before the entity lookup, and only an operation whose model declares no
@@ -22,12 +22,16 @@
 //! this account holds no catalog under is the catalog miss (HTTP 400
 //! `EntityNotFoundException` with the catalog-miss sentence).
 //!
-//! The rows differ along HOW an id leaves the grammar (no account-id prefix, too few or too
-//! many digits, upper case, a character outside the id's set, an empty path, a whole ARN)
-//! and along the form a WELL-FORMED id takes (the bare account, a named catalog, a nested
-//! path, another account's), each crossed with operations from both resolution paths — the
-//! ones that tell a missing catalog from a foreign one, the ones that can report only the
-//! authorization refusal, and one that models no invalid-input error at all.
+//! The rows differ along HOW an id leaves the grammar (no account-id prefix, upper case, a
+//! character outside the id's set, an empty path, a whole ARN) and along the form a
+//! WELL-FORMED id takes (the bare account, a named catalog, a nested path, another
+//! account's), each crossed with operations from both resolution paths — the ones that tell
+//! a missing catalog from a foreign one, the ones that can report only the authorization
+//! refusal, and one that models no invalid-input error at all.
+//!
+//! How many digits the account-id prefix carries is NOT one of those axes: it decides which
+//! ACCOUNT an id designates rather than whether it is spelled as an id at all, which is what
+//! [`crate::catalog_id_account_number_shape`] pins.
 //!
 //! [`crate::catalog_id_grammar`] pins the OTHER grammar an id is measured against: the
 //! catalog-NAME pattern the operations that address a catalog RESOURCE by its name use.
@@ -132,11 +136,6 @@ fn malformed_catalog_ids() -> Vec<(&'static str, String)> {
         (
             "a bare catalog name, carrying no prefix",
             "analytics".to_string(),
-        ),
-        ("too few digits for an account number", "12345".to_string()),
-        (
-            "too many digits for an account number",
-            "1234567890123".to_string(),
         ),
         ("a Region-shaped value", REGION.to_string()),
         (
@@ -249,10 +248,14 @@ async fn the_grammar_precedes_the_cross_account_decision() {
             Some(CATALOG_ID_INVALID),
         ),
         (
+            // A digit run that is no account number is still SPELLED as a catalog id, so
+            // it is resolved and not refused on the request: it designates no catalog this
+            // endpoint serves, which is the catalog miss
+            // ([`crate::catalog_id_account_number_shape`]).
             "another account's number with a digit too few",
             "21098765432".to_string(),
-            "InvalidInputException",
-            Some(CATALOG_ID_INVALID),
+            "EntityNotFoundException",
+            Some(CATALOG_NOT_FOUND),
         ),
     ] {
         let (status, body) = call(
