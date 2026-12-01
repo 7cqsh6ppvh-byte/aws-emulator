@@ -65,14 +65,6 @@ pub const ORDER_DESC: &str = "DESC";
 /// emulator stands in for, so no other kind of identity records an event here.
 pub const JOURNAL_USER_TYPE_IAM: &str = "IAM";
 
-/// The refusal message a journal listing answers with when the `nextToken` it was
-/// given is not one this service issued.
-///
-/// Wholly FIXED text, with no variable part: it is how the service words this class
-/// of refusal, so the token is not echoed back and no member is named. The recorded
-/// refusal of a made-up token on this listing carries exactly these words.
-pub const JOURNAL_INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token format";
-
 /// The journal record a pagination token this service issued over one execution's
 /// journal resumes after, or `None` when the token is not one it issued.
 ///

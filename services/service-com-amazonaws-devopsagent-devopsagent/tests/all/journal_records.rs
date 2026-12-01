@@ -40,7 +40,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_devopsagent_devopsagent::state::{
-    ACCESS_DENIED_MESSAGE, JOURNAL_INVALID_PAGINATION_TOKEN_MESSAGE,
+    ACCESS_DENIED_MESSAGE, INVALID_PAGINATION_TOKEN_MESSAGE,
     JOURNAL_RECORD_TYPE_EXECUTION_CREATED, JOURNAL_RECORD_TYPE_EXECUTION_UPDATED,
     JOURNAL_USER_TYPE_IAM, ORDER_ASC, ORDER_DESC,
 };
@@ -876,8 +876,8 @@ async fn journal_listing_refuses_a_next_token_it_never_issued() {
         let fields = answer["fieldList"].clone();
         assert_eq!(
             answer["message"],
-            json!(JOURNAL_INVALID_PAGINATION_TOKEN_MESSAGE),
-            "case {case:?}: the refusal reports {:?}, not {JOURNAL_INVALID_PAGINATION_TOKEN_MESSAGE:?}",
+            json!(INVALID_PAGINATION_TOKEN_MESSAGE),
+            "case {case:?}: the refusal reports {:?}, not {INVALID_PAGINATION_TOKEN_MESSAGE:?}",
             answer["message"]
         );
         assert!(

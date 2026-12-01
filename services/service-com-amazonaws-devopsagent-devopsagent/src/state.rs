@@ -877,6 +877,20 @@ impl AgentSpaceRecord {
         (!self.tags.is_empty()).then(|| self.tags.clone())
     }
 
+    /// The Triggers of this AgentSpace in a stable order: by `triggerId`.
+    ///
+    /// A Trigger identifier is opaque (a goal identifier, whose body is a UUID), so
+    /// this order is not creation order — the model promises none for
+    /// `ListTriggers` — but it IS a total order over the Triggers the space holds
+    /// that no later create or delete reshuffles, which is what lets an opaque
+    /// pagination token resume at a position in it by naming the identifier it
+    /// stopped after.
+    pub fn triggers_ordered(&self) -> Vec<&TriggerRecord> {
+        let mut ordered: Vec<&TriggerRecord> = self.triggers.values().collect();
+        ordered.sort_by(|a, b| a.trigger_id.cmp(&b.trigger_id));
+        ordered
+    }
+
     /// Record that this AgentSpace changed at `now`.
     ///
     /// `AgentSpace$updatedAt` is "the timestamp when the resource was last updated",
@@ -2058,6 +2072,14 @@ fn token_key(scope: &str, client_token: &str) -> String {
 /// did not issue is rejected instead of being read as a resume point.
 const PAGE_TOKEN_PREFIX: &str = "v1:";
 
+/// The refusal message a listing answers with when the `nextToken` it was given is
+/// not one this service issued.
+///
+/// Wholly FIXED text, with no variable part: it is how this service words this
+/// class of refusal on every listing, so the token is not echoed back and no member
+/// is named. The recorded refusal of a made-up token carries exactly these words.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token format";
+
 /// The hex width of the sequence a minted id carries, which is what tells a
 /// minted id from a value that merely starts with the same prefix.
 const MINTED_SEQUENCE_WIDTH: usize = 16;
@@ -2109,6 +2131,18 @@ fn decode_minted_token(token: &str, kind: &str) -> Option<String> {
     let names_a_minted_id =
         sequence.len() == MINTED_SEQUENCE_WIDTH && sequence.chars().all(|c| c.is_ascii_hexdigit());
     names_a_minted_id.then_some(cursor)
+}
+
+/// The Trigger a pagination token this service issued over one agent space's
+/// Triggers resumes after, or `None` when the token is not one it issued.
+///
+/// A cursor in that listing names a Trigger by the identifier that names it, which
+/// is a goal identifier ([`is_goal_id`]), so a token that decodes to anything else
+/// is rejected rather than read as a resume point past every stored Trigger.
+pub fn decode_trigger_token(token: &str) -> Option<String> {
+    let body = token.strip_prefix(PAGE_TOKEN_PREFIX)?;
+    let cursor = String::from_utf8(hex::decode(body).ok()?).ok()?;
+    is_goal_id(&cursor).then_some(cursor)
 }
 
 /// The agent space a pagination token this service issued over the account's

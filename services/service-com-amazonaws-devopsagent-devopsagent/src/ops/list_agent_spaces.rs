@@ -165,17 +165,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let _ = &input.included_data;
 
         // A `nextToken` this service did not issue cannot name a position in the
-        // listing: refuse it with the modelled client error.
+        // listing: refuse it with the modelled client error, in the words this
+        // service words that refusal in. The refusal names no member and echoes no
+        // value: the token is not a violation of a modelled constraint on the
+        // member, so there is no field to report one against.
         let resume_after = match input.next_token.as_deref() {
             None => None,
             Some(token) => Some(crate::state::decode_next_token(token).ok_or_else(|| {
                 ListAgentSpacesErrorModeled::ValidationException(ValidationException {
-                    message: "nextToken is not a pagination token issued by this service"
-                        .to_string(),
-                    field_list: Some(vec![ValidationExceptionField {
-                        path: "nextToken".to_string(),
-                        message: "malformed pagination token".to_string(),
-                    }]),
+                    message: crate::state::INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+                    field_list: None,
                 })
             })?),
         };

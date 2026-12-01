@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_devopsagent_devopsagent::state::{
-    ACCESS_DENIED_MESSAGE, MAX_ASSET_VERSIONS_RETAINED,
+    ACCESS_DENIED_MESSAGE, INVALID_PAGINATION_TOKEN_MESSAGE, MAX_ASSET_VERSIONS_RETAINED,
 };
 
 /// A SigV4 credential scope naming this service's signing name (`aidevops`), which
@@ -605,7 +605,7 @@ async fn an_unreachable_space_or_a_foreign_token_is_refused() {
             query: "?nextToken=not-a-token".to_string(),
             status: 400,
             code: "ValidationException",
-            message: "nextToken is not a pagination token issued by this service".to_string(),
+            message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
         },
         Refusal {
             case: "a nextToken with the right prefix but no cursor",
@@ -614,7 +614,7 @@ async fn an_unreachable_space_or_a_foreign_token_is_refused() {
             query: "?nextToken=v1:zzzz".to_string(),
             status: 400,
             code: "ValidationException",
-            message: "nextToken is not a pagination token issued by this service".to_string(),
+            message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
         },
         Refusal {
             case: "a nextToken issued for another listing",
@@ -628,7 +628,7 @@ async fn an_unreachable_space_or_a_foreign_token_is_refused() {
             ),
             status: 400,
             code: "ValidationException",
-            message: "nextToken is not a pagination token issued by this service".to_string(),
+            message: INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
         },
     ];
 

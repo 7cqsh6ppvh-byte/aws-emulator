@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTriggers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTriggers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTriggers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the Triggers one AgentSpace holds out of [`crate::state`], a
+//! page at a time, and writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -117,6 +110,13 @@ impl From<ListTriggersErrorModeled> for ListTriggersError {
     }
 }
 
+/// The page size a request that names no `maxResults` is served.
+///
+/// CHOSEN: `maxResults` carries `@range(1..100)` and no `@default`, so the model
+/// states no default; the largest page it admits is what a request that asks for no
+/// bound gets.
+const DEFAULT_MAX_RESULTS: usize = 100;
+
 /// The `ListTriggers` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -153,18 +153,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTriggers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTriggersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTriggersErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // `maxResults` carries `@range(1..100)`, so a value outside the range is
+        // refused before this handler runs; a request that names none is served
+        // `DEFAULT_MAX_RESULTS`.
+        let page_size = input
+            .max_results
+            .map_or(DEFAULT_MAX_RESULTS, |max| max.max(1) as usize);
+
+        // A `nextToken` this service did not issue cannot name a position in the
+        // listing: refuse it with the modelled client error, in the words this
+        // service words that refusal in. The refusal names no member and echoes no
+        // value: the token is not a violation of a modelled constraint on the
+        // member, so there is no field to report one against.
+        let resume_after = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_trigger_token(token).ok_or_else(|| {
+                ListTriggersErrorModeled::ValidationException(ValidationException {
+                    message: crate::state::INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+                    field_list: None,
+                })
+            })?),
+        };
+
+        // `@readonly`: the listing is computed from state and writes nothing.
+        let store = state.lock();
+
+        // A Trigger is reachable only through the agent space that owns it, and the
+        // caller is authorised against that space before anything inside it can be
+        // known, so an `agentSpaceId` that resolves to no space fails CLOSED rather
+        // than disclosing which spaces exist.
+        let space = store.agent_spaces.get(&input.agent_space_id).ok_or_else(|| {
+            ListTriggersErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+            })
+        })?;
+
+        // The Triggers of the space in their stable order, resumed after the cursor
+        // and narrowed to the status the request asks for.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTriggers"))
+        // The cursor is exclusive, and the position is found by comparison rather
+        // than by an index baked into the token, so a cursor whose Trigger is gone
+        // resumes at the next identifier still stored.
+        //
+        // `status` filters "results to Triggers in this status", and `TriggerStatus`
+        // is a free-form string this service stores as the create gave it, so a
+        // request naming one is served exactly the Triggers whose stored status is
+        // that value — a status no stored Trigger is in selects none rather than
+        // failing.
+        let mut listed = space
+            .triggers_ordered()
+            .into_iter()
+            .filter(|record| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|cursor| record.trigger_id.as_str() > cursor)
+            })
+            .filter(|record| {
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|status| record.status == status)
+            });
+        let items: Vec<Trigger> = listed
+            .by_ref()
+            .take(page_size)
+            .map(crate::state::TriggerRecord::to_api)
+            .collect();
+        // A `nextToken` is issued only when a Trigger follows the page just served,
+        // so the last page of a listing carries none.
+        let next_token = items
+            .last()
+            .filter(|_| listed.next().is_some())
+            .map(|last| crate::state::encode_next_token(&last.trigger_id));
+
+        Ok(ListTriggersOutput { items, next_token })
     }
 }
