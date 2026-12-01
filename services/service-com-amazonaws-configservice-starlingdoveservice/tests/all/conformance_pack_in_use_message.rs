@@ -42,7 +42,11 @@ const REFUSED_RULE: &str = "the-refused-rule";
 /// The message `PutConformancePack` must answer for a pack named `name` whose workflow
 /// is in flight, written out here rather than read from the service's own helper so this
 /// suite PINS the wording instead of restating it.
-fn in_use_message(name: &str) -> String {
+///
+/// `pub(crate)` because every suite that pins the refusal of a pack held by a workflow
+/// expects the one wording (`conformance_pack_workflow_gate` is the other one), so the
+/// text it is pinned to lives in ONE place.
+pub(crate) fn in_use_message(name: &str) -> String {
     format!(
         "A workflow is currently in progress for the Conformance Pack: {name}. Please try later."
     )
