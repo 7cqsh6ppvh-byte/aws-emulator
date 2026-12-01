@@ -22,10 +22,11 @@
 //!   share a key; the WHOLE value is the standard-alphabet base64 encoding of the key's raw
 //!   bytes and nothing else — no envelope, member name, quoting or surrounding whitespace — so
 //!   the strict decode the documented way of retrieving a cluster's key pipes it through yields
-//!   the key;
+//!   the key; the version the cluster reports is the secret's CURRENT one, and a `VersionId`
+//!   the secret holds no version under names no value;
 //! * the keys are the CLUSTER's: a read never changes or re-mints them, an update that turns
 //!   the REST API on adds the JWT key without touching the shared key, and deleting the cluster
-//!   releases both secrets;
+//!   releases both secrets, after which the read of either key is refused;
 //! * a key is reported for a daemon the cluster RUNS, so an update that turns the REST API OFF
 //!   takes `jwtAuth` back off the cluster — exactly as it stops publishing that daemon's
 //!   endpoint — and releases the secret that key lived in, while the shared key stays.
@@ -42,6 +43,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aws_sdk_secretsmanager::error::ProvideErrorMetadata;
+use aws_sdk_secretsmanager::operation::get_secret_value::GetSecretValueError;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1020,4 +1023,175 @@ async fn deleting_a_cluster_releases_the_secrets_its_keys_lived_in() {
     .await;
     released_secret(&secrets, case, &auth_arn).await;
     released_secret(&secrets, case, &jwt_arn).await;
+}
+
+/// `VersionId` values no version of a cluster's key secret carries, each within the width the
+/// member declares (`SecretVersionIdType`, length 32..64, "This value is typically a UUID-type
+/// value with 32 hexadecimal digits" —
+/// `smithy_query(query="shape",shape="SecretVersionIdType",model_path="services/service-com-amazonaws-secretsmanager-secretsmanager/smithy-model/com-amazonaws-secretsmanager-secretsmanager.json")`).
+///
+/// The rows differ along the FORM an unknown id can take and along the member's published
+/// bounds: the 32 hexadecimal digits the member documents (its lower bound), the 36-character
+/// rendering a version id is actually written as, and the 64 characters its upper bound allows.
+/// None can collide with a version this emulator staked, which is 16 bytes of entropy rendered
+/// as a UUID.
+fn unknown_version_ids() -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "the 32 hexadecimal digits the member documents",
+            "0".repeat(32),
+        ),
+        (
+            "the 36-character rendering a version id is written as",
+            "00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        (
+            "the 64 characters the member's upper bound allows",
+            "f".repeat(64),
+        ),
+    ]
+}
+
+/// The error one refused `GetSecretValue` answered, asserted to be the not-found refusal
+/// carrying `message`.
+fn asserted_not_found(case: &str, how: &str, refused: GetSecretValueError, message: &str) {
+    assert_eq!(
+        ProvideErrorMetadata::code(&refused),
+        Some("ResourceNotFoundException"),
+        "case {case:?}: expected the read by {how} to be refused as not found, got {refused:?}"
+    );
+    assert_eq!(
+        ProvideErrorMetadata::message(&refused),
+        Some(message),
+        "case {case:?}: expected the read by {how} to answer {message:?}, got {refused:?}"
+    );
+}
+
+/// The whole documented procedure for retrieving a cluster's key, over a TABLE of the members a
+/// cluster reports a key by: the version the cluster reports is the secret's current one, the
+/// value read at that version is the bare base64 key the procedure pipes through a decoder, a
+/// `VersionId` the secret holds no version under is refused, and once the cluster is gone the
+/// read of its key is refused too.
+#[tokio::test]
+async fn the_documented_cluster_key_retrieval_resolves_decodes_and_is_refused_after_delete() {
+    let router = emulator();
+    let secrets = secrets_manager(&router);
+    let case = "the documented retrieval of a cluster's keys";
+    let cluster = "keys-documented-retrieval";
+
+    let created = ok(
+        &router,
+        case,
+        "CreateCluster",
+        create_request(&KeyCase {
+            case,
+            cluster,
+            // A cluster whose Slurm REST API is on reports BOTH keys, so the table below spans
+            // the shared Slurm key and the JWT key.
+            slurm: Some(json!({ "slurmRest": { "mode": "STANDARD" } })),
+            jwt_key: true,
+        }),
+    )
+    .await;
+    let cluster_id = created["cluster"]["id"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let settled = active_cluster(&router, case, cluster).await;
+
+    let mut reported: Vec<(&str, String)> = Vec::new();
+    for key_member in ["authKey", "jwtAuth"] {
+        let (secret_arn, secret_version) = reported_key(&settled, key_member);
+
+        // The secret is PCS's own, holds the key the cluster reports, and holds it as the bare
+        // base64 value the documented procedure decodes.
+        asserted_secret(
+            &secrets,
+            case,
+            &cluster_id,
+            (&secret_arn, &secret_version),
+            key_member,
+        )
+        .await;
+
+        // The version the cluster reports is the secret's CURRENT version, which is why the
+        // documented read resolves that value whether it names the version or the label.
+        let described = secrets
+            .describe_secret()
+            .secret_id(&secret_arn)
+            .send()
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: Secrets Manager holds no secret at {secret_arn}: {error}")
+            });
+        let stages: Vec<String> = described
+            .version_ids_to_stages()
+            .and_then(|staged| staged.get(&secret_version))
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(
+            stages,
+            vec![CURRENT_VERSION_STAGE.to_string()],
+            "case {case:?}: expected {key_member:?}'s version {secret_version} to carry only \
+             {CURRENT_VERSION_STAGE:?}, got {stages:?}"
+        );
+
+        // A `VersionId` the secret holds no version under names no value, in every form such an
+        // id can take.
+        for (how, version_id) in unknown_version_ids() {
+            let refused = secrets
+                .get_secret_value()
+                .secret_id(&secret_arn)
+                .version_id(&version_id)
+                .send()
+                .await
+                .err()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: expected the read of {key_member:?} at {how} \
+                         ({version_id}) to be refused"
+                    )
+                });
+            asserted_not_found(
+                case,
+                how,
+                refused.into_service_error(),
+                &service_com_amazonaws_secretsmanager_secretsmanager::state::value_version_not_found_message(
+                    &version_id,
+                ),
+            );
+        }
+        reported.push((key_member, secret_arn));
+    }
+
+    // The keys go with the cluster: once it is gone, its secrets are gone and the read the
+    // documented procedure makes is refused rather than answering stale key material.
+    ok(
+        &router,
+        case,
+        "DeleteCluster",
+        json!({ "clusterIdentifier": cluster }),
+    )
+    .await;
+    for (key_member, secret_arn) in &reported {
+        released_secret(&secrets, case, secret_arn).await;
+        let refused = secrets
+            .get_secret_value()
+            .secret_id(secret_arn)
+            .send()
+            .await
+            .err()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the read of {key_member:?}'s released secret \
+                     {secret_arn} to be refused"
+                )
+            });
+        asserted_not_found(
+            case,
+            "the released secret's own ARN",
+            refused.into_service_error(),
+            service_com_amazonaws_secretsmanager_secretsmanager::state::SECRET_NOT_FOUND_MESSAGE,
+        );
+    }
 }
