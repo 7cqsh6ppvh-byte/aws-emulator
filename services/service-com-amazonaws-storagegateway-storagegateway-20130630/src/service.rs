@@ -41,9 +41,11 @@
 //! do not write it; editing the entry would let this file drift from the model.
 //!
 //! Beside those seams, [`authorization`] holds the IAM decision every implemented
-//! operation of this service takes before it reads or writes state.
+//! operation of this service takes before it reads or writes state, and
+//! [`invalid_input`] the words this service puts a boundary refusal in.
 
 pub mod authorization;
+pub mod invalid_input;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -57,6 +59,11 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The input-validation front door every modelled operation is served behind, so a
+    /// request that omits more than one required member is refused with all of them
+    /// named. Held on the service because `override_operation` returns a BORROW: it is
+    /// built once here, never per request. See [`invalid_input`].
+    invalid_input: invalid_input::InvalidInput<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -66,6 +73,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            invalid_input: invalid_input::InvalidInput::new(),
         }
     }
 }
@@ -92,26 +100,32 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every request that names a modelled operation is served behind this
+        // service's input-validation front door, which refuses a request naming ALL
+        // of its wrong fields and otherwise hands it straight to the generated
+        // operation this table would have resolved. See [`invalid_input`] for why the
+        // refusal seam below cannot do it alone.
+        //
+        // A request whose key names no modelled operation is left alone, so the
+        // router's own routing failure answers it exactly as before.
+        let key = self.entry.wire_protocol(req).protocol().routing_key(req).ok()?;
+        self.entry.routing_table().get(key)?;
+        Some(&self.invalid_input)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it.
+        //
+        // Storage Gateway does not state such a refusal in the shared framework
+        // form that counts the breaks and quotes the value and the requirement:
+        // it names the wrong request fields in one sentence and nothing else.
+        // That sentence, and the wire error code it is carried under, both come
+        // from [`invalid_input`], which is where they are written down once for
+        // the whole service; it answers `None` for an authentication refusal,
+        // whose 403 is the framework's to word.
+        invalid_input::refused(refusal)
     }
 
     fn override_routing_error(

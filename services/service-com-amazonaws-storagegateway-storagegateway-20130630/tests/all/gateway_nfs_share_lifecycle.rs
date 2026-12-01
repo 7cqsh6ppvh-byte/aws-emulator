@@ -12,6 +12,11 @@
 //! The request harness here ([`emulator`], [`call`], [`Answer`] and the signing constants)
 //! is `pub(crate)`, so a sibling suite in this target drives the same emulator the same
 //! way rather than building a second one.
+//!
+//! The second rule under test is the one this service states for a request it refuses
+//! BEFORE any handler runs — a member absent or a value outside a constraint the model
+//! declares — which is a service-wide rule rather than one operation's, and so is checked
+//! over operations from across the service at the end of this suite.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -1693,4 +1698,353 @@ async fn the_store_is_bounded_so_a_caller_cannot_grow_it_without_end() {
         "case page ceiling: shares remain, so NextMarker must name where to continue, got {:?}",
         oversized.body["NextMarker"]
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// How this service states a request whose input broke the rules its model declares.
+//
+// The rule holds for the whole service rather than for one operation: a request that
+// breaks a constraint the model declares on an input member — a required member absent, a
+// value outside a `@length` or `@range` bound, a value no `@pattern` or enum admits — is
+// refused with HTTP 400, and the refusal's `message` is the fixed sentence
+// "The following request fields contain invalid input: " followed by the comma-separated
+// request fields that were wrong (as the API spells them) and a ".". Nothing else varies:
+// no submitted value, no bound and no expression appears, and every wrong field of one
+// request is named in that one sentence.
+// ---------------------------------------------------------------------------------------
+
+/// The fixed half of that sentence. Spelled out here rather than imported, so wording the
+/// implementation changes fails this test.
+const INVALID_INPUT_PREFIX: &str = "The following request fields contain invalid input: ";
+
+/// The wire error code a refusal taken BEFORE any handler runs carries: the shared
+/// validation layer's own code, rather than the modelled client error
+/// [`INVALID_GATEWAY_REQUEST`] a handler's own refusal carries. Spelled out here so a
+/// change to it fails this test.
+const BOUNDARY_REFUSAL: &str = "ValidationException";
+
+/// A `GatewayARN` inside `GatewayARN`'s 50..500 — a well-formed value, so a row that
+/// carries it is refused for its OTHER member alone.
+fn well_formed_gateway_arn() -> String {
+    format!("arn:aws:storagegateway:{REGION}:{ACCOUNT_ID}:gateway/sgw-00001111")
+}
+
+/// A `TapeARN` inside `TapeARN`'s 50..500 and matching its pattern (whose tape id segment
+/// is `[0-9A-Z]{5,16}`).
+fn well_formed_tape_arn() -> String {
+    format!("arn:aws:storagegateway:{REGION}:{ACCOUNT_ID}:tape/TAPE00001111")
+}
+
+/// The request fields one refusal named, parsed back out of the whole `message`.
+///
+/// Parsing the ENTIRE message is what makes this an assertion about the wording: the
+/// prefix, the `, ` separator and the terminating `.` have to be exactly right, and
+/// nothing can be left over for a submitted value, a bound or an expression to hide in.
+fn named_fields<'a>(answer: &'a Answer, case: &str) -> BTreeSet<&'a str> {
+    let message = answer.message();
+    let listed = message
+        .strip_prefix(INVALID_INPUT_PREFIX)
+        .and_then(|rest| rest.strip_suffix('.'))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case}: expected a message of the form \
+                 \"{INVALID_INPUT_PREFIX}<fields>.\", got {message:?}"
+            )
+        });
+    listed.split(", ").collect()
+}
+
+/// One malformed request, and the request fields the refusal must name.
+///
+/// The rows differ along everything the rule generalises over: the constraint class
+/// broken (a required member absent, below / above a `@length` bound, below / above a
+/// `@range` bound, outside a `@pattern`, outside an enum's value set), the operation, the
+/// number of wrong fields in one request, and the spelling of the field named (`tapeARN`
+/// and `poolARN`, whose lowerCamel keeps an all-capitals suffix, beside `poolName` and
+/// `limit`). Every member, bound and value set cited comes from this service's Smithy
+/// model.
+struct InvalidInputCase {
+    name: &'static str,
+    operation: &'static str,
+    request: Value,
+    fields: &'static [&'static str],
+}
+
+fn invalid_input_cases() -> Vec<InvalidInputCase> {
+    vec![
+        InvalidInputCase {
+            name: "RetrieveTapeRecoveryPoint, a TapeARN outside its pattern",
+            operation: "RetrieveTapeRecoveryPoint",
+            request: json!({
+                // The tape id segment is lower-cased, which `TapeARN`'s
+                // `[0-9A-Z]{5,16}` does not admit; the length is inside 50..500.
+                "TapeARN": format!(
+                    "arn:aws:storagegateway:{REGION}:{ACCOUNT_ID}:tape/tape00001111"
+                ),
+                "GatewayARN": well_formed_gateway_arn(),
+            }),
+            fields: &["tapeARN"],
+        },
+        InvalidInputCase {
+            name: "RetrieveTapeRecoveryPoint, no TapeARN at all",
+            operation: "RetrieveTapeRecoveryPoint",
+            request: json!({ "GatewayARN": well_formed_gateway_arn() }),
+            fields: &["tapeARN"],
+        },
+        InvalidInputCase {
+            name: "RetrieveTapeRecoveryPoint, a 501-character TapeARN, one past the maximum",
+            operation: "RetrieveTapeRecoveryPoint",
+            request: json!({
+                "TapeARN": "A".repeat(501),
+                "GatewayARN": well_formed_gateway_arn(),
+            }),
+            fields: &["tapeARN"],
+        },
+        InvalidInputCase {
+            name: "RetrieveTapeRecoveryPoint, both members wrong at once",
+            operation: "RetrieveTapeRecoveryPoint",
+            request: json!({
+                "TapeARN": format!(
+                    "arn:aws:storagegateway:{REGION}:{ACCOUNT_ID}:tape/tape00001111"
+                ),
+                "GatewayARN": "arn:aws:storagegateway:eu-west-1:0:gateway/g",
+            }),
+            fields: &["tapeARN", "gatewayARN"],
+        },
+        InvalidInputCase {
+            name: "RetrieveTapeRecoveryPoint, neither required member at all",
+            operation: "RetrieveTapeRecoveryPoint",
+            request: json!({}),
+            fields: &["gatewayARN", "tapeARN"],
+        },
+        InvalidInputCase {
+            name: "CreateTapePool, neither required member at all",
+            operation: "CreateTapePool",
+            request: json!({}),
+            fields: &["poolName", "storageClass"],
+        },
+        InvalidInputCase {
+            name: "ActivateGateway, none of its four required members",
+            operation: "ActivateGateway",
+            request: json!({}),
+            fields: &[
+                "activationKey",
+                "gatewayName",
+                "gatewayRegion",
+                "gatewayTimezone",
+            ],
+        },
+        InvalidInputCase {
+            name: "DescribeGatewayInformation, a GatewayARN under its 50-character minimum",
+            operation: "DescribeGatewayInformation",
+            request: json!({ "GatewayARN": "arn:aws:storagegateway:eu-west-1:0:gateway/g" }),
+            fields: &["gatewayARN"],
+        },
+        InvalidInputCase {
+            name: "DescribeGatewayInformation, no GatewayARN at all",
+            operation: "DescribeGatewayInformation",
+            request: json!({}),
+            fields: &["gatewayARN"],
+        },
+        InvalidInputCase {
+            name: "DeleteTapePool, a PoolARN under its 50-character minimum",
+            operation: "DeleteTapePool",
+            request: json!({ "PoolARN": "arn:aws:storagegateway:eu-west-1:0:tapepool/p" }),
+            fields: &["poolARN"],
+        },
+        InvalidInputCase {
+            name: "CreateTapePool, an empty PoolName",
+            operation: "CreateTapePool",
+            // `PoolName` is `@length(1..100)` and its pattern requires one non-space
+            // character, so the empty string breaks both — and is still ONE wrong field.
+            request: json!({ "PoolName": "", "StorageClass": "GLACIER" }),
+            fields: &["poolName"],
+        },
+        InvalidInputCase {
+            name: "CreateTapePool, a 101-character PoolName, one past the maximum",
+            operation: "CreateTapePool",
+            request: json!({ "PoolName": "n".repeat(101), "StorageClass": "GLACIER" }),
+            fields: &["poolName"],
+        },
+        InvalidInputCase {
+            name: "CreateTapePool, a StorageClass outside TapeStorageClass",
+            operation: "CreateTapePool",
+            // `TapeStorageClass` admits `DEEP_ARCHIVE` and `GLACIER`.
+            request: json!({ "PoolName": "archive", "StorageClass": "STANDARD" }),
+            fields: &["storageClass"],
+        },
+        InvalidInputCase {
+            name: "CreateTapePool, 36501 retention-lock days, one past the maximum",
+            operation: "CreateTapePool",
+            request: json!({
+                "PoolName": "archive",
+                "StorageClass": "GLACIER",
+                "RetentionLockType": "GOVERNANCE",
+                "RetentionLockTimeInDays": 36_501,
+            }),
+            fields: &["retentionLockTimeInDays"],
+        },
+        InvalidInputCase {
+            name: "CreateTapePool, -1 retention-lock days, one below the minimum",
+            operation: "CreateTapePool",
+            request: json!({
+                "PoolName": "archive",
+                "StorageClass": "GLACIER",
+                "RetentionLockTimeInDays": -1,
+            }),
+            fields: &["retentionLockTimeInDays"],
+        },
+        InvalidInputCase {
+            name: "ActivateGateway, two members wrong and two well formed",
+            operation: "ActivateGateway",
+            // `ActivationKey` is `@length(1..50)` and `GatewayTimezone` `@length(3..10)`.
+            request: json!({
+                "ActivationKey": "",
+                "GatewayName": "two-wrong-members",
+                "GatewayTimezone": "G",
+                "GatewayRegion": REGION,
+            }),
+            fields: &["activationKey", "gatewayTimezone"],
+        },
+        InvalidInputCase {
+            name: "DescribeTapeRecoveryPoints, a Limit of 0, one below the minimum",
+            operation: "DescribeTapeRecoveryPoints",
+            request: json!({ "GatewayARN": well_formed_gateway_arn(), "Limit": 0 }),
+            fields: &["limit"],
+        },
+        InvalidInputCase {
+            name: "ListTapePools, an empty Marker",
+            operation: "ListTapePools",
+            request: json!({ "Marker": "" }),
+            fields: &["marker"],
+        },
+    ]
+}
+
+/// A request that breaks a modelled constraint is refused as this service's one client
+/// error, with the one sentence that names every wrong request field and nothing else.
+#[tokio::test]
+async fn a_malformed_request_names_its_wrong_fields_in_one_sentence() {
+    let router = emulator();
+
+    for case in invalid_input_cases() {
+        let InvalidInputCase {
+            name,
+            operation,
+            request,
+            fields,
+        } = case;
+        let answer = call(&router, operation, request).await;
+        assert_eq!(
+            answer.status, 400,
+            "case {name}: expected HTTP 400 from {operation}, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            BOUNDARY_REFUSAL,
+            "case {name}: expected {BOUNDARY_REFUSAL}, got {:?}",
+            answer.body
+        );
+        let named = named_fields(&answer, name);
+        let expected: BTreeSet<&str> = fields.iter().copied().collect();
+        assert_eq!(
+            named, expected,
+            "case {name}: expected exactly the wrong fields {expected:?} named, got {named:?}"
+        );
+    }
+}
+
+/// The sentence, WHOLE, for one wrong field and for several: the fixed prefix, the fields
+/// in name order separated by ", ", and the terminating "." — with nothing of the
+/// submitted values in it.
+#[tokio::test]
+async fn the_whole_sentence_lists_the_wrong_fields_in_name_order() {
+    let router = emulator();
+
+    // The second row's fields are declared TapeARN-then-GatewayARN by the input shape, so
+    // a sentence in declaration order would read the other way round.
+    let whole: Vec<(&str, Value, &str)> = vec![
+        (
+            "one wrong field",
+            json!({
+                "TapeARN": format!(
+                    "arn:aws:storagegateway:{REGION}:{ACCOUNT_ID}:tape/tape00001111"
+                ),
+                "GatewayARN": well_formed_gateway_arn(),
+            }),
+            "The following request fields contain invalid input: tapeARN.",
+        ),
+        (
+            "both required members omitted",
+            json!({}),
+            "The following request fields contain invalid input: gatewayARN, tapeARN.",
+        ),
+        (
+            "both members present and both wrong",
+            json!({
+                "TapeARN": format!(
+                    "arn:aws:storagegateway:{REGION}:{ACCOUNT_ID}:tape/tape00001111"
+                ),
+                "GatewayARN": "arn:aws:storagegateway:eu-west-1:0:gateway/g",
+            }),
+            "The following request fields contain invalid input: gatewayARN, tapeARN.",
+        ),
+    ];
+
+    for (case, request, expected) in whole {
+        let answer = call(&router, "RetrieveTapeRecoveryPoint", request).await;
+        assert_eq!(
+            answer.message(),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            answer.body
+        );
+    }
+}
+
+/// A request whose members all satisfy their modelled constraints is NOT refused that
+/// way — whatever the operation then answers.
+#[tokio::test]
+async fn a_well_formed_request_is_not_refused_as_invalid_input() {
+    let router = emulator();
+
+    // One operation per input shape above whose members can all be satisfied without any
+    // stored resource: each reaches past the boundary, so none may carry the sentence.
+    let well_formed: Vec<(&str, Value)> = vec![
+        (
+            "RetrieveTapeRecoveryPoint",
+            json!({
+                "TapeARN": well_formed_tape_arn(),
+                "GatewayARN": well_formed_gateway_arn(),
+            }),
+        ),
+        (
+            "DescribeGatewayInformation",
+            json!({ "GatewayARN": well_formed_gateway_arn() }),
+        ),
+        (
+            "DescribeTapeRecoveryPoints",
+            json!({ "GatewayARN": well_formed_gateway_arn(), "Limit": 1 }),
+        ),
+        (
+            "CreateTapePool",
+            json!({
+                "PoolName": "well-formed",
+                "StorageClass": "GLACIER",
+                "RetentionLockTimeInDays": 0,
+            }),
+        ),
+        ("ListTapePools", json!({ "Marker": "m" })),
+    ];
+
+    for (operation, request) in well_formed {
+        let answer = call(&router, operation, request.clone()).await;
+        assert!(
+            !answer.message().starts_with(INVALID_INPUT_PREFIX),
+            "case {operation} {request:?}: a well-formed request must not be refused as \
+             invalid input, got {:?}",
+            answer.body
+        );
+    }
 }
