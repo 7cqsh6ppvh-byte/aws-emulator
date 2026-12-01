@@ -1003,6 +1003,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // `terminated` once its due instant has passed, whether or not anybody called again —
         // the same contract as the route above.
         self.materialize_due_client_vpn_connections(now);
+        // The clock-owed REMOVAL of a client connection: one that ended further back than the
+        // window a describe of an endpoint's connections reports left the endpoint at that
+        // instant whether or not anybody called, so neither a report nor a terminate can still
+        // see it.
+        self.purge_expired_client_vpn_connections(SystemTime::now());
         // An authorization rule `AuthorizeClientVpnIngress` answered as `authorizing` is
         // `active` once its due instant has passed, whether or not anybody called again —
         // the same contract as the client connection above.

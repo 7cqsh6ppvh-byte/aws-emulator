@@ -47,6 +47,18 @@ pub const CLIENT_VPN_CONNECTION_STATUS_TERMINATING: &str = "terminating";
 /// [`ComAmazonawsEc2Amazonec2State::materialize_due_transitions`]).
 pub const CLIENT_VPN_CONNECTION_STATUS_TERMINATED: &str = "terminated";
 
+/// How long after it ended a client connection is still part of what a describe of an
+/// endpoint's connections answers: 60 minutes.
+///
+/// "Describes active client connections and connections that have been terminated WITHIN THE
+/// LAST 60 MINUTES for the specified Client VPN endpoint"
+/// (`smithy_query(query="doc",shape="DescribeClientVpnConnections")`) — the window is
+/// published by the operation that reports them, so it is spelled here once, beside the store
+/// it bounds, rather than in that handler: a connection whose end is further back than this is
+/// no longer a connection of the endpoint at all, so nothing can report it and nothing can act
+/// on it.
+pub const CLIENT_VPN_CONNECTION_REPORTING_WINDOW: Duration = Duration::from_secs(60 * 60);
+
 /// `InvalidClientVpnConnection.IdNotFound` (HTTP 400): the request named a connection id the
 /// Client VPN endpoint holds no client connection for, which is the code AWS's EC2 error
 /// catalogue documents for a Client VPN connection id it cannot resolve.
@@ -122,6 +134,15 @@ pub struct ClientVpnConnectionRecord {
     /// The `ClientVpnConnectionStatusCode` the clock owes this connection while it is still
     /// transient (`terminating` -> `terminated`); `None` once it has been applied.
     pub pending: Option<PendingStateMove>,
+    /// When this connection ended, for the one thing the stored instant decides: whether the
+    /// connection is still inside [`CLIENT_VPN_CONNECTION_REPORTING_WINDOW`]. `None` while the
+    /// client is still connected.
+    ///
+    /// Kept beside the modelled view rather than read back out of it, because
+    /// `ClientVpnConnection$ConnectionEndTime` is a rendered civil date and time
+    /// ([`client_vpn_connection_time`]) — a string the store would have to re-parse to compare
+    /// against a clock.
+    pub ended_at: Option<SystemTime>,
 }
 
 /// What one client connection is written with: the endpoint the client connected to, who
@@ -253,6 +274,7 @@ impl ComAmazonawsEc2Amazonec2State {
             ClientVpnConnectionRecord {
                 view,
                 pending: None,
+                ended_at: None,
             },
         );
         Some(stored)
@@ -335,6 +357,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // writes onto a stored endpoint. The bounds belong to the writers that add a RECORD.
         let charge = ended_at.len();
         record.view.connection_end_time = Some(ended_at);
+        record.ended_at = Some(at);
         record.view.status = Some(client_vpn_connection_status(
             CLIENT_VPN_CONNECTION_STATUS_TERMINATING,
         ));
@@ -346,6 +369,36 @@ impl ComAmazonawsEc2Amazonec2State {
             client_vpn_connection_status(&previous),
             client_vpn_connection_status(CLIENT_VPN_CONNECTION_STATUS_TERMINATING),
         ))
+    }
+
+    /// Forget every client connection whose end is further back than
+    /// [`CLIENT_VPN_CONNECTION_REPORTING_WINDOW`] at `now`.
+    ///
+    /// A removal the CLOCK owes the record: a describe of an endpoint's connections answers
+    /// "active client connections and connections that have been terminated within the last 60
+    /// minutes" (`DescribeClientVpnConnections`), so a connection that ended before that window
+    /// left the endpoint at its own instant whether or not anybody called —
+    /// [`Self::materialize_due_transitions`] applies it, exactly as it applies the permanent
+    /// deletion the clock owes a Recycle Bin entry ([`Self::purge_expired_recycled_images`]).
+    ///
+    /// The bytes the forgotten connection was charged are given back in full: this store holds
+    /// the modelled view the charge was computed from, so recomputing it
+    /// ([`client_vpn_connection_payload_bytes`]) gives back exactly what the insert and the
+    /// termination together added, and never more.
+    pub(crate) fn purge_expired_client_vpn_connections(&mut self, now: SystemTime) {
+        let mut released = 0usize;
+        self.client_vpn_connections.retain(|_, record| {
+            let expired = record.ended_at.is_some_and(|ended_at| {
+                now.duration_since(ended_at)
+                    .is_ok_and(|since| since > CLIENT_VPN_CONNECTION_REPORTING_WINDOW)
+            });
+            if !expired {
+                return true;
+            }
+            released = released.saturating_add(client_vpn_connection_payload_bytes(&record.view));
+            false
+        });
+        self.release_stored_bytes(released);
     }
 
     /// Apply the `terminating` -> `terminated` move every client connection that has reached
