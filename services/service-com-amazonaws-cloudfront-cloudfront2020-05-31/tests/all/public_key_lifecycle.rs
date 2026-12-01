@@ -311,6 +311,46 @@ fn public_key_info(octets: usize, variant: usize, filler: char) -> Vec<u8> {
 /// `SubjectPublicKeyInfo` names its algorithm by.
 const RSA_ENCRYPTION_OID: &str = "1.2.840.113549.1.1.1";
 
+/// `der` in a PEM envelope labelled `label`, with the line ending a client's own PEM file
+/// carries — the one writer of an envelope every suite that submits key material uses.
+///
+/// `pub(crate)` for the reason [`create_key`] is: a sibling suite that submits material in an
+/// envelope writes it with this one writer rather than a copy of it.
+pub(crate) fn pem_envelope(label: &str, der: Vec<u8>) -> String {
+    ::pem::encode_config(
+        &::pem::Pem::new(label.to_string(), der),
+        ::pem::EncodeConfig::new().set_line_ending(::pem::LineEnding::LF),
+    )
+    .trim_end()
+    .to_string()
+}
+
+/// The PEM `SubjectPublicKeyInfo` of a key pair the certificate generator produces under
+/// `algorithm`, lifted out of a certificate it signed — so a suite's material is a real key's
+/// rather than octets written out in it.
+///
+/// `PublicKeyConfig$EncodedKey` carries a PUBLIC key in that envelope whatever algorithm the key
+/// is of, so this is how a suite gets material of an algorithm this crate holds no key writer
+/// for ([`pem`] writes the RSA rows itself, without a key generation per row).
+pub(crate) fn generated_public_key(algorithm: &'static rcgen::SignatureAlgorithm) -> String {
+    use ::x509_cert::der::{Decode as _, Encode as _};
+
+    let key = rcgen::KeyPair::generate_for(algorithm).expect("a generated key pair");
+    let params = rcgen::CertificateParams::new(vec!["public-key-material.example.com".to_string()])
+        .expect("certificate parameters");
+    let certificate = params.self_signed(&key).expect("a self-signed certificate");
+    let parsed = ::x509_cert::Certificate::from_der(certificate.der())
+        .expect("the generated certificate is X.509 DER");
+    pem_envelope(
+        PUBLIC_KEY_LABEL,
+        parsed
+            .tbs_certificate
+            .subject_public_key_info
+            .to_der()
+            .expect("a SubjectPublicKeyInfo encodes as DER"),
+    )
+}
+
 /// The configurations every case below is run over.
 ///
 /// The rows span the forms the configuration's members take: five distinct encoded keys, each

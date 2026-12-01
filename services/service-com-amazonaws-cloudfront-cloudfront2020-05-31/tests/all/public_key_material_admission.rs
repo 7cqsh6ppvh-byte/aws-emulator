@@ -3,25 +3,29 @@
 //! The KEY MATERIAL `CreatePublicKey` admits, end to end over HTTP.
 //!
 //! The rule: `PublicKeyConfig$EncodedKey` is "the public key that you can use with signed
-//! URLs and signed cookies, or with field-level encryption" — the RSA PUBLIC key of a key
-//! pair, PEM-enveloped as an X.509 `SubjectPublicKeyInfo` — so material that is not such a
-//! key is refused with the `InvalidArgument` (HTTP 400) the operation models and no key is
-//! stored for it. The service decides it by DECODING the material, so what gets through is
-//! what a PKCS#1 reader accepted, not what merely looks like a key: the private half of a
-//! pair, a key of another algorithm, a body that is not DER and text in no envelope at all
-//! are each refused, and so is a readable RSA key of any other width
-//! (`state::PUBLIC_KEY_RSA_MODULUS_BITS`, the width a signer's key pair has).
+//! URLs and signed cookies, or with field-level encryption" — a PUBLIC key PEM-enveloped as an
+//! X.509 `SubjectPublicKeyInfo` — so material that is not such a key is refused with the
+//! `InvalidArgument` (HTTP 400) the operation models and no key is stored for it. The service
+//! decides it by DECODING the material, so what gets through is what a real reader accepted,
+//! not what merely looks like a key: the private half of a pair, a body that is not DER and
+//! text in no envelope at all are each refused, and so is a readable RSA key of a width other
+//! than a signer's key pair's (`state::PUBLIC_KEY_RSA_MODULUS_BITS`).
+//!
+//! The ALGORITHM of the key is NOT an admission condition: the model states none, and a
+//! PEM-enveloped public key of another algorithm — an elliptic-curve one, an Ed25519 one — is
+//! admitted on the same decode as an RSA key and round-trips through the readers. The one width
+//! this service holds material to is the RSA one it documents.
 //!
 //! Why it matters: a key the control plane stored is the key a signed URL is verified
 //! against, and material the control plane serves back out is read by whoever can read a
 //! public key — so private key material must never be stored, let alone reported.
 //!
 //! The rows differ along what the rule generalises over: the KIND of material (public key,
-//! private key in each of its two envelopes, another algorithm's public key, a certificate's
-//! own structure, undecodable base64, no envelope, nothing at all) and, for the material that
-//! IS a readable RSA public key, the width of its modulus — the admitted width, each side of
-//! it, and the widths a client is most likely to submit instead. The harness is the public key
-//! lifecycle suite's, reused rather than copied.
+//! private key in each of its two envelopes, another algorithm's public key — elliptic-curve
+//! and Ed25519 — a certificate's own structure, undecodable base64, no envelope, nothing at
+//! all) and, for the material that IS a readable RSA public key, the width of its modulus — the
+//! admitted width, each side of it, and the widths a client is most likely to submit instead.
+//! The harness is the public key lifecycle suite's, reused rather than copied.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -30,7 +34,9 @@ use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
 };
 
 use crate::distribution_lifecycle::{call, emulator, API_VERSION};
-use crate::public_key_lifecycle::{create_key, get_key, pem, pem_of_modulus_octets, Key};
+use crate::public_key_lifecycle::{
+    create_key, generated_public_key, get_key, pem, pem_envelope, pem_of_modulus_octets, Key,
+};
 
 /// `GET /2020-05-31/public-key/{Id}/config`, the reader that reports the stored material
 /// back.
@@ -94,21 +100,10 @@ fn generated_pair() -> (String, String, String) {
     let info = ::pkcs8::PrivateKeyInfo::try_from(private.as_ref())
         .expect("the generated key is a PKCS#8 PrivateKeyInfo");
     (
-        envelope("PUBLIC KEY", public.as_ref().to_vec()),
-        envelope("PRIVATE KEY", private.as_ref().to_vec()),
-        envelope("RSA PRIVATE KEY", info.private_key.to_vec()),
+        pem_envelope("PUBLIC KEY", public.as_ref().to_vec()),
+        pem_envelope("PRIVATE KEY", private.as_ref().to_vec()),
+        pem_envelope("RSA PRIVATE KEY", info.private_key.to_vec()),
     )
-}
-
-/// `der` in a PEM envelope labelled `label`, with the line ending a client's own PEM file
-/// carries.
-fn envelope(label: &str, der: Vec<u8>) -> String {
-    ::pem::encode_config(
-        &::pem::Pem::new(label.to_string(), der),
-        ::pem::EncodeConfig::new().set_line_ending(::pem::LineEnding::LF),
-    )
-    .trim_end()
-    .to_string()
 }
 
 /// A PEM `SubjectPublicKeyInfo` whose algorithm is NOT `rsaEncryption`: an Ed25519 public
@@ -127,10 +122,17 @@ fn other_algorithm_public_key() -> String {
         },
         subject_public_key: BitString::from_bytes(&[7u8; 32]).expect("a whole number of octets"),
     };
-    envelope(
+    pem_envelope(
         "PUBLIC KEY",
         info.to_der().expect("a SubjectPublicKeyInfo encodes as DER"),
     )
+}
+
+/// A PEM `SubjectPublicKeyInfo` holding a REAL elliptic-curve public key — the NIST P-256
+/// (`prime256v1`) key the certificate generator produces, taken through the shared harness
+/// helper so this suite and its sibling generate material one way.
+fn elliptic_curve_public_key() -> String {
+    generated_public_key(&rcgen::PKCS_ECDSA_P256_SHA256)
 }
 
 /// The material every case is run over: what the row submits as `EncodedKey`, and whether
@@ -180,11 +182,16 @@ fn material_rows() -> Vec<(String, String, bool)> {
         (
             "a public key of another algorithm".to_string(),
             other_algorithm_public_key(),
-            false,
+            true,
+        ),
+        (
+            "a generated elliptic-curve (P-256) public key".to_string(),
+            elliptic_curve_public_key(),
+            true,
         ),
         (
             "a PUBLIC KEY envelope around base64 that is not DER".to_string(),
-            envelope("PUBLIC KEY", b"not a SubjectPublicKeyInfo".to_vec()),
+            pem_envelope("PUBLIC KEY", b"not a SubjectPublicKeyInfo".to_vec()),
             false,
         ),
         (
@@ -214,11 +221,11 @@ fn material_rows() -> Vec<(String, String, bool)> {
     ]
 }
 
-/// Material that is an RSA public key is stored and round-trips through the readers; material
-/// that is not is refused with `InvalidArgument` and the sentence CloudFront states for the
-/// condition, and nothing is stored for it.
+/// Material that is a public key the envelope's reader accepts is stored and round-trips through
+/// the readers; material that is not is refused with `InvalidArgument` and the sentence
+/// CloudFront states for the condition, and nothing is stored for it.
 #[tokio::test]
-async fn only_an_rsa_public_key_is_admitted_as_encoded_key() {
+async fn only_a_decodable_public_key_is_admitted_as_encoded_key() {
     let router = emulator();
 
     for (index, (case, material, admitted)) in material_rows().into_iter().enumerate() {

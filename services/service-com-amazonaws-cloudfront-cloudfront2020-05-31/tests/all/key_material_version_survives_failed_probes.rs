@@ -566,7 +566,10 @@ async fn a_token_that_is_not_the_records_current_version_is_refused() {
         );
 
         for (provenance, token) in [
-            ("the version the record published before the rewrite", held.etag.clone()),
+            (
+                "the version the record published before the rewrite",
+                held.etag.clone(),
+            ),
             (
                 "the current version of the other record of the chain",
                 other(&stood_up, kind).etag.clone(),

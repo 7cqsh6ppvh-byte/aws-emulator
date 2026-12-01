@@ -14,8 +14,9 @@
 //! * the delete is gated on the FORM of the version token the `If-Match` header carries: an
 //!   absent header and one carrying no version token at all are `InvalidIfMatchVersion` (HTTP
 //!   400) — a property of the REQUEST, so it is answered for an id no key holds too — and the
-//!   key then stays exactly where it was, while any value written as a version token admits
-//!   the delete, whose own token it is or not ([`crate::key_material_if_match_form`]);
+//!   key then stays exactly where it was, while a version token that is not the key's current
+//!   one is the precondition that evaluated to false
+//!   ([`crate::key_material_if_match_form`]);
 //! * a public key another stored record still references cannot be removed: a key group lists
 //!   "the identifiers of the public keys in the key group", and a field-level encryption
 //!   profile's encryption entity names "the public key associated with a set of field-level

@@ -192,15 +192,6 @@ fn absent_id_under_an_unreadable_header(kind: Kind) -> (u16, &'static str) {
     }
 }
 
-/// Where a row takes the token it presents from.
-#[derive(Clone, Copy, Debug)]
-enum Source {
-    /// The token this service issued to the OTHER record of the surface.
-    Other,
-    /// A token this service never issued to anything ([`UNISSUED_TOKEN`]).
-    Unissued,
-}
-
 /// How a row spells the token in the header: bare, as CloudFront's own `ETag` header reports
 /// it, or quoted or weak, as HTTP spells an entity tag.
 type Spelling = fn(&str) -> String;
@@ -265,6 +256,15 @@ async fn the_records_own_version_token_admits_the_delete() {
             );
         }
     }
+}
+
+/// Where a row takes the token it presents from.
+#[derive(Clone, Copy, Debug)]
+enum Source {
+    /// The token this service issued to the OTHER record of the surface.
+    Other,
+    /// A token this service never issued to anything ([`UNISSUED_TOKEN`]).
+    Unissued,
 }
 
 /// RULE: a well-formed version token that is NOT the addressed record's current one is the

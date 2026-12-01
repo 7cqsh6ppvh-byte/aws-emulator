@@ -20,8 +20,9 @@
 //!   [`crate::state::public_key_name_too_long`]) and built from the characters CloudFront
 //!   admits in a name ([`crate::state::is_public_key_name`],
 //!   [`crate::state::public_key_name_illegal_characters`]);
-//! * `EncodedKey` — the RSA public key of a signer's key pair, of the one width such a pair
-//!   has ([`crate::state::is_admitted_public_key_material`],
+//! * `EncodedKey` — a public key in the PEM `SubjectPublicKeyInfo` envelope, whatever
+//!   algorithm it names, of the width CloudFront documents where it documents one — an RSA
+//!   signer's key pair ([`crate::state::is_admitted_public_key_material`],
 //!   [`crate::state::invalid_encoded_key`]), decided by decoding the material rather than by
 //!   reading its text.
 //!
@@ -208,13 +209,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The public key that you can use with signed URLs and signed cookies, or with
-        // field-level encryption": the material is the RSA PUBLIC key of a signer's key pair,
-        // of the one width such a pair has, so anything else — the PRIVATE half of that pair,
-        // a certificate, a key of another algorithm, a key of another width, or text that is
-        // no PEM at all — is not a public key CloudFront can verify a signature against, and
-        // no key is stored for it. Decided by the crates that own the formats
-        // ([`crate::state::is_admitted_public_key_material`]) rather than by reading the text,
-        // and refused BEFORE anything is minted.
+        // field-level encryption": the material is a PUBLIC key in the PEM
+        // `SubjectPublicKeyInfo` envelope such a key travels in, so anything that is not one —
+        // the PRIVATE half of a pair, a certificate, an envelope around what is no key, or
+        // text that is no PEM at all — is not a public key CloudFront can take, and no key is
+        // stored for it. The ALGORITHM is not read: CloudFront admits a key of another
+        // algorithm here, and the one width it documents is the RSA signer key pair's
+        // ([`crate::state::PUBLIC_KEY_RSA_MODULUS_BITS`]). Decided by the crates that own the
+        // formats ([`crate::state::is_admitted_public_key_material`]) rather than by reading
+        // the text, and refused BEFORE anything is minted.
         if !crate::state::is_admitted_public_key_material(&config.encoded_key) {
             return Err(CreatePublicKeyErrorModeled::InvalidArgument(
                 crate::state::invalid_encoded_key(),

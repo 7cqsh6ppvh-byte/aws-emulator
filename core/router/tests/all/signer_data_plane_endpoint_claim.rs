@@ -73,6 +73,11 @@ const SIGNATURE_TIMESTAMP: &str = "2023-11-14T22:13:20Z";
 /// A platform id inside `PlatformId`'s own pattern (`^[a-zA-Z0-9_-]+$`).
 const PLATFORM: &str = "Notation-OCI-SHA384-ECDSA";
 
+/// The signing profile every request's `profileVersionArn` names, and the version of it — the
+/// two segments of [`profile_version_arn`].
+const PROFILE_NAME: &str = "Claim_Probe";
+const PROFILE_VERSION: &str = "v1";
+
 /// The access key every signed row carries. No signature is verified: this router runs with
 /// request authentication off, and a claim seam reads only the credential scope.
 const ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
@@ -94,7 +99,11 @@ fn authorization(signing_name: &str) -> String {
 /// shaped as the control plane writes one. These rows need a well-formed value and no resource
 /// behind it: nothing of a claim decision reads the store.
 fn profile_version_arn() -> String {
-    engine::emulator_arn("signer", REGION, "/signing-profiles/Claim_Probe/v1")
+    engine::emulator_arn(
+        "signer",
+        REGION,
+        &format!("/signing-profiles/{PROFILE_NAME}/{PROFILE_VERSION}"),
+    )
 }
 
 /// A signing-job ARN, in the same resource form.

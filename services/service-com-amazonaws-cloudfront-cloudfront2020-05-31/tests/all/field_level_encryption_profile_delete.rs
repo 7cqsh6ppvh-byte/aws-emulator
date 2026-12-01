@@ -12,8 +12,8 @@
 //!   it held is free for a later create to claim under a new id;
 //! * the delete is gated on the FORM of the version token the `If-Match` header carries: an
 //!   absent header and one carrying no version token at all are `InvalidIfMatchVersion` (HTTP
-//!   400) and the profile stays exactly where it was, while any value written as a version
-//!   token admits the delete, whose own token it is or not
+//!   400) and the profile stays exactly where it was, while a version token that is not the
+//!   profile's current one is the precondition that evaluated to false
 //!   ([`crate::key_material_if_match_form`]);
 //! * a field-level encryption configuration names the profile its matching fields are
 //!   encrypted under through a mapping's `ProfileId` — on a query argument-profile mapping or

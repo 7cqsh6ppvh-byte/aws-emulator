@@ -61,3 +61,43 @@ In all three the diverging HTTP status is the requirement: 201 (cause 1) and 204
 3. Cause 2: replay fixture cloudfront-fle-config-not-found-and-invalid-ifmatch-errors in full, including step teardown#8 — DeletePublicKey for the public key created by the fixture, sending If-Match set to the ETag the emulator last published for it. Expect 204 with an empty body; observe 412 PreconditionFailed.
 4. Cause 3: replay fixture cloudfront-key-group-config-bounds-and-member-dedup in full, including step teardown#14 — after the fixture's key groups have been deleted, DeletePublicKey for the public key they referenced. Expect 204 with an empty body; observe 409 PublicKeyInUse.
 5. Confirm with smithy_query(query="operation", operation="CreatePublicKey,DeletePublicKey", model_path="services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json") that the bound success codes are 201 and 204, and that PreconditionFailed/PublicKeyInUse/InvalidArgument are conditional errors, not the default answers.
+
+## Resolution
+
+Causes 1 and 3 are closed; cause 2 is reported below rather than closed. The replay reports the
+four `CreatePublicKey` keys `fixed`, `cloudfront-public-key-encoded-key-size-and-algorithm` and
+`cloudfront-key-group-config-bounds-and-member-dedup` replay end to end, and
+`cloudfront|DeletePublicKey|2xx->4xx|status` still diverges on one recorded teardown step.
+
+- Cause 1 FIXED: `EncodedKey` is admitted on whether the material DECODES as a public key in the
+  PEM `SubjectPublicKeyInfo` envelope such a key travels in, not on which ALGORITHM that key is
+  of — the model states no algorithm, no size range and no pattern for the member. The decode
+  reads the envelope with the crate that owns PEM and the structure with the one that owns
+  `SubjectPublicKeyInfo`, and goes one step further only for `rsaEncryption`, the one algorithm
+  CloudFront documents a key width for, which keeps the recorded refusals of the empty, the
+  unreadable and the out-of-width RSA material exactly as they were
+  (`state::is_admitted_public_key_material`).
+- Cause 2 NOT FIXED — the only emulator change that serves the recorded teardown was rejected at
+  the merge gate, twice, and the gate's code reviewer directed that the modelled equality
+  comparison stay. What the recorded teardown of
+  `cloudfront-fle-config-not-found-and-invalid-ifmatch-errors` presents at teardown#7 (the
+  profile) and teardown#8 (the public key) is the version token the run had been handed for the
+  field-level encryption CONFIGURATION created earlier in the same fixture, to which AWS answers
+  204 each time; the opposite branch is recorded too (`cfetag-public-key-etag-chain#task#6` and
+  `cfetag-field-level-encryption-profile-etag-chain#task#5` present a version the record itself
+  had replaced and AWS answers 412). Serving the first while refusing the second requires the
+  delete to admit a version token the addressed record never published, which the reviewer
+  judged to be an answer the service must not give (its finding on
+  `src/state/version_history.rs`), reading the recorded teardown as evidence about the replay's
+  per-value ETag substitution rather than about CloudFront. So `DeletePublicKey` and
+  `DeleteFieldLevelEncryptionProfile` keep comparing the `If-Match` against the record's current
+  version (`state::check_if_match`), as the conditional UPDATE of both records does, and
+  `cloudfront|DeletePublicKey|2xx->4xx|status` still diverges on that one recorded teardown step
+  (`cloudfront|DeleteFieldLevelEncryptionProfile|2xx->4xx|status`, owned by
+  `20261127T211620Z-cloudfront-field-level-encryption-config-loses-its-declared.md` cause 4,
+  diverges with it for the same reason). The crate's suites pin both branches of the comparison
+  as they did before.
+- Cause 3 was already served by the current code base and is now pinned by replay and by the
+  crate's own suites: `DeletePublicKey` consults the live key groups and field-level encryption
+  profiles rather than a counter, so once the groups that listed a key are deleted the delete
+  answers 204.
