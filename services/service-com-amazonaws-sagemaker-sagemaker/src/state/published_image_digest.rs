@@ -49,13 +49,13 @@
 //! repository of the same name in the caller's own registry holds a different image, and is
 //! reported with what that registry holds for it.
 
-use super::BOOSTED_TREES_REPOSITORY;
+use super::{BOOSTED_TREES_REPOSITORY, LINEAR_MODELS_REPOSITORY};
 
 /// The tag AWS publishes its built-in gradient-boosted tree algorithm's image under.
 ///
-/// That algorithm is the one published image this crate models the behaviour of: the metric set
-/// it publishes ([`super::builtin_algorithm_metrics`]) and the artifacts its container writes
-/// ([`super::boosted_model`]) are carried beside its digest here.
+/// That algorithm is one of the published images this crate models the behaviour of: the metric
+/// set it publishes ([`super::builtin_algorithm_metrics`]) and the artifacts its container
+/// writes ([`super::boosted_model`]) are carried beside its digest here.
 const BOOSTED_TREES_IMAGE_TAG: &str = "1";
 
 /// The digest the image published as [`BOOSTED_TREES_IMAGE_TAG`] of that algorithm's
@@ -67,6 +67,24 @@ const BOOSTED_TREES_IMAGE_TAG: &str = "1";
 const BOOSTED_TREES_IMAGE_DIGEST: &str =
     "sha256:0c8f830ac408e6dee08445fb60392e9c3f05f790a4b3c07ec22327c08f75bcbf";
 
+/// The tag AWS publishes its built-in LINEAR MODELS algorithm's image under
+/// ([`LINEAR_MODELS_REPOSITORY`] is the repository it publishes that algorithm as).
+///
+/// The published version every family of SageMaker resource is registered around in the
+/// recordings — an algorithm's training image and a model package's inference container alike —
+/// which is why its digest is carried beside the gradient-boosted tree algorithm's.
+const LINEAR_MODELS_IMAGE_TAG: &str = "1";
+
+/// The digest the image published as [`LINEAR_MODELS_IMAGE_TAG`] of that algorithm's
+/// repository carries.
+///
+/// Recorded behaviour, like [`BOOSTED_TREES_IMAGE_DIGEST`]: one digest for that published
+/// image, reported for every reference naming it — the same value under a training
+/// specification's `TrainingImageDigest` and under an inference container's `ImageDigest`,
+/// because both report the digest of the image the reference names.
+const LINEAR_MODELS_IMAGE_DIGEST: &str =
+    "sha256:8ebddbc1bfbd56c897023d25d19aefde6606d876ddc5abe295d0628f3144aa9e";
+
 /// The digest each image AWS publishes carries, by the repository AWS publishes it as and the
 /// tag that published version is named by.
 ///
@@ -74,11 +92,18 @@ const BOOSTED_TREES_IMAGE_DIGEST: &str =
 /// and the repository of the framework image whose name carries the same segment (`xgboost`
 /// beside `sagemaker-xgboost`), and two tags of one repository, are each a different image with
 /// a manifest and a digest of its own.
-const PUBLISHED_IMAGE_DIGESTS: &[(&str, &str, &str)] = &[(
-    BOOSTED_TREES_REPOSITORY,
-    BOOSTED_TREES_IMAGE_TAG,
-    BOOSTED_TREES_IMAGE_DIGEST,
-)];
+const PUBLISHED_IMAGE_DIGESTS: &[(&str, &str, &str)] = &[
+    (
+        BOOSTED_TREES_REPOSITORY,
+        BOOSTED_TREES_IMAGE_TAG,
+        BOOSTED_TREES_IMAGE_DIGEST,
+    ),
+    (
+        LINEAR_MODELS_REPOSITORY,
+        LINEAR_MODELS_IMAGE_TAG,
+        LINEAR_MODELS_IMAGE_DIGEST,
+    ),
+];
 
 /// The digest the image the reference `image` names carries, for a reference that addresses a
 /// registry AWS publishes SageMaker's containers from and names a repository and tag a digest is
@@ -112,16 +137,21 @@ mod tests {
     const PUBLISHED: &str =
         "sha256:0c8f830ac408e6dee08445fb60392e9c3f05f790a4b3c07ec22327c08f75bcbf";
 
+    /// The digest the published version of the built-in linear models algorithm's image
+    /// carries, written out here for the same reason as [`PUBLISHED`].
+    const PUBLISHED_LINEAR_MODELS: &str =
+        "sha256:8ebddbc1bfbd56c897023d25d19aefde6606d876ddc5abe295d0628f3144aa9e";
+
     /// RULE: a digest is known for ONE published version of an image — one repository and one
     /// tag of one published registry family — so a reference naming that version is answered
     /// with it and a reference naming anything else is answered by nothing here.
     #[test]
     fn only_the_published_version_a_digest_is_held_for_is_answered_with_it() {
         // Rows differ along what the rule generalises over: which published registry (and so
-        // which Region) the path names the version in, which tag of the repository it names,
-        // whether it names a tag at all, whether the repository is the published one, and whose
-        // registry the host addresses.
-        let rows: [(&str, &str, Option<&str>); 12] = [
+        // which Region) the path names the version in, which published image it names, which
+        // tag of the repository it names, whether it names a tag at all, whether the repository
+        // is a published one, and whose registry the host addresses.
+        let rows: [(&str, &str, Option<&str>); 15] = [
             (
                 "the published version in one Region's registry",
                 "433757028032.dkr.ecr.us-west-2.amazonaws.com/xgboost:1",
@@ -158,8 +188,23 @@ mod tests {
                 None,
             ),
             (
+                "another published image's version, in the registry publishing it",
+                "174872318107.dkr.ecr.us-west-2.amazonaws.com/linear-learner:1",
+                Some(PUBLISHED_LINEAR_MODELS),
+            ),
+            (
+                "that same version in another Region's registry",
+                "811284229777.dkr.ecr.us-east-1.amazonaws.com/linear-learner:1",
+                Some(PUBLISHED_LINEAR_MODELS),
+            ),
+            (
+                "another tag of that repository",
+                "174872318107.dkr.ecr.us-west-2.amazonaws.com/linear-learner:latest",
+                None,
+            ),
+            (
                 "a published repository no digest is held for",
-                "433757028032.dkr.ecr.us-west-2.amazonaws.com/linear-learner:1",
+                "433757028032.dkr.ecr.us-west-2.amazonaws.com/randomcutforest:1",
                 None,
             ),
             (

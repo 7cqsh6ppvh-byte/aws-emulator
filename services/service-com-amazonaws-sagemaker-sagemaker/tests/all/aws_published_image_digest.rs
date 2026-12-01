@@ -34,6 +34,18 @@ const PUBLISHED_DIGEST: &str =
 /// The tag that published version is named by.
 const PUBLISHED_TAG: &str = "1";
 
+/// The digest the version AWS publishes as tag [`PUBLISHED_TAG`] of its built-in LINEAR MODELS
+/// algorithm's repository carries — a SECOND published version, so the rule is read over more
+/// than one entry of AWS's catalogue and a reader cannot satisfy it by answering one value.
+///
+/// Written out here for the same reason as [`PUBLISHED_DIGEST`].
+const PUBLISHED_LINEAR_MODELS_DIGEST: &str =
+    "sha256:8ebddbc1bfbd56c897023d25d19aefde6606d876ddc5abe295d0628f3144aa9e";
+
+/// Every published version's digest, so a row naming NO published version can assert that it
+/// reports none of them rather than only none of one.
+const PUBLISHED_DIGESTS: &[&str] = &[PUBLISHED_DIGEST, PUBLISHED_LINEAR_MODELS_DIGEST];
+
 /// A digest in the form `ImageDigest` carries, for the row that PINS the image it names.
 const PINNED_DIGEST: &str =
     "sha256:2222222222222222222222222222222222222222222222222222222222222222";
@@ -161,11 +173,38 @@ fn rows() -> Vec<Row> {
             digest: None,
         },
         Row {
+            case: "another published algorithm's published version",
+            region: "us-west-2",
+            image: format!(
+                "{}:{PUBLISHED_TAG}",
+                image_path("174872318107", "us-west-2", "linear-learner")
+            ),
+            digest: Some(PUBLISHED_LINEAR_MODELS_DIGEST),
+        },
+        Row {
+            case: "that same version in another Region's registry",
+            region: "us-east-1",
+            image: format!(
+                "{}:{PUBLISHED_TAG}",
+                image_path("811284229777", "us-east-1", "linear-learner")
+            ),
+            digest: Some(PUBLISHED_LINEAR_MODELS_DIGEST),
+        },
+        Row {
+            case: "another tag of that repository",
+            region: "us-west-2",
+            image: format!(
+                "{}:latest",
+                image_path("174872318107", "us-west-2", "linear-learner")
+            ),
+            digest: None,
+        },
+        Row {
             case: "a published algorithm repository no digest is held for",
             region: "us-west-2",
             image: format!(
                 "{}:{PUBLISHED_TAG}",
-                image_path("433757028032", "us-west-2", "linear-learner")
+                image_path("433757028032", "us-west-2", "randomcutforest")
             ),
             digest: None,
         },
@@ -298,10 +337,10 @@ async fn a_variant_reports_the_digest_of_the_image_aws_published() {
                  {reported:?}"
             ),
             None => {
-                assert_ne!(
-                    reported, PUBLISHED_DIGEST,
-                    "case {case:?}: a reference naming another image version must not report \
-                     the published version's digest, got {resolved:?}"
+                assert!(
+                    !PUBLISHED_DIGESTS.contains(&reported),
+                    "case {case:?}: a reference naming another image version must not report a \
+                     published version's digest, got {resolved:?}"
                 );
                 derived.push((case, reported.to_string()));
             }
@@ -318,181 +357,219 @@ async fn a_variant_reports_the_digest_of_the_image_aws_published() {
     );
 }
 
+/// The Region every reader below is driven in, which is the Region each row's registry host
+/// names.
+const READER_REGION: &str = "us-west-2";
+
+/// One published image VERSION every reader is driven over: the registry account AWS publishes
+/// it from in [`READER_REGION`], the repository it is published as, the digest that version
+/// carries, and another tag of the SAME repository the readers have to tell it apart from.
+struct VersionRow {
+    case: &'static str,
+    registry: &'static str,
+    repository: &'static str,
+    digest: &'static str,
+    other_tag: &'static str,
+}
+
 /// RULE: one image version reports ONE digest, to every operation that resolves it — so the
 /// digest a registered algorithm and a registered model package report for a published version
 /// is the same one a hosted variant reports for it, and a reference naming a different tag of
 /// that repository reports a different digest to those same readers.
 #[tokio::test]
 async fn every_reader_of_a_published_image_reports_the_same_digest() {
-    let emulator = Emulator::new();
-    let region = "us-west-2";
-    let image = format!(
-        "{}:{PUBLISHED_TAG}",
-        image_path("433757028032", region, "xgboost")
-    );
+    // Rows differ along WHICH published version every reader is driven over: two built-in
+    // algorithms, each published as its own repository out of its own registry account of that
+    // Region, each read beside a tag of that same repository no digest is held for — so a
+    // reader cannot satisfy the rule by answering one memorised value.
+    let versions = [
+        VersionRow {
+            case: "the gradient-boosted tree algorithm's published version",
+            registry: "433757028032",
+            repository: "xgboost",
+            digest: PUBLISHED_DIGEST,
+            other_tag: "1.7-1",
+        },
+        VersionRow {
+            case: "the linear models algorithm's published version",
+            registry: "174872318107",
+            repository: "linear-learner",
+            digest: PUBLISHED_LINEAR_MODELS_DIGEST,
+            other_tag: "latest",
+        },
+    ];
 
-    // An algorithm registration, whose training specification resolves the training image.
-    let case = "an algorithm registered around the published image";
-    served(
-        &emulator,
-        case,
-        region,
-        "CreateAlgorithm",
-        &json!({
-            "AlgorithmName": "published-digest-algorithm",
-            "TrainingSpecification": {
-                "TrainingImage": image,
-                "SupportedTrainingInstanceTypes": ["ml.m5.large"],
-                "TrainingChannels": [{
-                    "Name": "train",
+    for (index, version) in versions.iter().enumerate() {
+        let emulator = Emulator::new();
+        let region = READER_REGION;
+        let published = version.digest;
+        let image = format!(
+            "{}:{PUBLISHED_TAG}",
+            image_path(version.registry, region, version.repository)
+        );
+
+        // An algorithm registration, whose training specification resolves the training image.
+        let case = format!("{} read by an algorithm registration", version.case);
+        served(
+            &emulator,
+            &case,
+            region,
+            "CreateAlgorithm",
+            &json!({
+                "AlgorithmName": format!("published-digest-algorithm-{index}"),
+                "TrainingSpecification": {
+                    "TrainingImage": image,
+                    "SupportedTrainingInstanceTypes": ["ml.m5.large"],
+                    "TrainingChannels": [{
+                        "Name": "train",
+                        "SupportedContentTypes": ["text/csv"],
+                        "SupportedInputModes": ["File"],
+                    }],
+                },
+            }),
+        )
+        .await;
+        let algorithm = served(
+            &emulator,
+            &case,
+            region,
+            "DescribeAlgorithm",
+            &json!({ "AlgorithmName": format!("published-digest-algorithm-{index}") }),
+        )
+        .await;
+        assert_eq!(
+            algorithm
+                .pointer("/TrainingSpecification/TrainingImageDigest")
+                .and_then(Value::as_str),
+            Some(published),
+            "case {case:?}: expected the published image's digest, got {algorithm}"
+        );
+
+        // A model package registration, whose inference containers resolve the same reference.
+        let case = format!("{} read by a model package registration", version.case);
+        served(
+            &emulator,
+            &case,
+            region,
+            "CreateModelPackage",
+            &json!({
+                "ModelPackageName": format!("published-digest-package-{index}"),
+                "InferenceSpecification": {
+                    "Containers": [{ "Image": image }],
                     "SupportedContentTypes": ["text/csv"],
-                    "SupportedInputModes": ["File"],
-                }],
-            },
-        }),
-    )
-    .await;
-    let algorithm = served(
-        &emulator,
-        case,
-        region,
-        "DescribeAlgorithm",
-        &json!({ "AlgorithmName": "published-digest-algorithm" }),
-    )
-    .await;
-    assert_eq!(
-        algorithm
+                    "SupportedResponseMIMETypes": ["text/csv"],
+                },
+            }),
+        )
+        .await;
+        let package = served(
+            &emulator,
+            &case,
+            region,
+            "DescribeModelPackage",
+            &json!({ "ModelPackageName": format!("published-digest-package-{index}") }),
+        )
+        .await;
+        assert_eq!(
+            package
+                .pointer("/InferenceSpecification/Containers/0/ImageDigest")
+                .and_then(Value::as_str),
+            Some(published),
+            "case {case:?}: expected the published image's digest, got {package}"
+        );
+
+        // And a hosted variant, which reports the same digest inside the resolved path.
+        let case = format!("{} read by a hosted variant", version.case);
+        let model = format!("published-digest-shared-model-{index}");
+        let config = format!("published-digest-shared-config-{index}");
+        let endpoint = format!("published-digest-shared-endpoint-{index}");
+        served(
+            &emulator,
+            &case,
+            region,
+            "CreateModel",
+            &json!({ "ModelName": model, "PrimaryContainer": primary_container(&image) }),
+        )
+        .await;
+        served(
+            &emulator,
+            &case,
+            region,
+            "CreateEndpointConfig",
+            &one_variant_config(&config, &model),
+        )
+        .await;
+        served(
+            &emulator,
+            &case,
+            region,
+            "CreateEndpoint",
+            &json!({ "EndpointName": endpoint, "EndpointConfigName": config }),
+        )
+        .await;
+        let described = served(
+            &emulator,
+            &case,
+            region,
+            "DescribeEndpoint",
+            &json!({ "EndpointName": endpoint }),
+        )
+        .await;
+        assert_eq!(
+            described
+                .pointer("/ProductionVariants/0/DeployedImages/0/ResolvedImage")
+                .and_then(Value::as_str),
+            Some(format!("{}@{published}", repository_of(&image)).as_str()),
+            "case {case:?}: expected the published image's digest-pinned path, got {described}"
+        );
+
+        // And the same readers tell that published version APART from another tag of the same
+        // repository: a digest is known for one version, so another tag of it is another image.
+        let case = format!("another tag of {}'s repository", version.case);
+        let other = format!(
+            "{}:{}",
+            image_path(version.registry, region, version.repository),
+            version.other_tag
+        );
+        served(
+            &emulator,
+            &case,
+            region,
+            "CreateAlgorithm",
+            &json!({
+                "AlgorithmName": format!("other-tag-algorithm-{index}"),
+                "TrainingSpecification": {
+                    "TrainingImage": other,
+                    "SupportedTrainingInstanceTypes": ["ml.m5.large"],
+                    "TrainingChannels": [{
+                        "Name": "train",
+                        "SupportedContentTypes": ["text/csv"],
+                        "SupportedInputModes": ["File"],
+                    }],
+                },
+            }),
+        )
+        .await;
+        let other_algorithm = served(
+            &emulator,
+            &case,
+            region,
+            "DescribeAlgorithm",
+            &json!({ "AlgorithmName": format!("other-tag-algorithm-{index}") }),
+        )
+        .await;
+        let reported = other_algorithm
             .pointer("/TrainingSpecification/TrainingImageDigest")
-            .and_then(Value::as_str),
-        Some(PUBLISHED_DIGEST),
-        "case {case:?}: expected the published image's digest, got {algorithm}"
-    );
-
-    // A model package registration, whose inference containers resolve the same reference.
-    let case = "a model package registered around the published image";
-    served(
-        &emulator,
-        case,
-        region,
-        "CreateModelPackage",
-        &json!({
-            "ModelPackageName": "published-digest-package",
-            "InferenceSpecification": {
-                "Containers": [{ "Image": image }],
-                "SupportedContentTypes": ["text/csv"],
-                "SupportedResponseMIMETypes": ["text/csv"],
-            },
-        }),
-    )
-    .await;
-    let package = served(
-        &emulator,
-        case,
-        region,
-        "DescribeModelPackage",
-        &json!({ "ModelPackageName": "published-digest-package" }),
-    )
-    .await;
-    assert_eq!(
-        package
-            .pointer("/InferenceSpecification/Containers/0/ImageDigest")
-            .and_then(Value::as_str),
-        Some(PUBLISHED_DIGEST),
-        "case {case:?}: expected the published image's digest, got {package}"
-    );
-
-    // And a hosted variant, which reports the same digest inside the resolved path.
-    let case = "a variant hosting a model built around the published image";
-    served(
-        &emulator,
-        case,
-        region,
-        "CreateModel",
-        &json!({
-            "ModelName": "published-digest-shared-model",
-            "PrimaryContainer": primary_container(&image),
-        }),
-    )
-    .await;
-    served(
-        &emulator,
-        case,
-        region,
-        "CreateEndpointConfig",
-        &one_variant_config(
-            "published-digest-shared-config",
-            "published-digest-shared-model",
-        ),
-    )
-    .await;
-    served(
-        &emulator,
-        case,
-        region,
-        "CreateEndpoint",
-        &json!({
-            "EndpointName": "published-digest-shared-endpoint",
-            "EndpointConfigName": "published-digest-shared-config",
-        }),
-    )
-    .await;
-    let described = served(
-        &emulator,
-        case,
-        region,
-        "DescribeEndpoint",
-        &json!({ "EndpointName": "published-digest-shared-endpoint" }),
-    )
-    .await;
-    assert_eq!(
-        described
-            .pointer("/ProductionVariants/0/DeployedImages/0/ResolvedImage")
-            .and_then(Value::as_str),
-        Some(format!("{}@{PUBLISHED_DIGEST}", repository_of(&image)).as_str()),
-        "case {case:?}: expected the published image's digest-pinned path, got {described}"
-    );
-
-    // And the same readers tell that published version APART from another tag of the same
-    // repository: a digest is known for one version, so another tag of it is a different image.
-    let case = "another tag of the same published repository";
-    let other = format!("{}:1.7-1", image_path("433757028032", region, "xgboost"));
-    served(
-        &emulator,
-        case,
-        region,
-        "CreateAlgorithm",
-        &json!({
-            "AlgorithmName": "other-tag-algorithm",
-            "TrainingSpecification": {
-                "TrainingImage": other,
-                "SupportedTrainingInstanceTypes": ["ml.m5.large"],
-                "TrainingChannels": [{
-                    "Name": "train",
-                    "SupportedContentTypes": ["text/csv"],
-                    "SupportedInputModes": ["File"],
-                }],
-            },
-        }),
-    )
-    .await;
-    let other_algorithm = served(
-        &emulator,
-        case,
-        region,
-        "DescribeAlgorithm",
-        &json!({ "AlgorithmName": "other-tag-algorithm" }),
-    )
-    .await;
-    let reported = other_algorithm
-        .pointer("/TrainingSpecification/TrainingImageDigest")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("case {case:?}: expected a digest, got {other_algorithm}"));
-    assert!(
-        is_image_digest(reported),
-        "case {case:?}: expected a sha256 digest, got {reported:?}"
-    );
-    assert_ne!(
-        reported, PUBLISHED_DIGEST,
-        "case {case:?}: another tag of the repository is another image, got {reported:?}"
-    );
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a digest, got {other_algorithm}"));
+        assert!(
+            is_image_digest(reported),
+            "case {case:?}: expected a sha256 digest, got {reported:?}"
+        );
+        assert!(
+            !PUBLISHED_DIGESTS.contains(&reported),
+            "case {case:?}: another tag of the repository is another image, so no published \
+             version's digest may be reported for it, got {reported:?}"
+        );
+    }
 }
