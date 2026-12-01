@@ -131,6 +131,7 @@ service-com-amazonaws-connectcontactlens-amazonconnectcontactlens = { workspace 
 service-com-amazonaws-connecthealth-connecthealth = { workspace = true }
 service-com-amazonaws-connectparticipant-amazonconnectparticipantservicelambda = { workspace = true }
 service-com-amazonaws-connectscheduling-amazonconnectscheduling = { workspace = true }
+service-com-amazonaws-context-context = { workspace = true }
 service-com-amazonaws-continuum-continuumcontrolplane = { workspace = true }
 service-com-amazonaws-controlcatalog-controlcatalog = { workspace = true }
 service-com-amazonaws-controltower-awscontroltowerapis = { workspace = true }
