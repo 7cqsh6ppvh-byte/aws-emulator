@@ -9,12 +9,12 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and a client
-//! > RESOLVES the value and writes it in a `Host` header — so this emulator publishes the NAME
-//! > it generates for that portal from the portal's own id and the Region it lives in, in a
-//! > zone of its own rather than AWS's. It is settled once, by the create, so every operation
-//! > that reports the portal reports that one name; and it is a name this emulator ANSWERS
-//! > for, so a request addressed to it is refused while the portal has nothing live and is
-//! > answered the portal's page once a publish has settled.
+//! > writes the value in a `Host` header and dials it — so this emulator publishes the address
+//! > it serves that portal's site at: the `host:port` of the listener the core opened for the
+//! > portal. It is settled once, by the create, so every operation that reports the portal
+//! > reports that one value; and this emulator ANSWERS for it, so a request addressed there is
+//! > refused while the portal has nothing live and is answered the portal's page once a
+//! > publish has settled.
 //!
 //! The rows span what the rule generalises over: the endpoint the create was addressed at
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with and

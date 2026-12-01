@@ -9,12 +9,10 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and what a client
-//! > does with it is RESOLVE it and write it in a `Host` header — so the value is a DOMAIN
-//! > NAME: dot-separated host labels, with no scheme, no userinfo, no `:port` and no path. The
-//! > service generates it from the portal's own id and Region and settles it ONCE, by the
-//! > create, so a patch is not a caller's way to move it: whatever an `UpdatePortal` rewrites,
-//! > its answer and every later read carry that one name.
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
+//! > address the portal's readers hand a consumer. The service MINTS it for the portal and
+//! > settles it ONCE, by the create, so a patch is not a caller's way to move it: whatever an
+//! > `UpdatePortal` rewrites, its answer and every later read carry that one value.
 //!
 //! What the sibling suite `portal_default_domain_name_is_generated` spans is the OPERATIONS
 //! that report the member (create, read, patch, collection) and how many portals the account

@@ -222,8 +222,8 @@ fn assert_preview(case: &str, portal_id: &str, item: &Value, previewed: bool) {
             .unwrap_or_default();
         // The preview is served on the portal's OWN site, so the URL is built on the
         // address this emulator serves that site at — the `host:port` of the socket the
-        // portal was given, which is an address a client on this machine can fetch. It is
-        // not the portal's default domain NAME, which carries no port at all.
+        // portal was given, which is an address a client on this machine can fetch, and the
+        // same address the portal's default domain names without a scheme or a path.
         let (authority, path) = url
             .strip_prefix("https://")
             .and_then(|rest| rest.split_once('/'))

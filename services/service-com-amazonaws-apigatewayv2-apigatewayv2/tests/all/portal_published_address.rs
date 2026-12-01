@@ -7,14 +7,13 @@
 //! portal created with `Authorization={None:{}}` and API Gateway's default domain, published,
 //! probed, disabled and probed again):
 //!
-//! > `EndpointConfigurationResponse$PortalDefaultDomainName` is a DOMAIN NAME this service
-//! > generates for the portal — "generated and managed by API Gateway" — so it carries host
-//! > labels and nothing else, and it is a name THIS emulator answers for: a request
-//! > addressed to it is served the build of the portal's last settled publish at its root,
-//! > is refused while the portal has nothing live, and reaches nothing at all once the portal
-//! > is deleted. The ADDRESS a client dials is the `host:port` of the socket this emulator
-//! > serves that site on, which the portal announces through its URL-typed members
-//! > (`Preview$PreviewUrl`), because a domain name carries no port.
+//! > `EndpointConfigurationResponse$PortalDefaultDomainName` is the default domain this
+//! > service mints for the portal — "generated and managed by API Gateway" — so it carries the
+//! > address this emulator serves that site at and nothing else, and it is a host THIS
+//! > emulator answers for: a request addressed to it is served the build of the portal's last
+//! > settled publish at its root, is refused while the portal has nothing live, and reaches
+//! > nothing at all once the portal is deleted. The same `host:port` travels in the portal's
+//! > URL-typed members (`Preview$PreviewUrl`), with the scheme and path a URL needs.
 //!
 //! The sibling suites (`portal_data_plane`, `portal_publication_revocation`) assert WHAT that
 //! name answers through this emulator's own front door. What is asserted HERE is the half

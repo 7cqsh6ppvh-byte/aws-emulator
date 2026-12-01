@@ -9,10 +9,10 @@
 //! and asks for its root expects the portal's site, and expects to stop getting it once
 //! `DisablePortal` has taken the publication down.
 //!
-//! A domain name carries no port, so the ADDRESS a client dials is one of this emulator's own:
-//! each portal is given a socket ([`crate::state::portal_transport`]) whose `host:port` the
-//! portal's URL-typed members carry. This module is the handler the core hands each connection
-//! accepted there:
+//! A domain name carries no port of AWS's own, so the ADDRESS a client is handed is one of this
+//! emulator's own: each portal is given a socket ([`crate::state::portal_transport`]) whose
+//! `host:port` the portal publishes as its default domain name and as its URL-typed members.
+//! This module is the handler the core hands each connection accepted there:
 //!
 //! 1. encryption is negotiated in band, because the address is published for `https` callers
 //!    and the handshake's first bytes have to be read by this socket to tell a TLS client from

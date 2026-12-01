@@ -17,10 +17,11 @@
 //! > own zone, which leads away from this process, and not in a zone of this emulator's own —
 //! > so announcing one announces an address nothing reaches.
 //!
-//! A member that hands a caller a NAME rather than an address is not one of these:
-//! `EndpointConfigurationResponse$PortalDefaultDomainName` is the domain "generated and managed
-//! by API Gateway", which carries no port and is written in a `Host` header rather than dialled
-//! as it stands (`portal_domain_name_is_not_an_authority`).
+//! A member that hands a caller a value it writes in a `Host` header rather than a URL it
+//! fetches is not one of these, though it names the same address:
+//! `EndpointConfigurationResponse$PortalDefaultDomainName` is the portal's default domain
+//! "generated and managed by API Gateway", which carries no scheme and no path
+//! (`portal_default_domain_is_dialable`).
 //!
 //! The rows span what the rule generalises over: the resource whose address is announced (an
 //! HTTP api, a WEBSOCKET api, a portal), the operation that mints it (`CreateApi`, `ImportApi`,
@@ -208,11 +209,11 @@ async fn announced(emulator: &MultiServiceRouter, row: &Row, host: &str) -> (Str
                 "case {case:?}: CreatePortal must answer 201, got {status} {created}"
             );
             let portal_id = as_str(&created, "portalId");
-            // The member that hands a client an ADDRESS for the portal's site is the
-            // URL-typed one: `Preview$PreviewUrl`, reported once a preview has been started.
-            // (`EndpointConfigurationResponse$PortalDefaultDomainName` is a NAME, not an
-            // address — it carries no port and nothing dials it as it stands — and its form is
-            // `portal_domain_name_is_not_an_authority`'s subject.)
+            // The member that hands a client a URL for the portal's site is the URL-typed
+            // one: `Preview$PreviewUrl`, reported once a preview has been started.
+            // (`EndpointConfigurationResponse$PortalDefaultDomainName` names the same address
+            // without a scheme or a path, and is
+            // `portal_default_domain_is_dialable`'s subject.)
             let (status, started) = call_at_host(
                 emulator,
                 host,

@@ -3,6 +3,12 @@
 //! The FORM of the default domain a portal publishes, on every operation that reports a
 //! portal.
 //!
+//! (The file's NAME predates the corrected reading below, and the tooling a fix is made with
+//! cannot rename a file: what the member carries is an address this emulator answers at, which
+//! IS a host with the port its listener landed on. `portal_default_domain_is_dialable` states
+//! that rule and asserts it over real connections; what is asserted HERE is that every reader
+//! reports the one value the create settled, and that this service answers for it.)
+//!
 //! The rule, one level above the recorded cases that filed the issue (a `CreatePortal`, a
 //! `GetPortal` and an `UpdatePortal` whose `endpointConfiguration.portalDefaultDomainName` was
 //! asserted by shape rather than by value):
@@ -10,19 +16,18 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and what a client
-//! > does with the value is RESOLVE it, write it in a `Host` header and point a CNAME or a
-//! > Route 53 alias record at it — so the value is a DOMAIN NAME and nothing else:
-//! > dot-separated host labels, with no scheme, no userinfo, no `:port` and no path. The name
-//! > is GENERATED from the portal's own id and the Region it lives in, in the zone this
-//! > emulator may announce a name of its own in — never in AWS's, which leads away from this
-//! > process. The value is settled ONCE, by the create, so every operation that reports the
-//! > portal reports that one name and no later caller's endpoint moves it; and it is a name
-//! > this service ANSWERS for, so a request addressed to it is refused while the portal has
-//! > nothing live and is served the portal's page once a publish has settled. The ADDRESS a
-//! > client dials — which carries the port of the socket the portal's site was given — travels
-//! > in the URL-typed members instead (`Preview$PreviewUrl`, asserted by
-//! > `announced_addresses_are_dialable` and `portal_published_address`).
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
+//! > address the portal's readers hand a consumer, so this emulator fills it with an address
+//! > it ANSWERS the portal's site at — the `host:port` of the listener the core opened for
+//! > that portal — and never with a host in AWS's own zone, which leads away from this
+//! > process. It carries no scheme and no path, because a client writes it in a `Host` header
+//! > rather than fetching it as a URL. The value is settled ONCE, by the create, so every
+//! > operation that reports the portal reports that one value and no later caller's endpoint
+//! > moves it; and this service ANSWERS for it, so a request addressed there is refused while
+//! > the portal has nothing live and is served the portal's page once a publish has settled.
+//! > The URL-typed members that send a client to the site (`Preview$PreviewUrl`, asserted by
+//! > `announced_addresses_are_dialable` and `portal_published_address`) carry that same
+//! > address with the scheme and path a URL needs.
 //!
 //! The rows span what the rule generalises over: the endpoint the create was addressed at
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with and without
@@ -161,7 +166,7 @@ fn patches(region: &str) -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// RULE: every reader of a portal reports the one domain name this service generated for it,
+/// RULE: every reader of a portal reports the one default domain this service settled for it,
 /// whatever endpoint the calls are addressed at and whatever a patch rewrites around it.
 #[tokio::test]
 async fn every_portal_reader_reports_the_generated_domain_name() {
@@ -175,10 +180,10 @@ async fn every_portal_reader_reports_the_generated_domain_name() {
             &published,
             &portal_id,
         );
-        // The precise defect this suite pins: the value is a name of the portal's own, never
+        // The precise defect this suite pins: the value is the portal's OWN address, never
         // the authority the CALL happened to reach this emulator at — two portals created
-        // through one endpoint publish two names, and the control-plane endpoint is not a
-        // portal's name.
+        // through one endpoint publish two addresses, and the control-plane endpoint is not a
+        // portal's site.
         assert_ne!(
             published, row.host,
             "case {case:?}: the endpoint this emulator is reached at is not the portal's own \
@@ -209,7 +214,7 @@ async fn every_portal_reader_reports_the_generated_domain_name() {
         assert_eq!(
             published_name(case, "GetPortal", &read),
             published,
-            "case {case:?}: expected GetPortal to report the generated name, got {read}"
+            "case {case:?}: expected GetPortal to report the settled value, got {read}"
         );
 
         // So does the mutation response of every patch, which is what a client that updates
@@ -263,10 +268,10 @@ async fn every_portal_reader_reports_the_generated_domain_name() {
         assert_eq!(
             published_name(case, "ListPortals", &summary),
             published,
-            "case {case:?}: expected the generated name in the portal's summary, got {listed}"
+            "case {case:?}: expected the settled value in the portal's summary, got {listed}"
         );
 
-        // A read addressed at ANOTHER endpoint reports it too: the name was settled by the
+        // A read addressed at ANOTHER endpoint reports it too: the value was settled by the
         // create and is not the reading request's to move.
         let (status, elsewhere) = call_at_host(
             &emulator,
@@ -285,12 +290,12 @@ async fn every_portal_reader_reports_the_generated_domain_name() {
             published_name(case, "GetPortal elsewhere", &elsewhere),
             published,
             "case {case:?}: the endpoint a later caller reaches this emulator at must not \
-             move the name, got {elsewhere}"
+             move the value, got {elsewhere}"
         );
     }
 }
 
-/// RULE's other half: the name the portal publishes is one THIS service answers for — a
+/// RULE's other half: the value the portal publishes is one THIS service answers for — a
 /// client that addresses it is refused while the portal has nothing live and is served the
 /// portal's page once a publish has settled.
 #[tokio::test]

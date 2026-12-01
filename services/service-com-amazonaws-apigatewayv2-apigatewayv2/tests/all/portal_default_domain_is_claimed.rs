@@ -8,14 +8,14 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway"
 //! > (`smithy_query(query="shape", shape="EndpointConfigurationResponse")`), so the service
-//! > both GENERATES the value and MANAGES what answers there: the portal's own website is
+//! > both MINTS the value and MANAGES what answers there: the portal's own website is
 //! > served on it. A client reads the member to address the portal's consumers at it, so the
-//! > name this emulator announces is one it CLAIMS for that portal — a request addressed
+//! > value this emulator announces is one it CLAIMS for that portal — a request addressed
 //! > there is decided by THIS service, with the refusal a portal that has nothing live earns
 //! > before a publish and that portal's own page once a publish has settled, and never with
-//! > the front door's answer for a request no service claimed. A name in a zone no resolver
-//! > of this machine answers would announce a host that answers nothing, so the name is
-//! > minted in the zone this emulator answers in.
+//! > the front door's answer for a request no service claimed. A host no client of this
+//! > machine reaches would announce an address that answers nothing, so what is announced is
+//! > the address of the socket this emulator serves the portal on.
 //!
 //! The rows span what the rule generalises over: how many portal products the portal includes
 //! (none, the one the recorded case carried, and two), the `EndpointConfiguration` the create
@@ -24,11 +24,10 @@
 //! addressed at (a loopback address with a port, a loopback name with a port, this service's
 //! own AWS host).
 //!
-//! The second case is the one an emulator that can open NO socket for the portal takes —
-//! what a host driving this emulator in process hands it: the member is the portal's own
-//! generated name there too, because a NAME is what this member carries whether or not a
-//! socket could be opened for the site, and that name is claimed for the portal just the
-//! same.
+//! The second test is the one an emulator that can open NO socket for the portal takes —
+//! what a host driving this emulator in process hands it: a portal with no address of its own
+//! announces the name generated from its own id and Region there, and that name is claimed
+//! for the portal just the same.
 //!
 //! The sibling suites assert what the name answers (`portal_data_plane`), that the address is
 //! dialable over a real connection (`portal_published_address`,
@@ -48,8 +47,7 @@ use crate::portal_data_plane::{
     fetch, fetch_path_until_served, refused, served, FORBIDDEN, FORBIDDEN_MESSAGE,
 };
 use crate::portal_lifecycle::{
-    assert_published_domain_name, custom_colors, portal_content, ANNOUNCED_LOOPBACK_NAME,
-    PORTAL_DOMAIN_ID_PREFIX, PORTAL_DOMAIN_LABEL,
+    assert_generated_domain_name, assert_published_domain_name, custom_colors, portal_content,
 };
 
 /// One row: the endpoint the row's calls are addressed at, the Region they are signed for,
@@ -313,15 +311,7 @@ fn an_emulator_that_opens_no_socket_announces_the_generated_name_for_the_portal(
         let portal_id = as_str(&created, "portalId");
         let value = announced(case, &created);
         assert_published_domain_name(case, &value, &portal_id);
-        assert_eq!(
-            value,
-            format!(
-                "{PORTAL_DOMAIN_ID_PREFIX}{portal_id}.{PORTAL_DOMAIN_LABEL}.{region}.\
-                 {ANNOUNCED_LOOPBACK_NAME}"
-            ),
-            "case {case:?}: expected the name generated from the portal's own id and Region, \
-             got {value:?}"
-        );
+        assert_generated_domain_name(case, &value, &portal_id, region);
 
         // Claimed just as it is on a socket of the portal's own: the refusal before a
         // publish, and the portal's own page once the publish has settled.

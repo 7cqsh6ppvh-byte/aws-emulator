@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePortal
-//! IMPLEMENTED: mints a `PortalId` and its ARN, announces the default domain name this
-//! emulator generates for the portal (a name in the zone this emulator answers in, which
-//! its own portal data plane claims host-style), opens the socket this emulator serves the
-//! portal's website on (`crate::service::portal_socket`) and keeps the address it landed on
-//! for the portal's URL-typed members, resolves the endpoint configuration the request asked
-//! for, persists a [`crate::state::Portal`] record under that id, and answers with that
-//! STORED record. This is the ONLY file to touch for this operation.
+//! IMPLEMENTED: mints a `PortalId` and its ARN, opens the socket this emulator serves the
+//! portal's website on (`crate::service::portal_socket`), announces that socket's `host:port`
+//! as the portal's default domain name — the one address a consumer reaches the site at —
+//! and keeps it for the portal's URL-typed members too, resolves the endpoint configuration
+//! the request asked for, persists a [`crate::state::Portal`] record under that id, and
+//! answers with that STORED record. This is the ONLY file to touch for this operation.
 //!
 //! A portal is created unpublished — [`crate::state::PUBLISH_STATUS_DISABLED`] — so it
 //! reports no `LastPublished` until `PublishPortal` has run.
@@ -337,17 +336,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
         // "The portal default domain name. This domain name is generated and managed by API
-        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`, typed
-        // `__stringMin3Max256`): the member is a DOMAIN NAME — dot-separated host labels, no
-        // scheme, no `:port` and no path — generated from the portal's own id and the Region
-        // it lives in (`crate::state::announced_portal_default_domain_name`), in the zone this
-        // emulator may announce a name of its own in. The PORT a client then connects on
-        // belongs to the portal's own socket and travels in the URL-typed members that send a
-        // client to the site (`site_base`, settled above), never in this one. The portal data
-        // plane claims whatever each portal RECORDS here host-style
-        // (`crate::service::portal`), so the name announced is a name this emulator serves the
-        // portal's site on.
+        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member is the
+        // ONE address the create and every later reader hand a CONSUMER of the portal, and what
+        // a consumer does with it is REACH the site on it — API Gateway serves the portal there.
+        // So it carries the address this emulator answers that site at: the `host:port` of the
+        // socket opened for the portal above ("the `host:port` a client dials … Use it for a
+        // field an AWS API returns without a scheme"), which is the practice every other address
+        // this service publishes for a resource of its own follows
+        // (`DomainName$ApiGatewayDomainName`, `Api$ApiEndpoint`). A portal this emulator could
+        // open no socket for has no address of its own, and announces the name generated from
+        // its id and Region instead; `crate::state::announced_portal_default_domain_name` states
+        // the whole rule. The portal data plane claims whatever each portal RECORDS here
+        // host-style (`crate::service::portal`), so the domain announced is one this emulator
+        // serves the portal's site on.
         let portal_default_domain_name = crate::state::announced_portal_default_domain_name(
+            // `site_base` IS the socket's `host:port` exactly when a socket was opened; the
+            // address this emulator falls back to carries a path, which no domain name does.
+            socket.as_ref().map(|_| site_base.as_str()),
             &portal_id,
             &region,
             ctx.parts(),

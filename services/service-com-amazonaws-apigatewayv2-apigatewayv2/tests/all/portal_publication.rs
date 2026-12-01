@@ -559,26 +559,21 @@ async fn preview_portal_builds_a_preview_without_changing_what_the_portal_publis
              {expected_url:?}"
         );
         // The preview URL carries the dialable ADDRESS this emulator serves the site at (the
-        // `host:port` asserted just above) under the preview's own path. The portal's default
-        // domain is a NAME, which carries no port, so it is NOT that authority: the name is
-        // what a client resolves and writes in a `Host` header, the URL what it fetches. The
-        // form of that member is `portal_domain_name_is_not_an_authority`'s subject, and the
-        // site served at both is `portal_published_address`'s.
+        // `host:port` asserted just above) under the preview's own path, and the portal's
+        // default domain names that very address: both members hand a client the one address
+        // this emulator answers the portal on, one as a URL and one without a scheme. What
+        // the member carries is `portal_default_domain_is_dialable`'s subject, and the site
+        // served at both is `portal_published_address`'s.
         assert!(
             expected_url.ends_with(&format!("/{PORTAL_PREVIEW_SEGMENT}")),
             "case {case:?}: expected the preview's own path on the preview URL, got \
              {expected_url:?}"
         );
-        assert!(
-            !default_domain.contains(':') && !default_domain.contains('/'),
-            "case {case:?}: the portal's default domain is a name, not an authority, got \
-             {default_domain:?}"
-        );
-        assert_ne!(
+        assert_eq!(
             expected_url,
             format!("https://{default_domain}/{PORTAL_PREVIEW_SEGMENT}"),
-            "case {case:?}: expected the preview URL on the address the site is served at \
-             rather than on the name the portal publishes, got {expected_url:?}"
+            "case {case:?}: expected the preview URL on the address the portal announces its \
+             site at, got {expected_url:?} beside {default_domain:?}"
         );
         assert_eq!(
             publish_status(case, &building),

@@ -39,11 +39,13 @@ pub struct Portal {
     /// client to the portal (`Preview$PreviewUrl`) names one address for the life of the
     /// record.
     ///
-    /// It is NOT the value `EndpointConfigurationResponse$PortalDefaultDomainName`
-    /// publishes: that member is a DOMAIN NAME, which carries no port and no path
-    /// ([`portal_default_domain_name`]), while this one is an address a client dials as it
-    /// stands. On an emulator that could open no socket at all this carries the address the
-    /// create was addressed at instead ([`announced_portal_site_base`]).
+    /// On an emulator that opened a socket for the portal this is the very value
+    /// `EndpointConfigurationResponse$PortalDefaultDomainName` publishes, because both are the
+    /// one address a consumer reaches the site at. The two differ only on an emulator that
+    /// could open no socket at all: this one then carries the address the create was addressed
+    /// at with the portal's own site path behind it ([`announced_portal_site_base`]), which is
+    /// where the site is served there, while that member carries the portal's generated name
+    /// ([`announced_portal_default_domain_name`]), a path belonging in no domain-name member.
     pub site_base: String,
     pub included_portal_product_arns: Vec<String>,
     /// The logo image URI the caller supplied, if any. Not a member of any modelled
