@@ -7,7 +7,10 @@
 //! attempt, and only for the exact code stored for that pair. Each verification that
 //! reaches the comparison spends one of the challenge's `AllowedAttempts`, and a code
 //! that verifies is consumed — a one-time passcode verifies once. An unknown
-//! application is a `NotFoundException`.
+//! application is a `NotFoundException`; a request this service could hold no challenge
+//! for — a required member nothing was supplied for, or a `ReferenceId` of a length no
+//! challenge could be held under ([`crate::state::otp_parameters`]) — is a
+//! `BadRequestException`, and no attempt is spent for it.
 //!
 //! ## Shape of an operation
 //!
@@ -167,6 +170,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             reference_id,
         } = parameters;
 
+        // A verification matches a challenge on the pair the send stored it under, so the
+        // same admission the send ran decides whether this request names one at all: a
+        // required member nothing was supplied for, and a reference identifier of a
+        // length no challenge could be held under, are refused before any attempt is
+        // spent. Both operations admit through the one module that owns those rules.
+        for (member, value) in [
+            ("DestinationIdentity", &destination_identity),
+            ("Otp", &otp),
+            ("ReferenceId", &reference_id),
+        ] {
+            crate::state::admit_required(member, value).map_err(bad_request)?;
+        }
+        crate::state::admit_reference_id(&reference_id).map_err(bad_request)?;
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         let Some(app) = store.apps.get_mut(&application_id) else {
@@ -187,6 +204,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             verification_response: VerificationResponse { valid: Some(valid) },
         })
     }
+}
+
+/// Refuse a request this service could hold no challenge for, through the modelled
+/// client-error channel this operation declares. The sentence is the fixed one
+/// [`crate::state::otp_parameters`] states for that class of fault: it names the member
+/// and this service's rule for it, and never the value the request sent.
+fn bad_request(message: String) -> VerifyOTPMessageError {
+    VerifyOTPMessageErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+        request_id: None,
+    })
+    .into()
 }
 
 /// The `InternalServerErrorException` this operation answers with when the shared

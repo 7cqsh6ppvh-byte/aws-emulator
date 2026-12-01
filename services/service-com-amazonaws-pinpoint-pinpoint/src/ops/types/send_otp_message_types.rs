@@ -18,11 +18,32 @@ pub struct SendOTPMessageInput {
     pub send_otp_message_request_parameters: SendOTPMessageRequestParameters,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.pinpoint#SendOTPMessageRequestParameters")]
+/// `SendOTPMessageRequestParameters`, with its schema, serializer and deserializer
+/// written out rather than derived.
+///
+/// WHY: `BrandName` is modelled `@required` and `@clientOptional` at once, and the derive
+/// reads the first half alone — it refuses an `Option<T>` field for such a member and
+/// makes the generated reader fail the whole request when the member is absent. This
+/// service serves a send that carries no brand name at all, which is what
+/// `@clientOptional` says about it: presence is not enforced. `BrandName` is "the brand
+/// name that will be substituted into the OTP message body", a body this service does not
+/// render, so a send without one is served exactly like a send with one, while a brand
+/// name the request DID supply is held to its own rule by the handler. Were this member a
+/// plain `String`, the framework would refuse such a request while reading it and no
+/// handler would ever run.
+///
+/// Everything else is exactly what the derive emits for this shape: one member schema per
+/// member, in the order the model declares them, each carrying its shape id, wire kind,
+/// model name and position (the model gives no `@jsonName`, so each goes on the wire under
+/// its Smithy name, and declares no constraint trait, so there is none to capture); the
+/// struct schema over those members; the write of every member the value carries; and the
+/// read that dispatches on the member position.
 #[derive(Debug, Clone, Default)]
 pub struct SendOTPMessageRequestParameters {
     pub allowed_attempts: Option<i32>,
-    pub brand_name: String,
+    /// The brand name the OTP message body names, or `None` for a send that supplied
+    /// none — see this shape's own documentation for why that is representable.
+    pub brand_name: Option<String>,
     pub channel: String,
     pub code_length: Option<i32>,
     pub destination_identity: String,
@@ -32,6 +53,240 @@ pub struct SendOTPMessageRequestParameters {
     pub reference_id: String,
     pub template_id: Option<String>,
     pub validity_period: Option<i32>,
+}
+
+#[allow(non_upper_case_globals)]
+impl SendOTPMessageRequestParameters {
+    const M_ALLOWED_ATTEMPTS: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$AllowedAttempts",
+        "AllowedAttempts",
+        ::aws_smithy_schema::ShapeType::Integer,
+        0,
+    );
+    const M_BRAND_NAME: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$BrandName",
+        "BrandName",
+        ::aws_smithy_schema::ShapeType::String,
+        1,
+    );
+    const M_CHANNEL: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$Channel",
+        "Channel",
+        ::aws_smithy_schema::ShapeType::String,
+        2,
+    );
+    const M_CODE_LENGTH: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$CodeLength",
+        "CodeLength",
+        ::aws_smithy_schema::ShapeType::Integer,
+        3,
+    );
+    const M_DESTINATION_IDENTITY: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$DestinationIdentity",
+        "DestinationIdentity",
+        ::aws_smithy_schema::ShapeType::String,
+        4,
+    );
+    const M_ENTITY_ID: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$EntityId",
+        "EntityId",
+        ::aws_smithy_schema::ShapeType::String,
+        5,
+    );
+    const M_LANGUAGE: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$Language",
+        "Language",
+        ::aws_smithy_schema::ShapeType::String,
+        6,
+    );
+    const M_ORIGINATION_IDENTITY: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$OriginationIdentity",
+        "OriginationIdentity",
+        ::aws_smithy_schema::ShapeType::String,
+        7,
+    );
+    const M_REFERENCE_ID: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$ReferenceId",
+        "ReferenceId",
+        ::aws_smithy_schema::ShapeType::String,
+        8,
+    );
+    const M_TEMPLATE_ID: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$TemplateId",
+        "TemplateId",
+        ::aws_smithy_schema::ShapeType::String,
+        9,
+    );
+    const M_VALIDITY_PERIOD: ::aws_smithy_schema::Schema = otp_parameter_member(
+        "com.amazonaws.pinpoint#SendOTPMessageRequestParameters$ValidityPeriod",
+        "ValidityPeriod",
+        ::aws_smithy_schema::ShapeType::Integer,
+        10,
+    );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.pinpoint#SendOTPMessageRequestParameters",
+            "com.amazonaws.pinpoint",
+            "SendOTPMessageRequestParameters",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &Self::M_ALLOWED_ATTEMPTS,
+            &Self::M_BRAND_NAME,
+            &Self::M_CHANNEL,
+            &Self::M_CODE_LENGTH,
+            &Self::M_DESTINATION_IDENTITY,
+            &Self::M_ENTITY_ID,
+            &Self::M_LANGUAGE,
+            &Self::M_ORIGINATION_IDENTITY,
+            &Self::M_REFERENCE_ID,
+            &Self::M_TEMPLATE_ID,
+            &Self::M_VALIDITY_PERIOD,
+        ],
+    );
+}
+
+pub static SEND_OTP_MESSAGE_REQUEST_PARAMETERS_SCHEMA: &::aws_smithy_schema::Schema =
+    &SendOTPMessageRequestParameters::SCHEMA;
+
+/// One member schema of this shape, as the derive emits one: the member's shape id, its
+/// wire kind, its model name and its position. Written once here because every member of
+/// this shape is a scalar with no `@jsonName` and no constraint trait.
+const fn otp_parameter_member(
+    shape_id: &'static str,
+    name: &'static str,
+    shape_type: ::aws_smithy_schema::ShapeType,
+    index: usize,
+) -> ::aws_smithy_schema::Schema {
+    ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(shape_id, "com.amazonaws.pinpoint", name),
+        shape_type,
+        name,
+        index,
+    )
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for SendOTPMessageRequestParameters {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        if let Some(value) = self.allowed_attempts.as_ref() {
+            serializer.write_integer(&Self::M_ALLOWED_ATTEMPTS, *value)?;
+        }
+        if let Some(value) = self.brand_name.as_ref() {
+            serializer.write_string(&Self::M_BRAND_NAME, value.as_str())?;
+        }
+        serializer.write_string(&Self::M_CHANNEL, self.channel.as_str())?;
+        if let Some(value) = self.code_length.as_ref() {
+            serializer.write_integer(&Self::M_CODE_LENGTH, *value)?;
+        }
+        serializer.write_string(
+            &Self::M_DESTINATION_IDENTITY,
+            self.destination_identity.as_str(),
+        )?;
+        if let Some(value) = self.entity_id.as_ref() {
+            serializer.write_string(&Self::M_ENTITY_ID, value.as_str())?;
+        }
+        if let Some(value) = self.language.as_ref() {
+            serializer.write_string(&Self::M_LANGUAGE, value.as_str())?;
+        }
+        serializer.write_string(
+            &Self::M_ORIGINATION_IDENTITY,
+            self.origination_identity.as_str(),
+        )?;
+        serializer.write_string(&Self::M_REFERENCE_ID, self.reference_id.as_str())?;
+        if let Some(value) = self.template_id.as_ref() {
+            serializer.write_string(&Self::M_TEMPLATE_ID, value.as_str())?;
+        }
+        if let Some(value) = self.validity_period.as_ref() {
+            serializer.write_integer(&Self::M_VALIDITY_PERIOD, *value)?;
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for SendOTPMessageRequestParameters {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut allowed_attempts: Option<i32> = None;
+        let mut brand_name: Option<String> = None;
+        let mut channel: Option<String> = None;
+        let mut code_length: Option<i32> = None;
+        let mut destination_identity: Option<String> = None;
+        let mut entity_id: Option<String> = None;
+        let mut language: Option<String> = None;
+        let mut origination_identity: Option<String> = None;
+        let mut reference_id: Option<String> = None;
+        let mut template_id: Option<String> = None;
+        let mut validity_period: Option<i32> = None;
+        deserializer.read_struct(
+            &SendOTPMessageRequestParameters::SCHEMA,
+            &mut |member, d| {
+                match member.member_index() {
+                    Some(0) => {
+                        allowed_attempts = Some(d.read_integer(&Self::M_ALLOWED_ATTEMPTS)?);
+                    }
+                    Some(1) => {
+                        brand_name = Some(d.read_string(&Self::M_BRAND_NAME)?);
+                    }
+                    Some(2) => {
+                        channel = Some(d.read_string(&Self::M_CHANNEL)?);
+                    }
+                    Some(3) => {
+                        code_length = Some(d.read_integer(&Self::M_CODE_LENGTH)?);
+                    }
+                    Some(4) => {
+                        destination_identity =
+                            Some(d.read_string(&Self::M_DESTINATION_IDENTITY)?);
+                    }
+                    Some(5) => {
+                        entity_id = Some(d.read_string(&Self::M_ENTITY_ID)?);
+                    }
+                    Some(6) => {
+                        language = Some(d.read_string(&Self::M_LANGUAGE)?);
+                    }
+                    Some(7) => {
+                        origination_identity =
+                            Some(d.read_string(&Self::M_ORIGINATION_IDENTITY)?);
+                    }
+                    Some(8) => {
+                        reference_id = Some(d.read_string(&Self::M_REFERENCE_ID)?);
+                    }
+                    Some(9) => {
+                        template_id = Some(d.read_string(&Self::M_TEMPLATE_ID)?);
+                    }
+                    Some(10) => {
+                        validity_period = Some(d.read_integer(&Self::M_VALIDITY_PERIOD)?);
+                    }
+                    _ => {}
+                }
+                Ok(())
+            },
+        )?;
+        Ok(Self {
+            allowed_attempts,
+            // The one member a request may leave out though the model marks it required.
+            brand_name,
+            channel: channel
+                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("Channel"))?,
+            code_length,
+            destination_identity: destination_identity.ok_or_else(|| {
+                ::aws_smithy_schema_server::missing_member("DestinationIdentity")
+            })?,
+            entity_id,
+            language,
+            origination_identity: origination_identity.ok_or_else(|| {
+                ::aws_smithy_schema_server::missing_member("OriginationIdentity")
+            })?,
+            reference_id: reference_id
+                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("ReferenceId"))?,
+            template_id,
+            validity_period,
+        })
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.pinpoint#SendOTPMessageResponse")]

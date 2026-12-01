@@ -346,7 +346,7 @@ async fn a_sent_code_verifies_once_for_the_pair_it_was_sent_for() {
             reference: "order-2",
             code_length: Some(shortest_asked),
             allowed_attempts: Some(1),
-            validity_period: Some(1),
+            validity_period: Some(5),
             expected_code_length: shortest,
         },
         SendCase {
@@ -355,7 +355,7 @@ async fn a_sent_code_verifies_once_for_the_pair_it_was_sent_for() {
             destination: "+819012345678",
             reference: "order-3",
             code_length: Some(longest_asked),
-            allowed_attempts: Some(10),
+            allowed_attempts: Some(5),
             validity_period: Some(60),
             expected_code_length: longest,
         },
@@ -366,7 +366,7 @@ async fn a_sent_code_verifies_once_for_the_pair_it_was_sent_for() {
             reference: "order-4",
             code_length: Some(8),
             allowed_attempts: Some(3),
-            validity_period: Some(1440),
+            validity_period: Some(45),
             expected_code_length: 8,
         },
         SendCase {
@@ -573,7 +573,7 @@ async fn a_verification_that_does_not_match_the_stored_challenge_is_not_valid() 
     let mut parameters = base_send(destination, reference);
     // Room for the two rows below that reach the comparison, so the surviving
     // challenge is what the final assertion reads rather than a spent budget.
-    parameters.insert("AllowedAttempts".to_string(), json!(10));
+    parameters.insert("AllowedAttempts".to_string(), json!(5));
     let (status, body) = emulator.send_otp(&app, Value::Object(parameters)).await;
     assert_eq!(status, 200, "the setup send expected 200, got {body:?}");
     let code = emulator
@@ -581,14 +581,14 @@ async fn a_verification_that_does_not_match_the_stored_challenge_is_not_valid() 
         .expect("the setup send stores its challenge");
 
     // Every row is answered the same way: a 200 reporting Valid false. The first is
-    // the recorded case — a code quoted against a reference nothing was sent for.
+    // the recorded case — a code quoted against a reference nothing was sent for. A
+    // request that supplies no value for a required member, or a reference of a length
+    // no challenge can be held under, is NOT one of them: it is refused at the
+    // boundary, which `otp_parameter_bounds` asserts.
     for (case, row_reference, row_destination, row_code) in [
         ("a reference nothing was sent for", "never-sent", destination, code.clone()),
         ("a destination the code was not sent to", reference, "+15559998888", code.clone()),
-        ("a blank reference", "", destination, code.clone()),
-        ("a blank destination", reference, "", code.clone()),
         ("a wrong code", reference, destination, wrong_code(&code)),
-        ("a blank code", reference, destination, String::new()),
     ] {
         let (status, body) = emulator
             .verify_otp(&app, row_reference, row_destination, &row_code)
@@ -617,7 +617,7 @@ async fn a_challenge_past_its_validity_period_is_not_valid_and_is_dropped() {
     let destination = "+15552223333";
 
     for (case, validity) in [
-        ("the shortest validity period", Some(1_i64)),
+        ("the shortest validity period", Some(5_i64)),
         ("the default validity period", None),
     ] {
         let reference = format!("expiry-{}", validity.unwrap_or_default());
@@ -888,17 +888,19 @@ async fn the_applications_channel_configuration_does_not_decide_an_otp_send() {
     emulator.lease_origination_identity(ORIGINATION_ID, ORIGINATION_NUMBER);
 
     // The verdict follows the origination identity across every state the application's
-    // SMS channel can be in: never configured, enabled, disabled again.
-    for (case, channel) in [
-        ("with the SMS channel never configured", None),
-        ("with the SMS channel enabled", Some(true)),
-        ("with the SMS channel disabled again", Some(false)),
+    // SMS channel can be in: never configured, enabled, disabled again. Each row also
+    // carries a short tag, so the reference it sends under stays inside the length this
+    // service holds a challenge under.
+    for (case, tag, channel) in [
+        ("with the SMS channel never configured", "unset", None),
+        ("with the SMS channel enabled", "on", Some(true)),
+        ("with the SMS channel disabled again", "off", Some(false)),
     ] {
         if let Some(enabled) = channel {
             emulator.set_sms_channel(&app, enabled);
         }
         for (identity, sendable) in [(ORIGINATION_NUMBER, true), (unleased, false)] {
-            let reference = format!("channel-{case}-{identity}");
+            let reference = format!("channel-{tag}-{identity}");
             let mut parameters = base_send(destination, &reference);
             parameters.insert("OriginationIdentity".to_string(), json!(identity));
             let (status, body) = emulator.send_otp(&app, Value::Object(parameters)).await;

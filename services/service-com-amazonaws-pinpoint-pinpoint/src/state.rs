@@ -26,7 +26,19 @@ use crate::ops::types::{
 /// concern and lives beside this store rather than in it.
 pub mod origination_identity;
 
+/// Admitting the one-time passcode request parameters — the service's own bounds and the
+/// fixed sentences a value outside them is refused with — is its own concern too, shared
+/// by the send and the verification rather than written once in each.
+pub mod otp_parameters;
+
 pub use origination_identity::{account_can_send_from, ORIGINATION_IDENTITY_NOT_USABLE_MESSAGE};
+pub use otp_parameters::{
+    admit_allowed_attempts, admit_brand_name, admit_channel, admit_code_length,
+    admit_language, admit_reference_id, admit_required, admit_validity_period,
+    required_value_message, DEFAULT_ALLOWED_ATTEMPTS, DEFAULT_CODE_LENGTH,
+    DEFAULT_VALIDITY_PERIOD_MINUTES, MAX_CODE_LENGTH, MAX_REFERENCE_ID_LENGTH, MIN_CODE_LENGTH,
+    MIN_REFERENCE_ID_LENGTH, OTP_LANGUAGES,
+};
 
 /// The ARN namespace Pinpoint signs and builds ARNs with (`sigv4Name` /
 /// `awsService.arnNamespace` in the Smithy model), which is NOT its endpoint
@@ -99,31 +111,6 @@ pub const MAX_SENDS_PER_APP: usize = 100;
 /// size stays bounded by the live applications. The emulator's own ceiling, not an
 /// AWS-published one.
 pub const MAX_OTPS_PER_APP: usize = 100;
-
-/// The number of digits a minted one-time passcode carries when the request names no
-/// `CodeLength` ("the number of characters in the generated OTP"): six, the length an
-/// OTP message carries unless the caller asks for another.
-pub const DEFAULT_CODE_LENGTH: i32 = 6;
-
-/// The fewest digits a minted one-time passcode can carry: a code of no characters
-/// could never be supplied for verification, so a request asking for fewer than this
-/// is refused instead of served.
-pub const MIN_CODE_LENGTH: usize = 1;
-
-/// The most digits a minted one-time passcode can carry, so the work one send costs
-/// and the state it leaves behind cannot grow with the number the request asks for.
-/// The emulator's own ceiling, not an AWS-published one.
-pub const MAX_CODE_LENGTH: usize = 10;
-
-/// The verifications one challenge answers when the request names no
-/// `AllowedAttempts` ("the attempts allowed to validate an OTP").
-pub const DEFAULT_ALLOWED_ATTEMPTS: i32 = 5;
-
-/// The minutes a minted code stays valid for when the request names no
-/// `ValidityPeriod` ("the time in minutes before the OTP is no longer valid"). A
-/// request that names one gets exactly the period it named; this default is the
-/// emulator's own.
-pub const DEFAULT_VALIDITY_PERIOD_MINUTES: i32 = 30;
 
 /// The `ChannelType` value of the SMS channel, which is the only channel an OTP
 /// message is sent over: `SendOTPMessageRequestParameters$Channel` is "channel type

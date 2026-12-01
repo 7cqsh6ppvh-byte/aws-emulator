@@ -7,8 +7,11 @@
 //! `DestinationIdentity`, `AllowedAttempts` and `ValidityPeriod` are what decide which
 //! verification can spend it and for how long. An unknown application is a
 //! `NotFoundException`; a request this service cannot mint a code for — a channel other
-//! than SMS, a blank required identity, a non-positive or oversized `CodeLength`,
-//! `AllowedAttempts` or `ValidityPeriod` — is a `BadRequestException`, and nothing is
+//! than SMS, a required member nothing was supplied for, a `BrandName` or `Language`
+//! outside what an OTP message body can carry, a `ReferenceId` of a length this service
+//! cannot hold a challenge under, or a `CodeLength`, `AllowedAttempts` or
+//! `ValidityPeriod` outside the range this service admits
+//! ([`crate::state::otp_parameters`]) — is a `BadRequestException`, and nothing is
 //! stored for it.
 //!
 //! The code goes out FROM the `OriginationIdentity` the request names, so that identity
@@ -183,12 +186,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             channel,
             code_length,
             destination_identity,
-            // `EntityId`, `Language` and `TemplateId` tailor the message BODY the code
-            // is carried in — the DLT registration it is sent under and the language it
-            // is worded in. This service does not render that body, and nothing about
-            // the challenge or the result follows from any of them.
+            // `EntityId` and `TemplateId` tailor the message BODY the code is carried
+            // in — the DLT registration it is sent under. This service does not render
+            // that body, and nothing about the challenge or the result follows from
+            // either of them.
             entity_id: _,
-            language: _,
+            language,
             origination_identity,
             reference_id,
             template_id: _,
@@ -196,64 +199,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         } = parameters;
 
         // The required identities name who the message is from, who it goes to and what
-        // a verification has to quote back. A blank one names nothing, so the request is
-        // refused before a code is minted.
+        // a verification has to quote back. A member nothing was supplied for names
+        // nothing, so the request is refused before a code is minted.
         for (member, value) in [
-            ("BrandName", &brand_name),
             ("Channel", &channel),
             ("DestinationIdentity", &destination_identity),
             ("OriginationIdentity", &origination_identity),
             ("ReferenceId", &reference_id),
         ] {
-            if value.trim().is_empty() {
-                return Err(bad_request(format!("{member} must not be blank")));
-            }
+            crate::state::admit_required(member, value).map_err(bad_request)?;
+        }
+        crate::state::admit_channel(&channel).map_err(bad_request)?;
+        // The brand name is read by the recipient rather than resolved to anything, and
+        // the model lets a client leave it out, so only a name this send was GIVEN is
+        // held to its own length rule.
+        if let Some(brand_name) = &brand_name {
+            crate::state::admit_brand_name(brand_name).map_err(bad_request)?;
+        }
+        // The language words the message body, which this service does not render either,
+        // so again only a language this send NAMED is held to the set the service words
+        // an OTP message in.
+        if let Some(language) = &language {
+            crate::state::admit_language(language).map_err(bad_request)?;
         }
 
-        if !channel.eq_ignore_ascii_case(crate::state::CHANNEL_TYPE_SMS) {
-            return Err(bad_request(format!(
-                "Channel {channel} is not supported for OTP messages. Supported values: [{}]",
-                crate::state::CHANNEL_TYPE_SMS
-            )));
-        }
-
-        let requested_code_length = code_length.unwrap_or(crate::state::DEFAULT_CODE_LENGTH);
-        let Some(code_length) = usize::try_from(requested_code_length)
-            .ok()
-            .filter(|length| {
-                (crate::state::MIN_CODE_LENGTH..=crate::state::MAX_CODE_LENGTH).contains(length)
-            })
-        else {
-            return Err(bad_request(format!(
-                "CodeLength must be between {} and {}; this request asks for {requested_code_length}",
-                crate::state::MIN_CODE_LENGTH,
-                crate::state::MAX_CODE_LENGTH
-            )));
-        };
-
-        let allowed_attempts = allowed_attempts.unwrap_or(crate::state::DEFAULT_ALLOWED_ATTEMPTS);
-        if allowed_attempts < 1 {
-            return Err(bad_request(format!(
-                "AllowedAttempts must be at least 1; this request asks for {allowed_attempts}"
-            )));
-        }
-
-        let validity_period = validity_period.unwrap_or(crate::state::DEFAULT_VALIDITY_PERIOD_MINUTES);
-        let validity = u64::try_from(validity_period)
-            .ok()
-            .filter(|minutes| *minutes >= 1)
-            .map(|minutes| ::std::time::Duration::from_secs(minutes.saturating_mul(SECONDS_PER_MINUTE)));
-        let Some(validity) = validity else {
-            return Err(bad_request(format!(
-                "ValidityPeriod must be at least 1 minute; this request asks for {validity_period}"
-            )));
-        };
+        // Every parameter the service bounds is admitted through the one module that
+        // owns those bounds and the sentence each is refused with, so the send and the
+        // verification admit the same value the same way.
+        crate::state::admit_reference_id(&reference_id).map_err(bad_request)?;
+        let code_length = crate::state::admit_code_length(code_length).map_err(bad_request)?;
+        let allowed_attempts =
+            crate::state::admit_allowed_attempts(allowed_attempts).map_err(bad_request)?;
+        let validity_minutes =
+            crate::state::admit_validity_period(validity_period).map_err(bad_request)?;
+        let validity = ::std::time::Duration::from_secs(
+            validity_minutes.saturating_mul(SECONDS_PER_MINUTE),
+        );
         let sent_instant = ::std::time::SystemTime::now();
-        let Some(expires_at) = sent_instant.checked_add(validity) else {
-            return Err(bad_request(format!(
-                "ValidityPeriod of {validity_period} minutes names an expiry this service cannot represent"
-            )));
-        };
+        // The period is admitted inside this service's own range, so the expiry it names
+        // is always a time this service can hold; the fallback keeps that true without a
+        // second refusal for a case the admission above already closed.
+        let expires_at = sent_instant.checked_add(validity).unwrap_or(sent_instant);
         let sent_at = crate::state::now_iso8601();
 
         // The code is sent FROM the request's origination identity, so whether anything
@@ -372,8 +358,9 @@ struct Outcome {
 }
 
 /// Refuse a request this service cannot mint a code for, through the modelled
-/// client-error channel this operation declares. Names the member that is wrong and
-/// the rule it breaks, so the caller can fix the request from the text alone.
+/// client-error channel this operation declares. The sentence is the fixed one
+/// [`crate::state::otp_parameters`] states for that class of fault: it names the member
+/// and this service's rule for it, and never the value the request sent.
 fn bad_request(message: String) -> SendOTPMessageError {
     SendOTPMessageErrorModeled::BadRequestException(BadRequestException {
         message: Some(message),

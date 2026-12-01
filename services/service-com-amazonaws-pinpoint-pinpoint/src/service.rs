@@ -84,17 +84,81 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+use aws_smithy_schema_server::constraints::ViolationKind;
+
+/// The error shape this service answers a request it could not read with: the one
+/// client-error shape of this model that every operation declares for a malformed
+/// request (`smithy_query(query="operation",operation="SendOTPMessage")` lists
+/// `BadRequestException` at HTTP 400).
+const BAD_REQUEST_SHAPE: &str = "BadRequestException";
+
+/// The Smithy member name a constraint violation's dotted path ends in.
+///
+/// A violation states its path in the lowerCamel spelling the wire uses
+/// (`verifyOTPMessageRequestParameters.destinationIdentity`), while this service names
+/// the member in a refusal the way the model declares it; the two differ only in the
+/// first character, which is what is restored here.
+fn member_name_of(path: &str) -> String {
+    let last = path.rsplit('.').next().unwrap_or(path);
+    let mut chars = last.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
 /// The member this service's JSON error bodies name the request they answer in: the
 /// `RequestID` member every exception shape of this model declares beside `Message`
 /// (see the module docs for the `smithy_query` call that lists them).
 const REQUEST_ID_MEMBER: &str = "RequestID";
 
-/// How one response of this service reports the request it answers — the one report both
-/// layers below are handed, so a failure an operation produced and a failure no operation
-/// produced name their request the same way.
+/// The member every exception shape of this model carries its text in, and under which
+/// an SDK deserializing one of them looks for it: `Message`, declared by all seven of
+/// them with no `@jsonName` (the module docs cite the `smithy_query` call), so a restJson1
+/// body goes out under that Smithy name.
+const MODELLED_MESSAGE_MEMBER: &str = "Message";
+
+/// The member the FRAMEWORK's own refusal renderer writes that text in: the member of the
+/// synthetic shape it builds a refusal from, for a request refused before any handler ran.
+const RENDERED_MESSAGE_MEMBER: &str = "message";
+
+/// Every error shape of this model, by the wire code (`__type`) it renders under — the
+/// seven the module docs cite, each declaring `Message` beside `RequestID`.
+///
+/// The rename below is keyed on THIS set rather than on the status, so a failure whose
+/// class this model does not declare (the scaffold's own 501, a routing failure) keeps
+/// the body its renderer wrote.
+const MODELLED_ERROR_SHAPES: [&str; 7] = [
+    "BadRequestException",
+    "ForbiddenException",
+    "InternalServerErrorException",
+    "MethodNotAllowedException",
+    "NotFoundException",
+    "PayloadTooLargeException",
+    "TooManyRequestsException",
+];
+
+/// How one response of this service reports the request it answers and the text of a
+/// failure — the one report both layers below are handed, so a failure an operation
+/// produced and a failure no operation produced are answered the same way.
+///
+/// An error a HANDLER returns is serialized from the model's own shape, so its text is
+/// already in [`MODELLED_MESSAGE_MEMBER`]. The body the FRAMEWORK renders for a request it
+/// refused before any handler ran carries it in [`RENDERED_MESSAGE_MEMBER`] instead, even
+/// when the code names one of this model's own shapes (which `override_refusal` below
+/// makes it do), so an SDK deserializing that modelled exception would find no text at
+/// all. The renaming itself is `service-common`'s; this file states only the two member
+/// names and the shapes the rule covers, and leaves the status, the discriminator, every
+/// other member and the whole success path exactly as the renderer wrote them.
 fn with_request_id_member(
     resp: ::aws_smithy_runtime_api::http::Response,
 ) -> ::aws_smithy_runtime_api::http::Response {
+    let resp = ::service_common::error_detail_member::with_renamed_detail_member(
+        resp,
+        &MODELLED_ERROR_SHAPES,
+        RENDERED_MESSAGE_MEMBER,
+        MODELLED_MESSAGE_MEMBER,
+    );
     with_request_id_error_member_named(resp, REQUEST_ID_MEMBER)
 }
 
@@ -172,16 +236,46 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound) before any handler ran.
+        //
+        // This service models ONE client-error shape for a request it cannot read —
+        // `BadRequestException`, declared on every operation — and models no
+        // constraint-framework error at all, so the framework's default code would name
+        // a shape no operation of this model declares and an SDK would surface it as an
+        // unknown error instead of the modelled one. The code is therefore restated as
+        // the modelled shape for every refusal of that class.
+        //
+        // The message follows the service's own wording for the one class it states
+        // fixed text for: a member nothing was supplied for is reported as that member
+        // being required, worded exactly as a handler words the same fault for a member
+        // it admits itself. A refusal of any other class keeps the framework's own
+        // clause, built by the one writer of it, so this refusal and the identical one
+        // raised anywhere else read the same.
+        match refusal {
+            Refusal::Invalid(violations) => {
+                let required: Vec<String> = violations
+                    .iter()
+                    .filter(|violation| {
+                        violation.kind == ViolationKind::MissingRequiredMember
+                    })
+                    .map(|violation| {
+                        crate::state::required_value_message(&member_name_of(&violation.path))
+                    })
+                    .collect();
+                let message = if required.len() == violations.len() {
+                    required.join(" ")
+                } else {
+                    ::aws_smithy_schema_server::envelope(violations)?
+                };
+                Some(Refused {
+                    code: BAD_REQUEST_SHAPE.to_string(),
+                    message,
+                })
+            }
+            // An authentication refusal is not a request this service could not read:
+            // the framework's own 403 states it.
+            _ => None,
+        }
     }
 
     fn override_routing_error(
