@@ -194,6 +194,14 @@ pub const STEP_CANCELED: &str = "canceled";
 /// it having been performed.
 pub const STEP_SKIPPED: &str = "skipped";
 
+/// The `StepStatus` values a step never leaves, from the model's `StepStatus` enum: it
+/// reached an outcome of its own ([`STEP_COMPLETED`], [`STEP_FAILED`]) or it was stopped
+/// or passed over from outside itself ([`STEP_CANCELED`], [`STEP_SKIPPED`]). The remaining
+/// members ([`STEP_NOT_STARTED`], [`STEP_PENDING_APPROVAL`], [`STEP_RUNNING`]) are steps
+/// the workflow has still to get through.
+pub const FINISHED_STEP_STATUSES: &[&str] =
+    &[STEP_COMPLETED, STEP_FAILED, STEP_CANCELED, STEP_SKIPPED];
+
 /// The `ExecutionEventType` recorded when an execution is created.
 pub const EVENT_EXECUTION_PENDING: &str = "executionPending";
 
@@ -235,7 +243,8 @@ pub const EVENT_STEP_BEHAVIOR_CHANGED_TO_UNGRACEFUL: &str =
 /// The `ExecutionEventType` recorded when an execution reaches [`COMPLETED`].
 pub const EVENT_EXECUTION_SUCCEEDED: &str = "executionSucceeded";
 
-/// The `ExecutionEventType` recorded when a declined approval stops an execution.
+/// The `ExecutionEventType` recorded when an execution is stopped from outside its own
+/// workflow: a declined approval, and a caller's `CancelPlanExecution`.
 pub const EVENT_EXECUTION_CANCELED: &str = "executionCanceled";
 
 /// The `ExecutionEventType` recorded when a caller pauses an execution.
@@ -498,6 +507,18 @@ pub fn execution_not_found_message(execution_id: &str) -> String {
         "Execution not found for execution: {}",
         execution_id_parts(execution_id).1
     )
+}
+
+/// The `ResourceNotFoundException` message `CancelPlanExecution` renders for an
+/// `executionId` this emulator holds no execution of the addressed plan under.
+///
+/// That operation's recorded refusal words the same class of miss differently from
+/// [`execution_not_found_message`]: its fixed text is "Execution not found: " and its one
+/// variable part is the `executionId` the REQUEST carried, as it carried it — the Region
+/// prefix included, and nothing about the plan. Beside its sibling so the per-operation
+/// wordings are read together.
+pub fn cancel_execution_not_found_message(execution_id: &str) -> String {
+    format!("Execution not found: {execution_id}")
 }
 
 /// The HTTP status a Region-scoped (`...InRegion`) read answers a plan `arn` it cannot
@@ -1293,6 +1314,22 @@ pub enum ExecutionUpdateOutcome {
     StateDisallows { state: String },
 }
 
+/// What [`ComAmazonawsArcregionswitchArcregionswitchState::cancel_execution`] found when
+/// it tried to stop an execution, so `CancelPlanExecution` can answer the right modelled
+/// outcome for each case.
+#[derive(Debug)]
+pub enum CancelOutcome {
+    /// The execution was stopped: it reports [`CANCELED`] and the plan is released.
+    Canceled,
+    /// The execution had already reached a state it never leaves, so there was no
+    /// in-progress execution left to stop and nothing changed.
+    AlreadyEnded,
+    /// This emulator holds no plan under that ARN.
+    NoSuchPlan,
+    /// That plan holds no execution with that id.
+    NoSuchExecution,
+}
+
 /// What `UpdatePlanExecutionStep` asks of ONE step of an execution, parsed from the
 /// modelled `UpdatePlanExecutionStepAction` the request carries
 /// (`smithy_query(query="shape", shape="UpdatePlanExecutionStepAction", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`:
@@ -1924,6 +1961,78 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
         ExecutionUpdateOutcome::Applied
     }
 
+    /// Stop one in-progress execution of one plan, as `CancelPlanExecution` asks.
+    ///
+    /// Cancelling stops the execution and prevents any further step from being processed:
+    /// the clock owes it nothing more, it reports [`CANCELED`] with an end time, and the
+    /// plan it held is released — so the plan is deletable and executable again, exactly
+    /// as every other way an execution ends leaves it.
+    ///
+    /// Every step the execution had still to get through is stopped from OUTSIDE itself
+    /// rather than by an outcome of its own, which is what [`STEP_CANCELED`] says: the one
+    /// the workflow stood on (waiting for a manual-approval decision, or being performed)
+    /// and the ones queued behind it alike, since no further step will be processed. A step
+    /// that had already finished ([`FINISHED_STEP_STATUSES`]) keeps what it reached. A step
+    /// the clock never reached was never performed, so it is timestamped with neither a
+    /// start nor an end; one it HAD reached records the instant the cancel stopped it.
+    ///
+    /// An execution that has already reached a state it never leaves has no further steps
+    /// to prevent, and this operation models no state error, so it is
+    /// [`CancelOutcome::AlreadyEnded`] — answered as a success that changes nothing, which
+    /// keeps a second cancel from re-dating a settled outcome or moving it.
+    pub fn cancel_execution(
+        &mut self,
+        key: &(String, String),
+        comment: Option<String>,
+        now: SystemTime,
+    ) -> CancelOutcome {
+        if !self.plans.contains_key(&key.0) {
+            return CancelOutcome::NoSuchPlan;
+        }
+        let Some(execution) = self.executions.get(key) else {
+            return CancelOutcome::NoSuchExecution;
+        };
+        if execution.is_terminal() {
+            return CancelOutcome::AlreadyEnded;
+        }
+        // The step the workflow STOOD on is the one the cancel interrupted, so it is the
+        // step the event names; the ones queued behind it were never reached.
+        let standing = execution
+            .step_awaiting_approval()
+            .or_else(|| execution.step_being_performed())
+            .and_then(|index| execution.step_states.get(index))
+            .and_then(|step| step.name.clone());
+
+        let at = reported_instant(now);
+        if let Some(execution) = self.executions.get_mut(key) {
+            for step in &mut execution.step_states {
+                let finished = step
+                    .status
+                    .as_deref()
+                    .is_some_and(|status| FINISHED_STEP_STATUSES.contains(&status));
+                if finished {
+                    continue;
+                }
+                step.status = Some(STEP_CANCELED.to_string());
+                if step.start_time.is_some() {
+                    step.end_time = Some(at);
+                }
+            }
+            execution.execution_state = CANCELED.to_string();
+            execution.updated_at = at;
+            execution.end_time = Some(at);
+            // A paused execution that is canceled has nothing left to resume to.
+            execution.resumes_to = None;
+            execution.owed_on_resume = None;
+            if comment.is_some() {
+                execution.comment = comment.clone();
+            }
+        }
+        self.push_detailed_event(key, EVENT_EXECUTION_CANCELED, standing, comment, None, at);
+        self.finish_execution(key);
+        CancelOutcome::Canceled
+    }
+
     /// Apply one `UpdatePlanExecutionStep` action to ONE step of one execution.
     ///
     /// The operation updates a step of an IN-PROGRESS execution, so an execution that has
@@ -2008,9 +2117,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 }
             }
             StepUpdate::SwitchToUngraceful => {
-                if [STEP_COMPLETED, STEP_SKIPPED, STEP_CANCELED, STEP_FAILED]
-                    .contains(&status.as_str())
-                {
+                if FINISHED_STEP_STATUSES.contains(&status.as_str()) {
                     return StepUpdateOutcome::StepEnded { status };
                 }
                 let already = self
