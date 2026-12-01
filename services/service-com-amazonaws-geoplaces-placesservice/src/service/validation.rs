@@ -98,10 +98,16 @@ pub fn enumerated_shape(operation: &str, member: &str) -> Option<&'static str> {
 /// The modelled `ValidationException` for the constraints the framework found
 /// `operation`'s request violated.
 ///
-/// Every violation contributes one `FieldList` entry naming its member and
-/// stating its own rule, and the top-level `Message` states them all: a caller
-/// fixing its request needs each member named, and the two members the model
-/// marks `@required` are therefore always populated.
+/// Every violation contributes one `FieldList` entry naming the request element
+/// at fault — [`crate::state::field_path`], so a constraint broken by one
+/// element of a list names that element by its position — and stating its own
+/// rule, and the top-level `Message` states them all: a caller fixing its
+/// request needs each element named, and the two members the model marks
+/// `@required` are therefore always populated.
+///
+/// The enum shape a member targets is keyed by the member's own name
+/// ([`crate::state::member_of_path`]), which is the model's spelling and carries
+/// no element position: every element of one list targets the same shape.
 ///
 /// The `Reason` is each violation's own ([`crate::state::violation_reason`]) while
 /// they agree, and the field-validation one as soon as they do not: a request that
@@ -118,7 +124,7 @@ pub fn boundary_exception(
     let field_list: Vec<ValidationExceptionField> = violations
         .iter()
         .map(|violation| ValidationExceptionField {
-            name: crate::state::member_of_path(&violation.path),
+            name: crate::state::field_path(&violation.path),
             message: crate::state::violation_message(
                 violation,
                 enumerated_shape(

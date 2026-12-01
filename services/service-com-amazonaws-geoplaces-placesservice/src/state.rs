@@ -2589,6 +2589,62 @@ pub fn exactly_one_of_exception(group: &[&str], present: &[&str]) -> ValidationE
     group_exception(exactly_one_of(group), group, present)
 }
 
+/// The segment the boundary path builder writes for the step from a collection
+/// into one of its children. It names no member, so it is never part of a
+/// member's name nor of a field path.
+const COLLECTION_STEP: &str = "member";
+
+/// One step of a dotted boundary path, as a geo-places message names it: the
+/// member, spelled as the MODEL spells it, and the ZERO-BASED position of the
+/// element the path descended into, for a step into a list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PathStep {
+    member: String,
+    element: Option<usize>,
+}
+
+/// The steps a dotted boundary path takes, with each list position attached to
+/// the member that carries it.
+///
+/// The boundary path builder spells a member in lowerCamel and a list element as
+/// its ONE-BASED position followed by the collection step
+/// (`filter.includeCountries.1.member`); a geo-places field path names the member
+/// as the model spells it and the element by its zero-based position
+/// (`Filter.IncludeCountries[0]`), so the position is converted here, in the one
+/// place that reads it.
+///
+/// Capitalising each named segment recovers the model's spelling because every
+/// member this service declares is PascalCase in the model and lowerCamel on the
+/// wire — the regular mapping the path builder applies. A member whose model
+/// spelling is not a plain capitalisation of its wire name would need the input
+/// schema rather than this rule.
+fn path_steps(path: &str) -> Vec<PathStep> {
+    let mut steps: Vec<PathStep> = Vec::new();
+    for segment in path.split('.') {
+        if segment.is_empty() || segment == COLLECTION_STEP {
+            continue;
+        }
+        // A list element's segment is its one-based position; every other
+        // segment names a member. A position belongs to the member just read,
+        // so it is attached to that step rather than becoming one.
+        if let Some(position) = segment.parse::<usize>().ok().filter(|one_based| *one_based > 0) {
+            if let Some(held) = steps.last_mut() {
+                held.element = Some(position - 1);
+                continue;
+            }
+        }
+        let mut characters = segment.chars();
+        let member = characters.next().map_or_else(String::new, |first| {
+            first.to_ascii_uppercase().to_string() + characters.as_str()
+        });
+        steps.push(PathStep {
+            member,
+            element: None,
+        });
+    }
+    steps
+}
+
 /// The member name a dotted request path names, spelled as the MODEL spells it.
 ///
 /// The boundary validator reports the path in lowerCamel (`politicalView`,
@@ -2596,24 +2652,42 @@ pub fn exactly_one_of_exception(group: &[&str], present: &[&str]) -> ValidationE
 /// member (`PoliticalView`, `Filter.IncludeCountries`): the collection steps a
 /// path takes to reach an element are not part of the member's name.
 ///
-/// Capitalising each segment recovers the model's spelling because every member
-/// this service declares is PascalCase in the model and lowerCamel on the wire —
-/// the regular mapping the path builder applies. A member whose model spelling is
-/// not a plain capitalisation of its wire name would need the input schema rather
-/// than this rule.
+/// This is the member's own name, with no element position — what the model's
+/// member-to-target mapping is keyed by. The name a refusal STATES is
+/// [`field_path`], which points at the offending element.
 pub fn member_of_path(path: &str) -> String {
-    let named: Vec<String> = path
-        .split('.')
-        .filter(|segment| {
-            *segment != "member" && !segment.chars().all(|character| character.is_ascii_digit())
+    let named: Vec<String> = path_steps(path)
+        .into_iter()
+        .map(|step| step.member)
+        .filter(|member| !member.is_empty())
+        .collect();
+    if named.is_empty() {
+        path.to_string()
+    } else {
+        named.join(".")
+    }
+}
+
+/// The request element a dotted boundary path points at, as a geo-places refusal
+/// names it: the member path [`member_of_path`] spells, with the zero-based
+/// position of the failing element appended to every member the path descended
+/// INTO (`AdditionalFeatures[0]`, `Filter.IncludeCountries[3]`).
+///
+/// A constraint declared on a list's element shape is broken by ONE element, and
+/// `ValidationExceptionField$Name` is the only machine-readable pointer back at
+/// the input, so it has to name that element rather than the list: a caller
+/// attributing the failure cannot otherwise tell which entry it sent was
+/// rejected. A constraint declared on the collection itself (its `@length`, its
+/// `@uniqueItems`) is reported at the list member, whose path carries no
+/// position, and so keeps the bare member name.
+pub fn field_path(path: &str) -> String {
+    let named: Vec<String> = path_steps(path)
+        .into_iter()
+        .filter(|step| !step.member.is_empty())
+        .map(|step| match step.element {
+            Some(index) => format!("{}[{index}]", step.member),
+            None => step.member,
         })
-        .map(|segment| {
-            let mut characters = segment.chars();
-            characters.next().map_or_else(String::new, |first| {
-                first.to_ascii_uppercase().to_string() + characters.as_str()
-            })
-        })
-        .filter(|segment| !segment.is_empty())
         .collect();
     if named.is_empty() {
         path.to_string()
@@ -2623,7 +2697,8 @@ pub fn member_of_path(path: &str) -> String {
 }
 
 /// This service's wording for ONE constraint the framework found violated before
-/// any handler ran: the member it names, and the modeled rule it broke.
+/// any handler ran: the request element it names ([`field_path`], so a failing
+/// list element is named by its own position), and the modeled rule it broke.
 ///
 /// `enumeration` is the name of the enum shape the member targets, for a value
 /// outside an enumerated type; the model's member-to-target mapping is not
@@ -2636,7 +2711,7 @@ pub fn violation_message(
 ) -> String {
     use ::smithy_server_runtime::ViolationKind;
 
-    let member = member_of_path(&violation.path);
+    let member = field_path(&violation.path);
     match &violation.kind {
         ViolationKind::MissingRequiredMember => is_required_field(&member),
         ViolationKind::MinLength(minimum) => must_be_at_least_long(&member, *minimum),

@@ -1457,8 +1457,9 @@ async fn every_refusal_carries_the_reason_and_the_field_list_the_model_requires(
         EnvelopeRow {
             // An enum reached through a LIST member:
             // `AutocompleteFilter$IncludePlaceTypes` is a list of
-            // `AutocompleteFilterPlaceType`. The collection steps the path takes to
-            // reach the element are not part of the member's name.
+            // `AutocompleteFilterPlaceType`. The rule belongs to the list's ELEMENT
+            // shape, so the refusal names the element by its zero-based position
+            // rather than the list that holds it.
             case: "autocomplete-include-place-type-outside-its-enum",
             method: "POST",
             path: "/v2/autocomplete",
@@ -1467,9 +1468,9 @@ async fn every_refusal_carries_the_reason_and_the_field_list_the_model_requires(
                 "Filter": {"IncludePlaceTypes": ["Continent"]},
             })),
             reason: REASON_FIELD_VALIDATION_FAILED,
-            expected: "'Filter.IncludePlaceTypes' must contain an enumerated value from \
+            expected: "'Filter.IncludePlaceTypes[0]' must contain an enumerated value from \
                        AutocompleteFilterPlaceType",
-            fields: &["Filter.IncludePlaceTypes"],
+            fields: &["Filter.IncludePlaceTypes[0]"],
         },
         EnvelopeRow {
             // `CountryCode` is `@pattern ^([A-Z]{2}|[A-Z]{3})$`.
@@ -1725,8 +1726,10 @@ struct EnumRow {
     method: &'static str,
     path: &'static str,
     body: Option<Value>,
-    /// The member as the MODEL spells it, which is how the refusal names it.
-    member: &'static str,
+    /// The request element the refusal names: the member as the MODEL spells it,
+    /// plus the zero-based position of the failing element when the enum is
+    /// reached through a list.
+    field: &'static str,
     /// The shape the member targets — for a list member, its element shape.
     enumeration: &'static str,
 }
@@ -1740,7 +1743,8 @@ struct EnumRow {
 /// their `*Filter` shapes: four operations spell `IntendedUse` against FOUR
 /// different enums, two spell `TravelMode` against two, and four reach an enum only
 /// through a list, so a member-to-enum mapping with a missing or wrong row fails
-/// here rather than silently falling back.
+/// here rather than silently falling back. A member reached through a list is named
+/// by the position of the element at fault, which the enum shape is NOT keyed by.
 #[tokio::test]
 async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
     /// A value no enum in this model declares, so every row is outside its own.
@@ -1754,21 +1758,21 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
             method: "POST",
             path: "/v2/autocomplete",
             body: Some(json!({"QueryText": "Space", "IntendedUse": OUTSIDE})),
-            member: "IntendedUse",
+            field: "IntendedUse",
             enumeration: "AutocompleteIntendedUse",
         },
         EnumRow {
             method: "POST",
             path: "/v2/autocomplete",
             body: Some(json!({"QueryText": "Space", "PostalCodeMode": OUTSIDE})),
-            member: "PostalCodeMode",
+            field: "PostalCodeMode",
             enumeration: "PostalCodeMode",
         },
         EnumRow {
             method: "POST",
             path: "/v2/autocomplete",
             body: Some(json!({"QueryText": "Space", "AdditionalFeatures": [OUTSIDE]})),
-            member: "AdditionalFeatures",
+            field: "AdditionalFeatures[0]",
             enumeration: "AutocompleteAdditionalFeature",
         },
         EnumRow {
@@ -1778,7 +1782,7 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
                 "QueryText": "Space",
                 "Filter": {"IncludePlaceTypes": [OUTSIDE]},
             })),
-            member: "Filter.IncludePlaceTypes",
+            field: "Filter.IncludePlaceTypes[0]",
             enumeration: "AutocompleteFilterPlaceType",
         },
         // Geocode
@@ -1786,35 +1790,35 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
             method: "POST",
             path: "/v2/geocode",
             body: Some(json!({"QueryText": "Seattle", "IntendedUse": OUTSIDE})),
-            member: "IntendedUse",
+            field: "IntendedUse",
             enumeration: "GeocodeIntendedUse",
         },
         EnumRow {
             method: "POST",
             path: "/v2/geocode",
             body: Some(json!({"QueryText": "Seattle", "PostalCodeMode": OUTSIDE})),
-            member: "PostalCodeMode",
+            field: "PostalCodeMode",
             enumeration: "PostalCodeMode",
         },
         EnumRow {
             method: "POST",
             path: "/v2/geocode",
             body: Some(json!({"QueryText": "Seattle", "AddressNamesMode": OUTSIDE})),
-            member: "AddressNamesMode",
+            field: "AddressNamesMode",
             enumeration: "GeocodeAddressNamesMode",
         },
         EnumRow {
             method: "POST",
             path: "/v2/geocode",
             body: Some(json!({"QueryText": "Seattle", "AdditionalFeatures": [OUTSIDE]})),
-            member: "AdditionalFeatures",
+            field: "AdditionalFeatures[0]",
             enumeration: "GeocodeAdditionalFeature",
         },
         EnumRow {
             method: "POST",
             path: "/v2/geocode",
             body: Some(json!({"QueryText": "Seattle", "AddressTranslations": [OUTSIDE]})),
-            member: "AddressTranslations",
+            field: "AddressTranslations[0]",
             enumeration: "AddressTranslationComponent",
         },
         EnumRow {
@@ -1824,7 +1828,7 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
                 "QueryText": "Seattle",
                 "Filter": {"IncludePlaceTypes": [OUTSIDE]},
             })),
-            member: "Filter.IncludePlaceTypes",
+            field: "Filter.IncludePlaceTypes[0]",
             enumeration: "GeocodeFilterPlaceType",
         },
         // GetPlace, whose enum members are bound to the query string.
@@ -1832,21 +1836,21 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
             method: "GET",
             path: "/v2/place/NOTAPLACEID?intended-use=NotAValueThisModelDeclares",
             body: None,
-            member: "IntendedUse",
+            field: "IntendedUse",
             enumeration: "GetPlaceIntendedUse",
         },
         EnumRow {
             method: "GET",
             path: "/v2/place/NOTAPLACEID?address-names-mode=NotAValueThisModelDeclares",
             body: None,
-            member: "AddressNamesMode",
+            field: "AddressNamesMode",
             enumeration: "GetPlaceAddressNamesMode",
         },
         EnumRow {
             method: "GET",
             path: "/v2/place/NOTAPLACEID?additional-features=NotAValueThisModelDeclares",
             body: None,
-            member: "AdditionalFeatures",
+            field: "AdditionalFeatures[0]",
             enumeration: "GetPlaceAdditionalFeature",
         },
         // ReverseGeocode
@@ -1854,21 +1858,21 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
             method: "POST",
             path: "/v2/reverse-geocode",
             body: Some(json!({"QueryPosition": position, "IntendedUse": OUTSIDE})),
-            member: "IntendedUse",
+            field: "IntendedUse",
             enumeration: "ReverseGeocodeIntendedUse",
         },
         EnumRow {
             method: "POST",
             path: "/v2/reverse-geocode",
             body: Some(json!({"QueryPosition": position, "AddressNamesMode": OUTSIDE})),
-            member: "AddressNamesMode",
+            field: "AddressNamesMode",
             enumeration: "ReverseGeocodeAddressNamesMode",
         },
         EnumRow {
             method: "POST",
             path: "/v2/reverse-geocode",
             body: Some(json!({"QueryPosition": position, "AdditionalFeatures": [OUTSIDE]})),
-            member: "AdditionalFeatures",
+            field: "AdditionalFeatures[0]",
             enumeration: "ReverseGeocodeAdditionalFeature",
         },
         EnumRow {
@@ -1878,7 +1882,7 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
                 "QueryPosition": position,
                 "Filter": {"IncludePlaceTypes": [OUTSIDE]},
             })),
-            member: "Filter.IncludePlaceTypes",
+            field: "Filter.IncludePlaceTypes[0]",
             enumeration: "ReverseGeocodeFilterPlaceType",
         },
         // SearchNearby
@@ -1886,14 +1890,14 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
             method: "POST",
             path: "/v2/search-nearby",
             body: Some(json!({"QueryPosition": position, "IntendedUse": OUTSIDE})),
-            member: "IntendedUse",
+            field: "IntendedUse",
             enumeration: "SearchNearbyIntendedUse",
         },
         EnumRow {
             method: "POST",
             path: "/v2/search-nearby",
             body: Some(json!({"QueryPosition": position, "AdditionalFeatures": [OUTSIDE]})),
-            member: "AdditionalFeatures",
+            field: "AdditionalFeatures[0]",
             enumeration: "SearchNearbyAdditionalFeature",
         },
         // SearchText
@@ -1901,21 +1905,21 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
             method: "POST",
             path: "/v2/search-text",
             body: Some(json!({"QueryText": "Space", "IntendedUse": OUTSIDE})),
-            member: "IntendedUse",
+            field: "IntendedUse",
             enumeration: "SearchTextIntendedUse",
         },
         EnumRow {
             method: "POST",
             path: "/v2/search-text",
             body: Some(json!({"QueryText": "Space", "TravelMode": OUTSIDE})),
-            member: "TravelMode",
+            field: "TravelMode",
             enumeration: "SearchTextTravelMode",
         },
         EnumRow {
             method: "POST",
             path: "/v2/search-text",
             body: Some(json!({"QueryText": "Space", "AdditionalFeatures": [OUTSIDE]})),
-            member: "AdditionalFeatures",
+            field: "AdditionalFeatures[0]",
             enumeration: "SearchTextAdditionalFeature",
         },
         // Suggest
@@ -1923,27 +1927,27 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
             method: "POST",
             path: "/v2/suggest",
             body: Some(json!({"QueryText": "Space", "IntendedUse": OUTSIDE})),
-            member: "IntendedUse",
+            field: "IntendedUse",
             enumeration: "SuggestIntendedUse",
         },
         EnumRow {
             method: "POST",
             path: "/v2/suggest",
             body: Some(json!({"QueryText": "Space", "TravelMode": OUTSIDE})),
-            member: "TravelMode",
+            field: "TravelMode",
             enumeration: "SuggestTravelMode",
         },
         EnumRow {
             method: "POST",
             path: "/v2/suggest",
             body: Some(json!({"QueryText": "Space", "AdditionalFeatures": [OUTSIDE]})),
-            member: "AdditionalFeatures",
+            field: "AdditionalFeatures[0]",
             enumeration: "SuggestAdditionalFeature",
         },
     ];
 
     for row in rows {
-        let case = format!("{}-{}", row.path, row.member);
+        let case = format!("{}-{}", row.path, row.field);
         let call = match row.method {
             "GET" => emulator.get(row.path).await,
             _ => {
@@ -1954,14 +1958,14 @@ async fn every_enumerated_request_member_names_the_enum_shape_it_targets() {
         };
         let expected = format!(
             "'{}' must contain an enumerated value from {}",
-            row.member, row.enumeration
+            row.field, row.enumeration
         );
         assert_refusal(
             &case,
             &call,
             REASON_FIELD_VALIDATION_FAILED,
             &expected,
-            &[(row.member.to_string(), expected.clone())],
+            &[(row.field.to_string(), expected.clone())],
         );
     }
 }
