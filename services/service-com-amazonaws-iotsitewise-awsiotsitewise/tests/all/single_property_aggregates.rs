@@ -485,16 +485,17 @@ async fn the_queried_range_excludes_its_start_and_includes_its_end() {
     .await;
 
     // Rows walk each bound onto, just inside and just outside a reading: `startDate`
-    // is "the exclusive start of the range" and `endDate` "the inclusive end". An
-    // empty range holds no reading, so it reports no window rather than failing.
-    let cases: [(&str, i64, i64, Option<f64>); 7] = [
+    // is "the exclusive start of the range" and `endDate` "the inclusive end". A
+    // range that holds no reading reports no window rather than failing; a range
+    // whose two bounds are the SAME instant does not open before it closes, so it is
+    // refused instead (the check below this table).
+    let cases: [(&str, i64, i64, Option<f64>); 6] = [
         ("both readings", 0, 200, Some(3.0)),
         ("start on the first reading", 100, 200, Some(2.0)),
         ("start one second before", 99, 200, Some(3.0)),
         ("end one second before the last", 0, 199, Some(1.0)),
         ("end on the first reading", 0, 100, Some(1.0)),
         ("range holds no reading", 100, 199, None),
-        ("an empty range", 100, 100, None),
     ];
 
     for (case, start, end, expected) in cases {
@@ -525,6 +526,36 @@ async fn the_queried_range_excludes_its_start_and_includes_its_end() {
                 "case {case:?}: no reading is in range, so no window is reported, got {body}"
             ),
         }
+    }
+
+    // A range that does not OPEN before it CLOSES names no range at all, and the
+    // two ways it can fail that — an end before the start, and an end ON it — are
+    // the same refusal, in the service's own fixed sentence. Written out by hand
+    // here as the oracle.
+    for (case, start, end) in [
+        ("endDate before startDate", 200_i64, 100_i64),
+        ("endDate equal to startDate", 100, 100),
+    ] {
+        let (status, body) = call(
+            &router,
+            "GET",
+            &aggregates_uri(&query(
+                &asset_id,
+                &speed,
+                &["SUM"],
+                "1h",
+                base() + start,
+                base() + end,
+            )),
+            None,
+        )
+        .await;
+        assert_eq!(status, 400, "case {case:?}: got {status} {body}");
+        assert_eq!(
+            body["message"].as_str(),
+            Some("Start date must be before end date."),
+            "case {case:?}: unexpected message in {body}"
+        );
     }
 }
 

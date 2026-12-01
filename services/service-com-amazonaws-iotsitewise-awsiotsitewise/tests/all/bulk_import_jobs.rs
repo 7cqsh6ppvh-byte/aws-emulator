@@ -133,8 +133,10 @@ fn nanos(seconds: i64, offset: i64) -> Value {
     json!({ "timeInSeconds": seconds, "offsetInNanos": offset })
 }
 
-/// Turn the account's warm tier on, which is one of the two preconditions a job
-/// ingesting into time series outside a workspace has.
+/// Turn the account's warm tier on. No create below is held to it — a bulk
+/// import is served whatever the account's storage configuration is — so this
+/// only keeps a row from running against the untouched default where it is the
+/// configuration itself that the row is about.
 async fn enable_warm_tier(router: &MultiServiceRouter) {
     let (status, body) = put_storage(
         router,
@@ -175,7 +177,8 @@ async fn create_dataset(router: &MultiServiceRouter, name: &str, workspace: &str
 enum Destination {
     /// `workspaceName` and `datasetId` together.
     Dataset,
-    /// Neither, which is the form the account's tiers are a precondition for.
+    /// Neither, which is the form that ingests into the time series of the
+    /// account itself.
     Tiered,
 }
 
@@ -825,16 +828,17 @@ async fn a_create_the_store_cannot_serve_starts_no_job() {
 }
 
 #[tokio::test]
-async fn ingesting_outside_a_workspace_needs_the_account_s_warm_or_cold_tier() {
+async fn a_job_outside_a_workspace_is_served_whatever_the_storage_configuration_is() {
     // (case, the storage configuration the account is put into — `None` for an
-    // account no put has configured — whether a job outside a workspace is then
-    // served).
-    let rows: Vec<(&str, Option<Value>, bool)> = vec![
-        ("an account nothing has configured", None, false),
+    // account no put has configured). A bulk import that ingests into the time
+    // series outside a workspace is held to NO precondition on the account's warm
+    // or cold tier, so every row is served; the rows span the configurations an
+    // account can be in, from the untouched default to both tiers at once.
+    let rows: Vec<(&str, Option<Value>)> = vec![
+        ("an account nothing has configured", None),
         (
             "the hot tier alone",
             Some(json!({ "storageType": STORAGE_TYPE_SITEWISE_DEFAULT })),
-            false,
         ),
         (
             "the hot tier with the warm tier turned off",
@@ -842,7 +846,6 @@ async fn ingesting_outside_a_workspace_needs_the_account_s_warm_or_cold_tier() {
                 "storageType": STORAGE_TYPE_SITEWISE_DEFAULT,
                 "warmTier": STORAGE_STATE_DISABLED,
             })),
-            false,
         ),
         (
             "the warm tier enabled",
@@ -850,7 +853,6 @@ async fn ingesting_outside_a_workspace_needs_the_account_s_warm_or_cold_tier() {
                 "storageType": STORAGE_TYPE_SITEWISE_DEFAULT,
                 "warmTier": STORAGE_STATE_ENABLED,
             })),
-            true,
         ),
         (
             "the cold tier, which multi-layer storage is",
@@ -858,7 +860,6 @@ async fn ingesting_outside_a_workspace_needs_the_account_s_warm_or_cold_tier() {
                 "storageType": STORAGE_TYPE_MULTI_LAYER,
                 "multiLayerStorage": multi_layer_storage("sitewise-cold", "SiteWiseCold"),
             })),
-            true,
         ),
         (
             "both tiers",
@@ -867,11 +868,10 @@ async fn ingesting_outside_a_workspace_needs_the_account_s_warm_or_cold_tier() {
                 "multiLayerStorage": multi_layer_storage("sitewise-cold", "SiteWiseCold"),
                 "warmTier": STORAGE_STATE_ENABLED,
             })),
-            true,
         ),
     ];
 
-    for (label, configuration, served) in rows {
+    for (label, configuration) in rows {
         // One account per row: the configuration is account-wide, so a row must
         // not read the one the row before it put.
         let router = router();
@@ -890,26 +890,36 @@ async fn ingesting_outside_a_workspace_needs_the_account_s_warm_or_cold_tier() {
             "errorReportLocation": { "bucket": "sitewise-errors", "prefix": "imports/" },
         });
         let (status, answer) = create(&router, body).await;
-        if served {
-            assert_eq!(
-                status, 202,
-                "case {label:?}: expected 202, got {status} {answer}"
-            );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {label:?}: expected 400, got {status} {answer}"
-            );
-            assert_eq!(
-                error_code(&answer),
-                "InvalidRequestException",
-                "case {label:?}: unexpected error code in {answer}"
-            );
-        }
+        assert_eq!(
+            status, 202,
+            "case {label:?}: expected 202, got {status} {answer}"
+        );
+        // The create reports the job it started, and the job reads back: an
+        // accepted create is backed by a job of this account rather than by a
+        // status alone.
+        let job_id = answer["jobId"].as_str().unwrap_or("").to_string();
+        assert!(
+            !job_id.is_empty(),
+            "case {label:?}: the create must mint a jobId, got {answer}"
+        );
+        assert_eq!(
+            answer["jobName"].as_str(),
+            Some("Tiered import"),
+            "case {label:?}: the create reports the name it was given, got {answer}"
+        );
+        let (status, described) = call(&router, "GET", &format!("/jobs/{job_id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: DescribeBulkImportJob got {status} {described}"
+        );
+        assert_eq!(
+            described["jobName"].as_str(),
+            Some("Tiered import"),
+            "case {label:?}: the job reads back the name it was started with, got {described}"
+        );
 
-        // The precondition is about the tiers, not about every job: a job that
-        // ingests into a session dataset of a workspace is served whatever the
-        // account's storage configuration is.
+        // The same holds of a job that ingests into a session dataset of a
+        // workspace, which is the other destination a job may have.
         create_workspace(&router, WORKSPACE).await;
         let dataset_id = create_dataset(&router, "Import target", WORKSPACE).await;
         let (status, answer) = create(
@@ -926,7 +936,7 @@ async fn ingesting_outside_a_workspace_needs_the_account_s_warm_or_cold_tier() {
         .await;
         assert_eq!(
             status, 202,
-            "case {label:?}: a job into a session dataset needs no tier, got {status} {answer}"
+            "case {label:?}: a job into a session dataset is served too, got {status} {answer}"
         );
     }
 }

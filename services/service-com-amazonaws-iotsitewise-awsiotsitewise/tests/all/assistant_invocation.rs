@@ -937,3 +937,58 @@ async fn a_request_that_breaks_the_model_is_refused_before_the_stream() {
         );
     }
 }
+
+/// RULE: this operation is hosted on the service's DATA endpoint
+/// (`smithy_query(query="operation", operation="InvokeAssistant")`, member
+/// `endpoint.hostPrefix`), and that endpoint's constraint report QUOTES the value it
+/// rejected and prints a member's expression without the pair of anchors the model wraps
+/// it in — exactly as it does for a non-streaming sibling of the same endpoint.
+///
+/// The rows differ in HOW the submitted `conversationId` misses its expression while
+/// keeping the modelled length of 36, so what is pinned is the rendering rather than one
+/// recorded value: upper-case hexadecimal, letters outside hexadecimal, and the separators
+/// moved. The expected report is written out BY HAND from the member's own constraints
+/// (`ConversationId`: `@length` 36 and
+/// `@pattern ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`).
+#[tokio::test]
+async fn the_refusal_quotes_the_value_and_prints_the_expression_unanchored() {
+    /// The expression the member declares, less the `^` that opens it and the `$` that
+    /// closes it — which is what the data endpoint publishes.
+    const UNANCHORED: &str =
+        "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
+    let router = crate::asset_lifecycle::router();
+    for sent in [
+        // 36 characters each, so only the expression is broken.
+        "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE",
+        "0123456F-89AB-4cde-8f01-23456789abcd",
+        "gggggggg-hhhh-4iii-8jjj-kkkkkkkkkkkk",
+        "0123456789ab-4cde-8f01-2345-6789abcd",
+    ] {
+        let served = invoke(&router, turn("hello", Some(sent), false)).await;
+        assert_eq!(
+            served.status,
+            400,
+            "value {sent:?}: expected 400, got {} {:?}",
+            served.status,
+            String::from_utf8_lossy(&served.body)
+        );
+        assert_eq!(
+            served.error_code(sent),
+            INVALID_REQUEST,
+            "value {sent:?}: expected {INVALID_REQUEST}, got {:?}",
+            served.json(sent)
+        );
+        let expected = format!(
+            "1 validation error detected: Value '{sent}' at 'conversationId' failed to \
+             satisfy constraint: Member must satisfy regular expression pattern: {UNANCHORED}"
+        );
+        assert_eq!(
+            served.message(sent),
+            expected,
+            "value {sent:?}: expected {expected:?}, got {:?}",
+            served.message(sent)
+        );
+    }
+}
+

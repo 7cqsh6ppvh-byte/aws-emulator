@@ -364,25 +364,18 @@ async fn a_component_model_a_composite_model_still_reuses_cannot_be_deleted() {
             "InvalidRequestException",
             "case {case:?}: unexpected error code in {refused}"
         );
-        // The refusal names a composite model that reuses the model and the asset
-        // model holding it, so the caller knows what to delete first. Any of the
-        // reusing composite models is a correct one to name.
-        let wanted: Vec<String> = row
-            .composites
-            .iter()
-            .filter(|composite| composite.reuses)
-            .map(|composite| {
-                format!(
-                    "Asset model {component} is referenced by composite model {} of asset model \
-                     {} when delete was called",
-                    composite.id, holders[composite.holder]
-                )
-            })
-            .collect();
+        // The refusal is the service's own fixed sentence for a component model
+        // still in use: it states the dependency class and names none of the
+        // models involved, so it reads the same whichever composition is in the
+        // way. Written out by hand here as the oracle.
         let message = refused["message"].as_str().unwrap_or("").to_string();
+        assert_eq!(
+            message, "Component Asset Model is being used.",
+            "case {case:?}: unexpected message in {refused}"
+        );
         assert!(
-            wanted.contains(&message),
-            "case {case:?}: expected one of {wanted:?}, got {message:?} in {refused}"
+            !message.contains(&component),
+            "case {case:?}: the refusal carries no id of its own run, got {message:?}"
         );
 
         // Nothing moved: the component model is still there with its property, and
@@ -414,12 +407,21 @@ async fn a_component_model_a_composite_model_still_reuses_cannot_be_deleted() {
 #[tokio::test]
 async fn an_asset_model_is_refused_while_any_dependent_the_store_holds_names_it() {
     // Rows: the two dependency directions this store holds a delete back for,
-    // each built on its own router so only that dependent stands.
+    // each built on its own router so only that dependent stands. Each kind has a
+    // fixed refusal sentence of its own, written out by hand as the oracle: the
+    // sentences carry no id, so the one the caller reads says WHICH dependency
+    // class held the delete back and nothing of the run it was made in.
     let kinds = [
-        "an asset instantiating it",
-        "another model's composite model reusing it as its component model",
+        (
+            "an asset instantiating it",
+            "Asset model had assets when delete was called",
+        ),
+        (
+            "another model's composite model reusing it as its component model",
+            "Component Asset Model is being used.",
+        ),
     ];
-    for kind in kinds {
+    for (kind, expected) in kinds {
         let router = router();
         // The doomed model: a COMPONENT_MODEL for the composition direction (only
         // one of that type can be reused), an ASSET_MODEL otherwise (only one of
@@ -486,9 +488,13 @@ async fn an_asset_model_is_refused_while_any_dependent_the_store_holds_names_it(
             "case {kind:?}: unexpected error code in {refused}"
         );
         let message = refused["message"].as_str().unwrap_or("");
+        assert_eq!(
+            message, expected,
+            "case {kind:?}: expected {expected:?}, got {refused}"
+        );
         assert!(
-            message.contains("when delete was called"),
-            "case {kind:?}: the refusal must say the delete found a dependent, got {refused}"
+            !message.contains(&doomed),
+            "case {kind:?}: the refusal carries no id of its own run, got {refused}"
         );
         let (status, described) =
             call(&router, "GET", &format!("/asset-models/{doomed}"), None).await;

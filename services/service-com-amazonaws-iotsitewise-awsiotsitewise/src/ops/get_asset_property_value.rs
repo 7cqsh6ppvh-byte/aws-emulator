@@ -171,13 +171,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A stream is named either by the asset and property ids of the property it
         // is associated with, or by its alias; exactly one of the two forms
-        // identifies it.
-        let stream = match (
+        // identifies it, and WHICH mistake a request that named neither made is the
+        // one classification this family shares
+        // (`crate::state::property_reference`), so the three single-property reads
+        // diagnose an over-specified request and an under-specified one the same
+        // way.
+        let stream = match crate::state::property_reference(
             input.asset_id.as_deref(),
             input.property_id.as_deref(),
             input.property_alias.as_deref(),
-        ) {
-            (Some(asset_label), Some(property_id), None) => {
+        )
+        .map_err(invalid_request)?
+        {
+            crate::state::PropertyReference::Pair {
+                asset: asset_label,
+                property: property_id,
+            } => {
                 // Resolved through the shared resolvers every other handler uses,
                 // so one asset and one property are named one way across the
                 // service. (The asset member is modelled as `ID`, not `CustomID`,
@@ -206,19 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An alias names ONE data stream, whether an asset property is
             // associated with it or not: the shared resolver reaches the property's
             // stream, or the disassociated one standing under that alias.
-            (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
-                not_found(crate::state::property_alias_not_found_message(alias))
-            })?,
-            _ => {
-                return Err(GetAssetPropertyValueError::Modeled(
-                    GetAssetPropertyValueErrorModeled::InvalidRequestException(
-                        InvalidRequestException {
-                            message: "Specify either assetId and propertyId, or propertyAlias."
-                                .to_string(),
-                        },
-                    ),
-                ))
-            }
+            crate::state::PropertyReference::Alias(alias) => store
+                .resolve_alias_series(alias)
+                .ok_or_else(|| not_found(crate::state::property_alias_not_found_message(alias)))?,
         };
 
         // The latest value is the last element of the ascending series; a stream
@@ -234,6 +233,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .cloned(),
         })
     }
+}
+
+/// HTTP 400 `InvalidRequestException` carrying `message`.
+fn invalid_request(message: &str) -> GetAssetPropertyValueError {
+    GetAssetPropertyValueError::Modeled(
+        GetAssetPropertyValueErrorModeled::InvalidRequestException(InvalidRequestException {
+            message: message.to_string(),
+        }),
+    )
 }
 
 /// HTTP 404 `ResourceNotFoundException` carrying `message`.

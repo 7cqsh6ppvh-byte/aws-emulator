@@ -163,13 +163,20 @@ use crate::ops::types::{
 // * `assistant` — the SiteWise Assistant conversations `InvokeAssistant` records,
 //   the retrieval one turn runs over this account's datasets and the answer it
 //   is composed into.
+// * `data_plane_refusals` — what the single-property reads refuse a request with
+//   before any series is read: how a request names a stream, and the window it
+//   reads over.
+// * `bulk_import_rows` — what the `csv` files of an accepted bulk import really
+//   ingest, and which of their rows could not be landed.
 mod asset_model_settle;
 mod assistant;
 mod asset_records;
+mod bulk_import_rows;
 mod capture_ingest;
 mod capture_rendering;
 mod computation_models;
 mod data_plane_paging;
+mod data_plane_refusals;
 mod id_references;
 mod jobs;
 mod paths;
@@ -183,10 +190,12 @@ mod workspace_records;
 pub use asset_model_settle::*;
 pub use asset_records::*;
 pub use assistant::*;
+pub use bulk_import_rows::*;
 pub use capture_ingest::*;
 pub use capture_rendering::*;
 pub use computation_models::*;
 pub use data_plane_paging::*;
+pub use data_plane_refusals::*;
 pub use id_references::*;
 pub use jobs::*;
 pub use paths::*;
@@ -2517,28 +2526,9 @@ pub fn batch_entry_limit_message(limit: usize) -> String {
 /// one reader and not another.
 pub const EMPTY_BATCH_MESSAGE: &str = "entries must not be empty.";
 
-/// The message a refusal carries when a request PARAMETER exceeds a ceiling the
-/// service documents and the shape does not carry: the service names the
-/// parameter and the requirement it broke, rendering the ceiling as the decimal a
-/// numeric bound is stated in, and quotes nothing of the value the request sent.
-///
-/// A different envelope from the request validator's clause over a MODELLED
-/// constraint (`Value '<value>' at '<member>' failed to satisfy constraint: …`,
-/// which quotes the rejected value): this one is about an input parameter whose
-/// bound only the operation's documentation states.
-///
-/// One place, so the paginated data-plane reads that each document a `maxResults`
-/// ceiling of their own cannot word the same refusal four ways.
-pub fn parameter_at_most_message(parameter: &str, maximum: i32) -> String {
-    let as_decimal = f64::from(maximum);
-    format!(
-        "Input parameter {parameter} failed to satisfy constraint: \
-         Must be at most {as_decimal:.1}."
-    )
-}
-
-/// The input parameter every paginated read bounds its page by, as
-/// [`parameter_at_most_message`] names it.
+/// The input parameter every paginated read bounds its page by, as the report a
+/// value past its documented ceiling is refused with names it
+/// ([`crate::service::validation::above_documented_maximum`]).
 pub const MAX_RESULTS_PARAMETER: &str = "maxResults";
 
 /// The message a not-found refusal for a data stream addressed by its ALIAS
@@ -4923,21 +4913,26 @@ pub const BULK_IMPORT_JOB_PENDING: &str = "PENDING";
 /// SiteWise is processing your request to import your data from Amazon S3".
 pub const BULK_IMPORT_JOB_RUNNING: &str = "RUNNING";
 
-/// The terminal `JobStatus` a job reaches: "COMPLETED – IoT SiteWise
-/// successfully completed your request to import data from Amazon S3".
+/// The terminal `JobStatus` a job that landed every row it read reaches:
+/// "COMPLETED – IoT SiteWise successfully completed your request to import data
+/// from Amazon S3".
 ///
-/// WHY the terminal record is this value and not one of the failure ones: the
-/// three remaining values report outcomes something would have had to DIAGNOSE.
-/// `CANCELLED` needs a call that cancels a job, which this service models none
-/// of. `FAILED` and `COMPLETED_WITH_FAILURES` state that the import was
-/// attempted and that the reasons are "saved in the specified error report
-/// location in Amazon S3" — a report nothing here writes — so reporting either
-/// would invent a diagnosis, and would make every job a caller starts look
-/// broken when nothing about the request was. The status this emulator records
-/// is the lifecycle the create OWED (see [`BulkImportJobRecord`]), and the
-/// lifecycle every other owed transition in this service settles into is its
-/// success state, so this is the consistent terminal record for one.
+/// WHY the two remaining failure values are not recorded here: `CANCELLED` needs
+/// a call that cancels a job, which this service models none of, and `FAILED`
+/// states that the import as a whole could not run, which no accepted create
+/// leaves this emulator in. A job that RAN with rows it could not land is
+/// [`BULK_IMPORT_JOB_COMPLETED_WITH_FAILURES`] instead.
 pub const BULK_IMPORT_JOB_COMPLETED: &str = "COMPLETED";
+
+/// The terminal `JobStatus` a job that ran to the end with rows it could NOT land
+/// reaches: "COMPLETED_WITH_FAILURES – IoT SiteWise completed your request to
+/// import data from Amazon S3 with errors".
+///
+/// Recorded only over rows the import really read and really could not land
+/// ([`ImportedRows::failed`]) — a row whose fields describe no sample, or one
+/// naming a stream this account does not hold — so no job a caller starts looks
+/// broken when nothing about the data was.
+pub const BULK_IMPORT_JOB_COMPLETED_WITH_FAILURES: &str = "COMPLETED_WITH_FAILURES";
 
 /// How long each step of a bulk import job's lifecycle takes: a created job
 /// stays [`BULK_IMPORT_JOB_PENDING`] for this long, then reports

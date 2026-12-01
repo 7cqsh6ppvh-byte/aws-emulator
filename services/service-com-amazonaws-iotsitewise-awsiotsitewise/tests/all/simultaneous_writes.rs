@@ -473,3 +473,106 @@ async fn simultaneous_alias_ingestion_creates_exactly_one_time_series() {
         );
     }
 }
+
+/// RULE 4: of N simultaneous `CreateBulkImportJob` calls claiming ONE `jobName`
+/// exactly one is admitted and every other is refused the identity collision this
+/// service models for a name already held — `409 ResourceAlreadyExistsException`
+/// naming the job that holds it — and exactly one job of that name exists
+/// afterwards.
+///
+/// `jobName` is "the unique name that helps identify the job request", so the name
+/// is part of the job's identity in the account; unlike the rules above, the loser
+/// of THIS race is the identity collision rather than a transient conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn simultaneous_creates_claiming_one_job_name_admit_exactly_one() {
+    let (router, _engine) = router_with_engine();
+
+    for count in RACER_COUNTS {
+        let case = format!("{count} simultaneous creates with one name");
+        let job_name = format!("Historical import {count}");
+        let answers = race(&router, count, |index, router| {
+            let job_name = job_name.clone();
+            async move {
+                call(
+                    &router,
+                    "POST",
+                    "/jobs",
+                    Some(json!({
+                        "jobName": job_name,
+                        "jobRoleArn": "arn:aws:iam::000000000000:role/SiteWiseBulkImport",
+                        // Each racer names a file of its own, so the requests differ
+                        // in everything except the name they claim.
+                        "files": [{ "bucket": "sitewise-import", "key": format!("r{index}.csv") }],
+                        "errorReportLocation": {
+                            "bucket": "sitewise-errors",
+                            "prefix": "imports/",
+                        },
+                    })),
+                )
+                .await
+            }
+        })
+        .await;
+
+        // `CreateBulkImportJob` answers 202 (`smithy_query(query="operation",
+        // operation="CreateBulkImportJob")`, http code 202).
+        let won = winners(&answers, 202);
+        assert_eq!(
+            won.len(),
+            1,
+            "case {case:?}: exactly one racer may be admitted, got winners {won:?} in {answers:?}"
+        );
+        let holder = answers
+            .iter()
+            .find(|(index, _, _)| won.contains(index))
+            .map(|(_, _, body)| body["jobId"].as_str().unwrap_or_default().to_string())
+            .unwrap_or_default();
+        assert!(
+            !holder.is_empty(),
+            "case {case:?}: the admitted create must mint a jobId, got {answers:?}"
+        );
+
+        for (index, status, body) in answers.iter().filter(|(index, _, _)| !won.contains(index)) {
+            assert_eq!(
+                (*status, error_code(body)),
+                (409u16, "ResourceAlreadyExistsException"),
+                "case {case:?}: racer {index} must be the identity collision, got \
+                 {status} {body}"
+            );
+            // Written out by hand as the oracle: fixed text whose only variable
+            // part is the name the refused create claimed.
+            assert_eq!(
+                body["message"].as_str(),
+                Some(format!("Bulk Import Job {job_name} in use").as_str()),
+                "case {case:?}: racer {index} unexpected message in {body}"
+            );
+            assert_eq!(
+                body["resourceId"].as_str(),
+                Some(holder.as_str()),
+                "case {case:?}: racer {index} must name the job holding the name, got {body}"
+            );
+        }
+
+        // One job of that name exists afterwards, and it is the winner's.
+        let (status, listed) = call(&router, "GET", "/jobs?maxResults=250", None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: ListBulkImportJobs got {status} {listed}"
+        );
+        let holding: Vec<String> = listed["jobSummaries"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter(|row| row["name"].as_str() == Some(job_name.as_str()))
+                    .map(|row| row["id"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            holding,
+            vec![holder.clone()],
+            "case {case:?}: exactly the admitted job holds the name, got {listed}"
+        );
+    }
+}
+

@@ -357,17 +357,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // leave it as it was. A composite model of the model being deleted is NOT
         // a dependant: it goes away with the model it lives on, exactly as a
         // hierarchy of the model itself does.
-        if let Some((referrer, composite_model_id)) = store
+        //
+        // The refusal is the service's own fixed sentence for a component model
+        // that is still used ([`COMPONENT_MODEL_IN_USE`]): it states the
+        // dependency class and names none of the three models involved, so a
+        // client keyed on it reads the same sentence whichever composition held
+        // the model back.
+        if store
             .composite_models_reusing(&id)
             .into_iter()
-            .find(|(holder, _)| holder != &id)
+            .any(|(holder, _)| holder != id)
         {
             return Err(DeleteAssetModelError::Modeled(
                 DeleteAssetModelErrorModeled::InvalidRequestException(InvalidRequestException {
-                    message: format!(
-                        "Asset model {id} is referenced by composite model \
-                         {composite_model_id} of asset model {referrer} when delete was called"
-                    ),
+                    message: COMPONENT_MODEL_IN_USE.to_string(),
                 }),
             ));
         }
@@ -483,6 +486,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The sentence a delete of an asset model another model's composite model still
+/// reuses as its COMPONENT model is refused with.
+///
+/// Entirely fixed text: it states the dependency class and carries no variable
+/// part at all — neither the model being deleted, nor the composite model holding
+/// it, nor the model that composite model belongs to — so a client keyed on the
+/// in-use refusal recognises it whichever composition is the one in the way.
+const COMPONENT_MODEL_IN_USE: &str = "Component Asset Model is being used.";
 
 /// HTTP 409 `ConflictingOperationException` for a `clientToken` a DIFFERENT
 /// request already spent: the conflict is with the asset model that request

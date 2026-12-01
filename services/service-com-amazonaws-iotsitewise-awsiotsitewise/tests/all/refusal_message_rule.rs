@@ -49,9 +49,10 @@
 //!    request-level requirement a filter carries (an asset model, when every
 //!    asset is listed) is stated in the service's own fixed sentence, the
 //!    service's spelling of the member included; and a request PARAMETER over a
-//!    ceiling the service documents but the shape does not carry is reported as
-//!    that parameter failing that requirement, naming the ceiling and quoting
-//!    nothing of the value sent; and a batch read handed an `entries` list that
+//!    ceiling the service documents but the shape does not carry is reported in
+//!    the SAME request-validation report a modelled bound is reported in, naming
+//!    the member, the requirement it broke and the value the request sent; and a
+//!    batch read handed an `entries` list that
 //!    names NOTHING states one clause about that collection, naming the member
 //!    and the requirement, in every reader of the family.
 //!
@@ -1597,14 +1598,16 @@ async fn the_control_plane_keeps_its_own_sentence_for_the_same_alias() {
 const ASSET_MODEL_ID_REQUIRED_REFUSAL: &str = "AssetModelID is required when listing ALL assets.";
 
 /// The report a request parameter over a ceiling the SERVICE documents is refused
-/// with, written out by hand as the oracle: the parameter, the requirement, and
-/// the ceiling as the decimal a numeric bound is stated in. Nothing of the value
-/// the request carried appears — unlike the data endpoint's clause over a
-/// MODELLED constraint, which quotes it (the `data_endpoint_refusals` suite next
-/// door pins that one).
-fn parameter_at_most(parameter: &str, maximum: i32) -> String {
-    let maximum = f64::from(maximum);
-    format!("Input parameter {parameter} failed to satisfy constraint: Must be at most {maximum:.1}.")
+/// with, written out by hand as the oracle: the same request-validation report a
+/// MODELLED bound is reported in — the member, the requirement it broke and the
+/// value the request sent, which the DATA endpoint every one of these readers is
+/// hosted on quotes (the `data_endpoint_refusals` suite next door pins that
+/// dialect over modelled constraints).
+fn parameter_at_most(parameter: &str, maximum: i32, submitted: i32) -> String {
+    format!(
+        "1 validation error detected: Value '{submitted}' at '{parameter}' failed to satisfy \
+         constraint: Member must have value less than or equal to {maximum}"
+    )
 }
 
 #[tokio::test]
@@ -1660,14 +1663,14 @@ async fn a_max_results_over_a_documented_ceiling_states_the_services_report() {
     ];
 
     for (operation, method, path, body, ceiling) in readers {
-        let expected = parameter_at_most("maxResults", ceiling);
         // The published bound, and one past it: at the ceiling the read is
-        // answered, past it the report states the ceiling and not the value sent.
+        // answered, past it the report names the ceiling and the value sent.
         for (case, asked, refused) in [
             ("at the ceiling", ceiling, false),
             ("one past the ceiling", ceiling + 1, true),
             ("far past the ceiling", ceiling * 3, true),
         ] {
+            let expected = parameter_at_most("maxResults", ceiling, asked);
             let case = format!("{operation}, {case}");
             // The single reads bind `maxResults` as a query member beside the alias
             // and the window; the batch reads carry it in the body beside their
@@ -1698,11 +1701,6 @@ async fn a_max_results_over_a_documented_ceiling_states_the_services_report() {
                 assert_eq!(
                     message, expected,
                     "case {case:?}: expected {expected:?}, got {message:?}"
-                );
-                assert!(
-                    !message.contains(&asked.to_string()),
-                    "case {case:?}: the report states the ceiling, not the value sent, \
-                     got {message:?}"
                 );
             } else {
                 // At the ceiling nothing is refused for `maxResults`: the only

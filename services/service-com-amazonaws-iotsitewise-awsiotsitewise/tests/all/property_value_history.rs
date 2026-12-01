@@ -231,7 +231,9 @@ async fn the_queried_window_excludes_its_start_and_includes_its_end() {
 
     // Rows span the ways the two documented bounds — "the exclusive start" and "the
     // inclusive end" — can cut the stored run, including each bound landing exactly
-    // on a stored sample and a window that holds none.
+    // on a stored sample and a window that holds none. A window whose two bounds are
+    // the SAME instant is not one of them: it does not open before it closes, so it
+    // is refused rather than answered (the table below this one).
     let cases: Vec<WindowCase> = vec![
         ("no bounds", None, None, vec![100, 200, 300, 400]),
         ("start on a sample", Some(100), None, vec![200, 300, 400]),
@@ -240,7 +242,7 @@ async fn the_queried_window_excludes_its_start_and_includes_its_end() {
         ("end between samples", None, Some(350), vec![100, 200, 300]),
         ("both bounds", Some(100), Some(300), vec![200, 300]),
         ("one sample wide", Some(199), Some(200), vec![200]),
-        ("empty window", Some(200), Some(200), vec![]),
+        ("a window holding no sample", Some(201), Some(299), vec![]),
         ("after everything", Some(400), None, vec![]),
         ("before everything", None, Some(99), vec![]),
     ];
@@ -263,22 +265,35 @@ async fn the_queried_window_excludes_its_start_and_includes_its_end() {
         assert_values_match(case, &body);
     }
 
-    // A window whose end precedes its start names no range at all.
-    let (status, body) = history(
-        &router,
-        &format!(
-            "assetId={asset_id}&propertyId={speed}&startDate={}&endDate={}",
-            query_date(300),
-            query_date(200)
-        ),
-    )
-    .await;
-    assert_eq!(status, 400, "endDate before startDate: got {status} {body}");
-    assert_eq!(
-        error_code(&body),
-        "InvalidRequestException",
-        "endDate before startDate: unexpected error code in {body}"
-    );
+    // A window that does not OPEN before it CLOSES names no range at all, and the
+    // two ways it can fail that — an end before the start, and an end ON it — are
+    // the same refusal, in the service's own fixed sentence. Written out by hand
+    // here as the oracle.
+    for (case, start, end) in [
+        ("endDate before startDate", 300_i64, 200_i64),
+        ("endDate equal to startDate", 200, 200),
+    ] {
+        let (status, body) = history(
+            &router,
+            &format!(
+                "assetId={asset_id}&propertyId={speed}&startDate={}&endDate={}",
+                query_date(start),
+                query_date(end)
+            ),
+        )
+        .await;
+        assert_eq!(status, 400, "case {case:?}: got {status} {body}");
+        assert_eq!(
+            error_code(&body),
+            "InvalidRequestException",
+            "case {case:?}: unexpected error code in {body}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some("Start date must be before end date."),
+            "case {case:?}: unexpected message in {body}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -222,13 +222,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // an alias through `resolve_alias_series`. An alias names ONE data stream
         // whether or not an asset property is currently associated with it, so the
         // resolver reaches the property's stream or the disassociated series standing
-        // under that alias.
-        let stream = match (
+        // under that alias. WHICH mistake a request that named neither made is the
+        // one classification this family shares
+        // (`crate::state::property_reference`).
+        let stream = match crate::state::property_reference(
             input.asset_id.as_deref(),
             input.property_id.as_deref(),
             input.property_alias.as_deref(),
-        ) {
-            (Some(asset_label), Some(property_label), None) => {
+        )
+        .map_err(|message| invalid_request(message.to_string()))?
+        {
+            crate::state::PropertyReference::Pair {
+                asset: asset_label,
+                property: property_label,
+            } => {
                 // The pair is ONE property lookup, so EITHER half resolving to
                 // nothing is the same absence, stated in the one wording the data
                 // endpoint words it in (`crate::state::property_not_found_message`)
@@ -246,15 +253,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ))
                     })?
             }
-            (None, None, Some(alias)) => {
+            crate::state::PropertyReference::Alias(alias) => {
                 store.resolve_alias_series(alias).ok_or_else(|| {
                     not_found(crate::state::property_alias_not_found_message(alias))
                 })?
-            }
-            _ => {
-                return Err(invalid_request(
-                    "Specify either assetId and propertyId, or propertyAlias.".to_string(),
-                ))
             }
         };
 
@@ -277,16 +279,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Valid values: LINEAR_INTERPOLATION | LOCF_INTERPOLATION". `type` is modelled
         // as a plain string, so the value is checked here rather than by the runtime's
-        // enum validation.
+        // enum validation, and the refusal names the type the request asked for as its
+        // only variable part ([`UNSUPPORTED_INTERPOLATION_TYPE`]).
         let locf = match input.r#type.as_str() {
             LINEAR_INTERPOLATION => false,
             LOCF_INTERPOLATION => true,
-            other => {
-                return Err(invalid_request(format!(
-                    "The type must be {LINEAR_INTERPOLATION} or {LOCF_INTERPOLATION}, \
-                     not {other}."
-                )))
-            }
+            other => return Err(invalid_request(unsupported_interpolation_type(other))),
         };
         // "If you specify a value for the intervalWindowInSeconds parameter, the value
         // for the type parameter must be LINEAR_INTERPOLATION."
@@ -328,9 +326,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.start_time_offset_in_nanos,
         );
         let end = nanos(input.end_time_in_seconds, input.end_time_offset_in_nanos);
-        if end < start {
+        // A window that does not OPEN before it CLOSES names no range at all — an end
+        // before the start, and an end equal to it alike — so it is refused before
+        // any interpolation runs rather than answered with a value invented for an
+        // empty interval, in the one sentence this family states that mistake in
+        // (`crate::state::START_DATE_MUST_BE_BEFORE_END_DATE`).
+        if end <= start {
             return Err(invalid_request(
-                "The end of the range must not be earlier than its start.".to_string(),
+                crate::state::START_DATE_MUST_BE_BEFORE_END_DATE.to_string(),
             ));
         }
         // `intervalInSeconds` and `intervalWindowInSeconds` both carry a modelled range
@@ -461,7 +464,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 break;
             }
             examined += 1;
-            if let Some(value) = plan.value_at(cursor) {
+            if let Some(value) = plan.reported_at(cursor) {
                 produced.push((cursor, value));
                 if produced.len() > max_results {
                     break;
@@ -499,6 +502,13 @@ const LINEAR_INTERPOLATION: &str = "LINEAR_INTERPOLATION";
 /// The `InterpolationType` value that carries the last observed reading forward.
 const LOCF_INTERPOLATION: &str = "LOCF_INTERPOLATION";
 
+/// The sentence a `type` outside the two supported values is refused with: fixed
+/// text whose only variable part is the type the request asked for, which is what
+/// the caller has to see to correct it.
+fn unsupported_interpolation_type(requested: &str) -> String {
+    format!("Given interpolation type {requested} is not supported")
+}
+
 /// Nanoseconds in a second: both `intervalInSeconds` and the window are expressed
 /// in seconds, while a `TimeInNanos` has nanosecond granularity.
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
@@ -535,33 +545,33 @@ impl Interpolation<'_> {
         self.start + i128::from(index) * self.interval
     }
 
-    /// The lowest interval ordinal at or after `index` that any data point can reach,
-    /// or `None` when no later interval can.
+    /// The lowest interval ordinal at or after `index` this read REPORTS, or `None`
+    /// when no later interval of the range is reported at all.
     ///
-    /// With an explicit window a data point reaches interval `t` only while
-    /// `t - window <= point <= t + window`; with no window the window spans the whole
-    /// range, so linear interpolation needs a point on each side of `t` and carrying
-    /// forward needs one at or before it.
+    /// A request that states its own `intervalWindowInSeconds` reports EVERY interval
+    /// of its range ([`Interpolation::reported_at`]), so no interval is skipped ahead
+    /// of. With no window the window spans the whole range, so linear interpolation
+    /// needs a data point on each side of `t` and carrying forward needs one at or
+    /// before it: an interval neither can be computed for is no interval of the
+    /// series, and the ones before the first data point are stepped over in one go
+    /// rather than walked, so a wide range over a sparse series costs the number of
+    /// data points.
     fn next_candidate(&self, index: u64) -> Option<u64> {
+        if self.window.is_some() {
+            return Some(index);
+        }
         let at = self.instant(index);
         let (first, _) = *self.samples.first()?;
         let (last, _) = *self.samples.last()?;
-        match self.window {
-            Some(window) => {
-                let next = self.samples.partition_point(|(point, _)| *point < at - window);
-                let (point, _) = *self.samples.get(next)?;
-                if point <= at + window {
-                    Some(index)
-                } else {
-                    Some(self.index_at_or_after(point - window).max(index))
-                }
-            }
-            None if at < first => Some(self.index_at_or_after(first).max(index)),
-            // Past the last data point there is nothing to interpolate between, but
-            // there is still one to carry forward.
-            None if at > last && !self.locf => None,
-            None => Some(index),
+        if at < first {
+            return Some(self.index_at_or_after(first).max(index));
         }
+        // Past the last data point there is nothing to interpolate between, but
+        // there is still one to carry forward.
+        if at > last && !self.locf {
+            return None;
+        }
+        Some(index)
     }
 
     /// The lowest interval ordinal whose instant is at or after `target`. Ordinal 0
@@ -574,15 +584,50 @@ impl Interpolation<'_> {
         u64::try_from((ahead + self.interval - 1) / self.interval).unwrap_or(u64::MAX)
     }
 
+    /// WHAT interval `index` reports, or `None` when the interval is no interval of
+    /// this series at all.
+    ///
+    /// A request that states its own `intervalWindowInSeconds` reports EVERY interval
+    /// of its range, stamped at its own instant: "if a data point isn't found during
+    /// the specified query window, IoT SiteWise won't return an interpolated VALUE
+    /// for the interval" (the member's own documentation), so such an interval is
+    /// listed carrying no value rather than dropped — a client aligning the series to
+    /// the grid keeps the slot and sees the gap where the data points are missing.
+    /// With no window of its own the query window is the whole range rather than a
+    /// per-interval one, so an interval the interpolation cannot be computed for is
+    /// not an interval of the series.
+    fn reported_at(&self, index: u64) -> Option<InterpolatedAssetPropertyValue> {
+        if let Some(computed) = self.value_at(index) {
+            return Some(computed);
+        }
+        // With no query window of its own there is no interval to report here.
+        self.window?;
+        Some(InterpolatedAssetPropertyValue {
+            timestamp: self.stamp(index)?,
+            // Every member of `Variant` is optional
+            // (`smithy_query(query="shape", shape="Variant")`), so the value an
+            // interval with no data point in its window carries is the variant that
+            // holds none.
+            value: Variant::default(),
+        })
+    }
+
+    /// The instant interval `index` falls on, as the `TimeInNanos` it is reported
+    /// with, or `None` for an instant outside that shape's own range.
+    fn stamp(&self, index: u64) -> Option<TimeInNanos> {
+        let at = self.instant(index);
+        Some(TimeInNanos {
+            time_in_seconds: i64::try_from(at.div_euclid(NANOS_PER_SECOND)).ok()?,
+            offset_in_nanos: Some(i32::try_from(at.rem_euclid(NANOS_PER_SECOND)).ok()?),
+        })
+    }
+
     /// The interpolated value at interval `index`, or `None` when the data points the
     /// interpolation needs are missing — "this indicates that there's a gap in the
     /// ingested data points".
     fn value_at(&self, index: u64) -> Option<InterpolatedAssetPropertyValue> {
         let at = self.instant(index);
-        let timestamp = TimeInNanos {
-            time_in_seconds: i64::try_from(at.div_euclid(NANOS_PER_SECOND)).ok()?,
-            offset_in_nanos: Some(i32::try_from(at.rem_euclid(NANOS_PER_SECOND)).ok()?),
-        };
+        let timestamp = self.stamp(index)?;
 
         // The data point at or before `at`, and the one at or after it. A point
         // exactly at `at` is both.

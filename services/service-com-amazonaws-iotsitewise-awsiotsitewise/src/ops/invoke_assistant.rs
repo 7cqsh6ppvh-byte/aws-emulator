@@ -285,7 +285,18 @@ impl<Eng: Send + Sync + 'static> EventStreamOperation for InvokeAssistant<Eng> {
     ) -> BoxFuture<'r, Response> {
         Box::pin(async move {
             let definition = svc.definition();
-            let protocol = definition.protocol();
+            // The one codec a modelled request of this service is read and answered
+            // through: the service's own override where it takes that seam
+            // ([`Service::override_protocol`]), and the protocol the model declares
+            // otherwise. Reading the request through it is also what RECORDS the input
+            // shape this request is read against, which is what lets the refusal seam
+            // below state a violation in the dialect of the ENDPOINT hosting this
+            // operation (`crate::service::validation`) — so a refusal here reads like
+            // one of a sibling operation of the same endpoint rather than like one of
+            // another frontend's.
+            let protocol = svc
+                .override_protocol()
+                .unwrap_or_else(|| definition.protocol());
             let input = match read_request::<InvokeAssistantInput>(
                 protocol,
                 req,

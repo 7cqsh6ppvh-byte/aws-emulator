@@ -188,15 +188,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ceiling ("The maximum value of maxResults is 20000") is enforced here. It is
         // a bound on an input member, so a request past it is `InvalidRequestException`
         // (400) — the same status the runtime's own constraint check answers with — and
-        // the report is the one this service states a documented parameter bound in
-        // (`crate::state::parameter_at_most_message`): the parameter and its ceiling,
-        // and nothing of the value the request carried.
+        // the report is the one this service states a bound on an input member in,
+        // modelled or documented-only
+        // (`crate::service::validation::above_documented_maximum`): the member, the
+        // requirement it broke and the value the request sent.
         let page_size = match input.max_results {
             Some(requested) if requested > MAX_RESULTS => {
-                return Err(invalid_request(crate::state::parameter_at_most_message(
-                    crate::state::MAX_RESULTS_PARAMETER,
-                    MAX_RESULTS,
-                )))
+                return Err(invalid_request(
+                    crate::service::validation::above_documented_maximum(
+                        crate::state::MAX_RESULTS_PARAMETER,
+                        MAX_RESULTS,
+                        requested,
+                    ),
+                ))
             }
             // The runtime refuses `maxResults < 1` before this handler runs, so `max(1)`
             // only keeps the slice arithmetic below total.
@@ -211,13 +215,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // selection itself lives in `crate::state`, shared with
         // `BatchGetAssetPropertyValueHistory`, so the two readers cannot disagree
         // about what a window covers or which samples a quality filter keeps.
+        // A window that does not OPEN before it CLOSES names no range at all — a
+        // start after the end, and a start equal to it alike — so it is refused
+        // before any sample is selected, in the one sentence this family states that
+        // mistake in (`crate::state::START_DATE_MUST_BE_BEFORE_END_DATE`). Either
+        // bound may be absent, which leaves that side of the range open and is no
+        // mistake.
+        if let (Some(start), Some(end)) = (input.start_date.as_ref(), input.end_date.as_ref()) {
+            if crate::state::date_time_nanos(start) >= crate::state::date_time_nanos(end) {
+                return Err(invalid_request(
+                    crate::state::START_DATE_MUST_BE_BEFORE_END_DATE.to_string(),
+                ));
+            }
+        }
         let query = crate::state::HistoryQuery::new(
             input.start_date.as_ref(),
             input.end_date.as_ref(),
             input.qualities.as_deref(),
             input.time_ordering.as_deref() == Some(ORDER_DESCENDING),
         )
-        .ok_or_else(|| invalid_request("endDate must not precede startDate.".to_string()))?;
+        .ok_or_else(|| {
+            invalid_request(crate::state::START_DATE_MUST_BE_BEFORE_END_DATE.to_string())
+        })?;
 
         let store = state.lock();
 
@@ -226,12 +245,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identifies it. Resolved exactly as `GetAssetPropertyValue` resolves it,
         // through the shared resolvers, so one stream is named one way across the
         // service.
-        let stream = match (
+        let stream = match crate::state::property_reference(
             input.asset_id.as_deref(),
             input.property_id.as_deref(),
             input.property_alias.as_deref(),
-        ) {
-            (Some(asset_label), Some(property_id), None) => {
+        )
+        .map_err(|message| invalid_request(message.to_string()))?
+        {
+            crate::state::PropertyReference::Pair {
+                asset: asset_label,
+                property: property_id,
+            } => {
                 // The one definition of "the property this pair names": the asset's
                 // own properties and the ones its model's composite models declare
                 // are addressed by the same pair, so both resolve here. The pair is
@@ -255,14 +279,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An alias names ONE data stream, whether an asset property is
             // associated with it or not: a disassociated series keeps the samples it
             // carried and its alias is what addresses them.
-            (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
-                not_found(crate::state::property_alias_not_found_message(alias))
-            })?,
-            _ => {
-                return Err(invalid_request(
-                    "Specify either assetId and propertyId, or propertyAlias.".to_string(),
-                ))
-            }
+            crate::state::PropertyReference::Alias(alias) => store
+                .resolve_alias_series(alias)
+                .ok_or_else(|| not_found(crate::state::property_alias_not_found_message(alias)))?,
         };
 
         let mut selected: Vec<AssetPropertyValue> = crate::state::history_values(

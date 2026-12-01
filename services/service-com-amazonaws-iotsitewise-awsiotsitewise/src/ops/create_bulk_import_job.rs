@@ -3,12 +3,11 @@
 //! @op CreateBulkImportJob
 //!
 //! Implemented: the handler below checks the CSV column list the request states
-//! describes a usable row, resolves the destination the request names —
-//! the session dataset of a workspace, or the time series outside one the
-//! account's warm or cold tier is the precondition for — records the job, and
-//! answers with the lifecycle the create owes it. `jobName` is "the unique name
-//! that helps identify the job request", so a create claiming a name a stored
-//! job already holds is refused with the modelled
+//! describes a usable row, resolves the destination the request names — the
+//! session dataset of a workspace, or the time series outside one — records the
+//! job, and answers with the lifecycle the create owes it. `jobName` is "the
+//! unique name that helps identify the job request", so a create claiming a name
+//! a stored job already holds is refused with the modelled
 //! `ResourceAlreadyExistsException` naming that job. A job whose destination is a
 //! session dataset also records that dataset's data segments: one per file whose
 //! alias names a stream this store holds, covering the data it holds for that
@@ -252,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // defect is in this request rather than in the destination it names
         // ([`csv_describes_a_row`]).
         for csv in csv_formats(&input) {
-            if !csv_describes_a_row(csv) {
+            if !crate::state::csv_describes_a_row(csv) {
                 return Err(invalid_request(CSV_MUST_DESCRIBE_A_ROW.to_string()));
             }
         }
@@ -270,68 +269,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // import brings in is read below, because that read reaches another
         // service of this emulator and nothing may hold this service's state
         // while it waits.
-        let output = {
+        let (output, job_id) = {
             let mut store = state.lock();
 
-            match dataset {
-                Some((workspace, dataset_id)) => {
-                    // The destination is a session dataset of a workspace, so both are
-                    // resources of this service's own control plane: one this store does
-                    // not hold is the absence every other operation addressing it
-                    // reports.
-                    if !store.workspaces.contains_key(workspace) {
-                        return Err(not_found(crate::state::RESOURCE_WORKSPACE, workspace));
-                    }
-                    // `workspaceName` is "the name of the workspace that CONTAINS the
-                    // session dataset", so the lookup is scoped to it: a dataset of
-                    // another workspace, and one that belongs to no workspace at all,
-                    // is not the dataset this request names — the same narrowing every
-                    // other workspace-scoped lookup in this service applies.
-                    let dataset_type = store
-                        .datasets
-                        .get(dataset_id)
-                        .filter(|dataset| dataset.workspace_name.as_deref() == Some(workspace))
-                        .ok_or_else(|| not_found(crate::state::RESOURCE_DATASET, dataset_id))?
-                        .dataset_type
-                        .clone();
-
-                    // The destination member names "the ID of the SESSION dataset to
-                    // ingest data into", and a session dataset is the one that holds its
-                    // own ingested data: a curated dataset only references segments
-                    // selected from source session datasets, and an external one connects
-                    // to a datasource outside this service, so neither is a dataset data
-                    // can be ingested INTO. A dataset the store holds no type for states
-                    // which side of that rule it falls on, so it is not refused here —
-                    // `CreateDataset` keeps `datasetType` absent rather than guessing one.
-                    if let Some(dataset_type) =
-                        dataset_type.filter(|held| held != DATASET_TYPE_SESSION)
-                    {
-                        return Err(invalid_request(format!(
-                            "Data can be ingested only into a {DATASET_TYPE_SESSION} dataset, \
-                             but the dataset {dataset_id} is a {dataset_type} dataset."
-                        )));
-                    }
+            // The destination the request names. A job that names a session dataset
+            // of a workspace is held to both being resources of this service's own
+            // control plane; a job that names none ingests into the time series
+            // outside a workspace, which this create states no precondition on: the
+            // recorded service accepts such a job and runs it whatever the account's
+            // storage configuration says, so nothing is read off that configuration
+            // here.
+            if let Some((workspace, dataset_id)) = dataset {
+                // The destination is a session dataset of a workspace, so both are
+                // resources of this service's own control plane: one this store does
+                // not hold is the absence every other operation addressing it
+                // reports.
+                if !store.workspaces.contains_key(workspace) {
+                    return Err(not_found(crate::state::RESOURCE_WORKSPACE, workspace));
                 }
-                None => {
-                    // "Before you create a bulk import job that ingests data into time
-                    // series outside of a workspace, you must enable IoT SiteWise warm
-                    // tier or IoT SiteWise cold tier" — a precondition on the account's
-                    // storage configuration, read from the configuration in force rather
-                    // than from anything this call stores. The cold tier is the
-                    // multi-layer storage type, the warm tier is its own enabled flag.
-                    let configuration = store.storage_configuration(now);
-                    let cold_tier = configuration.selection.storage_type
-                        == crate::state::STORAGE_TYPE_MULTI_LAYER;
-                    let warm_tier = configuration.selection.warm_tier.as_deref()
-                        == Some(crate::state::STORAGE_STATE_ENABLED);
-                    if !cold_tier && !warm_tier {
-                        return Err(invalid_request(
-                            "Before you create a bulk import job that ingests data into time \
-                             series outside of a workspace, you must enable IoT SiteWise warm \
-                             tier or IoT SiteWise cold tier."
-                                .to_string(),
-                        ));
-                    }
+                // `workspaceName` is "the name of the workspace that CONTAINS the
+                // session dataset", so the lookup is scoped to it: a dataset of
+                // another workspace, and one that belongs to no workspace at all,
+                // is not the dataset this request names — the same narrowing every
+                // other workspace-scoped lookup in this service applies.
+                let dataset_type = store
+                    .datasets
+                    .get(dataset_id)
+                    .filter(|dataset| dataset.workspace_name.as_deref() == Some(workspace))
+                    .ok_or_else(|| not_found(crate::state::RESOURCE_DATASET, dataset_id))?
+                    .dataset_type
+                    .clone();
+
+                // The destination member names "the ID of the SESSION dataset to
+                // ingest data into", and a session dataset is the one that holds its
+                // own ingested data: a curated dataset only references segments
+                // selected from source session datasets, and an external one connects
+                // to a datasource outside this service, so neither is a dataset data
+                // can be ingested INTO. A dataset the store holds no type for states
+                // which side of that rule it falls on, so it is not refused here —
+                // `CreateDataset` keeps `datasetType` absent rather than guessing one.
+                if let Some(dataset_type) = dataset_type.filter(|held| held != DATASET_TYPE_SESSION)
+                {
+                    return Err(invalid_request(format!(
+                        "Data can be ingested only into a {DATASET_TYPE_SESSION} dataset, \
+                         but the dataset {dataset_id} is a {dataset_type} dataset."
+                    )));
                 }
             }
 
@@ -411,6 +393,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The job's whole lifecycle is owed from here; the status is derived from
                 // this instant rather than stored, and nothing is slept on.
                 created_at: now,
+                // What the import landed is counted once its files have been read,
+                // below: a job whose files nothing serves landed no row and could
+                // not land one either.
+                imported_rows: 0,
+                failed_rows: 0,
             };
 
             let output = CreateBulkImportJobOutput {
@@ -418,16 +405,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 job_name: record.job_name.clone(),
                 job_status: record.status(now).to_string(),
             };
+            let job_id = record.job_id.clone();
             store.bulk_import_jobs.insert(record.job_id.clone(), record);
 
             // "The ID of the session dataset to ingest data into": what the import
             // this create accepted brings into that dataset is the dataset's own data
             // segments — a session dataset "contains data segments of time series
             // data" — so they are recorded with the job, each file naming the time
-            // series its alias identifies and the instant its data begins. A `csv` or
-            // `parquet` file's own samples are not read from Amazon S3, so no sample
-            // is invented: a segment covers the data this store really holds for that
-            // stream, and a file naming nothing this store holds brings in nothing
+            // series its alias identifies and the instant its data begins: a segment
+            // covers the data this store really holds for that stream, and a file
+            // naming nothing this store holds brings in nothing
             // (`crate::state::ingest_data_segments`).
             //
             // The write lands now and the dataset reports `UPDATING` until the
@@ -441,8 +428,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
-            output
+            (output, job_id)
         };
+
+        // The ROWS an import brings in: a `csv` file holds one sample of one
+        // stream per row, so an accepted import reads those objects and lands
+        // their rows in the streams they name — the one write path a time series
+        // has, so an imported sample is read back by every data-plane read of that
+        // stream exactly as an ingested one is. The bytes are read from the object
+        // store over the emulator's own in-process callback, OUTSIDE the state
+        // lock, so a file nothing serves brings in nothing and no sample is
+        // invented (`crate::state::read_import_files`).
+        //
+        // A row the import could not land is counted on the job, which is what
+        // takes it to `COMPLETED_WITH_FAILURES` when its lifecycle finishes
+        // (`crate::state::BulkImportJobRecord::status`) rather than to `COMPLETED`.
+        let read = crate::state::read_import_files(
+            ctx,
+            &crate::state::request_region(ctx.parts()),
+            &input.files,
+            job_format,
+        )
+        .await;
+        if !read.is_empty() {
+            // The rows are PARSED away from the store, so the state lock is taken
+            // only for the writes they make; a row whose fields describe no sample
+            // at all failed before any stream was looked up.
+            let (rows, malformed) = crate::state::import_rows(&read);
+            let mut store = state.lock();
+            let mut landed = store.ingest_import_rows(&rows, now);
+            landed.failed += malformed;
+            if let Some(job) = store.bulk_import_jobs.get_mut(&job_id) {
+                job.imported_rows = landed.stored;
+                job.failed_rows = landed.failed;
+            }
+        }
 
         // The VIDEO an import brings in: an `mp4` file is media rather than a
         // list of samples, so what it ingests is a segment of the workspace's
@@ -486,30 +506,13 @@ const CSV_MUST_DESCRIBE_A_ROW: &str =
     "Provided CSV file format contains must contain an identifier, data type, timestamp, \
      and value";
 
-/// The `ColumnName` values a usable row is described by, each read off
-/// `smithy_query(query="shape", shape="ColumnName")` — ALIAS, ASSET_ID,
-/// PROPERTY_ID, DATA_TYPE, TIMESTAMP_SECONDS, TIMESTAMP_NANO_OFFSET, QUALITY,
-/// VALUE — and grouped here by the part of a sample each names.
-///
-/// The IDENTIFIER says which stream the row belongs to, and a stream is named
-/// the two ways every data-plane operation of this service names one: by its
-/// alias, or by the `(assetId, propertyId)` pair of the property it is
-/// associated with. `TIMESTAMP_NANO_OFFSET` and `QUALITY` refine a sample the
-/// other columns already describe — an offset within the second, and the
-/// quality a value carries — so neither is part of what makes a row usable.
-const COLUMN_ALIAS: &str = "ALIAS";
-const COLUMN_ASSET_ID: &str = "ASSET_ID";
-const COLUMN_PROPERTY_ID: &str = "PROPERTY_ID";
-const COLUMN_DATA_TYPE: &str = "DATA_TYPE";
-const COLUMN_TIMESTAMP_SECONDS: &str = "TIMESTAMP_SECONDS";
-const COLUMN_VALUE: &str = "VALUE";
-
 /// Every CSV file format this request states: the one the JOB states for every
 /// file that states none of its own, and the one each FILE states for itself.
 ///
 /// A file's own format overrides the job's for that file, so both are checked:
 /// a request is refused for whichever CSV column list it carries that describes
-/// no usable row.
+/// no usable row ([`crate::state::csv_describes_a_row`], the one reading of what
+/// a column list has to name, shared with the import that reads those rows).
 fn csv_formats(input: &CreateBulkImportJobInput) -> impl Iterator<Item = &Csv> {
     let job = input
         .job_configuration
@@ -518,18 +521,6 @@ fn csv_formats(input: &CreateBulkImportJobInput) -> impl Iterator<Item = &Csv> {
     job.into_iter()
         .chain(input.files.iter().filter_map(|file| file.file_format.as_ref()))
         .filter_map(|format| format.csv.as_ref())
-}
-
-/// Whether `csv`'s column list describes a usable row: an identifier for the
-/// stream (an alias, or both halves of the asset-property pair), the data type
-/// of the value, the timestamp it was taken at, and the value itself.
-fn csv_describes_a_row(csv: &Csv) -> bool {
-    let names = |column: &str| csv.column_names.iter().any(|named| named == column);
-    let identifier = names(COLUMN_ALIAS) || (names(COLUMN_ASSET_ID) && names(COLUMN_PROPERTY_ID));
-    identifier
-        && names(COLUMN_DATA_TYPE)
-        && names(COLUMN_TIMESTAMP_SECONDS)
-        && names(COLUMN_VALUE)
 }
 
 /// HTTP 400 `InvalidRequestException` carrying `message`.
@@ -565,16 +556,16 @@ fn not_found(resource: &str, requested: &str) -> CreateBulkImportJobError {
 }
 
 /// HTTP 409 `ResourceAlreadyExistsException` for a collision on the job's own
-/// IDENTITY — the unique `jobName` a create claims. The message names the
-/// DIMENSION of the request that collided, in this service's one uniqueness
-/// wording, while `resourceId`/`resourceArn` point at the job that already holds
-/// the name: its own stored id and the ARN it was minted with, never one rebuilt
-/// from this request's region.
+/// IDENTITY — the unique `jobName` a create claims. The message names the job
+/// whose name was claimed, which is the one variable part it carries, while
+/// `resourceId`/`resourceArn` point at the job that already holds the name: its
+/// own stored id and the ARN it was minted with, never one rebuilt from this
+/// request's region.
 fn already_exists(existing: &crate::state::BulkImportJobRecord) -> CreateBulkImportJobError {
     CreateBulkImportJobError::Modeled(
         CreateBulkImportJobErrorModeled::ResourceAlreadyExistsException(
             ResourceAlreadyExistsException {
-                message: crate::state::already_using_message("bulk import job", "name"),
+                message: format!("Bulk Import Job {} in use", existing.job_name),
                 resource_id: existing.job_id.clone(),
                 resource_arn: existing.arn.clone(),
             },

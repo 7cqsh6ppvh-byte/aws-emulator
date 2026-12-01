@@ -15,16 +15,21 @@
 //!    modelled 404 stating a PROPERTY that was not found and naming both ids,
 //!    never a missing asset;
 //! 2. a CSV file format a bulk import states must describe a usable row (an
-//!    identifier, the data type, the timestamp and the value), and that check is
-//!    about the REQUEST, so it is answered ahead of any precondition on the
-//!    account's own storage;
+//!    identifier, the data type, the timestamp and the value), while a list that
+//!    does describe one is served — a bulk import is held to no precondition on
+//!    the account's own storage;
 //! 3. a constraint-violation report of this endpoint QUOTES the value it rejected
 //!    and quotes a member's expression without the pair of anchors the model wraps
 //!    it in — where the control plane's report states neither, which the rows here
 //!    contrast against;
 //! 4. an aggregate answer is bounded by the SAMPLES the store holds for the stream
 //!    rather than by the width of the range the request names: a window is
-//!    materialised only where a sample falls in it.
+//!    materialised only where a sample falls in it;
+//! 5. the two property-identification mistakes are TWO sentences — naming the
+//!    alias beside both ids, and naming no complete form at all — and every
+//!    single-property read of this endpoint states the same two;
+//! 6. a window that does not OPEN before it CLOSES names no range at all, so
+//!    every read of this endpoint that takes one refuses it, in one sentence.
 //!
 //! Every expected string is written out BY HAND as an independent oracle: this
 //! suite calls no message helper of the crate. Everything is driven over HTTP
@@ -62,14 +67,6 @@ const WINDOW: &str = "startDate=2026-01-01T00:00:00Z&endDate=2026-01-02T00:00:00
 /// included). It carries no variable part.
 const CSV_REFUSAL: &str = "Provided CSV file format contains must contain an identifier, \
                            data type, timestamp, and value";
-
-/// The sentence a create that would ingest into time series outside a workspace
-/// is refused with while neither storage tier is enabled, written out by hand
-/// from the operation's own documentation. It is the refusal the CSV check runs
-/// AHEAD of, so the rows below tell the two apart.
-const TIER_REFUSAL: &str = "Before you create a bulk import job that ingests data into time \
-                            series outside of a workspace, you must enable IoT SiteWise warm \
-                            tier or IoT SiteWise cold tier.";
 
 /// The `jobRoleArn` every create below names: an ARN of the form the modelled
 /// `ARN` pattern admits.
@@ -477,14 +474,13 @@ fn usable_column_lists() -> Vec<(&'static str, Value)> {
 
 /// Rule 2: a CSV column list describing no usable row is the modelled 400 in the
 /// service's own words, wherever the request states that format — on the job's
-/// configuration or on one of its files — and the check is answered AHEAD of the
-/// storage-tier precondition, which the same requests would otherwise draw.
+/// configuration or on one of its files — while a list that DOES describe one is
+/// ACCEPTED, with no change to the account's storage configuration asked of the
+/// caller first.
 #[tokio::test]
-async fn a_csv_column_list_that_describes_no_row_is_refused_before_the_tier_precondition() {
+async fn a_csv_column_list_that_describes_no_row_is_refused_and_a_usable_one_is_served() {
     let router = router();
 
-    // Neither tier is enabled here, so every create below would be refused for
-    // the tier if its column list were not the thing refusing it first.
     for (variation, columns) in unusable_column_lists() {
         for (where_stated, file_format, job_configuration) in [
             (
@@ -519,8 +515,10 @@ async fn a_csv_column_list_that_describes_no_row_is_refused_before_the_tier_prec
         }
     }
 
-    // A list that DOES describe a row gets past the column check and is refused
-    // for the precondition it really breaks, which is what shows the order.
+    // A list that DOES describe a row is served, and served on the account's
+    // DEFAULT storage configuration: a job ingesting into the time series outside
+    // a workspace is held to no precondition on the warm or cold tier, so nothing
+    // has to be enabled before a bulk import can be created.
     for (variation, columns) in usable_column_lists() {
         let (status, answered) = create_job(
             &router,
@@ -530,19 +528,22 @@ async fn a_csv_column_list_that_describes_no_row_is_refused_before_the_tier_prec
         )
         .await;
         assert_eq!(
-            status, 400,
-            "case {variation:?}: no tier is enabled, so this is a 400, got {status} {answered}"
+            status, 202,
+            "case {variation:?}: a usable column list must be accepted, got {status} {answered}"
         );
         assert_eq!(
-            error_message(&answered),
-            TIER_REFUSAL,
-            "case {variation:?}: expected the tier precondition, got {:?}",
-            error_message(&answered)
+            answered["jobName"].as_str(),
+            Some(job_name(variation).as_str()),
+            "case {variation:?}: the create reports the name it was given, got {answered}"
+        );
+        assert!(
+            answered["jobStatus"].as_str().is_some_and(|status| !status.is_empty()),
+            "case {variation:?}: the create reports the job's status, got {answered}"
         );
     }
 
-    // And with the warm tier enabled, a usable list is ACCEPTED: the column check
-    // refuses lists, not CSV imports.
+    // And the SAME creates are served once a storage tier is enabled: enabling one
+    // changes nothing about whether a bulk import may be created.
     let (status, stored) = put_storage(
         &router,
         // The `StorageType` and `WarmTierState` values the model declares
@@ -571,7 +572,7 @@ async fn a_csv_column_list_that_describes_no_row_is_refused_before_the_tier_prec
     assert_eq!(status, 200, "ListBulkImportJobs: got {status} {listed}");
     assert_eq!(
         listed["jobSummaries"].as_array().map(Vec::len),
-        Some(usable_column_lists().len()),
+        Some(2 * usable_column_lists().len()),
         "only the accepted creates started a job, got {listed}"
     );
 }
@@ -768,3 +769,254 @@ async fn an_aggregate_answer_is_bounded_by_the_stored_samples_not_by_the_range()
         );
     }
 }
+
+/// The sentence a read that named the ALIAS alongside both ids is refused with,
+/// written out by hand as the oracle: entirely fixed text, carrying no id, no
+/// alias and no member name from the request.
+const OVER_SPECIFIED: &str = "Either an alias can be provided OR both property ID and asset \
+                              ID. All three cannot be provided.";
+
+/// The sentence a read that named NO complete identification form is refused
+/// with, written out by hand as the oracle: a DIFFERENT sentence from
+/// [`OVER_SPECIFIED`], because it is a different mistake. Also entirely fixed
+/// text.
+const UNDER_SPECIFIED: &str = "Both property ID and asset ID are required. Alternatively, an \
+                               alias must be provided if the IDs are absent.";
+
+/// The sentence a read whose window does not OPEN before it CLOSES is refused
+/// with, written out by hand as the oracle: entirely fixed text, naming neither
+/// bound.
+const WINDOW_REFUSAL: &str = "Start date must be before end date.";
+
+/// An alias no stream of this suite's store stands under, for a row that names
+/// the alias beside the ids.
+const SOME_ALIAS: &str = "/company/windfarm/3/turbine/7/temperature";
+
+/// Every single-property read of this endpoint, as the URI it takes when
+/// `identification` holds the query members that name the stream — none of them,
+/// one of them, or all three. Everything else in each URI is only what the model
+/// marks `@required` on that read, so what differs between rows is the
+/// identification alone.
+fn single_reads(identification: &[String]) -> Vec<(&'static str, String)> {
+    // (operation, its route, the members it requires beside the identification)
+    let reads: [(&'static str, &str, &str); 4] = [
+        ("GetAssetPropertyValue", "/properties/latest", ""),
+        ("GetAssetPropertyValueHistory", "/properties/history", ""),
+        (
+            "GetAssetPropertyAggregates",
+            "/properties/aggregates",
+            "aggregateTypes=COUNT&resolution=1m&startDate=2026-01-01T00:00:00Z\
+             &endDate=2026-01-02T00:00:00Z",
+        ),
+        (
+            "GetInterpolatedAssetPropertyValues",
+            "/properties/interpolated",
+            "startTimeInSeconds=1000&endTimeInSeconds=1100&intervalInSeconds=10\
+             &quality=GOOD&type=LINEAR_INTERPOLATION",
+        ),
+    ];
+    reads
+        .into_iter()
+        .map(|(operation, route, required)| {
+            let mut query = identification.to_vec();
+            if !required.is_empty() {
+                query.push(required.to_string());
+            }
+            (operation, format!("{route}?{}", query.join("&")))
+        })
+        .collect()
+}
+
+/// Rule 5: the two property-identification mistakes are TWO sentences — naming
+/// the alias beside both ids says so, and naming no complete form says that
+/// instead — and every single-property read of this endpoint states the same two.
+///
+/// The rows are every combination of the three identification members being
+/// present or absent, so the rule is pinned over the whole input class rather
+/// than over the combinations one request happens to carry.
+#[tokio::test]
+async fn the_two_property_identification_mistakes_are_two_sentences() {
+    let router = router();
+    let (asset_id, property_id) = fixture(&router, "Turbine5").await;
+    let asset = format!("assetId={asset_id}");
+    let property = format!("propertyId={property_id}");
+    let alias = format!("propertyAlias={SOME_ALIAS}");
+
+    // (case, the identification members the request carries, the sentence)
+    let rows: Vec<(&str, Vec<String>, &str)> = vec![
+        (
+            "the alias beside both ids",
+            vec![asset.clone(), property.clone(), alias.clone()],
+            OVER_SPECIFIED,
+        ),
+        (
+            "an asset id with no property id",
+            vec![asset.clone()],
+            UNDER_SPECIFIED,
+        ),
+        (
+            "a property id with no asset id",
+            vec![property.clone()],
+            UNDER_SPECIFIED,
+        ),
+        (
+            "an asset id beside the alias",
+            vec![asset.clone(), alias.clone()],
+            UNDER_SPECIFIED,
+        ),
+        (
+            "a property id beside the alias",
+            vec![property.clone(), alias.clone()],
+            UNDER_SPECIFIED,
+        ),
+        ("nothing at all", Vec::new(), UNDER_SPECIFIED),
+    ];
+
+    for (variation, identification, expected) in &rows {
+        for (operation, uri) in single_reads(identification) {
+            let case = format!("{operation}, {variation}");
+            let (status, answered) = call(&router, "GET", &uri, None).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: an identification mistake is a 400, got {status} {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                INVALID_REQUEST,
+                "case {case:?}: expected {INVALID_REQUEST}, got {answered}"
+            );
+            assert_eq!(
+                error_message(&answered),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                error_message(&answered)
+            );
+        }
+    }
+
+    // The two forms that DO name a stream are not refused by this check at all:
+    // the complete pair is served, and the alias alone gets as far as resolving
+    // the stream it names — so the rows above are about the identification and
+    // not about the reads.
+    for (operation, uri) in single_reads(&[asset.clone(), property.clone()]) {
+        let (status, answered) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "{operation}: the complete pair is served, got {status} {answered}"
+        );
+    }
+    for (operation, uri) in single_reads(std::slice::from_ref(&alias)) {
+        let (status, answered) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 404,
+            "{operation}: the alias alone names a stream to resolve, got {status} {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            NOT_FOUND,
+            "{operation}: expected {NOT_FOUND}, got {answered}"
+        );
+    }
+}
+
+/// Rule 6: a read whose window does not OPEN before it CLOSES names no range at
+/// all, so it is refused — in ONE sentence across every read of this endpoint
+/// that takes a window, and for both ways a window can fail that: a start after
+/// the end, and a start ON it.
+#[tokio::test]
+async fn a_window_that_does_not_open_before_it_closes_is_one_sentence() {
+    let router = router();
+    let (asset_id, property_id) = fixture(&router, "Turbine6").await;
+    let pair = format!("assetId={asset_id}&propertyId={property_id}");
+
+    // (case, the window members each read carries). The two timestamp readers
+    // bind the bounds as `date-time` query members and the interpolated one as
+    // epoch seconds, so each row spells the same two instants in the form its
+    // read takes.
+    let rows: [(&str, &str, &str); 2] = [
+        (
+            "a start after the end",
+            "startDate=2026-01-02T00:00:00Z&endDate=2026-01-01T00:00:00Z",
+            "startTimeInSeconds=1100&endTimeInSeconds=1000",
+        ),
+        (
+            "a start equal to the end",
+            "startDate=2026-01-01T00:00:00Z&endDate=2026-01-01T00:00:00Z",
+            "startTimeInSeconds=1000&endTimeInSeconds=1000",
+        ),
+    ];
+
+    for (variation, dated, seconds) in rows {
+        let reads: [(&str, String); 3] = [
+            (
+                "GetAssetPropertyValueHistory",
+                format!("/properties/history?{pair}&{dated}"),
+            ),
+            (
+                "GetAssetPropertyAggregates",
+                format!(
+                    "/properties/aggregates?{pair}&aggregateTypes=COUNT&resolution=1m&{dated}"
+                ),
+            ),
+            (
+                "GetInterpolatedAssetPropertyValues",
+                format!(
+                    "/properties/interpolated?{pair}&{seconds}&intervalInSeconds=10\
+                     &quality=GOOD&type=LINEAR_INTERPOLATION"
+                ),
+            ),
+        ];
+        for (operation, uri) in reads {
+            let case = format!("{operation}, {variation}");
+            let (status, answered) = call(&router, "GET", &uri, None).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: such a window is a 400, got {status} {answered}"
+            );
+            assert_eq!(
+                error_code(&answered),
+                INVALID_REQUEST,
+                "case {case:?}: expected {INVALID_REQUEST}, got {answered}"
+            );
+            assert_eq!(
+                error_message(&answered),
+                WINDOW_REFUSAL,
+                "case {case:?}: expected {WINDOW_REFUSAL:?}, got {:?}",
+                error_message(&answered)
+            );
+        }
+    }
+
+    // A window one second wide IS a range, so each of those reads answers it:
+    // what the rows above pin is the bound, not the reads.
+    let opens = [
+        (
+            "GetAssetPropertyValueHistory",
+            format!("/properties/history?{pair}&startDate=2026-01-01T00:00:00Z\
+                     &endDate=2026-01-01T00:00:01Z"),
+        ),
+        (
+            "GetAssetPropertyAggregates",
+            format!(
+                "/properties/aggregates?{pair}&aggregateTypes=COUNT&resolution=1m\
+                 &startDate=2026-01-01T00:00:00Z&endDate=2026-01-01T00:00:01Z"
+            ),
+        ),
+        (
+            "GetInterpolatedAssetPropertyValues",
+            format!(
+                "/properties/interpolated?{pair}&startTimeInSeconds=1000\
+                 &endTimeInSeconds=1001&intervalInSeconds=10&quality=GOOD\
+                 &type=LINEAR_INTERPOLATION"
+            ),
+        ),
+    ];
+    for (operation, uri) in opens {
+        let (status, answered) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "{operation}: a window one second wide is served, got {status} {answered}"
+        );
+    }
+}
+

@@ -198,15 +198,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // 1.., which the runtime checks before this handler runs, so only the
         // documented ceiling is left to enforce. With no `maxResults` the result set is
         // bounded only by that ceiling. The refusal is the one report this service
-        // states a documented parameter bound in
-        // (`crate::state::parameter_at_most_message`): the parameter and its ceiling,
-        // and nothing of the value the request carried.
+        // states a bound on an input member in, modelled or documented-only
+        // (`crate::service::validation::above_documented_maximum`): the member, the
+        // requirement it broke and the value the request sent.
         let max_results = match input.max_results {
             Some(requested) if requested > MAX_RESULTS => {
-                return Err(invalid_request(crate::state::parameter_at_most_message(
-                    crate::state::MAX_RESULTS_PARAMETER,
-                    MAX_RESULTS,
-                )))
+                return Err(invalid_request(
+                    crate::service::validation::above_documented_maximum(
+                        crate::state::MAX_RESULTS_PARAMETER,
+                        MAX_RESULTS,
+                        requested,
+                    ),
+                ))
             }
             Some(requested) => requested as usize,
             None => MAX_RESULTS as usize,

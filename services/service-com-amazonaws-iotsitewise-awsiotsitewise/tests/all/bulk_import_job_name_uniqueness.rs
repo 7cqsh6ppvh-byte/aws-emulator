@@ -144,8 +144,15 @@ async fn hold_name(
 }
 
 /// Assert that `answered` is the modelled 409 naming the job `holder`, minted in
-/// `region`.
-fn assert_name_conflict(case: &str, status: u16, answered: &Value, holder: &str, region: &str) {
+/// `region`, for a create that claimed `job_name`.
+fn assert_name_conflict(
+    case: &str,
+    status: u16,
+    answered: &Value,
+    job_name: &str,
+    holder: &str,
+    region: &str,
+) {
     assert_eq!(
         status, 409,
         "case {case:?}: a name already held expected 409, got {status} {answered}"
@@ -167,14 +174,16 @@ fn assert_name_conflict(case: &str, status: u16, answered: &Value, holder: &str,
     );
     assert_eq!(
         answered["message"].as_str().unwrap_or(""),
-        "Another bulk import job is already using the same name",
-        "case {case:?}: the refusal must name the collided dimension, got {answered}"
+        format!("Bulk Import Job {job_name} in use"),
+        "case {case:?}: the refusal must name the job whose name was claimed, got {answered}"
     );
 }
 
-/// A router with the warm tier enabled — the documented precondition of a job
-/// ingesting outside a workspace — plus [`WORKSPACE`] and a session dataset of
-/// it, so both destinations a job may have are available. Answers the dataset id.
+/// A router carrying [`WORKSPACE`] and a session dataset of it, so both
+/// destinations a job may have are available, plus a storage configuration that
+/// names the warm tier — which no create here is held to, and is set only so the
+/// account's configuration is not left at its default while the rows run.
+/// Answers the dataset id.
 async fn fixture(router: &MultiServiceRouter) -> String {
     let (status, body) = put_storage(
         router,
@@ -238,7 +247,7 @@ async fn a_job_name_is_held_by_at_most_one_bulk_import_job() {
         };
         let (status, answered) =
             create(&router, body_for(&name, other, &dataset_id, json!({}))).await;
-        assert_name_conflict(case, status, &answered, &holder, REGION);
+        assert_name_conflict(case, status, &answered, &name, &holder, REGION);
         let after = jobs_listed(&router).await;
         assert_eq!(
             after, before,
@@ -324,7 +333,7 @@ async fn the_name_alone_is_the_conflict_whatever_else_the_create_carries() {
     for (case, destination, extra) in rows {
         let (status, answered) =
             create(&router, body_for(name, destination, &dataset_id, extra)).await;
-        assert_name_conflict(case, status, &answered, &holder, REGION);
+        assert_name_conflict(case, status, &answered, name, &holder, REGION);
         let after = jobs_listed(&router).await;
         assert_eq!(
             after, before,
@@ -382,6 +391,7 @@ async fn a_name_that_only_resembles_one_taken_is_another_name() {
         "the taken name itself, after every near miss",
         status,
         &answered,
+        taken,
         &holder,
         REGION,
     );
@@ -411,6 +421,7 @@ async fn the_refusal_names_the_arn_the_holder_was_minted_with() {
         "a collision reached from another region",
         status,
         &answered,
+        name,
         &holder,
         REGION,
     );
@@ -436,6 +447,7 @@ async fn deleting_the_jobs_destination_frees_their_name() {
         "while the holder is stored",
         status,
         &answered,
+        name,
         &holder,
         REGION,
     );

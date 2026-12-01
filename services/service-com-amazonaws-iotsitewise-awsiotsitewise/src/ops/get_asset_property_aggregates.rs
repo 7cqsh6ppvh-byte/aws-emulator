@@ -231,30 +231,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The exclusive start of the range" and "the inclusive end", so the queried
-        // range is `(startDate, endDate]`. An INVERTED range is a malformed request and
-        // is refused — the same refusal `BatchGetAssetPropertyAggregates` reports for an
-        // entry whose `startDate` follows its `endDate`. An EMPTY one (the two bounds
-        // equal) is well formed and simply holds no reading, so it is answered with no
-        // window rather than refused, which is what that operation answers too.
+        // range is `(startDate, endDate]`. A window that does not OPEN before it
+        // CLOSES names no range at all — a start after the end, and a start equal to
+        // it alike — so it is refused before any aggregation runs, in the one
+        // sentence this family states that mistake in
+        // (`crate::state::START_DATE_MUST_BE_BEFORE_END_DATE`). Both bounds are
+        // modelled `@required` here, so there is always a window to judge.
         let start_exclusive_nanos = crate::state::date_time_nanos(&input.start_date);
         let end_inclusive_nanos = crate::state::date_time_nanos(&input.end_date);
-        if start_exclusive_nanos > end_inclusive_nanos {
+        if start_exclusive_nanos >= end_inclusive_nanos {
             return Err(invalid_request(
-                "startDate must not follow endDate.".to_string(),
+                crate::state::START_DATE_MUST_BE_BEFORE_END_DATE.to_string(),
             ));
         }
 
         // The modelled `maxResults` range carries only a minimum, so the documented
         // ceiling ("The maximum value of maxResults is 2500") is enforced here, in the
-        // one report this service states a documented parameter bound in
-        // (`crate::state::parameter_at_most_message`): the parameter and its ceiling,
-        // and nothing of the value the request carried.
+        // one report this service states a bound on an input member in, modelled or
+        // documented-only (`crate::service::validation::above_documented_maximum`):
+        // the member, the requirement it broke and the value the request sent.
         let max_results = match input.max_results {
             Some(requested) if requested > MAX_RESULTS_CEILING => {
-                return Err(invalid_request(crate::state::parameter_at_most_message(
-                    crate::state::MAX_RESULTS_PARAMETER,
-                    MAX_RESULTS_CEILING,
-                )))
+                return Err(invalid_request(
+                    crate::service::validation::above_documented_maximum(
+                        crate::state::MAX_RESULTS_PARAMETER,
+                        MAX_RESULTS_CEILING,
+                        requested,
+                    ),
+                ))
             }
             // `maxResults` carries the modelled range minimum of 1, which the runtime
             // validates BEFORE this handler runs, so a value that arrives here is
@@ -316,12 +320,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its model's own definitions and the ones that model's composite models
         // contribute, so a pair the listings and `DescribeAssetProperty` publish as
         // a property of the asset reaches its windows here too.
-        let stream = match (
+        let stream = match crate::state::property_reference(
             input.asset_id.as_deref(),
             input.property_id.as_deref(),
             input.property_alias.as_deref(),
-        ) {
-            (Some(asset_label), Some(property_label), None) => {
+        )
+        .map_err(|message| invalid_request(message.to_string()))?
+        {
+            crate::state::PropertyReference::Pair {
+                asset: asset_label,
+                property: property_label,
+            } => {
                 // The pair is ONE property lookup, so EITHER half resolving to
                 // nothing is the same absence — a property this account does not
                 // hold — stated in the one wording the data endpoint words it in
@@ -343,14 +352,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An alias names ONE data stream, whether an asset property is associated
             // with it or not: the shared resolver reaches the property's stream, or
             // the disassociated one standing under that alias.
-            (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
-                not_found(crate::state::property_alias_not_found_message(alias))
-            })?,
-            _ => {
-                return Err(invalid_request(
-                    "Specify either assetId and propertyId, or propertyAlias.".to_string(),
-                ))
-            }
+            crate::state::PropertyReference::Alias(alias) => store
+                .resolve_alias_series(alias)
+                .ok_or_else(|| not_found(crate::state::property_alias_not_found_message(alias)))?,
         };
 
         // The aggregates themselves come from the ONE engine this crate has for them,

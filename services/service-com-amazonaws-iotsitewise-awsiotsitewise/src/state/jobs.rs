@@ -14,14 +14,18 @@ use super::*;
 /// writing to the store, and two readers of one job can never disagree about
 /// where it has got to.
 ///
-/// That status is a RECORD of the lifecycle the create owed, not a report on
-/// work something performed: no SAMPLE appears because a job ran, since the
-/// values a `csv` or `parquet` file holds are not read from it. What an accepted
-/// import DOES record is the destination session dataset's data segments, taken
-/// from the data this store really holds for the stream each file names
+/// That status is a RECORD of the lifecycle the create owed, over the work the
+/// import really did: the rows of its `csv` files, read from the objects
+/// themselves in the emulator's own Amazon S3 and landed through the one write
+/// path a time series has
+/// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::ingest_import_rows`]), so a
+/// row the import could not land is counted in [`Self::failed_rows`] and takes
+/// the finished job to `COMPLETED_WITH_FAILURES`. No SAMPLE appears because a job
+/// ran: a file no object store serves brings in nothing. What an accepted import
+/// also records is the destination session dataset's data segments, taken from the
+/// data this store really holds for the stream each file names
 /// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::ingest_data_segments`]), and
-/// the video its `mp4` files carry, read from the objects themselves in the
-/// emulator's own Amazon S3
+/// the video its `mp4` files carry
 /// ([`ComAmazonawsIotsitewiseAwsiotsitewiseState::ingest_capture_segments`]). An
 /// operation that comes to ingest the rest of a job's files must likewise take
 /// them from somewhere this emulator really holds, never synthesise values to
@@ -72,6 +76,12 @@ pub struct BulkImportJobRecord {
     /// When the job was created, which is the `jobCreationDate` a read reports
     /// and the instant its whole lifecycle is owed from.
     pub created_at: SystemTime,
+    /// How many ROWS of the job's `csv` files landed as a sample of a stream this
+    /// account holds ([`ImportedRows::stored`]).
+    pub imported_rows: usize,
+    /// How many of them could not ([`ImportedRows::failed`]), which is what takes
+    /// the finished job to `COMPLETED_WITH_FAILURES` rather than `COMPLETED`.
+    pub failed_rows: usize,
 }
 
 impl BulkImportJobRecord {
@@ -84,6 +94,13 @@ impl BulkImportJobRecord {
         let running_at = self.created_at + BULK_IMPORT_JOB_STEP;
         let completed_at = running_at + BULK_IMPORT_JOB_STEP;
         if now >= completed_at {
+            // "COMPLETED_WITH_FAILURES" is the terminal status of a job that ran
+            // to the end with rows it could not land, which is a different
+            // outcome from one that landed every row it read
+            // ([`Self::failed_rows`]).
+            if self.failed_rows > 0 {
+                return (BULK_IMPORT_JOB_COMPLETED_WITH_FAILURES, completed_at);
+            }
             (BULK_IMPORT_JOB_COMPLETED, completed_at)
         } else if now >= running_at {
             (BULK_IMPORT_JOB_RUNNING, running_at)
@@ -94,8 +111,10 @@ impl BulkImportJobRecord {
 
     /// The job's `jobStatus` at `now`: [`BULK_IMPORT_JOB_PENDING`] until the
     /// first [`BULK_IMPORT_JOB_STEP`] has elapsed, [`BULK_IMPORT_JOB_RUNNING`]
-    /// until the second has, [`BULK_IMPORT_JOB_COMPLETED`] after that.
-    /// `COMPLETED` is terminal, so the status never moves again.
+    /// until the second has, and then the terminal status its rows earned it —
+    /// [`BULK_IMPORT_JOB_COMPLETED`], or
+    /// [`BULK_IMPORT_JOB_COMPLETED_WITH_FAILURES`] for a job with a row it could
+    /// not land. A terminal status never moves again.
     pub fn status(&self, now: SystemTime) -> &'static str {
         self.settled(now).0
     }

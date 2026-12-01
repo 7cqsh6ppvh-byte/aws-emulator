@@ -177,6 +177,11 @@ type At = (i64, i64);
 /// sends and the points that request must report.
 type DoubleRows<'a> = Vec<(&'a str, Request<'a>, Vec<(At, f64)>)>;
 
+/// One row of a table whose expectations include an interval reported WITHOUT a
+/// value: the case name, the request it sends and the points that request must
+/// report, each value `None` where the interval carries none.
+type OptionalDoubleRows<'a> = Vec<(&'a str, Request<'a>, Vec<(At, Option<f64>)>)>;
+
 /// The same for a table of integer-valued expectations.
 type IntegerRows<'a> = Vec<(&'a str, Request<'a>, Vec<(At, i64)>)>;
 
@@ -212,6 +217,49 @@ fn doubles(body: &Value) -> Vec<(At, f64)> {
             (timestamp, double)
         })
         .collect()
+}
+
+/// The points of a response as `((timeInSeconds, offsetInNanos), doubleValue)`,
+/// with `None` for an interval reported WITHOUT a value — every member of
+/// `Variant` being optional (`smithy_query(query="shape", shape="Variant")`), an
+/// interval the interpolation could compute nothing for carries the variant that
+/// holds none.
+fn optional_doubles(body: &Value) -> Vec<(At, Option<f64>)> {
+    points(body)
+        .into_iter()
+        .map(|(timestamp, value)| (timestamp, value["doubleValue"].as_f64()))
+        .collect()
+}
+
+/// Assert that `body` carries exactly `expected`, an absent value included,
+/// naming `case` and the actual points on every failure.
+fn assert_optional_doubles(case: &str, body: &Value, expected: &[(At, Option<f64>)]) {
+    let actual = optional_doubles(body);
+    assert_eq!(
+        actual.len(),
+        expected.len(),
+        "case {case:?}: expected {} points {expected:?}, got {actual:?}",
+        expected.len()
+    );
+    for (at, ((timestamp, value), (want_timestamp, want_value))) in
+        actual.iter().zip(expected.iter()).enumerate()
+    {
+        assert_eq!(
+            timestamp, want_timestamp,
+            "case {case:?}: point {at} expected timestamp {want_timestamp:?}, got {actual:?}"
+        );
+        match (value, want_value) {
+            (Some(value), Some(want)) => assert!(
+                (value - want).abs() < TOLERANCE,
+                "case {case:?}: point {at} expected {want}, got {value} (all: {actual:?})"
+            ),
+            (None, None) => {}
+            _ => panic!(
+                "case {case:?}: point {at} expected {want_value:?}, got {value:?} \
+                 (all: {actual:?})"
+            ),
+        }
+    }
 }
 
 /// Assert that `body` carries exactly `expected`, naming `case` and the actual
@@ -327,13 +375,16 @@ async fn linear_interpolation_reports_a_value_at_every_interval_instant() {
             vec![((1_100, 0), 100.0)],
         ),
         (
-            // A range of zero length still holds one instant: its start.
-            "end equal to the start",
+            // A range of zero length does not open before it closes, so the grid it
+            // would hold one instant of is never walked: the refusal table in
+            // `a_request_nothing_can_be_interpolated_for_is_a_modelled_refusal`
+            // covers it. The narrowest range that IS walked is one interval wide.
+            "a range one interval wide",
             Request {
-                end: (1_000, 0),
+                interval: 100,
                 ..base(&asset_id, &temperature)
             },
-            vec![((1_000, 0), 0.0)],
+            vec![((1_000, 0), 0.0), ((1_100, 0), 100.0)],
         ),
         (
             "interval wider than the range",
@@ -536,9 +587,11 @@ async fn an_interval_window_bounds_the_readings_each_interval_may_use() {
     // "IoT SiteWise computes each interpolated value by using data points from the
     // timestamp of each interval, minus the window to the timestamp of each interval
     // plus the window", and "if a data point isn't found during the specified query
-    // window, IoT SiteWise won't return an interpolated value for the interval".
-    // Rows differ in window width relative to the gaps in the series.
-    let rows: DoubleRows = vec![
+    // window, IoT SiteWise won't return an interpolated VALUE for the interval" — so
+    // with a query window of its own EVERY interval of the range is reported, and the
+    // ones the window reaches no data point from carry no value at all. Rows differ
+    // in window width relative to the gaps in the series.
+    let rows: OptionalDoubleRows = vec![
         (
             "window narrower than the gap after the readings",
             Request {
@@ -547,7 +600,12 @@ async fn an_interval_window_bounds_the_readings_each_interval_may_use() {
                 window: Some(2),
                 ..base(&asset_id, &temperature)
             },
-            vec![((1_000, 0), 10.0), ((1_010, 0), 20.0)],
+            vec![
+                ((1_000, 0), Some(10.0)),
+                ((1_010, 0), Some(20.0)),
+                ((1_020, 0), None),
+                ((1_030, 0), None),
+            ],
         ),
         (
             "window reaching one reading on each side",
@@ -558,7 +616,11 @@ async fn an_interval_window_bounds_the_readings_each_interval_may_use() {
                 window: Some(5),
                 ..base(&asset_id, &temperature)
             },
-            vec![((1_005, 0), 15.0)],
+            vec![
+                ((995, 0), None),
+                ((1_005, 0), Some(15.0)),
+                ((1_015, 0), None),
+            ],
         ),
         (
             "window spanning the whole series",
@@ -569,9 +631,27 @@ async fn an_interval_window_bounds_the_readings_each_interval_may_use() {
                 ..base(&asset_id, &temperature)
             },
             vec![
-                ((1_000, 0), 10.0),
-                ((1_100, 0), 20.0 + 80.0 * (90.0 / 190.0)),
-                ((1_200, 0), 100.0),
+                ((1_000, 0), Some(10.0)),
+                ((1_100, 0), Some(20.0 + 80.0 * (90.0 / 190.0))),
+                ((1_200, 0), Some(100.0)),
+            ],
+        ),
+        (
+            // A window that reaches NOTHING anywhere in the range still reports
+            // every interval of it: the series keeps its slots and the gap is
+            // visible, rather than the intervals vanishing out of the answer.
+            "window reaching no reading at all",
+            Request {
+                start: (1_050, 0),
+                interval: 30,
+                end: (1_110, 0),
+                window: Some(5),
+                ..base(&asset_id, &temperature)
+            },
+            vec![
+                ((1_050, 0), None),
+                ((1_080, 0), None),
+                ((1_110, 0), None),
             ],
         ),
     ];
@@ -579,7 +659,111 @@ async fn an_interval_window_bounds_the_readings_each_interval_may_use() {
     for (case, request, expected) in rows {
         let (status, body) = call(&router, "GET", &request.uri(), None).await;
         assert_eq!(status, 200, "case {case:?}: got {status} {body}");
-        assert_doubles(case, &body, &expected);
+        assert_optional_doubles(case, &body, &expected);
+    }
+}
+
+#[tokio::test]
+async fn an_unsupported_interpolation_type_names_the_type_that_was_asked_for() {
+    let router = router();
+    let (asset_id, properties) = asset_with_properties(&router, "Turbine10").await;
+    let temperature = property_id(&properties, "Temperature");
+
+    // `type` targets `InterpolationType`, a free string the model bounds only at
+    // 1..256 characters (`smithy_query(query="shape", shape="InterpolationType")`),
+    // so every row below reaches the handler's own check. The rows differ in HOW the
+    // value misses the supported set — another named scheme, a case variant of a
+    // supported value, one supported value with a suffix, and the shortest value the
+    // shape admits — and none of them is the value the issue cited.
+    for requested in [
+        "SPLINE_INTERPOLATION",
+        "CUBIC_INTERPOLATION",
+        "linear_interpolation",
+        "LOCF_INTERPOLATION_2",
+        "X",
+    ] {
+        let request = Request {
+            kind: requested,
+            ..base(&asset_id, &temperature)
+        };
+        let (status, body) = call(&router, "GET", &request.uri(), None).await;
+        assert_eq!(status, 400, "type {requested:?}: got {status} {body}");
+        assert_eq!(
+            error_code(&body),
+            "InvalidRequestException",
+            "type {requested:?}: unexpected error code in {body}"
+        );
+        // Written out by hand as the oracle: fixed text whose only variable part
+        // is the type the request asked for.
+        let expected = format!("Given interpolation type {requested} is not supported");
+        assert_eq!(
+            body["message"].as_str(),
+            Some(expected.as_str()),
+            "type {requested:?}: expected {expected:?}, got {body}"
+        );
+    }
+
+    // The two values the model documents are not refused by that check: a read
+    // naming either is served, so the rows above are about the value and not
+    // about the member.
+    for supported in [LINEAR, LOCF] {
+        let request = Request {
+            kind: supported,
+            ..base(&asset_id, &temperature)
+        };
+        let (status, body) = call(&router, "GET", &request.uri(), None).await;
+        assert_eq!(
+            status, 200,
+            "type {supported:?}: a supported type is served, got {status} {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_interval_whose_window_reaches_no_reading_is_reported_without_a_value() {
+    let router = router();
+    let (asset_id, properties) = asset_with_properties(&router, "Turbine9").await;
+    let temperature = property_id(&properties, "Temperature");
+    // Two readings with a 240-second GAP between them, rising by 30.0 across it, so
+    // the oracle for the instant halfway through the gap is 35.0.
+    put_readings(
+        &router,
+        &asset_id,
+        &temperature,
+        &[
+            (1_000, 0, json!({"doubleValue": 20.0}), Some("GOOD")),
+            (1_240, 0, json!({"doubleValue": 50.0}), Some("GOOD")),
+        ],
+    )
+    .await;
+
+    // One request per row, every one over the SAME single interval — the instant
+    // 120 seconds into the gap — and differing only in how wide its query window is
+    // relative to the 120 seconds that separate that instant from each reading. The
+    // interval is reported either way: past the reach the value is absent, at the
+    // reach and beyond it the interpolated 35.0 is there. The reach itself (120) and
+    // one second short of it (119) are both rows, so the bound is pinned rather than
+    // assumed.
+    let rows: [(&str, i64, Option<f64>); 4] = [
+        ("a window far short of the readings", 30, None),
+        ("a window one second short of them", 119, None),
+        ("a window reaching exactly both", 120, Some(35.0)),
+        ("a window well past both", 240, Some(35.0)),
+    ];
+
+    for (case, window, expected) in rows {
+        let request = Request {
+            start: (1_120, 0),
+            // The interval after this one (1180) is past the inclusive end, so the
+            // grid this request walks holds exactly the instant the rows are about.
+            end: (1_150, 0),
+            interval: 60,
+            window: Some(window),
+            ..base(&asset_id, &temperature)
+        };
+        let (status, body) = call(&router, "GET", &request.uri(), None).await;
+        assert_eq!(status, 200, "case {case:?}: got {status} {body}");
+        assert_optional_doubles(case, &body, &[((1_120, 0), expected)]);
     }
 }
 
@@ -1177,6 +1361,19 @@ async fn a_request_nothing_can_be_interpolated_for_is_a_modelled_refusal() {
             "an end before the start",
             Request {
                 start: (1_100, 0),
+                end: (1_000, 0),
+                ..base(&asset_id, &temperature)
+            }
+            .uri(),
+            400,
+            "InvalidRequestException",
+        ),
+        (
+            // A range of zero length names no range at all: the window has to open
+            // before it closes, so nothing is interpolated for it.
+            "an end equal to the start",
+            Request {
+                start: (1_000, 0),
                 end: (1_000, 0),
                 ..base(&asset_id, &temperature)
             }

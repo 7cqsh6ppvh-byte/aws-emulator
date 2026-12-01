@@ -60,6 +60,10 @@ service-common = { path = "../common" }
 # media reader: the span a stored segment covers is the duration the media itself
 # declares rather than a guess.
 mp4 = "0.14"
+# Reads the rows of a `csv` file a bulk import names, with the maintained CSV
+# reader rather than a hand-rolled split: quoting and embedded separators are read
+# as the format defines them (`src/state/bulk_import_rows.rs`).
+csv = "1.4"
 # The H.264 codec the output format a read of capture data asks for is really rendered
 # with (`src/state/capture_rendering.rs`): the stored media's pictures are DECODED and
 # ENCODED again at the requested rate and geometry rather than the settings being dropped.

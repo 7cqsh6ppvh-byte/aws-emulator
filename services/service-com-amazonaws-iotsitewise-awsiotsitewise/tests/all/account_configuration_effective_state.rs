@@ -26,7 +26,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_iotsitewise_awsiotsitewise::state::ACTIVATION_DELAY;
 
-use crate::asset_lifecycle::{call, error_code, router};
+use crate::asset_lifecycle::{call, router};
 use crate::storage_configuration::{describe as describe_storage, put as put_storage};
 use crate::support::now_seconds;
 
@@ -376,9 +376,8 @@ async fn alias_ingest_accepted(router: &MultiServiceRouter, alias: &str) -> bool
         .is_empty()
 }
 
-/// Ask for a bulk import job ingesting into time series OUTSIDE a workspace —
-/// the form the account's warm or cold tier is a precondition for — and answer
-/// `(status, body)`.
+/// Ask for a bulk import job ingesting into time series OUTSIDE a workspace and
+/// answer `(status, body)`.
 async fn import_outside_a_workspace(router: &MultiServiceRouter) -> (u16, Value) {
     call(
         router,
@@ -396,15 +395,16 @@ async fn import_outside_a_workspace(router: &MultiServiceRouter) -> (u16, Value)
 
 /// The tier state a read reports is the one the service ACTS on, for an account
 /// no put has configured as much as for one a put has: data streams no asset
-/// property owns are taken exactly while the read says they are, and a bulk
-/// import outside a workspace is served exactly while the read says the warm
-/// tier is on.
+/// property owns are taken exactly while the read says they are. A bulk import
+/// outside a workspace is NOT one of the things that state decides — the rows
+/// below pin that it is served whatever the read reports — so what the account's
+/// configuration governs is pinned apart from what it does not.
 #[tokio::test]
 async fn the_tier_state_a_read_reports_is_the_one_the_service_acts_on() {
     // (case, what a put names for the pair, whether alias-addressed ingest is
-    // then taken, whether an import outside a workspace is then served).
-    let rows: Vec<(&str, Option<Value>, bool, bool)> = vec![
-        ("an account no put has configured", None, true, false),
+    // then taken).
+    let rows: Vec<(&str, Option<Value>, bool)> = vec![
+        ("an account no put has configured", None, true),
         (
             "a put naming data streams off and the warm tier on",
             Some(json!({
@@ -413,7 +413,6 @@ async fn the_tier_state_a_read_reports_is_the_one_the_service_acts_on() {
                 "warmTier": ON,
             })),
             false,
-            true,
         ),
         (
             "a put naming data streams on and the warm tier off",
@@ -423,11 +422,10 @@ async fn the_tier_state_a_read_reports_is_the_one_the_service_acts_on() {
                 "warmTier": OFF,
             })),
             true,
-            false,
         ),
     ];
 
-    for (case, configuration, takes_ingest, serves_import) in rows {
+    for (case, configuration, takes_ingest) in rows {
         let router = router();
         if let Some(body) = configuration {
             let (status, answer) = put_storage(&router, body.clone()).await;
@@ -447,12 +445,6 @@ async fn the_tier_state_a_read_reports_is_the_one_the_service_acts_on() {
             "case {case:?}: the read reports disassociatedDataStorage {disassociated:?}, which \
              disagrees with the ingest the service takes: {reported}"
         );
-        assert_eq!(
-            warm_tier == ON,
-            serves_import,
-            "case {case:?}: the read reports warmTier {warm_tier:?}, which disagrees with the \
-             import the service serves: {reported}"
-        );
 
         let accepted = alias_ingest_accepted(&router, "/plant/line7/mixer/pressure").await;
         assert_eq!(
@@ -462,24 +454,14 @@ async fn the_tier_state_a_read_reports_is_the_one_the_service_acts_on() {
             if accepted { "accepted" } else { "refused" }
         );
 
+        // A bulk import outside a workspace is served whatever the read reports:
+        // no change to the account's storage configuration is a precondition of
+        // creating one.
         let (status, answer) = import_outside_a_workspace(&router).await;
-        if serves_import {
-            assert_eq!(
-                status, 202,
-                "case {case:?}: an import outside a workspace got {status} {answer}, expected \
-                 the warm tier the read reports ({warm_tier:?}) to admit it"
-            );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {case:?}: an import outside a workspace got {status} {answer}, expected \
-                 the warm tier the read reports ({warm_tier:?}) to refuse it"
-            );
-            let code = error_code(&answer);
-            assert_eq!(
-                code, "InvalidRequestException",
-                "case {case:?}: the import was refused with {code:?}: {answer}"
-            );
-        }
+        assert_eq!(
+            status, 202,
+            "case {case:?}: an import outside a workspace got {status} {answer}, and the warm \
+             tier the read reports ({warm_tier:?}) does not decide it"
+        );
     }
 }

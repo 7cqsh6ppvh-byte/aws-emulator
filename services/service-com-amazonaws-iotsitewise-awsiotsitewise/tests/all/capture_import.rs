@@ -1034,4 +1034,409 @@ async fn an_import_outside_a_workspace_ingests_no_video_anywhere() {
         workspace_series(&router).await.is_empty(),
         "a job outside a workspace creates no workspace time series"
     );
+    // The job's `jobStatus` still runs through to its terminal value: the video
+    // it could not place is not a ROW it failed to land.
+    let terminal = settled_job_status(&router, started["jobId"].as_str().unwrap_or("")).await;
+    assert_eq!(
+        terminal, "COMPLETED",
+        "a job that landed every row it read completes, got {terminal:?}"
+    );
 }
+
+/// The `ColumnName` order every CSV this suite stages writes its fields in,
+/// written out by hand from the enum the model declares
+/// (`smithy_query(query="shape", shape="ColumnName")`).
+const IMPORT_COLUMNS: [&str; 7] = [
+    "ASSET_ID",
+    "PROPERTY_ID",
+    "ALIAS",
+    "DATA_TYPE",
+    "TIMESTAMP_SECONDS",
+    "TIMESTAMP_NANO_OFFSET",
+    "QUALITY",
+];
+
+/// Poll `DescribeBulkImportJob` until the job reaches a TERMINAL `JobStatus` and
+/// answer it.
+///
+/// The lifecycle a create owes a job is not instant, so this waits for the
+/// CONDITION rather than for a span: it looks again until the status is terminal
+/// or a generous deadline passes, so it holds on a host of any speed.
+async fn settled_job_status(router: &MultiServiceRouter, job_id: &str) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let (status, described) = call(router, "GET", &format!("/jobs/{job_id}"), None).await;
+        assert_eq!(
+            status, 200,
+            "DescribeBulkImportJob({job_id}): got {status} {described}"
+        );
+        let reported = described["jobStatus"].as_str().unwrap_or_default().to_string();
+        // The terminal values of `JobStatus` (`smithy_query(query="shape",
+        // shape="JobStatus")`): the two a run can end at, written out by hand.
+        if reported == "COMPLETED" || reported == "COMPLETED_WITH_FAILURES" {
+            return reported;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "bulk import job {job_id} never finished: it reports {reported:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// The `jobConfiguration`/`fileFormat` every CSV import below states: the column
+/// list of [`IMPORT_COLUMNS`] with `VALUE` last, as the staged rows write them.
+fn import_format() -> Value {
+    let mut columns: Vec<&str> = IMPORT_COLUMNS.to_vec();
+    columns.push("VALUE");
+    json!({ "csv": { "columnNames": columns } })
+}
+
+/// One row of a staged CSV: its fields in the order [`IMPORT_COLUMNS`] declares
+/// them, with `VALUE` last, each written exactly as the file carries it (an empty
+/// field is a column the row leaves unsaid).
+fn csv_row(fields: [&str; 8]) -> String {
+    format!("{}\n", fields.join(","))
+}
+
+/// The samples `GetAssetPropertyValueHistory` reports for a property, as
+/// `(timeInSeconds, the value object, the quality)`.
+async fn history(router: &MultiServiceRouter, query: &str) -> Vec<(i64, Value, Option<String>)> {
+    let (status, body) = call(
+        router,
+        "GET",
+        &format!("/properties/history?{query}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "GetAssetPropertyValueHistory: got {status} {body}");
+    body["assetPropertyValueHistory"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|sample| {
+            (
+                sample["timestamp"]["timeInSeconds"].as_i64().unwrap_or(-1),
+                sample["value"].clone(),
+                sample["quality"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// RULE: the ROWS of an imported `csv` file are read from the object the file
+/// names and landed in the stream each row names, so they read back through the
+/// data-plane reads of that stream; a row the import could not land takes the
+/// finished job to `COMPLETED_WITH_FAILURES` instead of `COMPLETED`.
+///
+/// The rows of the staged file span what the rule generalises over: the DATA TYPE
+/// of the value (each `PropertyDataType` a `Variant` can carry a scalar of), the
+/// IDENTIFIER form (the `(assetId, propertyId)` pair and the alias), and the
+/// quality a row names.
+#[tokio::test]
+async fn the_rows_of_an_imported_csv_file_land_in_the_streams_they_name() {
+    let router = router_with_object_store();
+    create_bucket(&router).await;
+    let model = crate::asset_lifecycle::create_model(
+        &router,
+        "Mixer",
+        json!([
+            {"name": "Pressure", "dataType": "DOUBLE", "type": {"measurement": {}}},
+            {"name": "Cycles", "dataType": "INTEGER", "type": {"measurement": {}}},
+            {"name": "Mode", "dataType": "STRING", "type": {"measurement": {}}},
+            {"name": "Running", "dataType": "BOOLEAN", "type": {"measurement": {}}},
+        ]),
+    )
+    .await;
+    let asset = crate::asset_lifecycle::create_asset(&router, "Mixer1", &model).await;
+    let (status, described) = call(&router, "GET", &format!("/assets/{asset}"), None).await;
+    assert_eq!(status, 200, "DescribeAsset: got {status} {described}");
+    let properties = described["assetProperties"].clone();
+    let pressure = crate::asset_lifecycle::property_id(&properties, "Pressure");
+    let cycles = crate::asset_lifecycle::property_id(&properties, "Cycles");
+    let mode = crate::asset_lifecycle::property_id(&properties, "Mode");
+    let running = crate::asset_lifecycle::property_id(&properties, "Running");
+
+    // (case, the property the row names, its data type, the instant, the quality
+    // the row states — empty where it leaves the column unsaid — and the value).
+    // The rows span the `PropertyDataType` values a `Variant` carries a scalar of,
+    // and both ways a row may state its quality.
+    let rows: [(&str, &str, &str, i64, &str, &str); 6] = [
+        (
+            "a double reading",
+            &pressure,
+            "DOUBLE",
+            1_700_000_100,
+            "GOOD",
+            "12.5",
+        ),
+        (
+            "a second double reading of the same stream",
+            &pressure,
+            "DOUBLE",
+            1_700_000_200,
+            "UNCERTAIN",
+            "13.5",
+        ),
+        (
+            "an integer reading leaving the quality unsaid",
+            &cycles,
+            "INTEGER",
+            1_700_000_100,
+            "",
+            "7",
+        ),
+        (
+            "a string reading",
+            &mode,
+            "STRING",
+            1_700_000_100,
+            "GOOD",
+            "IDLE",
+        ),
+        (
+            "a boolean reading",
+            &running,
+            "BOOLEAN",
+            1_700_000_100,
+            "GOOD",
+            "true",
+        ),
+        (
+            "a reading of a second stream at the same instant",
+            &cycles,
+            "INTEGER",
+            1_700_000_200,
+            "GOOD",
+            "8",
+        ),
+    ];
+
+    let mut csv = String::new();
+    for (_, property, data_type, seconds, quality, value) in rows {
+        csv.push_str(&csv_row([
+            &asset,
+            property,
+            "",
+            data_type,
+            &seconds.to_string(),
+            "0",
+            quality,
+            value,
+        ]));
+    }
+    let key = "rows/mixer.csv";
+    stage(&router, key, csv.as_bytes()).await;
+
+    let (status, started) = call(
+        &router,
+        "POST",
+        "/jobs",
+        Some(json!({
+            "jobName": "Row import",
+            "jobRoleArn": JOB_ROLE_ARN,
+            "files": [{ "bucket": BUCKET, "key": key }],
+            "errorReportLocation": { "bucket": "sitewise-errors", "prefix": "imports/" },
+            "jobConfiguration": { "fileFormat": import_format() },
+        })),
+    )
+    .await;
+    assert_eq!(status, 202, "the row import must be accepted, got {status} {started}");
+    let job_id = started["jobId"].as_str().unwrap_or("").to_string();
+    let terminal = settled_job_status(&router, &job_id).await;
+    assert_eq!(
+        terminal, "COMPLETED",
+        "every row named a stream this account holds, got {terminal:?}"
+    );
+
+    // Each row reads back through the history read of the stream it named, with
+    // the value its own data type carries.
+    for (case, property, data_type, seconds, quality, value) in rows {
+        let reported = history(
+            &router,
+            &format!("assetId={asset}&propertyId={property}"),
+        )
+        .await;
+        let member = match data_type {
+            "DOUBLE" => "doubleValue",
+            "INTEGER" => "integerValue",
+            "STRING" => "stringValue",
+            _ => "booleanValue",
+        };
+        let found = reported
+            .iter()
+            .find(|(at, _, _)| *at == seconds)
+            .unwrap_or_else(|| panic!("case {case:?}: no sample at {seconds} in {reported:?}"));
+        let carried = found.1[member].to_string();
+        let expected = match data_type {
+            "STRING" => format!("\"{value}\""),
+            _ => value.to_string(),
+        };
+        assert_eq!(
+            carried, expected,
+            "case {case:?}: expected {member} {expected}, got {:?}",
+            found.1
+        );
+        // The quality a row states is the one the sample carries; a row that
+        // leaves the column unsaid carries the one a reading written without a
+        // quality carries.
+        let wanted = if quality.is_empty() { "GOOD" } else { quality };
+        assert_eq!(
+            found.2.as_deref(),
+            Some(wanted),
+            "case {case:?}: expected quality {wanted:?}, got {:?}",
+            found.2
+        );
+    }
+
+    // The OTHER identifier form: a row addressed by an ALIAS lands on the data
+    // stream that alias names, creating it when no stream answers to it yet —
+    // exactly as an alias-addressed ingest does — so the rows read back through
+    // the alias.
+    let alias = "/plant/line7/mixer/outlet";
+    let alias_rows: [(&str, i64, &str); 2] = [
+        ("the row that creates the stream", 1_700_000_100, "20.5"),
+        ("a second row of that stream", 1_700_000_160, "21.5"),
+    ];
+    let mut by_alias = String::new();
+    for (_, seconds, value) in alias_rows {
+        by_alias.push_str(&csv_row([
+            "",
+            "",
+            alias,
+            "DOUBLE",
+            &seconds.to_string(),
+            "0",
+            "GOOD",
+            value,
+        ]));
+    }
+    let alias_key = "rows/outlet.csv";
+    stage(&router, alias_key, by_alias.as_bytes()).await;
+    let (status, started) = call(
+        &router,
+        "POST",
+        "/jobs",
+        Some(json!({
+            "jobName": "Alias import",
+            "jobRoleArn": JOB_ROLE_ARN,
+            "files": [{ "bucket": BUCKET, "key": alias_key, "fileFormat": import_format() }],
+            "errorReportLocation": { "bucket": "sitewise-errors", "prefix": "imports/" },
+        })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "the alias import must be accepted, got {status} {started}"
+    );
+    let terminal = settled_job_status(&router, started["jobId"].as_str().unwrap_or("")).await;
+    assert_eq!(
+        terminal, "COMPLETED",
+        "an alias-addressed row lands on the stream it names, got {terminal:?}"
+    );
+    let reported = history(&router, &format!("propertyAlias={alias}")).await;
+    let stamped: Vec<i64> = reported.iter().map(|(at, _, _)| *at).collect();
+    let expected: Vec<i64> = alias_rows.iter().map(|(_, at, _)| *at).collect();
+    assert_eq!(
+        stamped, expected,
+        "the alias must hold every imported row, got {reported:?}"
+    );
+    // And the stream it created is a resource of this account's own control
+    // plane, not a reference to one nothing holds.
+    let (status, described) =
+        call(&router, "GET", &format!("/timeseries/describe?alias={alias}"), None).await;
+    assert_eq!(
+        status, 200,
+        "DescribeTimeSeries for the created stream: got {status} {described}"
+    );
+    assert_eq!(
+        described["dataType"].as_str(),
+        Some("DOUBLE"),
+        "the created stream carries the data type its rows stated, got {described}"
+    );
+
+    // A file holding ONE row for an asset this account does not hold is a row the
+    // import could not land, so the job it belongs to finishes with failures —
+    // while the rows it COULD land are still there.
+    let unknown = "11111111-2222-4333-8444-555555555555";
+    let mut mixed = csv_row([
+        &asset,
+        &pressure,
+        "",
+        "DOUBLE",
+        "1700000400",
+        "0",
+        "GOOD",
+        "14.5",
+    ]);
+    mixed.push_str(&csv_row([
+        unknown,
+        &pressure,
+        "",
+        "DOUBLE",
+        "1700000400",
+        "0",
+        "GOOD",
+        "99.0",
+    ]));
+    let mixed_key = "rows/mixed.csv";
+    stage(&router, mixed_key, mixed.as_bytes()).await;
+    let (status, started) = call(
+        &router,
+        "POST",
+        "/jobs",
+        Some(json!({
+            "jobName": "Mixed import",
+            "jobRoleArn": JOB_ROLE_ARN,
+            "files": [{
+                "bucket": BUCKET,
+                "key": mixed_key,
+                "fileFormat": import_format(),
+            }],
+            "errorReportLocation": { "bucket": "sitewise-errors", "prefix": "imports/" },
+        })),
+    )
+    .await;
+    assert_eq!(status, 202, "the mixed import must be accepted, got {status} {started}");
+    let terminal = settled_job_status(&router, started["jobId"].as_str().unwrap_or("")).await;
+    assert_eq!(
+        terminal, "COMPLETED_WITH_FAILURES",
+        "a row for an unknown asset must end the job with failures, got {terminal:?}"
+    );
+    let reported = history(
+        &router,
+        &format!("assetId={asset}&propertyId={pressure}"),
+    )
+    .await;
+    assert!(
+        reported.iter().any(|(at, _, _)| *at == 1_700_000_400),
+        "the row that COULD land is still there, got {reported:?}"
+    );
+
+    // And a file no object store serves brings in nothing at all: the import is
+    // accepted, lands no row and fails none.
+    let (status, started) = call(
+        &router,
+        "POST",
+        "/jobs",
+        Some(json!({
+            "jobName": "Absent import",
+            "jobRoleArn": JOB_ROLE_ARN,
+            "files": [{
+                "bucket": BUCKET,
+                "key": "rows/nothing-here.csv",
+                "fileFormat": import_format(),
+            }],
+            "errorReportLocation": { "bucket": "sitewise-errors", "prefix": "imports/" },
+        })),
+    )
+    .await;
+    assert_eq!(status, 202, "the absent import must be accepted, got {status} {started}");
+    let terminal = settled_job_status(&router, started["jobId"].as_str().unwrap_or("")).await;
+    assert_eq!(
+        terminal, "COMPLETED",
+        "a file nothing serves fails no row, got {terminal:?}"
+    );
+}
+
