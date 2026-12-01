@@ -7,6 +7,18 @@ Issue-Commit: 91b993ae414910f3a059c9a9af3882a70940e0b6
 _Filed: 2026-11-27T08:50:53Z_
 _Operation: PutResourcePermission | Class: validation_
 
+## Resolution
+
+The code base had drifted by the time this was picked up: `PutResourcePermission` already passes
+`ActionType` through `crate::state::value_within_catalogue` against
+`PERMISSION_ACTION_TYPE_VALUES` before anything is written
+(`services/service-com-amazonaws-ssmsap-ssmsap/src/ops/put_resource_permission.rs`), exactly as its
+sibling handlers do. What was missing was a check that pins it: an enum member is refused by the
+boundary validator the model generates before any handler runs, so no request over the wire can
+reach a handler's own re-check. `tests/all/persisted_enum_handler_recheck.rs` now drives every
+handler of this service that stores an enum value directly, over each form of off-catalogue value,
+and asserts the refusal and that nothing was persisted.
+
 > _Note: this issue was identified against the code base at commit `91b993ae414910f3a059c9a9af3882a70940e0b6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Description

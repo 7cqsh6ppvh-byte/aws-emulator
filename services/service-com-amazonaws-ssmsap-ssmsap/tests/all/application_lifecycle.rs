@@ -26,7 +26,9 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
     TRANSITION_SPAN,
 };
 use service_com_amazonaws_ssmsap_ssmsap::EmulatedService;
-use smithy_server_runtime::{EmbeddedEmulator, MultiServiceRouter};
+use smithy_server_runtime::{
+    EmbeddedEmulator, MultiServiceRouter, OperationContext, Service, ServiceIdentity,
+};
 
 /// The region the test signs for; it is the region every expected ARN carries.
 ///
@@ -107,15 +109,27 @@ pub(crate) struct Emulator {
     /// The SAME engine the mounted service was built from, so a suite can read or place
     /// a record in the store the handlers reach. See [`Emulator::with_state`].
     engine: std::sync::Arc<engine::InMemoryEngine>,
+    /// The mounted service's OWN identity, as its model derived it, and the request metadata
+    /// a handler is handed — what the framework builds per request for a call over the wire,
+    /// kept here so a suite can drive a HANDLER directly too. See [`Emulator::context`].
+    identity: ServiceIdentity,
+    parts: http::request::Parts,
 }
 
 impl Emulator {
     pub(crate) fn new() -> Self {
         let engine: std::sync::Arc<engine::InMemoryEngine> =
             std::sync::Arc::new(engine::InMemoryEngine::new());
+        let service = EmulatedService::new(engine.clone());
+        let identity = service.definition().identity().clone();
         let mut router = MultiServiceRouter::new();
-        router.register_service(EmulatedService::new(engine.clone()));
-        Self { router, engine }
+        router.register_service(service);
+        Self {
+            router,
+            engine,
+            identity,
+            parts: signed_parts(REGION),
+        }
     }
 
     /// The SAME harness with EC2 mounted beside this service on the ONE engine, and the
@@ -130,13 +144,23 @@ impl Emulator {
     pub(crate) fn with_ec2() -> (Self, EmbeddedEmulator) {
         let engine: std::sync::Arc<engine::InMemoryEngine> =
             std::sync::Arc::new(engine::InMemoryEngine::new());
+        let service = EmulatedService::new(engine.clone());
+        let identity = service.definition().identity().clone();
         let mut router = MultiServiceRouter::new();
-        router.register_service(EmulatedService::new(engine.clone()));
+        router.register_service(service);
         router.register_service(
             service_com_amazonaws_ec2_amazonec2::EmulatedService::new(engine.clone()),
         );
         let callback = EmbeddedEmulator::from_router(router.clone());
-        (Self { router, engine }, callback)
+        (
+            Self {
+                router,
+                engine,
+                identity,
+                parts: signed_parts(REGION),
+            },
+            callback,
+        )
     }
 
     /// Edit the store the mounted service reads.
@@ -152,6 +176,27 @@ impl Emulator {
             .expect("the mounted service's own store");
         let mut state = state.lock();
         edit(&mut state);
+    }
+
+    /// The engine the mounted service was built from, for a suite that constructs an
+    /// operation of this service DIRECTLY (`PutResourcePermission::new(emulator.engine())`)
+    /// rather than reaching it over the wire — the only way to drive a handler's own checks
+    /// for a member the boundary validator refuses first
+    /// (`tests/all/persisted_enum_handler_recheck.rs` says why one suite does that).
+    pub(crate) fn engine(&self) -> std::sync::Arc<engine::InMemoryEngine> {
+        std::sync::Arc::clone(&self.engine)
+    }
+
+    /// The context a handler of this service is called with, signed for [`REGION`]: the
+    /// request metadata it reads the Region off, the mounted service's own identity, and the
+    /// in-process callback a handler reaches another service through. The counterpart of
+    /// [`Emulator::engine`] for a suite that drives a handler directly.
+    pub(crate) fn context(&self) -> OperationContext<'_> {
+        OperationContext::new(
+            &self.parts,
+            &self.identity,
+            EmbeddedEmulator::from_router(self.router.clone()),
+        )
     }
 
     /// Dispatch to this service's [`REGION`] endpoint — what every suite that cares
@@ -263,15 +308,7 @@ pub(crate) async fn dispatch(
     let request = http::Request::builder()
         .method(method)
         .uri(format!("https://ssm-sap.{region}.amazonaws.com{path}"))
-        // The SigV4 credential scope is what routes the request to this service and
-        // what names the region its ARNs carry. Signatures are not verified unless
-        // the process turns authentication on.
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/ssm-sap/aws4_request, SignedHeaders=host, Signature=0000"
-            ),
-        )
+        .header("authorization", authorization(region))
         .header("content-type", "application/json")
         .body(bytes::Bytes::from(payload))
         .expect("a well-formed request");
@@ -300,6 +337,33 @@ pub(crate) async fn dispatch(
         error_type_header,
         body,
     }
+}
+
+/// The `Authorization` header every request of this target carries, signed for `region`.
+///
+/// The SigV4 credential scope is what routes the request to this service and what names the
+/// region its ARNs carry. Signatures are not verified unless the process turns
+/// authentication on.
+fn authorization(region: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/ssm-sap/aws4_request, \
+         SignedHeaders=host, Signature=0000"
+    )
+}
+
+/// The request metadata a handler is handed, signed for `region` — the same headers
+/// [`dispatch`] sends, so a handler driven directly reads the Region off exactly what a call
+/// over the wire would carry.
+fn signed_parts(region: &str) -> http::request::Parts {
+    let (parts, _body) = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://ssm-sap.{region}.amazonaws.com/"))
+        .header("authorization", authorization(region))
+        .header("content-type", "application/json")
+        .body(())
+        .expect("a well-formed request")
+        .into_parts();
+    parts
 }
 
 /// One reply as a value — its status and its whole body — so what a reporting call

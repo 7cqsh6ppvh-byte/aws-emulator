@@ -143,7 +143,10 @@ fn check_configuration_check_ids(values: &[String]) -> Result<(), ValidationExce
 }
 
 /// The sentence this service refuses `value` for `member` with.
-fn expected_refusal(member: &str, catalogue: &[&str], value: &str) -> String {
+///
+/// `pub(crate)` so the suite that drives the same refusal through the handlers themselves
+/// (`tests/all/persisted_enum_handler_recheck.rs`) reads ONE definition of the sentence.
+pub(crate) fn expected_refusal(member: &str, catalogue: &[&str], value: &str) -> String {
     format!(
         "{member} must be one of {}, but was {value}",
         catalogue.join(", ")
@@ -155,7 +158,10 @@ fn expected_refusal(member: &str, catalogue: &[&str], value: &str) -> String {
 /// value of another member's catalogue this one does not hold, and the whole catalogue sent
 /// as a single value — each only where the catalogue does not hold it, since a catalogue of
 /// one value holds its own join.
-fn refused_values(catalogue: &[&str]) -> Vec<String> {
+///
+/// `pub(crate)` so the suite that drives the same refusal through the handlers themselves
+/// (`tests/all/persisted_enum_handler_recheck.rs`) spans the SAME forms of offending value.
+pub(crate) fn refused_values(catalogue: &[&str]) -> Vec<String> {
     let mut values = vec![UNCATALOGUED.to_string(), String::new()];
     if let Some(first) = catalogue.first() {
         for recased in [first.to_lowercase(), first.to_uppercase()] {
