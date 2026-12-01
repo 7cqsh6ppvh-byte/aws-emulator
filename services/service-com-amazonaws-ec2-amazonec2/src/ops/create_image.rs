@@ -612,6 +612,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "The ID of the instance that the AMI was created from if the AMI was created
             // using CreateImage" (`Image$SourceInstanceId`).
             source_instance_id: Some(instance_id.clone()),
+            // "The ID of the source AMI from which the AMI was created" (`Image$SourceImageId`)
+            // and "the Region of the source AMI" (`Image$SourceImageRegion`): an image of an
+            // instance was created FROM the image that instance runs, so the pair records the
+            // AMI the instance was launched from and where that AMI lives — the Region this
+            // call was made in, an instance being launched from an AMI of its own Region. An
+            // instance whose launch recorded no image names no source AMI, and then neither
+            // member is reported.
+            source_image_id: source_image_id.clone(),
+            source_image_region: source_image_id
+                .as_ref()
+                .map(|_| region.clone()),
             ..state::ImageSpec::default()
         };
 

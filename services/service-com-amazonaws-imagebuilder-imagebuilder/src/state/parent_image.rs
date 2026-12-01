@@ -251,11 +251,25 @@ pub fn ec2_client(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_ec2::Client> {
+    ec2_client_for(ctx.callback(), region)
+}
+
+/// The same client for work that outlives the call that started it, built over the callback
+/// alone.
+///
+/// An image build launches an instance and images it once EC2's clock has made that instance
+/// imageable ([`super::build_output_ami_on_an_instance`]), which is work a task of this service
+/// carries after the call that queued the build has answered — so it holds the callback rather
+/// than a request's context. Everything else about the hop is what [`ec2_client`] documents.
+pub fn ec2_client_for(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+) -> Option<::aws_sdk_ec2::Client> {
     let label = ::service_common::arn::region_label(region)?;
     let config = ::aws_sdk_ec2::Config::builder()
         .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
-        .http_client(ctx.callback().http_client())
-        .credentials_provider(ctx.callback().aws_credentials_provider())
+        .http_client(callback.http_client())
+        .credentials_provider(callback.aws_credentials_provider())
         .region(::aws_sdk_ec2::config::Region::new(label.to_string()))
         .endpoint_url(format!("https://ec2.{label}.amazonaws.com"))
         .retry_config(::aws_sdk_ec2::config::retry::RetryConfig::disabled())

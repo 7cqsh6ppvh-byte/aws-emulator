@@ -238,6 +238,10 @@ pub use output_ami::*;
 mod output_ami_production;
 pub use output_ami_production::*;
 
+/// The Amazon EC2 instance an image build runs on, and the AMI the build makes of it.
+mod build_instance;
+pub use build_instance::*;
+
 /// What the schedule an image pipeline fires on has to be, and how one this service cannot
 /// read is refused.
 mod schedule_expression;

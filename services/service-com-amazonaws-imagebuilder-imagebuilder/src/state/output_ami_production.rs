@@ -7,12 +7,14 @@
 //! reports is one EC2 holds and answered for, and the two questions an image's output
 //! resources raise are both asked of EC2 here:
 //!
-//! * a build this account ran produced an AMI, so the call that queues the build registers
-//!   one ([`produce_output_ami`]) — this emulator runs no build instance, so the image the
-//!   build will hand back is registered by the one call that mutates anything for that build
-//!   — and the build version records what EC2 answered about it. A build whose AMI EC2 did
-//!   not register records none, and a read of the image reports none: nothing here invents an
-//!   id EC2 would not resolve.
+//! * a build this account ran produced an AMI, so the call that queues the build runs that
+//!   build against EC2 ([`produce_output_ami`]): the build launches the instance it customizes
+//!   and the AMI it hands back is the image EC2 makes OF that instance
+//!   ([`super::build_output_ami_on_an_instance`]), which is what this module PLANS here
+//!   ([`planned_image_build`]) from the recipe and the configurations the build referenced. The
+//!   build version records what EC2 answered about that AMI; a build whose AMI EC2 did not
+//!   create records none, and a read of the image reports none: nothing here invents an id EC2
+//!   would not resolve.
 //! * an image AWS PUBLISHES is backed by an AMI Amazon publishes
 //!   ([`managed_image_output_resources`]), which no build of this account ever registered, so
 //!   it is RESOLVED against EC2's own published catalog by the name Amazon publishes that
@@ -25,12 +27,14 @@
 //! assembled without it, or a Region label no endpoint can be addressed in — nothing about an
 //! AMI is established, and an image reports no output AMI rather than one nothing confirmed.
 
+use std::collections::BTreeMap;
+
 use crate::ops::types::OutputResources;
 
 use super::{
-    ComAmazonawsImagebuilderImagebuilderState, ManagedImage, OutputAmiRecord, QueuedImageBuild,
-    IMAGE_STATUS_AVAILABLE, IMAGE_STATUS_FAILED, IMAGE_STATUS_PENDING, IMAGE_TYPE_AMI,
-    PLATFORM_WINDOWS,
+    ComAmazonawsImagebuilderImagebuilderState, ManagedImage, OutputAmiRecord, PlannedImageBuild,
+    QueuedImageBuild, IMAGE_STATUS_AVAILABLE, IMAGE_STATUS_FAILED, IMAGE_STATUS_PENDING,
+    IMAGE_TYPE_AMI,
 };
 
 /// The owner alias EC2 publishes Amazon's own images under, which is the owner a base image
@@ -41,38 +45,15 @@ const AMAZON_OWNER_ALIAS: &str = "amazon";
 /// The filter `ec2:DescribeImages` selects an image by its name with.
 const IMAGE_NAME_FILTER: &str = "name";
 
-/// The root device of a Linux AMI, which is the device an image an Image Builder build
-/// produces boots from ("The device name of the root device volume (for example,
-/// `/dev/sda1`)", `ec2:RegisterImage`'s `RootDeviceName`; `/dev/xvda` is the name the Linux
-/// AMIs this emulator's EC2 publishes carry).
-const LINUX_ROOT_DEVICE_NAME: &str = "/dev/xvda";
-
-/// The root device of a Windows AMI, the name that member's own example gives.
-const WINDOWS_ROOT_DEVICE_NAME: &str = "/dev/sda1";
-
-/// What the AMI of one build is registered as: the members of it that the build, its recipe
-/// and its distribution configuration decide.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PlannedOutputAmi {
-    /// The name the output AMI carries ([`super::output_ami_name`]).
-    name: String,
-    /// The description it carries, when the build's configuration or its recipe gives one.
-    description: Option<String>,
-    /// The device the image boots from, from the platform the build built for.
-    root_device_name: &'static str,
-}
-
-/// Register the AMI the build version `queued` names produces with Amazon EC2 and record what
-/// EC2 answered about it on that build version.
+/// Run the build the build version `queued` names against Amazon EC2 and record what EC2
+/// answered about the AMI it produced on that build version.
 ///
-/// Called by the operations that QUEUE a build, after the build version has been filed: this
-/// emulator runs no build instance, so the image the build hands back is registered by that
-/// same call, and the build version reports it from the instant the build is due on
+/// Called by the operations that QUEUE a build, after the build version has been filed: the
+/// build launches its instance and the AMI it produces is the image EC2 makes of that instance,
+/// which the build version reports from the instant the build is due on
 /// ([`super::ImageBuildVersionRecord::output_resources`]).
 ///
-/// Nothing is reported as produced that EC2 did not confirm: the AMI is read back through
-/// `ec2:DescribeImages` after it is registered, and a lookup nothing answers records nothing.
-/// A build of a CONTAINER recipe registers no AMI at all.
+/// A build of a CONTAINER recipe produces no AMI at all.
 pub async fn produce_output_ami<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
@@ -85,17 +66,12 @@ pub async fn produce_output_ami<Eng: ::std::marker::Send + ::std::marker::Sync +
     // store is not held across the hop.
     let planned = {
         let store = state.lock();
-        planned_output_ami(&store, queued)
+        planned_image_build(&store, queued)
     };
     let Some(planned) = planned else {
         return;
     };
-    let Some(registered) = registered_ami(ctx, &queued.region, &planned).await else {
-        return;
-    };
-    state
-        .lock()
-        .record_output_amis(&queued.arn, vec![registered]);
+    super::build_output_ami_on_an_instance(ctx.callback(), &state, planned).await;
 }
 
 /// The output resources an image AWS publishes reports: the Amazon-owned AMI that backs it in
@@ -110,31 +86,42 @@ pub async fn managed_image_output_resources(
     region: &str,
     image: &ManagedImage,
 ) -> OutputResources {
+    let resolved = match super::ec2_client(ctx, region) {
+        Some(client) => published_base_image(&client, region, image.base_image_name_pattern).await,
+        None => None,
+    };
     OutputResources {
-        amis: Some(
-            published_base_image(ctx, region, image.base_image_name_pattern)
-                .await
-                .iter()
-                .map(OutputAmiRecord::view)
-                .collect(),
-        ),
+        amis: Some(resolved.iter().map(OutputAmiRecord::view).collect()),
         containers: None,
     }
 }
 
-/// What the AMI of the build version `queued` names is registered as, or `None` when that
-/// build version produces no AMI at all.
+/// What the build of the build version `queued` names runs as, or `None` when that build
+/// version produces no AMI at all.
 ///
-/// The name is the one the build's distribution configuration names for the Region the build
-/// runs in, with its build-date tag expanded ([`super::output_ami_name`]). The description is
-/// that configuration's, "and if you don't specify a description, the AMI in the build Region
-/// uses the image recipe's description, if the recipe has one"
-/// (`smithy_query(query="doc",shape="AmiDistributionConfiguration",member="description")`) —
-/// so each is read from the resources the build referenced, as this store still holds them.
-fn planned_output_ami(
+/// Every member is read off the resources the build referenced, as this store still holds them:
+///
+/// * the AMI's name is the one the build's distribution configuration names for the Region the
+///   build runs in, with its build-date tag expanded ([`super::output_ami_name`]), and its
+///   description is that configuration's — "and if you don't specify a description, the AMI in
+///   the build Region uses the image recipe's description, if the recipe has one"
+///   (`smithy_query(query="doc",shape="AmiDistributionConfiguration",member="description")`);
+/// * the AMI's tags are the ones that configuration asks for ("the tags to apply to AMIs
+///   distributed to this Region", `amiTags`) and the ones the recipe asks for ("the tags to
+///   apply to AMIs created from this recipe", `ImageRecipe`'s `amiTags`), the configuration's
+///   taking precedence where both name one key — the service's own two tags are applied
+///   wherever a resource is created ([`super::build_output_ami_on_an_instance`]);
+/// * the base image is the ONE image version the build resolved its recipe's `parentImage` to
+///   and ran against ([`super::ImageBuildVersionRecord::parent_image`]), and the recipe's own
+///   reference where the record holds none;
+/// * the instance the build runs on is described by the infrastructure configuration it ran
+///   under — its instance types and the network it was told to place the instance in — and by
+///   the recipe's own block device mappings.
+#[must_use]
+pub fn planned_image_build(
     store: &ComAmazonawsImagebuilderImagebuilderState,
     queued: &QueuedImageBuild,
-) -> Option<PlannedOutputAmi> {
+) -> Option<PlannedImageBuild> {
     let region = queued.region.as_str();
     let record = store.images.get(&queued.arn)?;
     // "For an image recipe, this is always AMI": only a build of an image recipe produces an
@@ -156,86 +143,59 @@ fn planned_output_ami(
                 .find(|entry| entry.region == region)
                 .and_then(|entry| entry.ami_distribution_configuration.clone())
         });
-    let recipe_description = record
+    let recipe = record
         .image_recipe_arn
         .as_deref()
-        .and_then(|reference| store.image_recipe(reference, region))
-        .and_then(|recipe| recipe.description.clone());
-    Some(PlannedOutputAmi {
-        name: super::output_ami_name(
+        .and_then(|reference| store.image_recipe(reference, region));
+    let mut ami_tags: BTreeMap<String, String> = recipe
+        .and_then(|recipe| recipe.ami_tags.clone())
+        .unwrap_or_default();
+    ami_tags.extend(
+        configured
+            .as_ref()
+            .and_then(|settings| settings.ami_tags.clone())
+            .unwrap_or_default(),
+    );
+    Some(PlannedImageBuild {
+        build_version_arn: record.arn.clone(),
+        region: region.to_string(),
+        ami_name: super::output_ami_name(
             configured
                 .as_ref()
                 .and_then(|settings| settings.name.as_deref()),
             &record.name,
             queued.queued_at,
         ),
-        description: configured
+        ami_description: configured
             .and_then(|settings| settings.description)
-            .or(recipe_description),
-        root_device_name: if record.platform.as_deref() == Some(PLATFORM_WINDOWS) {
-            WINDOWS_ROOT_DEVICE_NAME
-        } else {
-            LINUX_ROOT_DEVICE_NAME
-        },
+            .or_else(|| recipe.and_then(|recipe| recipe.description.clone())),
+        ami_tags,
+        base_image: record
+            .parent_image
+            .clone()
+            .or_else(|| recipe.map(|recipe| recipe.parent_image.clone()))
+            .unwrap_or_default(),
+        instance_types: record
+            .infrastructure_configuration_arn
+            .as_deref()
+            .and_then(|reference| store.infrastructure_configuration(reference, region))
+            .and_then(|configuration| configuration.instance_types.clone())
+            .unwrap_or_default(),
+        subnet_id: record
+            .infrastructure_configuration_arn
+            .as_deref()
+            .and_then(|reference| store.infrastructure_configuration(reference, region))
+            .and_then(|configuration| configuration.subnet_id.clone()),
+        security_group_ids: record
+            .infrastructure_configuration_arn
+            .as_deref()
+            .and_then(|reference| store.infrastructure_configuration(reference, region))
+            .and_then(|configuration| configuration.security_group_ids.clone())
+            .unwrap_or_default(),
+        block_device_mappings: recipe
+            .and_then(|recipe| recipe.block_device_mappings.clone())
+            .unwrap_or_default(),
     })
-}
-
-/// The AMI `planned` describes, registered with EC2 in `region` and read back from it, or
-/// `None` when EC2 registered none.
-///
-/// The read-back is what makes a reported AMI one EC2 really holds: the register answers an
-/// id, and every member the image reports — its name, its description, the state it is in and
-/// the account that owns it — is what EC2 answers for that id.
-async fn registered_ami(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    planned: &PlannedOutputAmi,
-) -> Option<OutputAmiRecord> {
-    let client = super::ec2_client(ctx, region)?;
-    let registered = client
-        .register_image()
-        .name(&planned.name)
-        .set_description(planned.description.clone())
-        .root_device_name(planned.root_device_name)
-        .send()
-        .await;
-    let image_id = match registered {
-        Ok(answer) => answer.image_id,
-        Err(error) => {
-            // At `warn`: a deployment where this hop fails is one where no build produces an
-            // AMI, which is worth seeing, and it IS why an image reports none. The name the
-            // register carried is rendered in its escaped `Debug` form, so a name carrying a
-            // newline cannot forge a log line.
-            ::tracing::warn!(
-                ami_name = ?planned.name,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the output AMI of an image build could not be registered with the \
-                 emulator's EC2"
-            );
-            return None;
-        }
-    }?;
-    let described = client
-        .describe_images()
-        .image_ids(&image_id)
-        .send()
-        .await;
-    let images = match described {
-        Ok(answer) => answer.images,
-        Err(error) => {
-            ::tracing::warn!(
-                image_id = ?image_id,
-                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-                "the output AMI of an image build could not be read back from the \
-                 emulator's EC2"
-            );
-            return None;
-        }
-    };
-    images
-        .unwrap_or_default()
-        .first()
-        .and_then(|image| output_ami(region, image))
 }
 
 /// The Amazon-published base image whose name matches `name_pattern`, as EC2 answers for it
@@ -246,12 +206,11 @@ async fn registered_ami(
 /// published name. A name pattern may reach several builds of one published image, and the
 /// one it names is the newest of them — the choice a client resolving an AMI by name pattern
 /// makes, read off the `CreationDate` EC2 answers.
-async fn published_base_image(
-    ctx: &::smithy_server_runtime::OperationContext<'_>,
+pub async fn published_base_image(
+    client: &::aws_sdk_ec2::Client,
     region: &str,
     name_pattern: &str,
 ) -> Option<OutputAmiRecord> {
-    let client = super::ec2_client(ctx, region)?;
     let described = client
         .describe_images()
         .owners(AMAZON_OWNER_ALIAS)
@@ -278,7 +237,7 @@ async fn published_base_image(
     images
         .iter()
         .max_by(|one, other| one.creation_date().cmp(&other.creation_date()))
-        .and_then(|image| output_ami(region, image))
+        .and_then(|image| answered_output_ami(region, image))
 }
 
 /// What EC2 answered about `image`, as this service holds an AMI an image reports, or `None`
@@ -287,7 +246,11 @@ async fn published_base_image(
 /// Every member of the modelled `Ami` is a `NonEmptyString`, so a member EC2 holds nothing
 /// for is reported as absent rather than as an empty value: an AMI with no description is one
 /// of those, since EC2 answers the description of an image registered without one as empty.
-fn output_ami(region: &str, image: &::aws_sdk_ec2::types::Image) -> Option<OutputAmiRecord> {
+#[must_use]
+pub fn answered_output_ami(
+    region: &str,
+    image: &::aws_sdk_ec2::types::Image,
+) -> Option<OutputAmiRecord> {
     let image_id = non_empty(image.image_id())?;
     Some(OutputAmiRecord {
         region: region.to_string(),

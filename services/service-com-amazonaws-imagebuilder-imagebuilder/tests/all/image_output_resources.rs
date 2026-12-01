@@ -1005,13 +1005,17 @@ async fn a_published_base_image_reports_no_ami_where_no_ec2_answers() {
 /// The phase a build stopped in is what decides whether a retry resumes it, and this
 /// emulator's own builds only ever stop in their build phase (nothing runs the later phases
 /// yet), so a case that needs a build stopped in one of them writes the record the way the
-/// build path files one.
+/// build path files one — `base_image` included, since a build records the base image it
+/// resolved its recipe's `parentImage` to and runs on
+/// (`crate::state::ImageBuildVersionRecord::parent_image`). A case that only needs the record
+/// to exist passes none.
 fn file_ended_build(
     engine: &Arc<engine::InMemoryEngine>,
     region: &str,
     name: &str,
     terminal_status: Option<&str>,
     stopped_in_phase: Option<&str>,
+    base_image: Option<&str>,
 ) -> String {
     let arn = image_build_version_arn(region, name, "1.0.0", 1);
     let filed = engine
@@ -1029,6 +1033,7 @@ fn file_ended_build(
             date_created: "2026-01-01T00:00:00Z".to_string(),
             terminal_status: terminal_status.map(ToString::to_string),
             stopped_in_phase: stopped_in_phase.map(ToString::to_string),
+            parent_image: base_image.map(ToString::to_string),
             ..ImageBuildVersionRecord::default()
         });
     assert!(filed, "case recording {arn}: expected the store to file it");
@@ -1113,7 +1118,14 @@ async fn a_retry_re_runs_a_stopped_build_and_refuses_one_that_is_not_ended() {
         ),
     ];
     for (case, ended_in, stopped_in_phase, name) in retryable {
-        let build = file_ended_build(&engine, REGION, name, Some(ended_in), Some(stopped_in_phase));
+        let build = file_ended_build(
+            &engine,
+            REGION,
+            name,
+            Some(ended_in),
+            Some(stopped_in_phase),
+            Some(&parent_image),
+        );
         let ended = read_image(&router, REGION, &build).await;
         let before = image_status(case, &ended);
         assert_eq!(
@@ -1168,6 +1180,7 @@ async fn a_retry_reports_a_reference_it_cannot_reach() {
         "ended-image",
         Some(FAILED_STATUS),
         Some(TEST_PHASE),
+        None,
     );
     let elsewhere = file_ended_build(
         &engine,
@@ -1175,6 +1188,7 @@ async fn a_retry_reports_a_reference_it_cannot_reach() {
         "other-region-image",
         Some(FAILED_STATUS),
         Some(TEST_PHASE),
+        None,
     );
     let never_built = image_build_version_arn(REGION, "never-built", "9.9.9", 7);
     // (case, the reference, the Region the retry is signed for, the status, the code, the
@@ -1219,6 +1233,7 @@ async fn a_retry_reports_a_reference_it_cannot_reach() {
         "second-ended-image",
         Some(CANCELLED_STATUS),
         Some(DISTRIBUTION_PHASE),
+        None,
     );
     let (status, answer) = retry_image(&router, REGION, &second, token).await;
     assert_eq!(
@@ -1435,6 +1450,7 @@ async fn a_cancel_refuses_a_build_that_has_already_ended() {
         "failed-build",
         Some(FAILED_STATUS),
         Some(BUILD_PHASE),
+        None,
     );
     let cancelled = file_ended_build(
         &engine,
@@ -1442,6 +1458,7 @@ async fn a_cancel_refuses_a_build_that_has_already_ended() {
         "ended-cancelled-build",
         Some(CANCELLED_STATUS),
         Some(BUILD_PHASE),
+        None,
     );
 
     // (case, the build version, the status it ended in) — every status the modelled
@@ -1501,7 +1518,8 @@ async fn a_cancel_reports_a_reference_it_cannot_reach() {
     )
     .await;
 
-    let elsewhere = file_ended_build(&engine, OTHER_REGION, "other-region-build", None, None);
+    let elsewhere =
+        file_ended_build(&engine, OTHER_REGION, "other-region-build", None, None, None);
     let never_built = image_build_version_arn(REGION, "never-built", "9.9.9", 7);
     // An image of Amazon's published catalog: an owner this store holds no build of, which the
     // modelled `ImageBuildVersionArn` admits as the account field.
@@ -1676,6 +1694,9 @@ async fn a_cancelled_build_is_a_dead_end_no_retry_resumes() {
 #[tokio::test]
 async fn a_retry_resumes_only_a_build_that_stopped_in_a_resumable_phase() {
     let (router, engine) = emulator_with_ec2();
+    // The base image a resumed build runs on, which is one the account's own catalog holds: a
+    // build images the instance it launched from that image.
+    let parent_image = held_ami_id(&router).await;
     // The phases are the stages of the image creation process the modelled `ImageStatus` enum
     // names (`smithy_query(query="shape",shape="ImageStatus")`: PENDING, CREATING, BUILDING,
     // TESTING, DISTRIBUTING, INTEGRATING, before the statuses a build ENDS in), which is the
@@ -1700,7 +1721,14 @@ async fn a_retry_resumes_only_a_build_that_stopped_in_a_resumable_phase() {
                 phase.to_ascii_lowercase(),
                 ended_in.to_ascii_lowercase()
             );
-            let build = file_ended_build(&engine, REGION, &name, Some(ended_in), Some(phase));
+            let build = file_ended_build(
+                &engine,
+                REGION,
+                &name,
+                Some(ended_in),
+                Some(phase),
+                Some(&parent_image),
+            );
             let (status, answer) =
                 retry_image(&router, REGION, &build, &format!("retry-{name}")).await;
             if *resumable {
