@@ -14,7 +14,10 @@
 //! every later read reports the same one, and each job gets a target of its own.
 //!
 //! Each table row names the case it asserts and every assertion reports the value
-//! it actually saw.
+//! it actually saw. A row that writes to a target writes to a job of its OWN, because
+//! the only operation that reads an uploaded file also consumes it and moves the job on:
+//! sharing one job between rows would leave each row's answer resting on how far earlier
+//! rows had already moved that job, and so on how fast the host ran.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -525,10 +528,127 @@ async fn can_start(router: &MultiServiceRouter, user_pool_id: &str, job_id: &str
     status == 200
 }
 
+/// One import job of the suite below, with the upload target its create published.
+struct Target {
+    job_id: String,
+    url: String,
+}
+
+impl Target {
+    /// The locator split where a client splits it: the address a write is sent to, and the
+    /// presigned query that is its credential.
+    fn parts(&self, case: &str) -> (String, String) {
+        let (path, query) = self.url.split_once('?').unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: the published target carries a presigned query, got {}",
+                self.url
+            )
+        });
+        (path.to_string(), query.to_string())
+    }
+}
+
+/// Create one import job of `user_pool_id` and answer the target its create published.
+///
+/// Each row of the suite below gets its OWN job through this, so what one write earns rests
+/// on a job and a locator nothing else in the test has touched.
+async fn signed_job(router: &MultiServiceRouter, user_pool_id: &str, name: &str) -> Target {
+    let (status, created) = signed_call(
+        router,
+        "CreateUserImportJob",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "JobName": name,
+            "CloudWatchLogsRoleArn": IMPORT_ROLE,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "job {name:?}: the create must be served, got {status} with {created}"
+    );
+    let job = &created["UserImportJob"];
+    Target {
+        job_id: job["JobId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("job {name:?}: a minted job id, got {job}"))
+            .to_string(),
+        url: job["PreSignedUrl"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!("job {name:?}: a created job publishes its target, got {job}")
+            })
+            .to_string(),
+    }
+}
+
+/// What a write presents on a job's upload path INSTEAD of the signature the service
+/// published for it.
+enum Presented {
+    /// Nothing at all: the path alone, with no presigned query.
+    NoSignature,
+    /// The published query with one hexadecimal digit of its signature changed.
+    AlteredSignature,
+    /// The whole presigned query of ANOTHER target, put on this job's path.
+    AnotherTargetsQuery,
+}
+
+impl Presented {
+    /// The address such a write is sent to, for the job `target`, with `donor` as the other
+    /// published target whose credential may be borrowed.
+    fn address(&self, case: &str, target: &Target, donor: &Target) -> String {
+        let (path, query) = target.parts(case);
+        match self {
+            Self::NoSignature => path,
+            Self::AlteredSignature => format!("{path}?{}", altered_signature(&query)),
+            Self::AnotherTargetsQuery => {
+                let (_, donor_query) = donor.parts(case);
+                format!("{path}?{donor_query}")
+            }
+        }
+    }
+}
+
+/// `query` with one hexadecimal digit of its `X-Amz-Signature` changed — to a DIFFERENT
+/// digit than the published signature carries there, whichever digit that is, so what the
+/// write presents is a signature of nothing rather than the one that was handed out:
+/// writing `0` over a digit that is already `0` would leave the address exactly as it was
+/// minted, and the emulator would be right to honour it.
+fn altered_signature(query: &str) -> String {
+    query
+        .split('&')
+        .map(|field| match field.strip_prefix("X-Amz-Signature=") {
+            Some(value) => {
+                // Split on a CHARACTER boundary, so the helper is total whatever the
+                // query carries rather than only for the hexadecimal a signature is.
+                let mut digits = value.chars();
+                let altered = match digits.next() {
+                    Some('0') => format!("1{}", digits.as_str()),
+                    Some(_) => format!("0{}", digits.as_str()),
+                    None => "0".to_string(),
+                };
+                format!("X-Amz-Signature={altered}")
+            }
+            None => field.to_string(),
+        })
+        .collect::<Vec<String>>()
+        .join("&")
+}
+
 /// The published upload target is itself the CREDENTIAL for the write it admits, so an
 /// emulator that verifies request signatures honours the address it minted and refuses a
 /// write that presents no signature of that address — which is what keeps the file this
 /// job will import from being written by anyone who can reach the port.
+///
+/// Every verdict asserted here is decided by the ADDRESS presented and by the state of the
+/// job that address names, so each row writes to a job of its OWN. The question "did this
+/// write reach the job?" is put through `StartUserImportJob`, the operation that reads the
+/// uploaded file — which therefore CONSUMES it and moves the job off `Created` onto the
+/// statuses the clock owes a started import. Asking it repeatedly about one shared job
+/// would leave each row's answer resting on how far that job had already been moved, and so
+/// on how long the host took to get there, rather than on the write the row made. The last
+/// two assertions pin that independence directly: the same addresses are presented a second
+/// time, after a start has moved a job on, and earn exactly what they earned first.
 #[tokio::test]
 async fn only_a_write_presenting_the_published_signature_reaches_the_job() {
     let router = authenticating_router();
@@ -542,105 +662,81 @@ async fn only_a_write_presenting_the_published_signature_reaches_the_job() {
         .as_str()
         .expect("a minted pool id")
         .to_string();
-
-    let mut targets: Vec<(String, String)> = Vec::new();
-    for name in ["signed-job-one", "signed-job-two"] {
-        let (status, created) = signed_call(
-            &router,
-            "CreateUserImportJob",
-            &json!({
-                "UserPoolId": user_pool_id,
-                "JobName": name,
-                "CloudWatchLogsRoleArn": IMPORT_ROLE,
-            }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "the create must be served, got {status} with {created}"
-        );
-        let job = &created["UserImportJob"];
-        targets.push((
-            job["JobId"].as_str().expect("a minted job id").to_string(),
-            job["PreSignedUrl"]
-                .as_str()
-                .unwrap_or_else(|| panic!("a created job publishes its target, got {job}"))
-                .to_string(),
-        ));
-    }
-    let (job_id, url) = targets[0].clone();
-    let (other_job_id, other_url) = targets[1].clone();
     let file = "cognito:username,email\nalice,alice@example.com\n";
+
+    // The target whose credential a row borrows, on a job nothing ever writes to: it is
+    // also the job that proves a write to one target leaves every other empty-handed.
+    let donor = signed_job(&router, &user_pool_id, "signed-job-donor").await;
 
     // The rows differ along what the write presents: nothing of the signature at all, a
     // signature altered in flight, and the signature of ANOTHER target put on this job's
     // path. None of them may store a byte.
-    let (path, query) = url
-        .split_once('?')
-        .unwrap_or_else(|| panic!("the published target carries a presigned query, got {url}"));
-    let other_query = other_url
-        .split_once('?')
-        .map(|(_, query)| query.to_string())
-        .unwrap_or_default();
-    let tampered = query
-        .split('&')
-        .map(|field| match field.strip_prefix("X-Amz-Signature=") {
-            // One hexadecimal digit of the signature changed — to a DIFFERENT digit than
-            // the published signature carries there, whichever digit that is, so what the
-            // write presents is a signature of nothing rather than the one that was handed
-            // out: writing `0` over a digit that is already `0` would leave the address
-            // exactly as it was minted, and the emulator would be right to honour it.
-            Some(value) => {
-                let first = value.chars().next();
-                let altered = match first {
-                    Some('0') => format!("1{}", &value[1..]),
-                    Some(_) => format!("0{}", &value[1..]),
-                    None => "0".to_string(),
-                };
-                format!("X-Amz-Signature={altered}")
-            }
-            None => field.to_string(),
-        })
-        .collect::<Vec<String>>()
-        .join("&");
-    let refused: [(&str, String); 3] = [
-        ("a write presenting no signature at all", path.to_string()),
+    let rows: [(&str, Presented); 3] = [
+        (
+            "a write presenting no signature at all",
+            Presented::NoSignature,
+        ),
         (
             "a write whose signature was altered in flight",
-            format!("{path}?{tampered}"),
+            Presented::AlteredSignature,
         ),
         (
             "a write presenting another target's signature",
-            format!("{path}?{other_query}"),
+            Presented::AnotherTargetsQuery,
         ),
     ];
-    for (case, address) in refused {
+    let mut refusals: Vec<(&str, String, u16)> = Vec::new();
+    for (index, (case, presented)) in rows.into_iter().enumerate() {
+        let target = signed_job(&router, &user_pool_id, &format!("signed-job-{index}")).await;
+        let address = presented.address(case, &target, &donor);
         let (status, body) = follow(&router, &address, file).await;
         assert!(
             (400..500).contains(&status),
             "case {case:?}: the emulator must refuse it, got {status} with {body}"
         );
         assert!(
-            !can_start(&router, &user_pool_id, &job_id).await,
+            !can_start(&router, &user_pool_id, &target.job_id).await,
             "case {case:?}: a refused write must leave the job with nothing to import"
         );
+        refusals.push((case, address, status));
     }
 
     // The address as it was handed out is honoured, and the file it carried is the one the
     // job then imports.
-    let (status, body) = follow(&router, &url, file).await;
+    let honoured = signed_job(&router, &user_pool_id, "signed-job-honoured").await;
+    let (status, body) = follow(&router, &honoured.url, file).await;
     assert_eq!(
         (status, body.as_str()),
         (200, ""),
         "the published target must accept the write it was minted for, got {status} with {body}"
     );
     assert!(
-        can_start(&router, &user_pool_id, &job_id).await,
+        can_start(&router, &user_pool_id, &honoured.job_id).await,
         "the job whose file arrived must be startable"
     );
     // The write reached the job the ADDRESS named and no other.
     assert!(
-        !can_start(&router, &user_pool_id, &other_job_id).await,
+        !can_start(&router, &user_pool_id, &donor.job_id).await,
         "a write to one target must leave the other job with nothing to import"
     );
+
+    // The verdict is the ADDRESS's, not the clock's. The start above has moved the honoured
+    // job onto whichever of the statuses the clock owes a started import it has reached by
+    // now, and the very same address is still honoured; and each refused address, presented
+    // again, is refused with exactly the status it was refused with the first time.
+    let (again, body) = follow(&router, &honoured.url, file).await;
+    assert_eq!(
+        (again, body.as_str()),
+        (200, ""),
+        "the published target stays honoured however far the clock has moved its job, \
+         got {again} with {body}"
+    );
+    for (case, address, first) in refusals {
+        let (again, body) = follow(&router, &address, file).await;
+        assert_eq!(
+            again, first,
+            "case {case:?}: the same address must earn the same refusal as before, \
+             got {again} with {body} where {first} was answered first"
+        );
+    }
 }
