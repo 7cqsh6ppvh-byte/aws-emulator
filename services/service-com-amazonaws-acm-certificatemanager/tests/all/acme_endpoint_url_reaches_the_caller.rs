@@ -82,7 +82,7 @@ const MARKER: &str = "client-supplied-marker";
 /// The `Host` is the one thing this differs from the sibling suites' control-plane call
 /// in: it is what a caller that reached this emulator at its own endpoint sends, and
 /// what decides the address a server-managed URL is published at.
-async fn call_at(
+pub(crate) async fn call_at(
     router: &MultiServiceRouter,
     host: Option<&str>,
     region: &str,

@@ -109,8 +109,8 @@ fn assert_published_record(case: &str, challenge: &Value, described: &Value, dom
         !name.is_empty() && !value.is_empty(),
         "case {case}: both halves of the CNAME to publish are reported, got {record}"
     );
-    // The target is a name under the zone this emulator publishes its challenges in, so a
-    // client that follows the record reaches the responder rather than a name of its own.
+    // The target is a name under the validation zone the challenge surface answers from,
+    // which is the zone every caller is handed whatever endpoint it reached.
     let zone = validation_zone();
     assert!(
         value.starts_with('_') && value.ends_with(&format!(".{zone}.")),

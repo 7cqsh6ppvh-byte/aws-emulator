@@ -660,43 +660,26 @@ pub const EXPORT_ENABLED: &str = "ENABLED";
 /// (`ResourceRecord$Type` doc).
 pub const RECORD_TYPE_CNAME: &str = "CNAME";
 
-/// The label every ACM DNS-validation target carries ahead of the zone it is published
-/// in, as `ResourceRecord$Value`'s own doc shows one (`_3639ac533e.acm-validations.aws.`):
-/// the first label names the validation surface itself, and the labels behind it name the
-/// zone that surface answers from ([`announced_validation_zone`]).
-pub const ACM_VALIDATIONS_LABEL: &str = "acm-validations";
-
-/// The zone this service publishes a domain-validation target in: the validation label
-/// ([`ACM_VALIDATIONS_LABEL`]) under the zone this emulator may announce a name of its own
-/// in.
+/// The zone a domain-validation target is published in: the validation label of the
+/// service's own validation surface under the domain that surface answers from, exactly as
+/// `ResourceRecord$Value`'s doc writes one out (`_3639ac533e.acm-validations.aws.`).
 ///
-/// `DomainValidation$ResourceRecord` "contains the CNAME record that you add to your DNS
-/// database for domain validation": the target is what the client points its record at and
-/// a resolver then follows, so the surface that observes the published record has to answer
-/// for it. Here that surface is this emulator, and the zone it may announce a name of its
-/// own in is the zone of the endpoint the request reached it on
-/// (`service_common::data_plane_addressing::announced_zone_of_authority`, the tree's one
-/// reading of that question) — the loopback zone RFC 6761 reserves ("`localhost`, and any
-/// names falling within `.localhost.`", which resolve to the interface the core binds its
-/// listeners on) whenever this emulator is reached at an address rather than at a name of
-/// its own. A name in a zone AWS serves resolves nowhere near this process, so none is
-/// published.
+/// FIXED TEXT, not a value read off the request: the target of a validation challenge is
+/// not an address the caller dials but a name the caller PUBLISHES in its own DNS, as the
+/// right-hand side of the CNAME `DomainValidation$ResourceRecord` tells it to add — "the
+/// value of the CNAME record to add to your DNS database. This is supplied by ACM"
+/// (`ResourceRecord$Value` doc). What follows the record is a resolution the ISSUING
+/// service's validation surface performs from the public root down, so the zone belongs to
+/// that surface and is the same for every caller and every endpoint a request arrives on.
+/// A target under any other zone is one no such surface answers for, so the delegation
+/// structure a client checks after publishing the record — and every renewal tool that
+/// parses this member — reads a record ACM never hands out.
 ///
-/// Read from the request that MINTS a validation and persisted on it, so every later read of
-/// that validation reports the target it was handed out as.
-pub fn announced_validation_zone(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
-    let addressed = ::service_common::data_plane_addressing::reached_emulator_endpoint_of_parts(
-        ctx.parts(),
-    )
-    .or_else(|| {
-        ::service_common::data_plane_addressing::served_endpoint_authority(ctx.endpoint().as_str())
-    })
-    .unwrap_or_default();
-    format!(
-        "{ACM_VALIDATIONS_LABEL}.{}",
-        ::service_common::data_plane_addressing::announced_zone_of_authority(&addressed)
-    )
-}
+/// Where a CHALLENGE is observed here it is observed by reading the record back out of the
+/// DNS the caller published it in (`dns_validation`), which compares the target this
+/// service handed out with the one the zone carries; no part of that depends on the zone
+/// resolving anywhere, and nothing dials this name.
+pub const ACM_VALIDATIONS_ZONE: &str = "acm-validations.aws";
 
 /// The path a CA fetches an HTTP domain-validation token from — the
 /// `/.well-known/pki-validation/` location the CA/Browser Forum baseline
@@ -4031,7 +4014,6 @@ pub fn domain_validation_record(
     domain_name: &str,
     validation_method: &str,
     validation_domain: Option<&str>,
-    validation_zone: &str,
     minted_at: SystemTime,
 ) -> DomainValidationRecord {
     let target = validation_target(domain_name);
@@ -4078,7 +4060,7 @@ pub fn domain_validation_record(
             record.resource_record = Some(ResourceRecord {
                 name: format!("_{name}.{target}."),
                 r#type: RECORD_TYPE_CNAME.to_string(),
-                value: acm_validations_cname_target(certificate_id, domain_name, validation_zone),
+                value: acm_validations_cname_target(certificate_id, domain_name),
             });
         }
         "HTTP" => {
@@ -4087,7 +4069,7 @@ pub fn domain_validation_record(
             record.http_redirect = Some(HttpRedirect {
                 redirect_from: Some(format!("http://{target}{path}{token}.txt")),
                 redirect_to: Some(format!(
-                    "http://{token}.{validation_zone}{path}{token}.txt"
+                    "http://{token}.{ACM_VALIDATIONS_ZONE}{path}{token}.txt"
                 )),
             });
         }
@@ -4113,7 +4095,6 @@ pub fn domain_validation_record(
 pub fn acme_prevalidation_resource_record(
     validation_id: &str,
     domain_name: &str,
-    validation_zone: &str,
 ) -> ResourceRecord {
     let target = validation_target(domain_name);
     let name = validation_label(
@@ -4124,12 +4105,12 @@ pub fn acme_prevalidation_resource_record(
     ResourceRecord {
         name: format!("_{name}.{target}."),
         r#type: RECORD_TYPE_CNAME.to_string(),
-        value: acm_validations_cname_target(validation_id, domain_name, validation_zone),
+        value: acm_validations_cname_target(validation_id, domain_name),
     }
 }
 
 /// The number of label characters a validation's own subdomain under the validation zone
-/// ([`announced_validation_zone`]) carries, as the recorded targets show that label: a
+/// ([`ACM_VALIDATIONS_ZONE`]) carries, as the recorded targets show that label: a
 /// short run of lower-case alphanumerics, far shorter than the 32-character challenge
 /// token beside it.
 const VALIDATION_ZONE_LABEL_LENGTH: usize = 10;
@@ -4139,7 +4120,7 @@ const VALIDATION_ZONE_LABEL_LENGTH: usize = 10;
 ///
 /// Three parts, and every one of them is required: the challenge TOKEN, then the
 /// validation's OWN label, then the zone the target is published in
-/// ([`announced_validation_zone`]). The middle label is what makes the target a name
+/// ([`ACM_VALIDATIONS_ZONE`]). The middle label is what makes the target a name
 /// under the validation's own subdomain of that zone rather than a name directly in it —
 /// the shape a client that publishes the record and then checks the delegation structure
 /// reads it as.
@@ -4152,18 +4133,14 @@ const VALIDATION_ZONE_LABEL_LENGTH: usize = 10;
 /// validations of the same domain differ, and no part of it comes from anything the
 /// caller sent. Rendered here so the certificate path ([`domain_validation_record`]) and
 /// the ACME prevalidation path ([`acme_prevalidation_resource_record`]) publish one shape.
-pub fn acm_validations_cname_target(
-    owner_id: &str,
-    domain_name: &str,
-    validation_zone: &str,
-) -> String {
+pub fn acm_validations_cname_target(owner_id: &str, domain_name: &str) -> String {
     let proven = validation_challenge_identity(domain_name);
     let token = validation_label(owner_id, &proven, "dns-value");
     let label: String = validation_label(owner_id, &proven, "dns-zone-label")
         .chars()
         .take(VALIDATION_ZONE_LABEL_LENGTH)
         .collect();
-    format!("_{token}.{label}.{validation_zone}.")
+    format!("_{token}.{label}.{ACM_VALIDATIONS_ZONE}.")
 }
 
 /// The tag-key prefix Amazon Web Services reserves for its own tags: neither half of

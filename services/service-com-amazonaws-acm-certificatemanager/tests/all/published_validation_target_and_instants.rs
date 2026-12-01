@@ -6,17 +6,15 @@
 //!
 //! RULES under test:
 //!
-//! 1. The CNAME target a DNS validation hands a client is a name in the zone THIS
-//!    emulator may announce a name of its own in, and never one in a zone AWS serves.
-//!    `DomainValidation$ResourceRecord` "contains the CNAME record that you add to your
-//!    DNS database for domain validation", so the target is what the client points its
-//!    record at and a resolver then follows: a target in a zone AWS serves resolves
-//!    nowhere near this process (or, worse, at AWS itself), so the validation a client
-//!    is told to publish could never be observed here. The zone this emulator announces
-//!    in is the zone of the endpoint a request reached it on, and for an emulator reached
-//!    at an address that is the loopback zone RFC 6761 reserves — where `localhost` and
-//!    every name under `.localhost.` resolve to the interface the core binds its
-//!    listeners on.
+//! 1. The CNAME target a DNS validation hands a client is a name in the VALIDATION ZONE
+//!    the service's own validation surface answers from, and in no zone AWS publishes an
+//!    API ENDPOINT in. `ResourceRecord$Value` is "the value of the CNAME record to add to
+//!    your DNS database. This is supplied by ACM", so the target is not an address the
+//!    caller dials but the right-hand side of a record the caller PUBLISHES, which the
+//!    issuing service then resolves from the public root down: the zone is that surface's
+//!    own, fixed text, while the labels ahead of it are the per-validation values. The
+//!    sibling suite [`crate::dns_validation_target_zone`] holds the rows that vary the
+//!    endpoint a request reached, which that fixed zone does not depend on.
 //! 2. Every instant a read projects carries at most MILLISECOND resolution. This
 //!    service's protocol puts a timestamp on the wire as epoch seconds, and the finest
 //!    resolution AWS states one at is thousandths of a second, so the sub-millisecond
@@ -44,17 +42,17 @@ use crate::certificate_lifecycle::{
 };
 use crate::dns_validation_record_sharing::proven_name;
 
-/// The DNS suffixes AWS publishes its own endpoints and validation targets under: no
-/// name this emulator hands a client may sit in one of them, because nothing here
-/// answers for them. Written out rather than imported, so the assertion is made against
-/// the list this test states (the partition `dnsSuffix` values, the short-form endpoint
-/// suffixes, and the validation domain ACM's own `ResourceRecord$Value` doc shows).
+/// The DNS suffixes AWS publishes its API ENDPOINTS under: an address a client dials, so
+/// no validation target may sit in one of them — a challenge target is a name the issuing
+/// service's validation surface answers for, which is a different zone from the one its
+/// API is reached at. Written out rather than imported, so the assertion is made against
+/// the list this test states (the partition `dnsSuffix` values and the short-form endpoint
+/// suffixes).
 const AWS_SERVED_SUFFIXES: &[&str] = &[
     "amazonaws.com",
     "amazonaws.com.cn",
     "api.aws",
     "on.aws",
-    "acm-validations.aws",
 ];
 
 /// One row of the validation-target table: what it exercises, the `RequestCertificate`
@@ -98,8 +96,8 @@ fn target_cases() -> Vec<TargetCase<'static>> {
     ]
 }
 
-/// Assert that `value` is a validation target this emulator could answer for: a name in
-/// the zone it announces its own names in, and in none of the zones AWS serves.
+/// Assert that `value` is a validation target in the validation zone this service's own
+/// challenge surface answers from, and in none of the zones AWS reaches an API at.
 fn assert_published_target(case: &str, value: &str) {
     let zone = validation_zone();
     assert!(
@@ -116,11 +114,11 @@ fn assert_published_target(case: &str, value: &str) {
     }
 }
 
-/// RULE 1: every DNS validation a certificate publishes points at a target in the zone
-/// this emulator announces in, the same target on every read, and a target of its own per
+/// RULE 1: every DNS validation a certificate publishes points at a target in the
+/// validation zone, the same target on every read, and a target of its own per
 /// validation.
 #[tokio::test]
-async fn a_dns_validation_target_is_a_name_this_emulator_announces() {
+async fn a_dns_validation_target_is_a_name_in_the_validation_zone() {
     let (router, engine) = router_with_engine();
     // The DISTINCT targets of each row, collected across rows: a row's own sharing is
     // asserted inside the loop, and no target may repeat across certificates.
@@ -190,7 +188,7 @@ async fn a_dns_validation_target_is_a_name_this_emulator_announces() {
 /// RULE 1, for the other surface that mints one: an ACME domain validation's
 /// prevalidation record publishes its target in the same zone.
 #[tokio::test]
-async fn an_acme_prevalidation_target_is_a_name_this_emulator_announces() {
+async fn an_acme_prevalidation_target_is_a_name_in_the_validation_zone() {
     let (router, engine) = router_with_engine();
     let endpoint = create_endpoint(&router, "validation target host", &endpoint_body()).await;
 
@@ -225,7 +223,7 @@ async fn an_acme_prevalidation_target_is_a_name_this_emulator_announces() {
 }
 
 /// The `(domain, target)` pair of every DNS validation `DescribeCertificate` reports.
-async fn described_targets(
+pub(crate) async fn described_targets(
     router: &smithy_server_runtime::MultiServiceRouter,
     case: &str,
     arn: &str,

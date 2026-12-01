@@ -25,17 +25,13 @@ pub(crate) const REGION: &str = "us-west-2";
 /// The canonical emulator account id every ARN carries (`engine::EMULATOR_ACCOUNT_ID`).
 pub(crate) const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 
-/// The zone a DNS-validation target is published in for a request dispatched here: the
-/// validation label under the zone this emulator may announce a name of its own in, which
-/// for a router serving no socket of its own is the loopback zone RFC 6761 reserves.
+/// The zone a DNS-validation target is published in, whatever endpoint the request that
+/// minted it reached: the validation zone the service's own validation surface answers
+/// from, which is fixed text rather than a reading of the request.
 ///
 /// A test asserts the published target against THIS, so no suite names a zone of its own.
 pub(crate) fn validation_zone() -> String {
-    format!(
-        "{}.{}",
-        state::ACM_VALIDATIONS_LABEL,
-        service_common::data_plane_addressing::LOOPBACK_ZONE
-    )
+    state::ACM_VALIDATIONS_ZONE.to_string()
 }
 
 /// Every `ValidationMethod` the model declares
