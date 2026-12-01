@@ -295,10 +295,12 @@ async fn each_location_type_reports_the_locations_of_its_own_kind() {
 /// the whole class rather than over a sample: a type the model declares and the Region is
 /// offered but the emulator withheld, or a type it offered that the model does not declare,
 /// both fail here. The whole-host sizes of the newest families, and the bare metal size of a
-/// previous generation storage optimized one, are taken out by NAME, those being the types no
+/// previous generation storage optimized one, and the bare metal sizes of the High Memory
+/// family whose names state a memory size, are taken out by NAME, those being the types no
 /// Region's published offering set names — the rule
-/// `region_restricted_instance_type_offerings` covers.
-/// `u-6tb1.metal` and `x2gd.medium` are checked by name as entries the issue did not
+/// `region_restricted_instance_type_offerings` and
+/// `high_memory_instance_type_offerings` cover.
+/// `u-6tb1.112xlarge` and `x2gd.medium` are checked by name as entries the issue did not
 /// cite. The catalog is larger than one page, so the offerings are collected over a
 /// `NextToken` walk.
 #[tokio::test]
@@ -306,7 +308,7 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
     let (router, _engine) = super::ec2_query::emulator();
     const REGION: &str = "eu-west-1";
     /// The types AWS publishes no Region for, so no Region offers them in any location.
-    const UNOFFERED_ANYWHERE: [&str; 31] = [
+    const UNOFFERED_ANYWHERE: [&str; 36] = [
         "c8gb.metal-24xl",
         "c8gb.metal-48xl",
         "c8gn.metal-24xl",
@@ -338,6 +340,11 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
         "r8idn.metal-96xl",
         "r8in.metal-48xl",
         "r8in.metal-96xl",
+        "u-6tb1.metal",
+        "u-9tb1.metal",
+        "u-12tb1.metal",
+        "u-18tb1.metal",
+        "u-24tb1.metal",
     ];
     let catalog: BTreeSet<String> = ec2::ops::types::INSTANCE_TYPE_VALUES
         .iter()
@@ -368,7 +375,7 @@ async fn every_catalogued_instance_type_is_offered_in_the_region() {
         "case region: the Region offers each type once, got {} offerings",
         walked.len()
     );
-    for pinned in ["u-6tb1.metal", "x2gd.medium"] {
+    for pinned in ["u-6tb1.112xlarge", "x2gd.medium"] {
         assert!(
             reported.contains(pinned),
             "case region: expected {pinned:?} among the offerings, got {} types",

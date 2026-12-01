@@ -1573,13 +1573,18 @@ pub const LOCATION_TYPE_AVAILABILITY_ZONE_ID: &str = "availability-zone-id";
 /// and bandwidth optimized families, for which no Region's published offering set names them —
 /// while the VIRTUALIZED sizes of those same families are offered, so the restriction is per
 /// TYPE rather than per family, as are the WIDER whole-host sizes of two of the newest general
-/// purpose families, whose narrower one is named by no Region — and the bare metal size of a
+/// purpose families, whose narrower one is named by no Region — the bare metal size of a
 /// previous generation storage optimized family, which no offering set this emulator is
-/// published with names either. Each of those rows therefore names NO Region; the second
-/// column is what a type AWS offers in SOME Regions is recorded with when one is — no row
-/// recorded so far carries a Region, so that half of [`region_offers_instance_type`] has no
-/// case of its own to read yet, and a row whose published offering set DOES name Regions
-/// carries them there rather than staying empty.
+/// published with names either, and the bare metal sizes of the High Memory family whose names
+/// state a memory size rather than a generation (`u-NtbM.metal`): those whole-host types were
+/// that family's ORIGINAL form and the virtualized sizes beside them (`56xlarge`,
+/// `112xlarge`) are what a Region's published offering set names, so a bare metal High Memory
+/// type is named by no Region while its virtualized siblings are offered. Each of those rows
+/// therefore names NO Region, which is what the offering sets this emulator is published with
+/// support for them; the second column is what a type AWS offers in SOME Regions is recorded
+/// with when one is — no row recorded so far carries a Region, so that half of
+/// [`region_offers_instance_type`] has no case of its own to read yet, and a row whose
+/// published offering set DOES name Regions carries them there rather than staying empty.
 static REGION_RESTRICTED_INSTANCE_TYPES: &[(&str, &[&str])] = &[
     ("c8gb.metal-24xl", &[]),
     ("c8gb.metal-48xl", &[]),
@@ -1612,6 +1617,11 @@ static REGION_RESTRICTED_INSTANCE_TYPES: &[(&str, &[&str])] = &[
     ("r8idn.metal-96xl", &[]),
     ("r8in.metal-48xl", &[]),
     ("r8in.metal-96xl", &[]),
+    ("u-6tb1.metal", &[]),
+    ("u-9tb1.metal", &[]),
+    ("u-12tb1.metal", &[]),
+    ("u-18tb1.metal", &[]),
+    ("u-24tb1.metal", &[]),
 ];
 
 /// Whether Region `region` offers `instance_type` at all.

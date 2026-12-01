@@ -286,7 +286,7 @@ const TYPE_ROWS: [TypeRow; 19] = [
     },
     TypeRow {
         case: "a high-memory type whose memory size would read as a 6th generation",
-        instance_type: "u-6tb1.metal",
+        instance_type: "u-6tb1.112xlarge",
         encrypts: true,
     },
     TypeRow {
