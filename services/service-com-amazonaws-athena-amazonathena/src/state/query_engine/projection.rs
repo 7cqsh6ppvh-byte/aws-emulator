@@ -29,7 +29,10 @@ use ::sqlparser::ast::{
     UnaryOperator, Value as SqlValue,
 };
 
+use super::checked_arithmetic;
 use super::exact_decimal::EXACT_DECIMAL_FUNCTION;
+use super::temporal_casts;
+use super::trino_syntax;
 use super::typed_literals::{self, TEMPORAL_LITERAL_FUNCTION};
 use super::{ColumnType, SourceColumnTypes};
 use crate::state::catalog_sql::statement::{parse_statements, unnamed_column};
@@ -92,6 +95,94 @@ const FIXED_RESULT_FUNCTIONS: &[(&str, ColumnType)] = &[
     ("slice", ColumnType::Array),
     ("map_keys", ColumnType::Array),
     ("map_values", ColumnType::Array),
+    // The MATH readings whose signature fixes an approximate result whatever they are applied
+    // to: Trino's own chapter gives `power`, `sqrt`, `cbrt`, `ln`, `log2`, `log10`, `log`,
+    // `exp` and the trigonometric readings the `double` type. `ceil`, `floor`, `truncate`,
+    // `mod` and `sign` are deliberately absent: each answers a value of its argument's own
+    // type, which the values the engine produced already report.
+    ("power", ColumnType::Double),
+    ("pow", ColumnType::Double),
+    ("sqrt", ColumnType::Double),
+    ("cbrt", ColumnType::Double),
+    ("ln", ColumnType::Double),
+    ("log2", ColumnType::Double),
+    ("log10", ColumnType::Double),
+    ("log", ColumnType::Double),
+    ("exp", ColumnType::Double),
+    ("sin", ColumnType::Double),
+    ("cos", ColumnType::Double),
+    ("tan", ColumnType::Double),
+    ("asin", ColumnType::Double),
+    ("acos", ColumnType::Double),
+    ("atan", ColumnType::Double),
+    ("atan2", ColumnType::Double),
+    ("degrees", ColumnType::Double),
+    ("radians", ColumnType::Double),
+    ("pi", ColumnType::Double),
+    ("e", ColumnType::Double),
+    ("to_unixtime", ColumnType::Double),
+    // The STRING readings whose signature fixes a type: a position and a code point are whole
+    // numbers, `starts_with` and `ends_with` truth values, and the rest character data — except
+    // `split`, which answers the array of the fields it split out.
+    ("strpos", ColumnType::BigInt),
+    ("codepoint", ColumnType::Integer),
+    ("starts_with", ColumnType::Boolean),
+    ("ends_with", ColumnType::Boolean),
+    ("lower", ColumnType::VarChar),
+    ("upper", ColumnType::VarChar),
+    ("lpad", ColumnType::VarChar),
+    ("rpad", ColumnType::VarChar),
+    ("reverse", ColumnType::VarChar),
+    ("split_part", ColumnType::VarChar),
+    ("chr", ColumnType::VarChar),
+    ("split", ColumnType::Array),
+    // The REGULAR-EXPRESSION readings: a match is a truth value, a count a whole number, an
+    // extracted or replaced value character data, and the plural forms arrays.
+    ("regexp_like", ColumnType::Boolean),
+    ("regexp_count", ColumnType::BigInt),
+    ("regexp_extract", ColumnType::VarChar),
+    ("regexp_replace", ColumnType::VarChar),
+    ("regexp_extract_all", ColumnType::Array),
+    ("regexp_split", ColumnType::Array),
+    // The JSON readings: `json_extract_scalar` and `json_format` answer character data,
+    // `json_size` and `json_array_length` whole numbers, and the two truth-valued ones truth
+    // values. `json_extract` and `json_parse` answer a JSON value, whose type is the type of
+    // the value they found, which the values the engine produced already report.
+    ("json_extract_scalar", ColumnType::VarChar),
+    ("json_format", ColumnType::VarChar),
+    ("json_size", ColumnType::BigInt),
+    ("json_array_length", ColumnType::BigInt),
+    ("json_array_contains", ColumnType::Boolean),
+    ("is_json_scalar", ColumnType::Boolean),
+    // The CALENDAR readings: the current instant carries the zone it is stated in,
+    // `current_date` is a calendar day, `localtimestamp` an instant without a zone, a zone
+    // conversion a zoned instant, a field or a difference a whole number, and the last day of a
+    // month a calendar day. `date_add` and `date_trunc` are absent: each answers a value of its
+    // argument's own type.
+    ("now", ColumnType::ZonedTimestamp),
+    ("__athena_current_date", ColumnType::Date),
+    ("__athena_localtimestamp", ColumnType::Timestamp),
+    ("at_timezone", ColumnType::ZonedTimestamp),
+    ("with_timezone", ColumnType::ZonedTimestamp),
+    ("last_day_of_month", ColumnType::Date),
+    ("date_diff", ColumnType::BigInt),
+    ("year", ColumnType::BigInt),
+    ("quarter", ColumnType::BigInt),
+    ("month", ColumnType::BigInt),
+    ("week", ColumnType::BigInt),
+    ("week_of_year", ColumnType::BigInt),
+    ("year_of_week", ColumnType::BigInt),
+    ("yow", ColumnType::BigInt),
+    ("day", ColumnType::BigInt),
+    ("day_of_month", ColumnType::BigInt),
+    ("day_of_week", ColumnType::BigInt),
+    ("dow", ColumnType::BigInt),
+    ("day_of_year", ColumnType::BigInt),
+    ("doy", ColumnType::BigInt),
+    ("hour", ColumnType::BigInt),
+    ("minute", ColumnType::BigInt),
+    ("second", ColumnType::BigInt),
+    ("millisecond", ColumnType::BigInt),
 ];
 
 /// The aggregate and window functions whose result type is their ARGUMENT's, so a call of
@@ -127,6 +218,16 @@ const ARGUMENT_TYPED_FUNCTIONS: &[&str] = &[
 /// the 64-bit integer type, because that is the width the sum accumulates in — a total of
 /// 32-bit values is not held to 32 bits.
 const SUMMED_RESULT_FUNCTION: &str = "sum";
+
+/// The CALENDAR readings whose result type is the type of the date/time value they are applied
+/// to, with WHICH argument carries that value.
+///
+/// Source: Trino's date and time functions chapter — `date_add(unit, value, timestamp)` "adds
+/// an interval value of type unit to timestamp" and `date_trunc(unit, x)` answers "x truncated
+/// to unit": each answers a value of the same type it was given, so adding a month to a `date`
+/// answers a `date` and truncating a `timestamp` answers a `timestamp`. A reading whose
+/// signature fixes a type whatever it is applied to is in [`FIXED_RESULT_FUNCTIONS`] instead.
+const CALENDAR_ARGUMENT_FUNCTIONS: &[(&str, usize)] = &[("date_add", 2), ("date_trunc", 1)];
 
 /// The type each column of the statement `sql` projects has by its own expression, in
 /// projection order — `None` for a column whose type the statement does not fix, which is
@@ -224,6 +325,7 @@ fn fixed_type_of(expression: &Expr, source_types: &SourceColumnTypes) -> Option<
         // A parenthesised expression is the expression inside it.
         Expr::Nested(inner) => fixed_type_of(inner, source_types),
         Expr::Function(function) => fixed_result_type(function)
+            .or_else(|| calendar_argument_type(function, source_types))
             .or_else(|| argument_typed_result(function, source_types)),
         Expr::Cast { data_type, .. } => cast_type(data_type),
         // A projected COLUMN REFERENCE whose declared type is a COLLECTION reports that
@@ -328,6 +430,18 @@ fn fixed_result_type(function: &Function) -> Option<ColumnType> {
     if name == TEMPORAL_LITERAL_FUNCTION {
         return typed_literals::projected_type(function);
     }
+    // A cast to a date/time type, and the `TRY_CAST` form of one, are typed by the type the
+    // cast named, which the reading that replaced it carries (see [`temporal_casts`]).
+    if let Some(reported) = temporal_casts::projected_type(function) {
+        return Some(reported);
+    }
+    // An ARRAY written out is typed as the collection it is, and checked arithmetic by the
+    // width its own expression has (see [`trino_syntax`], [`checked_arithmetic`]).
+    if let Some(reported) =
+        trino_syntax::projected_type(function).or_else(|| checked_arithmetic::projected_type(function))
+    {
+        return Some(reported);
+    }
     FIXED_RESULT_FUNCTIONS
         .iter()
         .find(|(fixed, _)| *fixed == name.as_str())
@@ -356,6 +470,36 @@ fn argument_typed_result(
         ColumnType::Integer | ColumnType::BigInt if summed => ColumnType::BigInt,
         declared => declared,
     })
+}
+
+/// The type a CALENDAR reading answers, which is the type of the date/time value it was applied
+/// to ([`CALENDAR_ARGUMENT_FUNCTIONS`]) — read off that argument's OWN expression, which is
+/// where a typed literal, a cast and a reading of the current instant each carry their type.
+///
+/// Only a date/time type is answered: a calendar reading over an expression of any other type
+/// answers no value of these types, so the column is left to the values the run produced.
+fn calendar_argument_type(
+    function: &Function,
+    source_types: &SourceColumnTypes,
+) -> Option<ColumnType> {
+    use ::sqlparser::ast::{FunctionArg, FunctionArgExpr, FunctionArgumentList, FunctionArguments};
+
+    let name = folded_function_name(function)?;
+    let (_, at) = CALENDAR_ARGUMENT_FUNCTIONS
+        .iter()
+        .find(|(named, _)| *named == name.as_str())?;
+    let FunctionArguments::List(FunctionArgumentList { args, .. }) = &function.args else {
+        return None;
+    };
+    let FunctionArg::Unnamed(FunctionArgExpr::Expr(argument)) = args.get(*at)? else {
+        return None;
+    };
+    let reported = fixed_type_of(argument, source_types)?;
+    matches!(
+        reported,
+        ColumnType::Date | ColumnType::Time | ColumnType::Timestamp | ColumnType::ZonedTimestamp
+    )
+    .then_some(reported)
 }
 
 /// The declared type of the column one call's FIRST argument names, where that argument is a

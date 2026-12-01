@@ -20,6 +20,10 @@
 //! slice runs SQL and holds rows, and [`super::catalog_sql`] is what resolves a statement
 //! against the catalog and hands the objects it reads to [`run_over`].
 
+/// What ARITHMETIC does when its answer is not a value of its own type: an overflow of the
+/// exact-integer types, and a division by zero.
+mod checked_arithmetic;
+
 /// The EXACT-NUMERIC (`DECIMAL`) value a statement projects, read as the digits it has
 /// rather than through the engine's binary double.
 mod exact_decimal;
@@ -46,8 +50,22 @@ mod strict_casts;
 /// has no production for.
 mod table_functions;
 
+/// What a CAST to a DATE/TIME type reads, which this engine's own cast narrows to a number.
+mod temporal_casts;
+
+/// The DATE/TIME VALUE this engine carries, and the calendar text it is carried as.
+mod temporal_values;
+
+/// The `TRY_CAST` form of a cast — the one that answers NULL rather than failing — which this
+/// engine's dialect has no production for.
+mod try_casts;
+
 /// The AGGREGATES of Athena's own SQL library this engine has no implementation of.
 mod trino_aggregates;
+
+/// The CALENDAR readings of that same library: the instant a query runs at, the arithmetic
+/// that moves a date/time value along the calendar, and the fields one is made of.
+mod trino_calendar;
 
 /// The COLLECTION readings of that same library — what a whole array or map answers — which
 /// this engine has no implementation of either.
@@ -55,6 +73,22 @@ mod trino_collections;
 
 /// The DATE/TIME readings of that same library this engine has no implementation of.
 mod trino_datetime;
+
+/// The JSON readings of that same library, which this engine answers under its own reading or
+/// not at all.
+mod trino_json;
+
+/// The MATH readings of that same library, which this engine is linked without.
+mod trino_math;
+
+/// The REGULAR-EXPRESSION readings of that same library, which this engine has no matcher for.
+mod trino_regexp;
+
+/// The STRING readings of that same library, and the two it implements over ASCII alone.
+mod trino_strings;
+
+/// The SYNTAX FORMS of Athena's own SQL this engine has no production for.
+mod trino_syntax;
 
 /// The typed date/time literal Athena's own language writes a value of those types as, which
 /// this engine's dialect has no production for.
@@ -101,6 +135,9 @@ const TYPE_DATE: (&str, i32, i32) = ("date", 0, 0);
 const TYPE_TIME: (&str, i32, i32) = ("time", 0, 0);
 /// Athena's type name for a column of instants; see [`TYPE_DATE`].
 const TYPE_TIMESTAMP: (&str, i32, i32) = ("timestamp", 0, 0);
+/// Athena's type name for a column of instants that carry the ZONE they are stated in, which
+/// is the type `current_timestamp` and a time-zone conversion answer; see [`TYPE_DATE`].
+const TYPE_ZONED_TIMESTAMP: (&str, i32, i32) = ("timestamp with time zone", 0, 0);
 /// Athena's type name for a character column; see [`TYPE_INTEGER`].
 const TYPE_VARCHAR: (&str, i32, i32) = ("varchar", 2_147_483_647, 0);
 /// HIVE's type name for a character column, which is what a statement Athena performs on
@@ -242,6 +279,12 @@ const HEX_EXPANSION: usize = 2;
 /// one value cannot be larger than the whole result budget.
 const MAX_VALUE_BYTES: i32 = 1024 * 1024;
 
+/// The same bound as the count of CHARACTERS a reading of this crate's own may build a value
+/// out of, which is how a string reading states the size it is asked for
+/// ([`trino_strings`]): a character is at least one byte, so a value of this many characters is
+/// never smaller than the bound the engine itself holds a value to.
+pub(super) const MAX_VALUE_CHARACTERS: usize = MAX_VALUE_BYTES as usize;
+
 /// `SQLITE_LIMIT_SQL_LENGTH`: the largest statement text the engine will accept. The
 /// model already bounds `QueryString` at 262144 bytes; this is the engine's own guard.
 const MAX_SQL_BYTES: i32 = 1024 * 1024;
@@ -293,6 +336,9 @@ pub struct Database {
     /// engine's answer and not a reader of the SQL text. Cleared by [`run`] before each
     /// statement, which holds this database's lock for the whole run.
     reads_stored_data: Arc<AtomicBool>,
+    /// The instant the RUN in flight started at, which is what every reading of the current
+    /// time inside one statement answers (see [`trino_calendar::RunClock`]).
+    clock: trino_calendar::RunClock,
 }
 
 /// A database as the state holds it, so two executions in the same database run one at a
@@ -383,6 +429,17 @@ impl Database {
         // answer the value it names (see [`typed_literals`]).
         typed_literals::register_typed_literals(&connection)?;
 
+        // The reading of a CAST to a date/time type, and of the `TRY_CAST` form of a cast:
+        // this engine has no date/time type at all, so a cast to one falls to its numeric
+        // affinity and answers the leading digits of the value (see [`temporal_casts`]).
+        temporal_casts::register_temporal_casts(&connection)?;
+
+        // The CHECKED arithmetic of the exact-integer types, registered for the same reason:
+        // this engine holds every whole number in 64 bits and answers NULL for a division by
+        // zero, so an overflow and a division by zero came back as values (see
+        // [`checked_arithmetic`]).
+        checked_arithmetic::register_checked_arithmetic(&connection)?;
+
         // The AGGREGATES and the DATE/TIME readings of Athena's own SQL library this engine
         // carries no implementation of, registered for the same reason: a statement calling
         // one is refused as naming a function that does not exist unless the fold or the
@@ -390,6 +447,24 @@ impl Database {
         // [`trino_aggregates`], [`trino_datetime`]).
         trino_aggregates::register_trino_aggregates(&connection)?;
         trino_datetime::register_trino_datetime(&connection)?;
+
+        // The rest of that library, registered for the same reason: the MATH readings this
+        // engine is linked without, the STRING readings it lacks (and the two case mappings it
+        // implements over ASCII alone), the REGULAR-EXPRESSION readings it has no matcher for,
+        // the JSON readings it answers under its own reading or not at all, and the CALENDAR
+        // readings whose instant is the one the run started at (see [`trino_math`],
+        // [`trino_strings`], [`trino_regexp`], [`trino_json`], [`trino_calendar`]).
+        let clock = trino_calendar::RunClock::default();
+        trino_math::register_trino_math(&connection)?;
+        trino_strings::register_trino_strings(&connection)?;
+        trino_regexp::register_trino_regexp(&connection)?;
+        trino_json::register_trino_json(&connection)?;
+        trino_calendar::register_trino_calendar(&connection, &clock)?;
+
+        // The ARRAY a statement writes out, which this engine's grammar has no production
+        // for: the elements become the document this engine carries a collection as (see
+        // [`trino_syntax`]).
+        trino_syntax::register_trino_syntax(&connection)?;
 
         // The COLLECTION readings of that library, registered for the same reason: a whole
         // array or map is carried in this engine as the document the stored object held it as,
@@ -420,6 +495,7 @@ impl Database {
         Ok(Self {
             connection,
             reads_stored_data,
+            clock,
         })
     }
 }
@@ -772,6 +848,17 @@ pub fn run_over(
     parameters: &[String],
     scanned_bytes: i64,
 ) -> Completion {
+    // What type each column of the stored data this run reads is DECLARED as, which is
+    // the type an expression over one of those columns has whatever values it produced
+    // (see [`projection`]) and the width an arithmetic expression over one is computed at
+    // (see [`checked_arithmetic`]).
+    let source_types = source_column_types(objects);
+    // The SYNTAX FORMS this dialect has no production for — the current instant written as a
+    // keyword, a time span, a zone conversion and a position — are named as the calls of
+    // Athena's own readings for them, BEFORE the date/time literals standing in them are read;
+    // a statement carrying none is run exactly as submitted.
+    let formed = trino_syntax::as_calls(sql);
+    let sql = formed.as_deref().unwrap_or(sql);
     // A typed date/time literal — a production this dialect has none of at all — is read as
     // the value it names; a statement carrying none is run exactly as submitted.
     let temporal = typed_literals::as_values(sql);
@@ -780,6 +867,10 @@ pub fn run_over(
     // same rows in a production it has; one carrying none is run exactly as submitted.
     let expanded = table_functions::expanded(sql);
     let sql = expanded.as_deref().unwrap_or(sql);
+    // An ARRAY written out becomes the document this engine carries a collection as, AFTER the
+    // table functions that read their rows from one have been expanded.
+    let arrays = trino_syntax::as_documents(sql);
+    let sql = arrays.as_deref().unwrap_or(sql);
     // A relation whose alias names its own COLUMNS names them where this dialect names the
     // columns of a relation instead; one whose aliases name none is, again, run as written.
     let aliased = relation_columns::named_columns(sql);
@@ -789,10 +880,22 @@ pub fn run_over(
     // submitted.
     let exact = exact_decimal::exactly_projected(sql);
     let sql = exact.as_deref().unwrap_or(sql);
+    // A `TRY_CAST` — the form that answers NULL rather than failing, which this dialect has no
+    // production for — is named as the cast it has, with the value judged first.
+    let tried = try_casts::as_casts(sql);
+    let sql = tried.as_deref().unwrap_or(sql);
+    // A cast to a DATE/TIME type reads the whole value that cast names, rather than falling to
+    // this engine's numeric affinity for a type it does not have.
+    let read_temporal = temporal_casts::as_readings(sql);
+    let sql = read_temporal.as_deref().unwrap_or(sql);
     // A cast to a number or a boolean has its argument judged before the cast reads it, so a
     // value that is not a value of that type fails the query as Athena fails it.
     let checked = strict_casts::checked(sql);
     let sql = checked.as_deref().unwrap_or(sql);
+    // ARITHMETIC over operands the statement types is computed at that expression's own width,
+    // so an answer outside it and a division by zero fail the query as Athena fails them.
+    let arithmetic = checked_arithmetic::checked(sql, &source_types);
+    let sql = arithmetic.as_deref().unwrap_or(sql);
     // A statement whose whole answer is the ROW COUNT of an equi-join is asked for as that
     // join's key groups, which is the same number from one pass over each side rather than
     // from the pairs themselves; a statement that is anything else is run as submitted.
@@ -826,12 +929,11 @@ pub fn run_over(
     }
 
     let input_rows = materialised_rows(objects);
-    // What type each column of the stored data this run reads is DECLARED as, which is
-    // the type an expression over one of those columns has whatever values it produced
-    // (see [`projection`]).
-    let source_types = source_column_types(objects);
     let started = Instant::now();
     guard.arm(MAX_QUERY_DEADLINE, step_budget());
+    // The instant this run reads the current time at, recorded before the statement executes
+    // so every reading of it inside the statement answers the same value.
+    database.clock.start();
     database.reads_stored_data.store(false, Ordering::SeqCst);
     let produced = materialise(&database.connection, objects)
         .and_then(|()| execute_once(&database.connection, sql, parameters, &source_types));
@@ -1504,6 +1606,8 @@ enum ColumnType {
     Time,
     /// A calendar day with a time of day.
     Timestamp,
+    /// The same, carrying the zone it is stated in.
+    ZonedTimestamp,
     /// Character data.
     VarChar,
     /// Binary data.
@@ -1596,7 +1700,7 @@ impl ColumnType {
             // [`typed_literals`]), which character data holds; no value this engine produced
             // is ever OBSERVED as one of these types, so they are ordered only against the
             // type that holds their text.
-            Self::Date | Self::Time | Self::Timestamp => 5,
+            Self::Date | Self::Time | Self::Timestamp | Self::ZonedTimestamp => 5,
             Self::VarBinary => 6,
             Self::VarChar => 7,
             // A collection's values are carried as the document they were stored as, which
@@ -1615,6 +1719,7 @@ impl ColumnType {
             Self::Date => TYPE_DATE,
             Self::Time => TYPE_TIME,
             Self::Timestamp => TYPE_TIMESTAMP,
+            Self::ZonedTimestamp => TYPE_ZONED_TIMESTAMP,
             Self::Boolean => TYPE_BOOLEAN,
             Self::VarChar => TYPE_VARCHAR,
             Self::VarBinary => TYPE_VARBINARY,

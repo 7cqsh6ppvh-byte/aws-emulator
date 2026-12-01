@@ -61,6 +61,22 @@ visible with the code rather than only in a review:
   decides how many digits this process builds. A value that does not FIT the declared
   precision at that scale fails the statement rather than being reported, which is what the
   type means.
+  The readings of Athena's own SQL LIBRARY this engine carries no implementation of are
+  registered the same way and bounded the same way — each is closed-form work over the one or
+  two values it is handed, under the engine's own cap on the size of a single value: the
+  aggregates (`trino_aggregates.rs`), the collection readings over a whole array or map
+  (`trino_collections.rs`), the ISO 8601 and format readings (`trino_datetime.rs`), the math
+  readings (`trino_math.rs`), the string readings and the two case mappings this engine
+  implements over ASCII alone (`trino_strings.rs`), the JSON readings (`trino_json.rs`), the
+  calendar readings (`trino_calendar.rs`, whose current instant is read once per run from the
+  process clock), the date/time cast (`temporal_casts.rs`) and the CHECKED arithmetic of the
+  exact-integer types (`checked_arithmetic.rs`, which fails the statement on an overflow and on
+  a division by zero rather than answering a value). The regular-expression readings
+  (`trino_regexp.rs`) match a caller-supplied pattern with the LINEAR-TIME `regex` matcher this
+  crate already uses — there is no backtracking engine for a pattern to drive into exponential
+  time — and the program one pattern may compile into is capped, so a short pattern cannot name
+  a large one. The zone a date/time value is stated in is resolved through `chrono-tz`'s
+  compiled-in copy of the IANA database, which reads no file off the host.
   `tests/all/query_execution_lifecycle.rs` asserts that the SQL which would reach the host
   ends the query FAILED, carrying a reason with no host path in it.
 * **Where it runs, and what it holds.** The engine is synchronous and CPU-bound, so a

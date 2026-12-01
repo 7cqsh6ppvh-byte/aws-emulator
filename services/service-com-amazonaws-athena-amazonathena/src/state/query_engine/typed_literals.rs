@@ -29,11 +29,13 @@
 //!
 //! The value is carried as the CALENDAR TEXT of the instant it names, which is also what
 //! Athena renders a value of these types as, zero-padded and at the number of fractional
-//! digits the literal was written with. The ZONED forms (`TIMESTAMP WITH TIME ZONE`,
-//! `TIME WITH TIME ZONE`) are deliberately left alone: a zone offset is a part of such a
-//! value that neither the engine holds nor this crate carries a zone database for.
+//! digits the literal was written with ([`super::temporal_values`], where every date/time
+//! value of this engine is read and rendered). A literal whose TEXT states a zone
+//! (`TIMESTAMP '2012-10-31 01:00 UTC'`) is a value of the zoned type, which is how Athena's
+//! own grammar writes one; the forms that state the zone on the TYPE
+//! (`TIMESTAMP WITH TIME ZONE '…'`) are left alone, because the value's own text then states
+//! no zone for it to stand in.
 
-use ::chrono::{Datelike, NaiveDate, NaiveTime, Timelike};
 use ::rusqlite::functions::{Context, FunctionFlags};
 use ::rusqlite::types::{Value, ValueRef};
 use ::sqlparser::ast::{
@@ -42,6 +44,7 @@ use ::sqlparser::ast::{
 };
 use std::ops::ControlFlow;
 
+use super::temporal_values::Kind as Temporal;
 use super::ColumnType;
 use crate::state::catalog_sql::statement::parse_statements;
 
@@ -58,158 +61,29 @@ const TEMPORAL_LITERAL_ARGUMENTS: i32 = 2;
 /// names no value of the type its literal names.
 const INVALID_LITERAL: &str = "INVALID_LITERAL";
 
-/// How many digits a `TIME` or `TIMESTAMP` value carries after the point at most.
+/// The date/time type a literal written at `data_type`, over the text `text`, names a value of
+/// — and `None` for a type whose literal is left as written.
 ///
-/// Source: Athena's data-type reference, whose SQL is Trino's — a `time(p)` and a
-/// `timestamp(p)` carry a precision `p` of up to 12 digits, and the precision of a LITERAL is
-/// the number of fractional digits it was written with. Text with more digits than that names
-/// a value of no such type.
-const MAX_FRACTIONAL_DIGITS: usize = 12;
-
-/// The separator between the calendar day and the time of day of a timestamp, as a literal
-/// may be written with either: Trino's own date-time literal takes the space and the `T` of
-/// ISO 8601 alike.
-const TIMESTAMP_SEPARATORS: [char; 2] = [' ', 'T'];
-
-/// The date/time types a literal of which is read here, each under the name Athena's own
-/// result metadata reports it by.
-///
-/// Source: Athena's data-type reference — `date` is a calendar day, `time` a time of day and
-/// `timestamp` an instant written as a day and a time of day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Temporal {
-    /// A calendar day.
-    Date,
-    /// A time of day.
-    Time,
-    /// A calendar day with a time of day.
-    Timestamp,
-}
-
-impl Temporal {
-    /// The type `data_type` names, or `None` for a type whose literal is left as written.
-    ///
-    /// Only the forms carrying NO time zone and no declared precision are read: a zoned value
-    /// is one this engine holds no zone for (see the module docs), and a precision declared on
-    /// the type itself is no literal of Athena's own grammar, whose precision comes from the
-    /// digits the text carries.
-    fn of(data_type: &DataType) -> Option<Self> {
-        let unzoned =
-            |zone: &TimezoneInfo| matches!(zone, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone);
-        match data_type {
-            DataType::Date => Some(Self::Date),
-            DataType::Time(None, zone) if unzoned(zone) => Some(Self::Time),
-            DataType::Timestamp(None, zone) if unzoned(zone) => Some(Self::Timestamp),
-            _ => None,
-        }
-    }
-
-    /// The name a result set and a refusal name this type by.
-    fn named(self) -> &'static str {
-        match self {
-            Self::Date => "date",
-            Self::Time => "time",
-            Self::Timestamp => "timestamp",
-        }
-    }
-
-    /// The same, read back off the name the rewriting wrote into the statement.
-    fn by_name(named: &str) -> Option<Self> {
-        [Self::Date, Self::Time, Self::Timestamp]
-            .into_iter()
-            .find(|target| target.named() == named)
-    }
-
-    /// The type a result set reports for a column this literal produced.
-    fn reported(self) -> ColumnType {
-        match self {
-            Self::Date => ColumnType::Date,
-            Self::Time => ColumnType::Time,
-            Self::Timestamp => ColumnType::Timestamp,
-        }
-    }
-
-    /// The VALUE `text` names at this type, as the calendar text Athena renders it as — and
-    /// `None` where it names no value of this type at all.
-    ///
-    /// The text is read as the day, the time of day and the fractional digits it carries, and
-    /// rendered zero-padded at exactly the number of fractional digits it was written with:
-    /// that count is the literal's own precision, so a value written with none carries none
-    /// and one written with three carries three.
-    fn value_of(self, text: &str) -> Option<String> {
-        let text = text.trim();
-        match self {
-            Self::Date => {
-                let day = calendar_day(text)?;
-                Some(rendered_day(day))
-            }
-            Self::Time => {
-                let (base, fraction) = split_fraction(text)?;
-                let time = time_of_day(base)?;
-                Some(format!("{}{fraction}", rendered_time(time)))
-            }
-            Self::Timestamp => {
-                let (base, fraction) = split_fraction(text)?;
-                let (day, time) = base
-                    .split_once(TIMESTAMP_SEPARATORS)
-                    .map(|(day, time)| (day.trim_end(), time.trim_start()))?;
-                let day = calendar_day(day)?;
-                let time = time_of_day(time)?;
-                Some(format!(
-                    "{} {}{fraction}",
-                    rendered_day(day),
-                    rendered_time(time)
-                ))
+/// Only the forms carrying NO time zone on the TYPE and no declared precision are read: a
+/// precision declared on the type itself is no literal of Athena's own grammar, whose precision
+/// comes from the digits the text carries, and a zone stated on the type leaves the value's own
+/// text stating none. A text that STATES a zone names a value of the zoned type, which is the
+/// form Athena's own grammar writes a zoned instant in.
+fn target_of(data_type: &DataType, text: &str) -> Option<Temporal> {
+    let unzoned =
+        |zone: &TimezoneInfo| matches!(zone, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone);
+    match data_type {
+        DataType::Date => Some(Temporal::Date),
+        DataType::Time(None, zone) if unzoned(zone) => Some(Temporal::Time),
+        DataType::Timestamp(None, zone) if unzoned(zone) => {
+            if Temporal::ZonedTimestamp.read(text).is_some() {
+                Some(Temporal::ZonedTimestamp)
+            } else {
+                Some(Temporal::Timestamp)
             }
         }
+        _ => None,
     }
-}
-
-/// The FRACTIONAL digits `text` ends with, split off from the rest of it: the text in front of
-/// the point, and the fractional part as it is rendered back (the point and those digits, or
-/// nothing at all).
-///
-/// `None` where the text carries a point that is followed by something other than digits, or
-/// by more of them than a value of these types holds ([`MAX_FRACTIONAL_DIGITS`]): both name no
-/// value.
-fn split_fraction(text: &str) -> Option<(&str, String)> {
-    let Some((base, digits)) = text.rsplit_once('.') else {
-        return Some((text, String::new()));
-    };
-    let held = !digits.is_empty()
-        && digits.len() <= MAX_FRACTIONAL_DIGITS
-        && digits.chars().all(|digit| digit.is_ascii_digit());
-    held.then(|| (base, format!(".{digits}")))
-}
-
-/// The calendar day `text` names, read as the year, month and day of a date literal.
-fn calendar_day(text: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()
-}
-
-/// The time of day `text` names, with the seconds a literal may leave out taken as none.
-fn time_of_day(text: &str) -> Option<NaiveTime> {
-    NaiveTime::parse_from_str(text, "%H:%M:%S")
-        .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M"))
-        .ok()
-}
-
-/// One calendar day as Athena renders a `date`: the year, month and day, zero-padded.
-///
-/// Rendered from the day's own parts rather than through a format of the date library, which
-/// writes a year outside four digits with a sign in front of it.
-fn rendered_day(day: NaiveDate) -> String {
-    format!("{:04}-{:02}-{:02}", day.year(), day.month(), day.day())
-}
-
-/// One time of day as Athena renders the whole-second part of a `time`; see [`rendered_day`].
-fn rendered_time(time: NaiveTime) -> String {
-    format!(
-        "{:02}:{:02}:{:02}",
-        time.hour(),
-        time.minute(),
-        time.second()
-    )
 }
 
 /// Register the typed-literal reading on `connection`, so a statement the rewriting below has
@@ -246,7 +120,9 @@ fn temporal_value(context: &Context<'_>) -> ::rusqlite::Result<Value> {
         ValueRef::Null => Ok(Value::Null),
         ValueRef::Text(bytes) => {
             let text = String::from_utf8_lossy(bytes).into_owned();
-            match target.value_of(&text) {
+            // The literal's own precision is the digits its text carries, which is what
+            // rendering it with none asked for answers.
+            match target.value_of(&text, None) {
                 Some(value) => Ok(Value::Text(value)),
                 None => Err(refused(not_a_literal(&text, target))),
             }
@@ -309,18 +185,16 @@ fn reading_of(expression: &Expr) -> Option<Expr> {
     let Expr::TypedString(typed) = expression else {
         return None;
     };
-    let target = Temporal::of(&typed.data_type)?;
     // Only a literal written as TEXT is one of these: the type name in front of a number or a
     // keyword is no date/time literal of Athena's grammar.
-    if !matches!(
-        typed.value.value,
-        SqlValue::SingleQuotedString(..)
-            | SqlValue::DoubleQuotedString(..)
-            | SqlValue::EscapedStringLiteral(..)
-            | SqlValue::UnicodeStringLiteral(..)
-    ) {
-        return None;
-    }
+    let text = match &typed.value.value {
+        SqlValue::SingleQuotedString(text)
+        | SqlValue::DoubleQuotedString(text)
+        | SqlValue::EscapedStringLiteral(text)
+        | SqlValue::UnicodeStringLiteral(text) => text,
+        _ => return None,
+    };
+    let target = target_of(&typed.data_type, text)?;
     // Built by PARSING the call, over the literal as it was written: the text reaches the
     // reading as the one string the statement carried, so nothing re-quotes it on the way.
     let call = format!(
@@ -511,7 +385,7 @@ mod tests {
         for (named, text, value) in &cases {
             let target = Temporal::by_name(named)
                 .unwrap_or_else(|| panic!("case {named:?}: the type must be one read here"));
-            let actual = target.value_of(text);
+            let actual = target.value_of(text, None);
             assert_eq!(
                 actual.as_deref(),
                 *value,

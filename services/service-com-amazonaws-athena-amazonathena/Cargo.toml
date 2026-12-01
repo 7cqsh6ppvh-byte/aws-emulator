@@ -53,11 +53,15 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # functions of this crate's own on each connection — the exact-decimal reading of a value
 # (`state::query_engine::exact_decimal`), the checked reading of a cast
 # (`state::query_engine::strict_casts`), the reading of a typed date/time literal
-# (`state::query_engine::typed_literals`), the aggregates of Athena's own SQL library
-# (`state::query_engine::trino_aggregates`), that library's date/time readings
-# (`state::query_engine::trino_datetime`) and its collection readings over a whole array or
-# map (`state::query_engine::trino_collections`) — each of which computes in this process over
-# the values it is handed and reaches nothing outside the database.
+# (`state::query_engine::typed_literals`), the reading of a cast to a date/time type
+# (`state::query_engine::temporal_casts`), the checked arithmetic of the exact-integer types
+# (`state::query_engine::checked_arithmetic`), the aggregates of Athena's own SQL library
+# (`state::query_engine::trino_aggregates`), that library's date/time, math, string,
+# regular-expression, JSON and calendar readings (`state::query_engine::trino_datetime`,
+# `trino_math`, `trino_strings`, `trino_regexp`, `trino_json`, `trino_calendar`) and its
+# collection readings over a whole array or map (`state::query_engine::trino_collections`) —
+# each of which computes in this process over the values it is handed and reaches nothing
+# outside the database.
 #
 # PINNED at 0.41, the release reviewed and built here: it is the first one whose
 # `libsqlite3-sys` (0.39) carries a SQLite C library without RUSTSEC-2026-0459 (a
@@ -82,7 +86,10 @@ rusqlite = { version = "0.41", features = [
 bigdecimal = "0.4"
 # `regex`: the pattern a `SHOW TABLES`/`SHOW VIEWS` statement narrows its answer by is
 # matched by the linear-time matcher the Data Catalog's own listings use, not by a
-# hand-rolled one.
+# hand-rolled one. The same matcher serves the regular-expression readings of Athena's SQL
+# library (`state::query_engine::trino_regexp`), where the pattern comes from the submitted
+# statement: that matcher has no backtracking at all, so a caller's pattern cannot drive the
+# match into exponential time, and the program one pattern may compile into is capped there.
 regex = "1.13"
 # `csv`: the objects under a table's location are DELIMITED TEXT, so the records and
 # fields a read decodes out of them are read by the maintained reader for that format
@@ -121,6 +128,13 @@ lz4_flex = "0.14"
 # microseconds from the epoch, and the calendar text a `date` or `timestamp` column holds it
 # as is read from a maintained date library rather than computed here.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# `chrono-tz`: Athena's SQL carries a ZONED instant (`current_timestamp`, a zone conversion,
+# `timestamp '… UTC'`), whose value is its instant together with the zone it is stated in — so
+# re-stating one in another zone needs that zone's offset AT that instant, which is the IANA
+# time-zone database. Taken from the maintained companion of the date library above rather than
+# hand-rolling a table of offsets; only the standard-library feature is enabled, so nothing
+# reads a zone file off the host.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # `StatementType` is read off the PARSE of the submitted SQL rather than off its leading
 # word, with the maintained parser this workspace already uses for caller-supplied SQL.
 sqlparser = { version = "0.59", features = ["visitor"] }

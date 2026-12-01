@@ -41,6 +41,11 @@ use crate::state::catalog_sql::statement::parse_statements;
 /// `super::table_functions`), so it is no name of Athena's own SQL.
 pub(super) const CAST_ARGUMENT_FUNCTION: &str = "__athena_cast_argument";
 
+/// The name of the reading that answers NULL for a value it cannot read instead of refusing,
+/// which is what the `TRY_CAST` form of the same cast asks for ([`super::try_casts`]); see
+/// [`CAST_ARGUMENT_FUNCTION`].
+pub(super) const CAST_ARGUMENT_OR_NULL_FUNCTION: &str = "__athena_cast_argument_or_null";
+
 /// How many arguments that function takes: the type the cast names, and the value.
 const CAST_ARGUMENT_ARGUMENTS: i32 = 2;
 
@@ -173,8 +178,24 @@ pub(super) fn register_strict_casts(connection: &::rusqlite::Connection) -> ::ru
         CAST_ARGUMENT_FUNCTION,
         CAST_ARGUMENT_ARGUMENTS,
         FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
-        checked_argument,
+        |context| checked_argument(context, Unreadable::Refuse),
+    )?;
+    connection.create_scalar_function(
+        CAST_ARGUMENT_OR_NULL_FUNCTION,
+        CAST_ARGUMENT_ARGUMENTS,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| checked_argument(context, Unreadable::Null),
     )
+}
+
+/// What a cast does with a value that is NOT a value of the type it names: fail the query, or
+/// answer NULL, which is what `TRY_CAST` is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unreadable {
+    /// Fail the query.
+    Refuse,
+    /// Answer NULL.
+    Null,
 }
 
 /// One value a cast is about to read, handed back unchanged when it IS a value of the named
@@ -184,7 +205,10 @@ pub(super) fn register_strict_casts(connection: &::rusqlite::Connection) -> ::ru
 /// holds as a number is one the cast can read. A value held as TEXT is the one that has to be
 /// read, which is exactly where this engine's own cast would answer a zero instead of
 /// failing. Binary data is a value of none of these types.
-fn checked_argument(context: &Context<'_>) -> ::rusqlite::Result<Value> {
+fn checked_argument(
+    context: &Context<'_>,
+    unreadable: Unreadable,
+) -> ::rusqlite::Result<Value> {
     if context.len() != 2 {
         return Err(refused(format!(
             "{CAST_ARGUMENT_FUNCTION} takes the name of a type and a value"
@@ -196,6 +220,12 @@ fn checked_argument(context: &Context<'_>) -> ::rusqlite::Result<Value> {
             "{CAST_ARGUMENT_FUNCTION} was handed {named:?}, which names no type it checks"
         )));
     };
+    // A value the named type does not hold is the caller's own mistake: the strict form fails
+    // the query on it and the `TRY_CAST` form answers NULL for it.
+    let unheld = |text: String| match unreadable {
+        Unreadable::Null => Ok(Value::Null),
+        Unreadable::Refuse => Err(refused(cannot_cast(&text, target))),
+    };
     match context.get_raw(1) {
         ValueRef::Null => Ok(Value::Null),
         // A value the engine already holds as a number is one the cast can read, as long as
@@ -205,18 +235,18 @@ fn checked_argument(context: &Context<'_>) -> ::rusqlite::Result<Value> {
             if target.holds_whole(number) {
                 return Ok(Value::Integer(number));
             }
-            Err(refused(cannot_cast(&number.to_string(), target)))
+            unheld(number.to_string())
         }
         ValueRef::Real(number) => {
             if target.holds_real(number) {
                 return Ok(Value::Real(number));
             }
-            Err(refused(cannot_cast(&number.to_string(), target)))
+            unheld(number.to_string())
         }
         ValueRef::Text(bytes) => {
             let text = String::from_utf8_lossy(bytes).into_owned();
             if !target.reads(&text) {
-                return Err(refused(cannot_cast(&text, target)));
+                return unheld(text);
             }
             // A BOOLEAN is the one type this engine has no reading of at all: its own cast
             // of a value to it is a numeric one, under which the WORD `true` is zero. So the
@@ -226,10 +256,7 @@ fn checked_argument(context: &Context<'_>) -> ::rusqlite::Result<Value> {
             }
             Ok(Value::Text(text))
         }
-        ValueRef::Blob(bytes) => Err(refused(cannot_cast(
-            &String::from_utf8_lossy(bytes),
-            target,
-        ))),
+        ValueRef::Blob(bytes) => unheld(String::from_utf8_lossy(bytes).into_owned()),
     }
 }
 
@@ -310,32 +337,37 @@ fn judged(expression: &mut Expr) -> bool {
     true
 }
 
-/// Whether `expression` is already a call of the check.
+/// Whether `expression` is already a call of the check, in either of its two forms.
 fn is_the_check(expression: &Expr) -> bool {
     let Expr::Function(function) = expression else {
         return false;
     };
-    function
-        .name
-        .0
-        .last()
-        .is_some_and(|part| part.to_string() == CAST_ARGUMENT_FUNCTION)
+    function.name.0.last().is_some_and(|part| {
+        let named = part.to_string();
+        named == CAST_ARGUMENT_FUNCTION || named == CAST_ARGUMENT_OR_NULL_FUNCTION
+    })
 }
 
-/// The call that judges `argument` against `target` before a cast reads it.
-fn check_of(target: Target, argument: Expr) -> Expr {
+/// The NAME a refusal names the type `data_type` by, where a cast to it is checked here — which
+/// is what the rewriting of the `TRY_CAST` form names the reading with
+/// ([`super::try_casts`]).
+pub(super) fn checked_target(data_type: &DataType) -> Option<&'static str> {
+    Target::of(data_type).map(Target::named)
+}
+
+/// The call that judges `argument` against the type `named`, under the reading `function`:
+/// either the one that fails the query or the one that answers NULL.
+pub(super) fn call_of(function: &str, named: &str, argument: Expr) -> Expr {
     let unnamed = |expression: Expr| FunctionArg::Unnamed(FunctionArgExpr::Expr(expression));
     Expr::Function(Function {
-        name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new(
-            CAST_ARGUMENT_FUNCTION,
-        ))]),
+        name: ObjectName(vec![ObjectNamePart::Identifier(Ident::new(function))]),
         uses_odbc_syntax: false,
         parameters: FunctionArguments::None,
         args: FunctionArguments::List(FunctionArgumentList {
             duplicate_treatment: None,
             args: vec![
                 unnamed(Expr::Value(
-                    SqlValue::SingleQuotedString(target.named().to_string()).with_empty_span(),
+                    SqlValue::SingleQuotedString(named.to_string()).with_empty_span(),
                 )),
                 unnamed(argument),
             ],
@@ -346,6 +378,11 @@ fn check_of(target: Target, argument: Expr) -> Expr {
         over: None,
         within_group: Vec::new(),
     })
+}
+
+/// The call that judges `argument` against `target` before a cast reads it.
+fn check_of(target: Target, argument: Expr) -> Expr {
+    call_of(CAST_ARGUMENT_FUNCTION, target.named(), argument)
 }
 
 #[cfg(test)]
