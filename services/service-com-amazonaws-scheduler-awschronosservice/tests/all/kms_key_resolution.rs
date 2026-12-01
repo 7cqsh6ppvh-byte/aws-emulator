@@ -51,7 +51,10 @@ const OCCURRENCE_IN: u64 = 3_600;
 /// The emulator: EventBridge Scheduler, the service its targets live in, IAM, and — when
 /// `with_kms` — KMS, on ONE engine, the shape `core/router/src/lib.rs` mounts them in. The
 /// suite that leaves KMS out is the one where the lookup establishes nothing.
-fn emulator_with_kms(with_kms: bool) -> MultiServiceRouter {
+///
+/// The ONE construction of that router this crate keeps: the suite about what a write is held
+/// to WITHOUT a lookup ([`crate::kms_key_arn_field_bounds`]) mounts the same services.
+pub(crate) fn emulator_with_kms(with_kms: bool) -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);

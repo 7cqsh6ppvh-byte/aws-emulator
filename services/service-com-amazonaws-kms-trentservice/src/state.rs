@@ -1195,36 +1195,14 @@ pub fn not_a_key_arn_message(requested: &str) -> String {
 /// It is what separates the two refusals a failed `KeyId` lookup answers: a well-formed
 /// id names a key this endpoint could have held ([`key_not_found_message`]), while a value
 /// that is no key id at all is reported as an invalid one
-/// ([`invalid_key_id_message`]). The version nibble of a UUID is deliberately NOT
-/// required: KMS reads the TEXT FORM of the identifier, not which UUID version produced
-/// it. That form is checked here rather than through `uuid`'s own parse, which also
-/// accepts the hyphen-less and `urn:` spellings of the same value — forms a `KeyId` of a
-/// key this service minted never takes.
+/// ([`invalid_key_id_message`]).
+///
+/// The FORM itself is the tree's one statement of it
+/// ([`::service_common::kms_key::names_a_key_id`]), shared with the services that resolve a
+/// caller-supplied key identifier and have to know whether it names anything this service
+/// could hold at all, so no two of them read a key id differently.
 pub fn names_a_key_id(key_id: &str) -> bool {
-    if let Some(hex) = key_id.strip_prefix(MULTI_REGION_KEY_ID_PREFIX) {
-        return hex.len() == MULTI_REGION_KEY_ID_HEX_LEN && is_hex(hex);
-    }
-    let groups: Vec<&str> = key_id.split('-').collect();
-    groups.len() == UUID_GROUP_LENGTHS.len()
-        && groups
-            .iter()
-            .zip(UUID_GROUP_LENGTHS)
-            .all(|(group, len)| group.len() == len && is_hex(group))
-}
-
-/// The lengths of the hexadecimal groups of a UUID's hyphenated text form, which is the
-/// form of a single-Region key id ([`mint_key_id`]).
-const UUID_GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
-
-/// How many hexadecimal characters follow [`MULTI_REGION_KEY_ID_PREFIX`] in a
-/// multi-Region key id ([`mint_key_id`]).
-const MULTI_REGION_KEY_ID_HEX_LEN: usize = 32;
-
-/// Whether every character of `text` is a hexadecimal digit, in either case: a key id is
-/// minted in lowercase, but which case a caller sends an identifier in is not what makes
-/// it a key id.
-fn is_hex(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+    ::service_common::kms_key::names_a_key_id(key_id)
 }
 
 /// Whether `identifier` is the KEY ARN of a KMS key:

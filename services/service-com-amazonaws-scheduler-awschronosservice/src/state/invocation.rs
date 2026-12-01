@@ -1019,10 +1019,15 @@ async fn perform(
     };
     // The role is assumed BEFORE anything is invoked: "EventBridge Scheduler will
     // use [this role] for this target when the schedule is invoked", so a role this
-    // account no longer holds, or one whose trust policy no longer admits the
-    // scheduler, invokes nothing.
-    if let Some(refusal) =
-        super::execution_role_violation(callback, &pending.region, &pending.target.role_arn).await
+    // account no longer holds, or one whose trust policy no longer grants the
+    // scheduler the assume this schedule's group calls for, invokes nothing.
+    if let Some(refusal) = super::execution_role_violation(
+        callback,
+        &pending.region,
+        &super::schedule_group_arn(&pending.region, &pending.group),
+        &pending.target.role_arn,
+    )
+    .await
     {
         return Attempt::Failed(withheld(ACCESS_DENIED_CODE, refusal));
     }

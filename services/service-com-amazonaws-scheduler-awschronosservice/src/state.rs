@@ -653,7 +653,8 @@ pub fn iam_state<Eng: Send + Sync + 'static>(
 }
 
 /// What AWS answers when a schedule's execution role cannot be assumed — the
-/// role does not exist, or its trust policy does not admit Scheduler.
+/// role does not exist, or its trust policy does not grant Scheduler the assume this
+/// schedule's invocations would make.
 pub const EXECUTION_ROLE_REFUSAL: &str =
     "The execution role you provide must allow AWS EventBridge Scheduler to assume the role.";
 
@@ -661,63 +662,96 @@ pub const EXECUTION_ROLE_REFUSAL: &str =
 /// account: everything after the last `/`, so a role under a path
 /// (`:role/service-role/<name>`) resolves to the name IAM holds it under.
 ///
+/// The reading itself is the tree's one reading of a caller-supplied IAM ARN
+/// ([`::service_common::iam_role::role_name`]), so every service that resolves such a
+/// value agrees about which entity it names.
+///
 /// `None` when the value is not an IAM role ARN of this account — a malformed
 /// ARN (which the modelled `@pattern` on `Target$RoleArn` has already refused by
 /// the time a handler runs) or one naming another account, whose roles this
 /// account's Scheduler cannot assume ("the execution role must be in the same
 /// account as the schedule", EventBridge Scheduler's execution-role reference).
 fn iam_role_name(role_arn: &str) -> Option<&str> {
-    let mut fields = role_arn.splitn(6, ':');
-    let (
-        Some("arn"),
-        Some(_partition),
-        Some("iam"),
-        Some(""),
-        Some(account),
-        Some(resource),
-    ) = (
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-        fields.next(),
-    )
-    else {
-        return None;
-    };
-    if account != ::engine::emulator_account_id() {
-        return None;
-    }
-    let name = resource.strip_prefix("role/")?.rsplit('/').next()?;
-    (!name.is_empty()).then_some(name)
+    ::service_common::iam_role::role_name(role_arn)
 }
 
-/// Whether an IAM trust-policy document lets `principal` assume the role.
+/// The condition key naming the RESOURCE a service assumes a role ON BEHALF OF, which
+/// for this service is the schedule GROUP the schedule being invoked belongs to: AWS
+/// publishes it for exactly the confused-deputy guard an execution role's trust policy is
+/// written with, so a trust scoped to one group's ARN is decided against the group the
+/// write is really for.
+const SOURCE_ARN_KEY: &str = "aws:SourceArn";
+
+/// The condition key naming the ACCOUNT that resource belongs to — the coarser half of
+/// the same guard, which the trust policies AWS documents for this service state beside
+/// the source ARN.
+const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
+
+/// The condition context ONE such assume carries: the schedule group the invocation is
+/// for ([`SOURCE_ARN_KEY`]) and the account that group belongs to
+/// ([`SOURCE_ACCOUNT_KEY`]). The account is the group ARN's own, read through the ONE ARN
+/// parse, and nothing else is filled in — a clause over a key this assume does not carry
+/// is left undecided by the shared evaluator rather than guessed at.
+fn assume_context(group_arn: &str) -> [(String, String); 2] {
+    let account = ::service_common::arn::parse(group_arn)
+        .map(|arn| arn.account.to_string())
+        .filter(|account| !account.is_empty())
+        .unwrap_or_else(|| ::engine::emulator_account_id().to_string());
+    [
+        (SOURCE_ARN_KEY.to_string(), group_arn.to_string()),
+        (SOURCE_ACCOUNT_KEY.to_string(), account),
+    ]
+}
+
+/// Whether an IAM trust-policy document grants `principal` the ONE assume described by
+/// `context` on the role `role_arn`.
 ///
 /// The rule is IAM's, so it is read through the ONE evaluator every service that resolves
 /// a caller-supplied execution role shares (`service_common::iam_trust_policy`): a
 /// statement is about the call when it names the principal and the `sts:AssumeRole` action
-/// (either member being one string or a list, compared case-insensitively), an explicit
-/// `Deny` wins over any `Allow`, and the document is percent-decoded before it is parsed.
+/// (either member being one string or a list), its `Condition` is decided against the keys
+/// THIS assume carries — so each operator is applied on its own terms and a clause the
+/// assume cannot be shown to satisfy is no grant — an explicit `Deny` about this very
+/// assume wins over any `Allow`, and the document is percent-decoded before it is parsed.
 ///
 /// A document this emulator cannot read as a policy is not one Scheduler can act on, so it
-/// does not admit the assume — the refusal a resolved role with no readable grant earns.
-fn trust_policy_admits(document: &str, principal: &str) -> bool {
-    ::service_common::iam_trust_policy::admits_service_principal(document, principal)
-        .unwrap_or(false)
+/// does not grant the assume — the refusal a resolved role with no readable grant earns.
+fn trust_policy_grants(
+    document: &str,
+    principal: &str,
+    role_arn: &str,
+    context: &[(String, String)],
+) -> bool {
+    ::service_common::iam_trust_policy::grants_service_principal(
+        document, principal, role_arn, context,
+    )
+    .unwrap_or(false)
 }
 
-/// Refuse a target whose execution role EventBridge Scheduler could not assume.
+/// Refuse a target whose execution role EventBridge Scheduler could not assume FOR THE
+/// SCHEDULE the write or the occurrence is about.
 ///
 /// `Target$RoleArn` is "the IAM role that EventBridge Scheduler will use for this target
 /// when the schedule is invoked", so the role is resolved on EVERY write that states one —
 /// a CREATE and a full-replace UPDATE alike, each refused with 400 `ValidationException`
-/// and changing nothing unless the role exists in this account and its trust policy lets
-/// the Scheduler service principal assume it — and again at each OCCURRENCE
-/// ([`invocation`]), where a role that can no longer be assumed leaves the invocation
-/// undelivered. A schedule left on a role that has since been deleted is still re-pointed
-/// by an update, because the role the update STATES is what is resolved.
+/// and changing nothing unless the role exists in this account and its trust policy grants
+/// the Scheduler service principal the assume this schedule's invocations would make — and
+/// again at each OCCURRENCE ([`invocation`]), where a role that can no longer be assumed
+/// leaves the invocation undelivered. A schedule left on a role that has since been deleted
+/// is still re-pointed by an update, because the role the update STATES is what is resolved.
+///
+/// The assume is for ONE schedule group, not for the account at large: Scheduler presents
+/// the confused-deputy keys of the work it is taking the role on for — `aws:SourceArn`,
+/// whose value is the ARN of the schedule GROUP the schedule belongs to, and
+/// `aws:SourceAccount` — so a statement's `Condition` is part of its grant
+/// ([`assume_context`]). A role trusted for one group cannot be assumed for another, a
+/// `StringEquals` clause is satisfied only by the group ARN it spells character for
+/// character, and a `Deny` conditioned on one group withholds nothing from a schedule in
+/// any other, which is IAM's per-request reading of a policy rather than a property of the
+/// document as a whole.
+///
+/// `group_arn` is therefore the ARN of the group the schedule being resolved sits in
+/// ([`schedule_group_arn`]).
 ///
 /// IAM is reached the way one emulated service reaches another's API: through the
 /// in-process callback ([`smithy_server_runtime::OperationContext::callback`]), so the
@@ -735,6 +769,7 @@ fn trust_policy_admits(document: &str, principal: &str) -> bool {
 pub async fn execution_role_violation(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
+    group_arn: &str,
     role_arn: &str,
 ) -> Option<String> {
     let Some(role_name) = iam_role_name(role_arn) else {
@@ -771,11 +806,17 @@ pub async fn execution_role_violation(
         .await;
     match answer {
         Ok(output) => {
+            let context = assume_context(group_arn);
             let trusted = output
                 .role()
                 .and_then(::aws_sdk_iam::types::Role::assume_role_policy_document)
                 .is_some_and(|document| {
-                    trust_policy_admits(document, SCHEDULER_SERVICE_PRINCIPAL)
+                    trust_policy_grants(
+                        document,
+                        SCHEDULER_SERVICE_PRINCIPAL,
+                        role_arn,
+                        &context,
+                    )
                 });
             (!trusted).then(|| EXECUTION_ROLE_REFUSAL.to_string())
         }

@@ -21,6 +21,24 @@
 //! refuses a write — an emulator assembled without a KMS to ask, a fault, a key of another
 //! account — because a refusal has to be grounded in what KMS said.
 //!
+//! ## Only an identifier that could name a key is resolved at all
+//!
+//! This member's `@pattern` is WIDER than the identifiers AWS KMS issues: it admits any
+//! `[0-9a-zA-Z-_]*` after `key/` or `alias/`, up to the member's own 2048 characters. A value
+//! inside that expression but outside the forms KMS holds a key or an alias under names no
+//! key KMS could ever have had (`service_common::kms_key::could_name_a_key`, the tree's one
+//! reading of those forms), so there is no reference to resolve: such a value is accepted on
+//! the member's modelled constraints alone, and what a client can rely on being refused for
+//! it stays the modelled bound (a value past `@length` 2048 is refused at the request
+//! boundary with that constraint's own sentence, whatever it spells). Nothing is refused on a
+//! lookup whose answer could only ever have been "not found", which is the same rule the
+//! lookup itself follows: a refusal has to be grounded in a fact about the key.
+//!
+//! Which values this service then accepts WITHOUT resolving them is its own reading, exactly
+//! as the lookup's non-answers are: a service whose own member admits only the forms KMS
+//! issues has nothing to ask first, and one that refuses on a value KMS holds nothing under
+//! whatever its form keeps doing so.
+//!
 //! The same reference is resolved by the UPDATE as by the create, because both state the
 //! schedule's whole configuration: an update stating a key that is not there is refused with
 //! the same sentence and leaves the stored schedule — key included — exactly as the last
@@ -42,7 +60,8 @@ pub fn kms_key_refusal(kms_key_arn: &str) -> String {
 
 /// Refuse a write whose `KmsKeyArn` names a key KMS answers this account and Region hold
 /// none of — and `None` for a write that states no key at all, which asks for no customer
-/// managed key and so has nothing to resolve.
+/// managed key and so has nothing to resolve, or whose value names no key KMS could hold
+/// (see the module docs), which has nothing to resolve either.
 ///
 /// `region` is the Region the request was signed for, which is where a key lives whose
 /// identifier carries no Region of its own; a key named by an ARN is resolved in the Region
@@ -55,7 +74,80 @@ pub async fn kms_key_violation(
     kms_key_arn: Option<&str>,
 ) -> Option<String> {
     let key_arn = kms_key_arn.filter(|arn| !arn.is_empty())?;
+    if !::service_common::kms_key::could_name_a_key(key_arn) {
+        return None;
+    }
     ::service_common::kms_key::key_is_absent(ctx, region, key_arn)
         .await
         .then(|| kms_key_refusal(key_arn))
+}
+
+#[cfg(test)]
+mod tests {
+    /// RULE: a `KmsKeyArn` is resolved against KMS only where it names a key or an alias
+    /// that service could hold; a value this member's own `@pattern` admits but KMS issues
+    /// no identifier of that form has nothing to resolve.
+    ///
+    /// The forms themselves are the shared reading's, tested over the whole class there;
+    /// what is pinned here is that THIS member's values are read under it. The rows differ
+    /// along which KIND of resource the ARN names (key, alias), the FORM of the identifier,
+    /// and its SIZE — including the longest value the member admits at all.
+    #[test]
+    fn only_an_identifier_kms_issues_names_a_key_to_resolve() {
+        let account = ::engine::emulator_account_id();
+        let arn = |resource: &str| format!("arn:aws:kms:us-west-2:{account}:{resource}");
+        // (case, the value the member carries, whether there is a key to resolve)
+        let rows: Vec<(&str, String, bool)> = vec![
+            (
+                "a single-Region key id",
+                arn("key/1234abcd-12ab-34cd-56ef-1234567890ab"),
+                true,
+            ),
+            (
+                "a multi-Region key id",
+                arn("key/mrk-1234abcd12ab34cd56ef1234567890ab"),
+                true,
+            ),
+            ("an alias name", arn("alias/finance"), true),
+            ("a key id of a single word", arn("key/absent-key"), false),
+            ("no key id at all", arn("key/"), false),
+            (
+                "a key id that is not hexadecimal",
+                arn("key/zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"),
+                false,
+            ),
+            // The member's own pattern admits any run of `[0-9a-zA-Z-_]` up to its 2048
+            // characters, so the longest value it takes is still no key id.
+            (
+                "a key id padded to the member's whole length",
+                {
+                    let prefix = arn("key/");
+                    format!("{prefix}{}", "a".repeat(MAX_KMS_KEY_ARN - prefix.len()))
+                },
+                false,
+            ),
+            (
+                "an alias name longer than KMS holds an alias under",
+                {
+                    let prefix = arn("alias/");
+                    format!("{prefix}{}", "a".repeat(MAX_KMS_KEY_ARN - prefix.len()))
+                },
+                false,
+            ),
+        ];
+
+        for (case, identifier, expected) in rows {
+            let resolvable = ::service_common::kms_key::could_name_a_key(&identifier);
+            assert_eq!(
+                resolvable, expected,
+                "case {case:?}: expected a key to resolve={expected}, got {resolvable} for a \
+                 value of {} characters",
+                identifier.len()
+            );
+        }
+    }
+
+    /// The member's modelled maximum length (`KmsKeyArn`, `@length(min: 1, max: 2048)`),
+    /// which is the widest value the rows above can be written to.
+    const MAX_KMS_KEY_ARN: usize = 2048;
 }

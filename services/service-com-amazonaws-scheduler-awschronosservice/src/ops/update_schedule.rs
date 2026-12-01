@@ -309,13 +309,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so the execution role it names is resolved against IAM exactly as the create
         // resolves it: EventBridge Scheduler resolves the role on every write that states
         // one, so an update naming a role this account does not hold — or one whose trust
-        // policy does not let Scheduler assume it — is refused before the stored schedule
-        // is touched, and the schedule keeps the role the last accepted write left on it.
-        // The lookup runs before the store is locked: the guard is not held across an
-        // await.
+        // policy does not grant Scheduler the assume this schedule's invocations would
+        // make — is refused before the stored schedule is touched, and the schedule keeps
+        // the role the last accepted write left on it. The assume is for the schedule's
+        // own group, as it is on the create. The lookup runs before the store is locked:
+        // the guard is not held across an await.
         if let Some(message) = crate::state::execution_role_violation(
             ctx.callback(),
             &crate::state::request_region(ctx.parts()),
+            &crate::state::schedule_group_arn(
+                &crate::state::request_region(ctx.parts()),
+                &group_name,
+            ),
             &input.target.role_arn,
         )
         .await

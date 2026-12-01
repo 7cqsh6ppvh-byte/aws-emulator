@@ -289,13 +289,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // EventBridge Scheduler resolves the execution role on every write that
-        // states one, so a role this account does not hold — or one that does not
-        // let Scheduler assume it — is refused here, before anything is
-        // persisted. The IAM lookup runs before the store is locked: the guard is
-        // not held across an await.
-        if let Some(message) =
-            crate::state::execution_role_violation(ctx.callback(), &region, &input.target.role_arn)
-                .await
+        // states one, so a role this account does not hold — or one whose trust policy
+        // does not grant Scheduler the assume THIS schedule's invocations would make — is
+        // refused here, before anything is persisted. The assume is for the schedule's own
+        // group, which is the resource the confused-deputy keys of a trust policy name.
+        // The IAM lookup runs before the store is locked: the guard is not held across an
+        // await.
+        if let Some(message) = crate::state::execution_role_violation(
+            ctx.callback(),
+            &region,
+            &crate::state::schedule_group_arn(&region, &group_name),
+            &input.target.role_arn,
+        )
+        .await
         {
             return Err(
                 CreateScheduleErrorModeled::ValidationException(ValidationException { message })

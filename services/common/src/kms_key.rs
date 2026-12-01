@@ -24,6 +24,10 @@
 //! would still perform a cryptographic operation with ([`key_use_refusal`]) — the question a
 //! service asks before it stores an encryption configuration it will have to encrypt under.
 //!
+//! Ahead of both sits the question that needs no lookup: whether the identifier names anything
+//! KMS has or could ever have had ([`could_name_a_key`]), which a service whose own member
+//! admits values wider than the forms KMS issues asks before it resolves one.
+//!
 //! The copies that predate this module — `state::kms_key` in
 //! `service-com-amazonaws-pipes-pipes`, `service-com-amazonaws-kinesis-kinesis-20131202` and
 //! `service-com-amazonaws-elasticache-amazonelasticachev9`, the key-state reading and its prose
@@ -107,6 +111,103 @@ fn endpoint_holding(
         .and_then(|arn| crate::arn::region_label(arn.region))
         .unwrap_or(request_region);
     kms_client(ctx, region)
+}
+
+/// The resource type of a KMS KEY ARN, which the key id follows.
+const KEY_RESOURCE_PREFIX: &str = "key/";
+
+/// What every KMS ALIAS NAME opens with, which is also the resource type of an alias ARN.
+const ALIAS_PREFIX: &str = "alias/";
+
+/// The hexadecimal group lengths of a UUID's hyphenated text form, which is the form of a
+/// single-Region KMS key id (`1234abcd-12ab-34cd-56ef-1234567890ab`, as the key service
+/// documents one).
+const KEY_ID_GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
+
+/// What the key id of a MULTI-REGION KMS key opens with
+/// (`mrk-1234abcd12ab34cd56ef1234567890ab`, the other form a key id takes).
+const MULTI_REGION_KEY_ID_PREFIX: &str = "mrk-";
+
+/// How many hexadecimal characters follow [`MULTI_REGION_KEY_ID_PREFIX`] in a multi-Region
+/// key id.
+const MULTI_REGION_KEY_ID_HEX_LEN: usize = 32;
+
+/// Longest alias name AWS KMS holds an alias under, the [`ALIAS_PREFIX`] included: the
+/// `@length(1, 256)` of the key service's `AliasNameType`
+/// (`smithy_query(query="shape", shape="AliasNameType")` of that service's model).
+const MAX_ALIAS_NAME_LEN: usize = 256;
+
+/// Whether `key_id` has the form of a key id AWS KMS ISSUES: the hyphenated 8-4-4-4-12
+/// hexadecimal text of a UUID for a single-Region key, and [`MULTI_REGION_KEY_ID_PREFIX`]
+/// followed by 32 hexadecimal characters for a multi-Region one.
+///
+/// The ONE statement of that form, for the service that mints key ids — which tells a key it
+/// could have held from an identifier it never issued when it words a failed lookup — and for
+/// a service that resolves a caller-supplied identifier and has to know whether there is
+/// anything to resolve at all ([`could_name_a_key`]).
+///
+/// The version nibble of the UUID form is deliberately NOT required: what is read here is the
+/// TEXT FORM of an identifier, not which UUID version produced it. That form is checked
+/// directly rather than through `uuid`'s own parse, which also accepts the hyphen-less and
+/// `urn:` spellings of the same value — forms a key id KMS issues never takes.
+#[must_use]
+pub fn names_a_key_id(key_id: &str) -> bool {
+    if let Some(hex) = key_id.strip_prefix(MULTI_REGION_KEY_ID_PREFIX) {
+        return hex.len() == MULTI_REGION_KEY_ID_HEX_LEN && is_hexadecimal(hex);
+    }
+    let groups: Vec<&str> = key_id.split('-').collect();
+    groups.len() == KEY_ID_GROUP_LENGTHS.len()
+        && groups
+            .iter()
+            .zip(KEY_ID_GROUP_LENGTHS)
+            .all(|(group, length)| group.len() == length && is_hexadecimal(group))
+}
+
+/// Whether `alias_name` is an alias name AWS KMS HOLDS an alias under: `alias/<name>`, within
+/// the `@length(1, 256)` of the key service's `AliasNameType` and naming something after the
+/// prefix.
+#[must_use]
+pub fn names_an_alias_name(alias_name: &str) -> bool {
+    alias_name
+        .strip_prefix(ALIAS_PREFIX)
+        .is_some_and(|name| !name.is_empty())
+        && alias_name.len() <= MAX_ALIAS_NAME_LEN
+}
+
+/// Whether `identifier` names a key or an alias AWS KMS COULD hold — in any of the forms a
+/// key identifier takes: a key id, a key ARN, `alias/<name>` and an alias ARN.
+///
+/// It is NOT the question [`key_is_absent`] answers. That one asks KMS whether a key is
+/// there; this one asks whether the identifier names anything KMS has or could ever have had
+/// ([`names_a_key_id`], [`names_an_alias_name`]), which is answered from the value alone and
+/// without a lookup. A service whose own member admits identifiers WIDER than the forms KMS
+/// issues — a `@pattern` that takes any run of characters after `key/`, say — asks this first,
+/// because a value outside those forms is a reference with nothing to resolve rather than a
+/// key that is missing, and a lookup whose answer could only ever have been "not found"
+/// grounds no refusal. What a service then DOES about such a value is its own, exactly as for
+/// the lookup itself.
+#[must_use]
+pub fn could_name_a_key(identifier: &str) -> bool {
+    let (is_arn, resource) = match crate::arn::parse(identifier) {
+        Some(arn) => (true, arn.resource),
+        None => (false, identifier),
+    };
+    if resource.starts_with(ALIAS_PREFIX) {
+        return names_an_alias_name(resource);
+    }
+    match resource.strip_prefix(KEY_RESOURCE_PREFIX) {
+        Some(key_id) => names_a_key_id(key_id),
+        // A key ARN names its key under `key/<id>`, so an ARN whose resource is neither that
+        // nor an alias names no key; a value that is NOT an ARN may be the key id itself.
+        None => !is_arn && names_a_key_id(resource),
+    }
+}
+
+/// Whether every character of `text` is a hexadecimal digit, in either case — and `text` is
+/// not empty. A key id is minted in lowercase, but which case a caller sends an identifier in
+/// is not what makes it a key id.
+fn is_hexadecimal(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 /// The `KeyState` of a key that can perform a cryptographic operation.
@@ -265,6 +366,100 @@ pub fn kms_client(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// RULE: an identifier names a key or an alias KMS could hold only in the forms KMS
+    /// ISSUES one under — a key id as the hyphenated hexadecimal text of a UUID or
+    /// `mrk-` and 32 hexadecimal characters, an alias name within its own published
+    /// length — in any of the four spellings a key identifier takes.
+    ///
+    /// The rows differ along what the rule generalises over: the SPELLING (a bare key id,
+    /// a key ARN, a bare alias, an alias ARN), the FORM of the id (single-Region,
+    /// multi-Region, neither), its SIZE (at the published bound and one past it) and the
+    /// characters it is written with.
+    #[test]
+    fn only_the_forms_kms_issues_could_name_a_key() {
+        let arn = |resource: &str| format!("arn:aws:kms:us-west-2:000000000000:{resource}");
+        // (case, identifier, whether it could name a key KMS holds)
+        let rows: Vec<(&str, String, bool)> = vec![
+            (
+                "a bare single-Region key id",
+                "1234abcd-12ab-34cd-56ef-1234567890ab".to_string(),
+                true,
+            ),
+            (
+                "the same id in upper case",
+                "1234ABCD-12AB-34CD-56EF-1234567890AB".to_string(),
+                true,
+            ),
+            (
+                "a bare multi-Region key id",
+                "mrk-1234abcd12ab34cd56ef1234567890ab".to_string(),
+                true,
+            ),
+            (
+                "a key ARN naming a single-Region key id",
+                arn("key/1234abcd-12ab-34cd-56ef-1234567890ab"),
+                true,
+            ),
+            (
+                "a key ARN naming a multi-Region key id",
+                arn("key/mrk-1234abcd12ab34cd56ef1234567890ab"),
+                true,
+            ),
+            ("a bare alias", "alias/finance".to_string(), true),
+            ("an alias ARN", arn("alias/finance"), true),
+            (
+                "an alias name at its published length",
+                format!("alias/{}", "a".repeat(MAX_ALIAS_NAME_LEN - ALIAS_PREFIX.len())),
+                true,
+            ),
+            (
+                "an alias name one character past it",
+                format!(
+                    "alias/{}",
+                    "a".repeat(MAX_ALIAS_NAME_LEN - ALIAS_PREFIX.len() + 1)
+                ),
+                false,
+            ),
+            ("an alias naming nothing", "alias/".to_string(), false),
+            (
+                "a key id whose groups are the wrong lengths",
+                "1234abcd-12ab-34cd-56ef-12345".to_string(),
+                false,
+            ),
+            (
+                "a key id that is not hexadecimal",
+                "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz".to_string(),
+                false,
+            ),
+            (
+                "a multi-Region key id one character short",
+                "mrk-1234abcd12ab34cd56ef123456789".to_string(),
+                false,
+            ),
+            ("a word that is no identifier", "absent-key".to_string(), false),
+            (
+                "a key ARN padded with a character no key id holds",
+                arn(&format!("key/{}", "a".repeat(1_900))),
+                false,
+            ),
+            (
+                "an ARN whose resource is neither a key nor an alias",
+                arn("1234abcd-12ab-34cd-56ef-1234567890ab"),
+                false,
+            ),
+        ];
+
+        for (case, identifier, expected) in rows {
+            let could = could_name_a_key(&identifier);
+            assert_eq!(
+                could, expected,
+                "case {case:?}: expected could-name-a-key={expected}, got {could} for an \
+                 identifier of {} characters",
+                identifier.len()
+            );
+        }
+    }
 
     /// RULE: the sentence a key-state refusal states is the key's ARN, the state as its own
     /// lowercased words, and a full stop — one row per `KeyState` value a key can be reported
