@@ -312,6 +312,12 @@ mod store_access;
 mod model_identifiers;
 pub use model_identifiers::*;
 
+/// How an identifier that names no JOB of this account is refused: which values this
+/// service reads as the job's own ARN, and the sentences it answers for one it cannot read
+/// as a job of the account and Region the request addresses.
+mod job_identifiers;
+pub use job_identifiers::*;
+
 /// The Automated Reasoning policy family: its quotas, statuses, spans, refusal sentences
 /// and stored records.
 mod automated_reasoning_policies;

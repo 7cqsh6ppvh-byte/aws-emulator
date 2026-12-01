@@ -16,7 +16,11 @@
 //! straight after the start still sees the status the start accepted, and one polling the
 //! workflow while it builds reads each processing status in turn.
 //!
-//! An ARN naming no policy of this account is refused with `ResourceNotFoundException`, a
+//! An ARN naming no policy of this account is refused with `ResourceNotFoundException`, an
+//! ARN carrying the `:<version>` suffix the shared shape admits is refused with
+//! `ValidationException` ahead of that lookup (a build runs on the policy's draft, so a
+//! frozen version is not something it can be started on,
+//! [`crate::state::policy_arn_carries_version_message`]), a
 //! `sourceContent` that is not content the requested `buildWorkflowType` is built from is
 //! refused with `ValidationException` ([`content_matches_workflow_type`]), a
 //! policy one build workflow is still working on is refused with `ResourceInUseException`
@@ -178,15 +182,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
+        // A build runs on the policy's DRAFT, so the ARN this operation takes is the
+        // policy's own: the `:<version>` suffix `AutomatedReasoningPolicyArn` also admits
+        // names a frozen snapshot, which is not something a build can be started on. The
+        // suffix is refused as the unsupported identifier it is, ahead of resolving the
+        // policy, so a caller that sent one is told to drop it rather than told its policy
+        // is missing.
+        if crate::state::policy_arn_carries_version(&input.policy_arn) {
+            return Err(
+                StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::policy_arn_carries_version_message(
+                            &input.policy_arn,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The ARN is matched as the caller spelled it, exactly as
-        // `GetAutomatedReasoningPolicy` matches it, so an ARN of another region and a
-        // versioned ARN of a version nothing has minted both name no policy to build.
+        // `GetAutomatedReasoningPolicy` matches it, so an ARN of another region names no
+        // policy to build.
+        //
+        // The sentence is the one this service words that error class with for a call that
+        // acts on the POLICY ITSELF ([`crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE`],
+        // recorded for this start as it is for the update and the delete of the policy) —
+        // not the one the calls that address a CHILD of the policy answer, which is a
+        // different wording of the same class.
         if store.automated_reasoning_policy(&input.policy_arn).is_none() {
             return Err(
                 StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         message: Some(
-                            crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND.to_string(),
+                            crate::state::AUTOMATED_REASONING_POLICY_NOT_FOUND_ON_WRITE
+                                .to_string(),
                         ),
                     },
                 )

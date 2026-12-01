@@ -206,15 +206,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A version is cut from the policy's DRAFT, so the ARN this operation takes is the
         // policy's own; the `:<version>` suffix `AutomatedReasoningPolicyArn` also admits
-        // names a snapshot, which is not something another version can be cut from.
-        let (base_arn, version) =
+        // names a snapshot, which is not something another version can be cut from. Refused
+        // in the words every call whose `policyArn` names the draft refuses the suffix with
+        // ([`crate::state::policy_arn_carries_version_message`]).
+        let (base_arn, _) =
             crate::state::automated_reasoning_policy_arn_parts(&input.policy_arn);
-        if version.is_some() {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "policyArn {} names a version of an Automated Reasoning policy; a version \
-                 is created from the policy, so policyArn must carry no version",
-                input.policy_arn
-            )));
+        if crate::state::policy_arn_carries_version(&input.policy_arn) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::policy_arn_carries_version_message(&input.policy_arn),
+            ));
         }
         let base_arn = base_arn.to_string();
 

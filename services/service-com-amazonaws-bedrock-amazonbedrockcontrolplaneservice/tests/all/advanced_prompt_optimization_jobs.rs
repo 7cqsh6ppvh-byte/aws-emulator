@@ -21,9 +21,12 @@
 //! 4. **A replayed `clientToken` mints nothing**: the replay answers with the job the first
 //!    call minted, whatever else its body carries.
 //! 5. **An identifier no stored job answers to is refused** with 404
-//!    `ResourceNotFoundException` — including a bare id read in another region, because the
-//!    ARN a bare id completes to carries the region, while the job's own ARN addresses it
-//!    from any signing region.
+//!    `ResourceNotFoundException` in this service's own wording for the family — including
+//!    a bare id read in another region, because the ARN a bare id completes to carries the
+//!    region — while an ARN whose region field is not the one the request addresses names no
+//!    job this endpoint serves and is refused as an invalid ARN (400 `ValidationException`)
+//!    before the lookup. `job_identifier_refusals.rs` drives both halves over the job
+//!    families that share them.
 //! 6. **A stop moves a job that is in progress to `Stopping`**: it answers the modelled 200
 //!    with a body carrying no members, and the stored job is reported `Stopping` from that
 //!    call onwards — over jobs differing in region, identifier spelling and configuration.
@@ -33,7 +36,7 @@
 //!    still `InProgress` after that same span.
 //! 8. **A job that is not in progress cannot be stopped**, so a stop of a stopping or
 //!    stopped job is refused with 400 `ValidationException`, and a stop of an identifier no
-//!    stored job answers to with 404 `ResourceNotFoundException`.
+//!    stored job answers to is refused exactly as the read refuses it.
 //! 9. **More tags than one resource may carry is refused** with 400 `TooManyTagsException`,
 //!    walking the bound itself.
 //!
@@ -79,6 +82,18 @@ const OUTPUT_URIS: &[&str] = &[
 const ENCRYPTION_KEY_ARN: &str =
     "arn:aws:kms:us-west-2:000000000000:key/11111111-2222-3333-4444-555555555555";
 
+/// What this service answers for an `AdvancedPromptOptimizationJobIdentifier` it cannot
+/// read as the job's ARN — written out here rather than read off the crate, so the recorded
+/// sentence is pinned by this suite independently of the constant that produces it.
+const ARN_INVALID: &str = "The provided ARN is invalid.";
+
+/// What a read or a stop answers for an identifier no stored job of this account answers to:
+/// fixed text around the identifier the request carried, written out here for the same
+/// reason [`ARN_INVALID`] is.
+fn not_found_message(identifier: &str) -> String {
+    format!("Cannot find advanced prompt optimization job {identifier}.")
+}
+
 /// `AdvancedPromptOptimizationJobStatus` is `[InProgress, Completed, Failed,
 /// PartiallyCompleted, Stopping, Stopped, Deleting]`
 /// (`smithy_query(query="shape",shape="AdvancedPromptOptimizationJobStatus")`); an accepted
@@ -90,6 +105,42 @@ const STOPPED: &str = "Stopped";
 /// How long after a stop the job's move to [`STOPPED`] is owed, as the handler holds it.
 const STOP_SPAN: std::time::Duration =
     service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER;
+
+/// How long a case polls a job for before it concludes the move the clock owes is stuck: an
+/// absolute bound, generous next to the span this service arms, so a loaded machine has room
+/// rather than another order of magnitude.
+const POLL_BUDGET: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// How long a case waits between two reads of a job while it polls it.
+const POLL_STEP: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Read the job until it reports `target`, the way a client polling it does, and hand back
+/// the read that first reported it.
+///
+/// The move is owed by the CLOCK, so a case waits for the CONDITION rather than for a fixed
+/// span: a read inside the loop is what observes the status, and the budget above is what
+/// bounds a progression that never arrives.
+async fn poll_until_status(emu: &Emulator, case: &str, arn: &str, target: &str) -> Reply {
+    let started = std::time::Instant::now();
+    loop {
+        let read = get(emu, arn).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case}: the job must stay readable while it is polled, got {} {:?}",
+            read.status, read.body
+        );
+        if read.get("jobStatus") == json!(target) {
+            return read;
+        }
+        assert!(
+            started.elapsed() < POLL_BUDGET,
+            "case {case}: a client polling the job must read it {target} inside \
+             {POLL_BUDGET:?}, last read {:?}",
+            read.get("jobStatus")
+        );
+        tokio::time::sleep(POLL_STEP).await;
+    }
+}
 
 /// The most tags one resource of this service may carry, as the handler enforces it.
 const MAX_TAGS: usize =
@@ -492,55 +543,77 @@ async fn an_identifier_no_stored_job_answers_to_is_refused() {
     let id = job_id_of(&arn);
 
     // Rows span the ways an identifier can name no stored job: a bare id never minted, the
-    // ARN of that id, an ARN whose region field is not the one the job was created in, and
-    // a stored job's bare id addressed in another region (the ARN a bare id completes to
-    // carries one).
+    // ARN of that id, and a stored job's bare id addressed in another region (the ARN a bare
+    // id completes to carries the region). The member documents BOTH spellings as ways to
+    // address the job, so each of them naming no stored job is the job being missing, in the
+    // service's own fixed wording for this family. An ARN naming ANOTHER region is not one
+    // of them: it names no job this endpoint serves at all and is refused as an invalid ARN
+    // before the lookup (the rows below the loop).
     let other_region = "eu-central-1";
     let unknown_id = "aaaaaaaaaaaa";
     let unknown_arn =
         format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:advanced-prompt-optimization-job/{unknown_id}");
-    let foreign_arn =
-        format!("arn:aws:bedrock:{other_region}:{ACCOUNT}:advanced-prompt-optimization-job/{id}");
     let rows: Vec<(&str, &str, String)> = vec![
         ("a bare id never minted", REGION, unknown_id.to_string()),
         ("the ARN of that id", REGION, unknown_arn),
         (
-            "an ARN of the stored id in another region",
-            REGION,
-            foreign_arn,
-        ),
-        (
             "a stored job's bare id in another region",
             other_region,
-            id,
+            id.clone(),
         ),
     ];
 
     for (case, region, identifier) in rows {
         let read = get_in_region(&emu, region, &identifier).await;
         assert_eq!(
-            read.status, 404,
+            (read.status, read.error.as_deref()),
+            (404, Some("ResourceNotFoundException")),
             "case {case}: a read of {identifier} must answer 404, got {} {:?}",
-            read.status, read.body
+            read.status,
+            read.body
         );
         assert_eq!(
-            read.error.as_deref(),
-            Some("ResourceNotFoundException"),
-            "case {case}: the refusal is ResourceNotFoundException, got {:?}",
-            read.error
+            read.body
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            not_found_message(&identifier),
+            "case {case}: expected the service's wording for a job it holds none of, got {:?}",
+            read.body
         );
     }
 
-    // The job's own ARN carries the region the job lives in, so it addresses the job
-    // whichever region the request is signed for — that is what makes the bare id the only
-    // spelling the signing region has to complete.
-    let by_arn_elsewhere = get_in_region(&emu, other_region, &arn).await;
-    assert_eq!(
-        by_arn_elsewhere.status, 200,
-        "case the job ARN read from another region: the ARN addresses the job on its own, got \
-         {} {:?}",
-        by_arn_elsewhere.status, by_arn_elsewhere.body
-    );
+    // An `advanced-prompt-optimization-job` ARN whose region field is not the one the
+    // request addresses names no job this endpoint serves, so it is refused as an ARN this
+    // service cannot read (400 `ValidationException` carrying the service's fixed sentence)
+    // rather than resolved against the store — whether or not a job of that id exists
+    // anywhere. `job_identifier_refusals.rs` drives that rule over both operations the
+    // identifier reaches.
+    let foreign_arn =
+        format!("arn:aws:bedrock:{other_region}:{ACCOUNT}:advanced-prompt-optimization-job/{id}");
+    for (case, region, identifier) in [
+        ("an ARN of the stored id in another region", REGION, &foreign_arn),
+        ("the job's own ARN read from another region", other_region, &arn),
+    ] {
+        let refused = get_in_region(&emu, region, identifier).await;
+        assert_eq!(
+            (refused.status, refused.error.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case}: an ARN of another region is refused before the lookup, got {} {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused
+                .body
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            ARN_INVALID,
+            "case {case}: expected the fixed sentence {ARN_INVALID:?}, got {:?}",
+            refused.body
+        );
+    }
 
     // The stored job is still readable where it lives, so the refusals above are about the
     // identifier and not about the store.
@@ -771,12 +844,14 @@ async fn a_stop_of_a_job_that_is_not_in_progress_is_refused() {
         while_stopping.error
     );
 
-    tokio::time::sleep(STOP_SPAN + std::time::Duration::from_millis(150)).await;
+    // The move to `Stopped` is owed by the CLOCK, so the case polls the job for it rather
+    // than waiting a fixed span.
+    let settled = poll_until_status(&emu, "the settled job", &arn, STOPPED).await;
     assert_eq!(
-        get(&emu, &arn).await.get("jobStatus"),
+        settled.get("jobStatus"),
         json!(STOPPED),
         "case the settled job: it is {STOPPED}, got {:?}",
-        get(&emu, &arn).await.get("jobStatus")
+        settled.get("jobStatus")
     );
     let while_stopped = stop(&emu, &job_id_of(&arn)).await;
     assert_eq!(
@@ -792,7 +867,9 @@ async fn a_stop_of_a_job_that_is_not_in_progress_is_refused() {
         while_stopped.error
     );
 
-    // And a stop of an identifier no stored job answers to is the read's refusal.
+    // And a stop of an identifier no stored job answers to is the read's refusal: either
+    // spelling the member documents names a job that is not there, in the service's own
+    // wording for this family.
     for (case, identifier) in [
         ("a bare id never minted", "bbbbbbbbbbbb".to_string()),
         (
@@ -804,15 +881,21 @@ async fn a_stop_of_a_job_that_is_not_in_progress_is_refused() {
     ] {
         let refused = stop(&emu, &identifier).await;
         assert_eq!(
-            refused.status, 404,
+            (refused.status, refused.error.as_deref()),
+            (404, Some("ResourceNotFoundException")),
             "case {case}: a stop of {identifier} must answer 404, got {} {:?}",
-            refused.status, refused.body
+            refused.status,
+            refused.body
         );
         assert_eq!(
-            refused.error.as_deref(),
-            Some("ResourceNotFoundException"),
-            "case {case}: the refusal is ResourceNotFoundException, got {:?}",
-            refused.error
+            refused
+                .body
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+            not_found_message(&identifier),
+            "case {case}: expected the service's wording for a job it holds none of, got {:?}",
+            refused.body
         );
     }
 }

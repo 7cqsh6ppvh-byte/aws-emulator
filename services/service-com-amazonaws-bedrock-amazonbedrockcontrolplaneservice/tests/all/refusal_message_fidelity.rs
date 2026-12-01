@@ -1071,9 +1071,12 @@ const POLICY_NOT_FOUND_ON_WRITE: &str = "Policy was not found";
 
 /// The operations that answer [`POLICY_NOT_FOUND_ON_WRITE`]; every other row of this
 /// suite's table answers the sentence [`policy_not_found_sentence`] picks for it.
-const POLICY_WRITES: [&str; 2] = [
+const POLICY_WRITES: [&str; 3] = [
     "UpdateAutomatedReasoningPolicy",
     "DeleteAutomatedReasoningPolicy",
+    // A build is started ON the policy, which is a write of the policy itself rather than a
+    // call addressing one of its children.
+    "StartAutomatedReasoningPolicyBuildWorkflow",
 ];
 
 /// The same class as [`POLICY_NOT_FOUND`] as the LISTING of the policies themselves words
@@ -1117,9 +1120,10 @@ fn well_formed_hash() -> String {
 /// chosen by [`policy_not_found_sentence`]: most operations share one wording, while the
 /// two writes of the policy itself and the listing of the policies themselves word it their
 /// own way. `versioned` says whether the ARN carries a
-/// `:<version>` suffix: a write of the DRAFT refuses such an ARN on its own terms
-/// ("policyArn must be the ARN of a draft policy"), so those two rows are driven at the
-/// unversioned spellings only.
+/// `:<version>` suffix: a call that acts on the policy ITSELF — a write of its draft, a cut
+/// of a version from it, a build started on it — refuses such an ARN on its own terms
+/// before resolving anything (`build_workflow_policy_arn_version.rs`), so those rows are
+/// driven at the unversioned spellings only.
 fn policy_requests(policy_arn: &str, versioned: bool) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
     let policy = format!("/automated-reasoning-policies/{}", label(policy_arn));
     let tests = format!("{policy}/test-cases");
@@ -1186,20 +1190,6 @@ fn policy_requests(policy_arn: &str, versioned: bool) -> Vec<(&'static str, &'st
             None,
         ),
         (
-            "StartAutomatedReasoningPolicyBuildWorkflow",
-            "POST",
-            format!("{workflows}/{INGEST_CONTENT}/start"),
-            Some(json!({
-                "workflowContent": {
-                    "documents": [{
-                        "document": DOCUMENT_BLOB,
-                        "documentContentType": "txt",
-                        "documentName": "rules.txt",
-                    }],
-                },
-            })),
-        ),
-        (
             "StartAutomatedReasoningPolicyTestWorkflow",
             "POST",
             format!("{workflows}/{UNSTARTED_WORKFLOW_ID}/test-workflows"),
@@ -1221,6 +1211,20 @@ fn policy_requests(policy_arn: &str, versioned: bool) -> Vec<(&'static str, &'st
         ),
     ];
     if !versioned {
+        rows.push((
+            "StartAutomatedReasoningPolicyBuildWorkflow",
+            "POST",
+            format!("{workflows}/{INGEST_CONTENT}/start"),
+            Some(json!({
+                "workflowContent": {
+                    "documents": [{
+                        "document": DOCUMENT_BLOB,
+                        "documentContentType": "txt",
+                        "documentName": "rules.txt",
+                    }],
+                },
+            })),
+        ));
         rows.push((
             "UpdateAutomatedReasoningPolicy",
             "PATCH",

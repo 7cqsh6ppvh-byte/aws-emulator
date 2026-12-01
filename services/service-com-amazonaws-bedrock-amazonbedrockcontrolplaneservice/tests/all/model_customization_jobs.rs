@@ -21,10 +21,14 @@
 //!    KMS key, tag counts and name lengths (both modelled bounds), and both
 //!    `ModelCustomizationJobIdentifier` spellings — the job ARN and the bare `jobName` —
 //!    address the same job. The listing reports the same record through the summary shape.
-//! 2. **An identifier no stored job answers to is refused** with 404
-//!    `ResourceNotFoundException` — on the read and on the stop — over rows spanning a name
-//!    no job carries, a live name of another region, a well-formed ARN that was never
-//!    minted and a prefix of a live name. A job ARN naming ANOTHER region is refused one
+//! 2. **An identifier no stored job answers to is refused**, and the SPELLING decides how:
+//!    a `model-customization-job` ARN that was never minted names a job that is not there
+//!    (404 `ResourceNotFoundException`, naming the ARN), while the bare `jobName` the same
+//!    member admits has to be resolved to an ARN first, so a name that resolves to none —
+//!    a name no job carries, a live name of another region, a prefix of a live name — is
+//!    unusable input (400 `ValidationException`, this service's fixed identifier
+//!    sentence; `job_identifier_refusals.rs` drives that rule over the job families that
+//!    share it). A job ARN naming ANOTHER region is refused one
 //!    step earlier instead, with this service's own ARN sentence (400
 //!    `ValidationException`, `arn_inputs.rs`): such an ARN is not usable at this endpoint
 //!    at all, so it is never resolved against the store.
@@ -66,6 +70,12 @@ use crate::support::{date_time_seconds, emulator, label, Emulator, Reply, ACCOUN
 /// The published foundation model catalog this service serves (`state::FOUNDATION_MODELS`),
 /// so a row follows the catalog rather than a spelling it may add to or drop.
 const CATALOG: &[bedrock::state::FoundationModel] = bedrock::state::FOUNDATION_MODELS;
+
+/// What this service answers for a `ModelCustomizationJobIdentifier` that is not a job ARN
+/// and resolves to no job of this account — written out here rather than read off the crate,
+/// so the recorded sentence is pinned by this suite independently of the constant that
+/// produces it.
+const JOB_IDENTIFIER_INVALID: &str = "The provided job identifier is invalid.";
 
 /// `RoleArn` values the model admits (pattern
 /// `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`).
@@ -599,36 +609,58 @@ async fn an_identifier_no_job_answers_to_is_not_found() {
         "arn:aws:bedrock:{REGION}:{ACCOUNT}:model-customization-job/{}/abcdef012345",
         fine_tuning_model(0)
     );
-    let rows: Vec<(&str, String)> = vec![
-        ("a name no job carries", "no-such-job".to_string()),
-        ("a live name of another region", "elsewhere-job".to_string()),
-        ("a well-formed ARN never minted", never_minted),
-        ("a prefix of a live name", "live".to_string()),
+    // (case, identifier, whether the identifier is spelled as a job ARN)
+    let rows: Vec<(&str, String, bool)> = vec![
+        ("a name no job carries", "no-such-job".to_string(), false),
+        (
+            "a live name of another region",
+            "elsewhere-job".to_string(),
+            false,
+        ),
+        ("a well-formed ARN never minted", never_minted, true),
+        ("a prefix of a live name", "live".to_string(), false),
     ];
-    for (case, identifier) in rows {
+    for (case, identifier, is_arn) in rows {
         for (operation, reply) in [
             ("read", get(&emu, &identifier).await),
             ("stop", stop(&emu, &identifier).await),
         ] {
-            assert_eq!(
-                reply.status, 404,
-                "case {case:?} ({operation}): an unknown job is ResourceNotFoundException \
-                 (404), got {} {:?}",
-                reply.status, reply.body
-            );
-            assert_eq!(
-                reply.error.as_deref(),
-                Some("ResourceNotFoundException"),
-                "case {case:?} ({operation}): the refusal carries the modelled error code, got \
-                 {:?}",
-                reply.error
-            );
-            assert!(
-                refusal_message(&reply).contains(&identifier),
-                "case {case:?} ({operation}): the message names the identifier that answered \
-                 to nothing, got {:?}",
-                refusal_message(&reply)
-            );
+            if is_arn {
+                // An ARN addresses a job directly, so one nothing minted is a resource that
+                // is not there, reported with the ARN that answered to nothing.
+                assert_eq!(
+                    (reply.status, reply.error.as_deref()),
+                    (404, Some("ResourceNotFoundException")),
+                    "case {case:?} ({operation}): an ARN nothing minted is a missing job \
+                     (404 ResourceNotFoundException), got {} {:?}",
+                    reply.status,
+                    reply.body
+                );
+                assert!(
+                    refusal_message(&reply).contains(&identifier),
+                    "case {case:?} ({operation}): the message names the identifier that \
+                     answered to nothing, got {:?}",
+                    refusal_message(&reply)
+                );
+            } else {
+                // A bare name has to be resolved to an ARN first; one that resolves to none
+                // leaves no ARN to report missing, so it is unusable input.
+                assert_eq!(
+                    (reply.status, reply.error.as_deref()),
+                    (400, Some("ValidationException")),
+                    "case {case:?} ({operation}): a bare name resolving to no job is \
+                     unusable input (400 ValidationException), got {} {:?}",
+                    reply.status,
+                    reply.body
+                );
+                assert_eq!(
+                    refusal_message(&reply),
+                    JOB_IDENTIFIER_INVALID,
+                    "case {case:?} ({operation}): expected the fixed sentence \
+                     {JOB_IDENTIFIER_INVALID:?}, got {:?}",
+                    refusal_message(&reply)
+                );
+            }
         }
     }
 

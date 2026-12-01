@@ -570,7 +570,7 @@ pub fn advanced_prompt_optimization_job_arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn(
         "bedrock",
         region,
-        &format!("advanced-prompt-optimization-job/{id}"),
+        &format!("{ADVANCED_PROMPT_OPTIMIZATION_JOB_RESOURCE_TYPE}/{id}"),
     )
 }
 
@@ -972,7 +972,7 @@ pub fn model_customization_job_arn(region: &str, base_model_id: &str, id: &str) 
     ::engine::emulator_arn(
         "bedrock",
         region,
-        &format!("model-customization-job/{base_model_id}/{id}"),
+        &format!("{MODEL_CUSTOMIZATION_JOB_RESOURCE_TYPE}/{base_model_id}/{id}"),
     )
 }
 
@@ -1015,7 +1015,11 @@ pub fn supports_customization(model: &FoundationModel, customization_type: &str)
 /// (`^arn:aws(-[^:]+)?:bedrock:[a-z0-9-]{1,20}:[0-9]{12}:model-invocation-job/[a-z0-9]{12}$`)
 /// spells it.
 pub fn model_invocation_job_arn(region: &str, id: &str) -> String {
-    ::engine::emulator_arn("bedrock", region, &format!("model-invocation-job/{id}"))
+    ::engine::emulator_arn(
+        "bedrock",
+        region,
+        &format!("{MODEL_INVOCATION_JOB_RESOURCE_TYPE}/{id}"),
+    )
 }
 
 /// The `ModelInvocationType` a create request's `modelInvocationType` names; `None` for a
@@ -1232,9 +1236,9 @@ pub const ARN_INVALID: &str = "Provided ARN is invalid.";
 pub const SELF_VALIDATED_RESOURCE_TYPES: &[&str] = &[
     CUSTOM_MODEL_RESOURCE_TYPE,
     "model-copy-job",
-    "model-customization-job",
+    MODEL_CUSTOMIZATION_JOB_RESOURCE_TYPE,
     "model-import-job",
-    "model-invocation-job",
+    MODEL_INVOCATION_JOB_RESOURCE_TYPE,
     PROVISIONED_MODEL_RESOURCE_TYPE,
 ];
 

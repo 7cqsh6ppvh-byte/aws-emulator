@@ -10,7 +10,9 @@
 //! write it makes is materialising the status transition the clock had already made due
 //! ([`crate::state::AdvancedPromptOptimizationJobRecord::settle`]), which was owed at that
 //! instant even if nobody had called. An identifier no stored job answers to — the job ARN
-//! or the bare minted id — is refused with 404 `ResourceNotFoundException`.
+//! or the bare minted id — is refused with 404 `ResourceNotFoundException` ([`unknown_job`]),
+//! while an ARN naming another Region names no job this endpoint serves and is refused 400
+//! `ValidationException` ahead of the lookup.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -168,22 +170,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An `AdvancedPromptOptimizationJobIdentifier` is the job's ARN or the bare minted
         // id, so the region the request addressed is what completes the bare spelling.
         let region = crate::state::request_region(ctx.parts());
-        let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        let Some(job) = store.advanced_prompt_optimization_job(&input.job_identifier, &region, now)
-        else {
+        // An ARN naming another Region names no job this endpoint serves, so it is refused
+        // as an ARN this service cannot read rather than resolved against the store — the
+        // Region check `crate::state::job_identifiers` states, answered here because this
+        // resource type is not one refused ahead of the handlers
+        // (`crate::state::SELF_VALIDATED_RESOURCE_TYPES`).
+        if crate::state::arn_names_region_other_than(
+            &input.job_identifier,
+            crate::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_RESOURCE_TYPE,
+            &region,
+        ) {
             return Err(
-                GetAdvancedPromptOptimizationJobErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(format!(
-                            "no advanced prompt optimization job answers to {} in this account \
-                             in {region}",
-                            input.job_identifier
-                        )),
+                GetAdvancedPromptOptimizationJobErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(crate::state::JOB_ARN_INVALID.to_string()),
                     },
                 )
                 .into(),
             );
+        }
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        let Some(job) = store.advanced_prompt_optimization_job(&input.job_identifier, &region, now)
+        else {
+            return Err(unknown_job(&input.job_identifier));
         };
 
         Ok(GetAdvancedPromptOptimizationJobOutput {
@@ -202,4 +212,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             model_configurations: job.model_configurations.clone(),
         })
     }
+}
+
+/// The refusal for a `jobIdentifier` no stored job of this account answers to.
+///
+/// This family's member documents BOTH spellings as ways to address the job — "The ARN or
+/// ID of the advanced prompt optimization job" — so a bare id that resolves to no job is
+/// the job being missing rather than an identifier this service could not use, which is
+/// what the corpus records for it: the modelled `ResourceNotFoundException` in this
+/// service's own wording for the family
+/// ([`crate::state::advanced_prompt_optimization_job_not_found_message`]). An ARN naming
+/// another Region never reaches here — it names no job this endpoint serves and is refused
+/// ahead of the lookup — and the two job families whose member documents the ARN alone
+/// refuse an unresolvable bare value instead (`crate::state::job_identifiers`).
+fn unknown_job(job_identifier: &str) -> GetAdvancedPromptOptimizationJobError {
+    GetAdvancedPromptOptimizationJobErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(
+                crate::state::advanced_prompt_optimization_job_not_found_message(job_identifier),
+            ),
+        },
+    )
+    .into()
 }

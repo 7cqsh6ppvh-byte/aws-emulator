@@ -242,6 +242,44 @@ pub const REQUEST_BUILD_WORKFLOW_NOT_FOUND: &str = "Build workflow not found";
 /// requirement.
 pub const BUILD_WORKFLOW_INVALID_CONTENT: &str = "Invalid content for workflow type.";
 
+/// What a request whose `policyArn` must name the policy's DRAFT answers as its
+/// `ValidationException` message when the ARN carries the `:<version>` suffix
+/// `AutomatedReasoningPolicyArn` also admits.
+///
+/// RECORDED behaviour: `simparity-wire-aws-v1` records Amazon Bedrock refusing a
+/// version-qualified policy ARN submitted to a build-workflow start with 400
+/// `ValidationException` and exactly this sentence — the fixed text `PolicyArn: +` and
+/// ` should not contain version.` around the ARN the request carried, which is the only
+/// variable part. ONE sentence for every call whose `policyArn` is documented as the
+/// policy's draft, so the refusal does not depend on which of them was asked: the version a
+/// suffix names is a frozen snapshot, and the shared shape admitting the suffix is not the
+/// operation accepting it.
+#[must_use]
+pub fn policy_arn_carries_version_message(policy_arn: &str) -> String {
+    format!("PolicyArn: +{policy_arn} should not contain version.")
+}
+
+/// Whether `policy_arn` carries the `:<version>` suffix `AutomatedReasoningPolicyArn`
+/// admits — the question every call that acts on the policy ITSELF has to answer before it
+/// resolves anything.
+///
+/// Read off the SPELLING rather than off a parsed version number
+/// ([`super::automated_reasoning_policy_arn_parts`], which resolves the suffix a revision is
+/// addressed by): the resource field of a policy ARN is
+/// `automated-reasoning-policy/<id>[:<version>]`, so a `:` followed by digits behind the
+/// id is the suffix, however many digits the shape's `([1-9][0-9]{0,11})` put there. A call
+/// that does not take the suffix refuses every value carrying one, including one too large
+/// for any version a policy could have cut.
+#[must_use]
+pub fn policy_arn_carries_version(policy_arn: &str) -> bool {
+    policy_arn
+        .rsplit_once('/')
+        .and_then(|(_, resource)| resource.split_once(':'))
+        .is_some_and(|(_, version)| {
+            !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
 /// What an unforced `DeleteAutomatedReasoningPolicy` of a policy that still holds an
 /// artifact answers as its `ValidationException` message, for the artifact `kind` that is in
 /// the way.
@@ -692,8 +730,9 @@ pub const AUTOMATED_REASONING_POLICY_VERSION_NOT_FOUND: &str = "Policy version d
 pub const AUTOMATED_REASONING_POLICY_NOT_FOUND: &str = "Policy does not exist";
 
 /// What a write of the POLICY ITSELF — `UpdateAutomatedReasoningPolicy` rewriting its draft,
-/// `DeleteAutomatedReasoningPolicy` removing it — answers as its `ResourceNotFoundException`
-/// message for an `AutomatedReasoningPolicyArn` this account holds no policy under.
+/// `DeleteAutomatedReasoningPolicy` removing it, `StartAutomatedReasoningPolicyBuildWorkflow`
+/// starting a build on it — answers as its `ResourceNotFoundException` message for an
+/// `AutomatedReasoningPolicyArn` this account holds no policy under.
 ///
 /// RECORDED behaviour, and a message with NO variable parts like its sibling
 /// [`AUTOMATED_REASONING_POLICY_NOT_FOUND`]: Amazon Bedrock words this error class

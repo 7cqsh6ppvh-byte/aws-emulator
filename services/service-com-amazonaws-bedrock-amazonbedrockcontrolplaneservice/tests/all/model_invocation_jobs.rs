@@ -19,9 +19,13 @@
 //!    `range 24..168` does not admit is refused 400 `ValidationException`, over rows spanning
 //!    both bounds a tick outside the range, zero, a negative count and both extremes of the
 //!    member's own integer type.
-//! 3. **An identifier no stored job answers to is refused** with 404
-//!    `ResourceNotFoundException`, over rows spanning a never-minted id, a well-formed ARN
-//!    that was never minted and a live job of another region.
+//! 3. **An identifier no stored job answers to is refused**, and the SPELLING decides how:
+//!    a well-formed `model-invocation-job` ARN that was never minted names a job that is
+//!    not there (404 `ResourceNotFoundException`), while the bare 12-character id the same
+//!    member admits has to be resolved to an ARN first, so one that resolves to none — an id
+//!    never minted, the id of a live job of another region — is unusable input (400
+//!    `ValidationException`, this service's fixed ARN sentence;
+//!    `job_identifier_refusals.rs` drives that rule over the job families that share it).
 //! 4. **`modelId` is resolved against the published catalog**: an identifier that names no
 //!    model of this account is refused as the spelling it IS — 404
 //!    `ResourceNotFoundException` for an ARN of one of this service's own resource types,
@@ -110,6 +114,11 @@ const STOPPED_AFTER: Duration =
 /// A margin on top of a settle span, so a read lands after the instant the move was owed
 /// rather than exactly on it.
 const MARGIN: Duration = Duration::from_millis(150);
+
+/// What this service answers for a `ModelInvocationJobIdentifier` it cannot read as the
+/// job's ARN — written out here rather than read off the crate, so the recorded sentence is
+/// pinned by this suite independently of the constant that produces it.
+const JOB_ARN_INVALID: &str = "The provided ARN is invalid.";
 
 /// How far apart two reported instants may be and still count as the same instant: the wire
 /// form is an RFC 3339 date-time, so a stamp survives the round trip to the millisecond.
@@ -723,32 +732,49 @@ async fn an_identifier_no_stored_job_answers_to_is_refused() {
 
     // Every row is a value `ModelInvocationJobIdentifier` admits — its ARN spelling or the
     // bare `[a-z0-9]{12}` id — so each reaches the handler rather than the modelled
-    // constraint ahead of it.
+    // constraint ahead of it. The SPELLING decides the refusal: an ARN names a job that is
+    // not there, while a bare id that resolves to no job leaves no ARN to report missing.
+    // (case, identifier, whether it is spelled as a job ARN)
     let rows = [
-        ("a never-minted id", "aaaaaaaaaaaa".to_string()),
+        ("a never-minted id", "aaaaaaaaaaaa".to_string(), false),
         (
             "a well-formed ARN that was never minted",
             format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:model-invocation-job/bbbbbbbbbbbb"),
+            true,
         ),
         (
             "the id of another region's job",
             job_id_of(&other_arn).to_string(),
+            false,
         ),
     ];
-    for (case, identifier) in rows {
+    for (case, identifier, is_arn) in rows {
         let reply = get(&emu, &identifier).await;
+        let expected = if is_arn {
+            (404, Some("ResourceNotFoundException"))
+        } else {
+            (400, Some("ValidationException"))
+        };
         assert_eq!(
-            reply.status, 404,
-            "case {case}: {identifier} names no job here, so the read must answer 404, got {} \
-             {:?}",
-            reply.status, reply.body
+            (reply.status, reply.error.as_deref()),
+            expected,
+            "case {case}: {identifier} names no job here, so the read must answer \
+             {expected:?}, got {} {:?}",
+            reply.status,
+            reply.body
         );
-        assert_eq!(
-            reply.error.as_deref(),
-            Some("ResourceNotFoundException"),
-            "case {case}: the read must answer ResourceNotFoundException, got {:?}",
-            reply.error
-        );
+        if !is_arn {
+            assert_eq!(
+                reply
+                    .body
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                JOB_ARN_INVALID,
+                "case {case}: expected the fixed sentence {JOB_ARN_INVALID:?}, got {:?}",
+                reply.body
+            );
+        }
     }
 
     // A `model-invocation-job` ARN of ANOTHER region never reaches the lookup: this service
@@ -2093,32 +2119,50 @@ async fn a_stop_of_an_identifier_no_stored_job_answers_to_is_refused() {
 
     // Every row is a value `ModelInvocationJobIdentifier` admits — its ARN spelling or the
     // bare `[a-z0-9]{12}` id — so each reaches the handler rather than the modelled
-    // constraint ahead of it.
+    // constraint ahead of it. The SPELLING decides the refusal, exactly as it does on the
+    // read: an ARN names a job that is not there, while a bare id that resolves to no job
+    // leaves no ARN to report missing.
+    // (case, identifier, whether it is spelled as a job ARN)
     let rows = [
-        ("a never-minted id", "cccccccccccc".to_string()),
+        ("a never-minted id", "cccccccccccc".to_string(), false),
         (
             "a well-formed ARN that was never minted",
             format!("arn:aws:bedrock:{REGION}:{ACCOUNT}:model-invocation-job/dddddddddddd"),
+            true,
         ),
         (
             "the id of another region's job",
             job_id_of(&other_arn).to_string(),
+            false,
         ),
     ];
-    for (case, identifier) in rows {
+    for (case, identifier, is_arn) in rows {
         let reply = stop(&emu, &identifier).await;
+        let expected = if is_arn {
+            (404, Some("ResourceNotFoundException"))
+        } else {
+            (400, Some("ValidationException"))
+        };
         assert_eq!(
-            reply.status, 404,
-            "case {case}: {identifier} names no job here, so the stop must answer 404, got {} \
-             {:?}",
-            reply.status, reply.body
+            (reply.status, reply.error.as_deref()),
+            expected,
+            "case {case}: {identifier} names no job here, so the stop must answer \
+             {expected:?}, got {} {:?}",
+            reply.status,
+            reply.body
         );
-        assert_eq!(
-            reply.error.as_deref(),
-            Some("ResourceNotFoundException"),
-            "case {case}: the stop must answer ResourceNotFoundException, got {:?}",
-            reply.error
-        );
+        if !is_arn {
+            assert_eq!(
+                reply
+                    .body
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                JOB_ARN_INVALID,
+                "case {case}: expected the fixed sentence {JOB_ARN_INVALID:?}, got {:?}",
+                reply.body
+            );
+        }
     }
 
     // A `model-invocation-job` ARN of ANOTHER region never reaches the lookup: this service

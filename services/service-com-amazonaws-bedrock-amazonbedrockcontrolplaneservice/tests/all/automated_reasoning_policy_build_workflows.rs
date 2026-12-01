@@ -714,19 +714,15 @@ async fn a_pair_naming_no_stored_workflow_is_not_found() {
     );
     let id = started.text("buildWorkflowId");
 
-    // A start whose policy ARN names no policy of this account: an id nothing minted, the
-    // minted policy in another region, and the policy's own versioned ARN —
-    // `AutomatedReasoningPolicyArn` admits a `:<version>` suffix, and this policy has no
-    // versions.
+    // A start whose policy ARN names no policy of this account: an id nothing minted, and
+    // the minted policy in another region.
     let unminted = format!(
         "arn:aws:bedrock:{REGION}:000000000000:automated-reasoning-policy/00000000000z"
     );
     let elsewhere = policy_arn.replace(&format!(":bedrock:{REGION}:"), ":bedrock:eu-west-1:");
-    let versioned = format!("{policy_arn}:1");
     for (case, arn) in [
         ("an id nothing minted", &unminted),
         ("the minted policy in another region", &elsewhere),
-        ("a version nothing minted", &versioned),
     ] {
         let refused = start(
             &emu,
@@ -748,6 +744,28 @@ async fn a_pair_naming_no_stored_workflow_is_not_found() {
             refused.error
         );
     }
+
+    // A VERSIONED policy ARN is not a policy this start could fail to find: a build runs on
+    // the policy's draft, so the `:<version>` suffix the shared shape admits is an
+    // identifier this operation does not take and is refused as input (400
+    // `ValidationException`) ahead of the lookup — `build_workflow_policy_arn_version.rs`
+    // drives that rule.
+    let versioned = format!("{policy_arn}:1");
+    let refused = start(
+        &emu,
+        &versioned,
+        WORKFLOW_TYPES[0],
+        documents_source("nothing.txt", "txt", None),
+    )
+    .await;
+    assert_eq!(
+        (refused.status, refused.error.as_deref()),
+        (400, Some("ValidationException")),
+        "case \"a version-qualified policy ARN\": the start must refuse it as input, got {} \
+         {:?}",
+        refused.status,
+        refused.body
+    );
 
     // A read whose pair names no stored workflow. The ids are well-formed
     // `AutomatedReasoningPolicyBuildWorkflowId`s, so the refusal is about the store.

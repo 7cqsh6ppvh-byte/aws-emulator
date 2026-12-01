@@ -615,12 +615,16 @@ async fn a_role_of_another_account_cannot_be_passed_and_the_refusal_stores_nothi
         }
 
         // Nothing the refused create named exists afterwards: not the job, and not the
-        // model it would have customized.
+        // model it would have customized. A job NAME that resolves to no job is refused as
+        // unusable input rather than as a missing ARN (`job_identifier_refusals.rs`), so
+        // what a read of the name proves here is that it resolves to nothing at all.
         let read = get_job(&emu, REGION, &job_name).await;
         assert_eq!(
-            read.status, 404,
-            "case {case:?}: a denied pass leaves no job to read, got {} {:?}",
-            read.status, read.body
+            (read.status, read.error.as_deref()),
+            (400, Some("ValidationException")),
+            "case {case:?}: a denied pass leaves no job the name resolves to, got {} {:?}",
+            read.status,
+            read.body
         );
         let listed = list_jobs(&emu, REGION, &job_name).await;
         assert_eq!(
@@ -955,12 +959,17 @@ async fn a_pass_is_refused_only_on_what_this_accounts_iam_answered() {
                 reply.body
             );
             // The refusal left nothing behind: no job under that name, and no custom model
-            // reserved under the one the request carried.
+            // reserved under the one the request carried. A name that resolves to no job is
+            // refused as unusable input rather than as a missing ARN
+            // (`job_identifier_refusals.rs`).
             let read = get_job(&emu, REGION, &job_name).await;
             assert_eq!(
-                read.status, 404,
-                "case {case:?}: a refused create stores no job, got {} {:?}",
-                read.status, read.body
+                (read.status, read.error.as_deref()),
+                (400, Some("ValidationException")),
+                "case {case:?}: a refused create leaves no job the name resolves to, got {} \
+                 {:?}",
+                read.status,
+                read.body
             );
             let listed = list_jobs(&emu, REGION, &job_name).await;
             assert!(
