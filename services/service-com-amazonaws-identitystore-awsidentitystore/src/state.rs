@@ -1524,6 +1524,12 @@ pub fn decode_cursor(token: &str) -> Option<String> {
 mod pagination;
 pub use pagination::{page_of, Page};
 
+/// The single-`Filter` rule the two listings that take `Filters` share: a submodule
+/// because which filters a listing accepts, how one is refused and which records it
+/// selects are one concern of their own, and the same one for both listings.
+mod listing_filter;
+pub use listing_filter::ListingFilter;
+
 /// Now, in nanoseconds since the Unix epoch — only an id-minting seed.
 fn now_nanos() -> u128 {
     SystemTime::now()

@@ -22,10 +22,12 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE,
+};
 use crate::identity_store_lifecycle::{
     assert_absent, assert_resource_arn, assert_round_tripped, assert_uuid, create_group,
-    create_user, user_name, MAX_RESULTS_MAX, MAX_RESULTS_MIN,
+    create_user, spellings, user_name, MAX_RESULTS_MAX, MAX_RESULTS_MIN,
 };
 
 /// The bounds of the modelled `UserName` length (1..128), from
@@ -681,4 +683,203 @@ async fn only_the_extensions_the_request_asks_for_are_reported() {
             user.get("Extensions")
         );
     }
+}
+
+/// The listings of this service that take a `Filters` member, each with the one attribute
+/// path it searches, the member its page reports and the member that names a record of it.
+///
+/// Source for the paths: `smithy_query(query="doc",shape="Filter",member="AttributePath")`
+/// — "`UserName` is a valid attribute path for the `ListUsers` API, and `DisplayName` is a
+/// valid attribute path for the `ListGroups` API".
+const FILTERED_LISTINGS: [(&str, &str, &str, &str); 2] = [
+    ("ListUsers", "UserName", "Users", "UserId"),
+    ("ListGroups", "DisplayName", "Groups", "GroupId"),
+];
+
+/// Attribute paths the modelled `AttributePath` admits (len 1..255, pattern
+/// `^(?:\p{L}+:\p{L}+:\p{L}+(?:\.\p{L}+){0,3}|\p{L}+(?:\.\p{L}+){0,2})$`,
+/// `smithy_query(query="shape",shape="Filter")`): the two paths the listings search, plus
+/// paths neither of them searches — a nested attribute, a list member, an attribute of its
+/// own and a urn-form path the first alternative of the pattern admits. A row is
+/// UNSUPPORTED for a listing whenever it is not that listing's own path, which is what
+/// makes one row a filter for one listing and a refusal for the other.
+const ATTRIBUTE_PATHS: [&str; 7] = [
+    "UserName",
+    "DisplayName",
+    "Name.GivenName",
+    "Emails.Value",
+    "Title",
+    "ExternalId.Id",
+    "urn:ietf:params",
+];
+
+/// A record of `operation`'s listing named `name`, created through that resource's own
+/// create: a user for `ListUsers`, a group for `ListGroups`.
+async fn create_listed_record(
+    router: &MultiServiceRouter,
+    operation: &str,
+    name: &str,
+    case: &str,
+) -> String {
+    if operation == "ListUsers" {
+        create_user(router, STORE, name, case).await
+    } else {
+        create_group(router, STORE, name, case).await
+    }
+}
+
+/// The record ids one page of `operation` reports for `store` with `filters`.
+async fn filtered_ids(
+    router: &MultiServiceRouter,
+    listing: (&str, &str, &str),
+    store: &str,
+    filters: Option<Value>,
+    case: &str,
+) -> Vec<String> {
+    let (operation, items_member, id_member) = listing;
+    let mut request = json!({ "IdentityStoreId": store });
+    if let Some(filters) = filters {
+        request["Filters"] = filters;
+    }
+    let page = ok(router, operation, request, case).await;
+    page[items_member]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a {items_member} list, got {page}"))
+        .iter()
+        .map(|item| string(item, id_member, case))
+        .collect()
+}
+
+#[tokio::test]
+async fn one_single_filter_rule_answers_both_listings() {
+    // The rule both listings that take `Filters` answer, driven through EACH of them: the
+    // request carries at most one filter, a filter naming an attribute path the listing
+    // does not search is refused, and one naming the supported path selects the records
+    // whose attribute holds its value. Rows differ along the listing, the spelling of the
+    // attribute path and of the value, how many records the store holds and which
+    // attribute path the filter names.
+    //
+    // Every refusal sentence is collected with its two per-operation parts replaced, so a
+    // listing that worded the refusal differently would show up as a second shape.
+    let mut refusal_shapes: BTreeSet<String> = BTreeSet::new();
+
+    for (operation, supported_path, items_member, id_member) in FILTERED_LISTINGS {
+        let listing = (operation, items_member, id_member);
+        let router = emulator();
+        // Names without whitespace, so one table of names is well-formed both as a
+        // `UserName` (whose pattern admits none) and as a group's `DisplayName`.
+        let names = ["alpha", "bet-ä", "svc.gamma_01"];
+        let mut created: Vec<(&str, String)> = Vec::new();
+        for name in names {
+            let id = create_listed_record(&router, operation, name, operation).await;
+            created.push((name, id));
+        }
+
+        for (name, id) in &created {
+            // The attribute path is matched case-insensitively, as SCIM attribute names
+            // are (RFC 7643 §2.1)...
+            for (path_spelling, path) in spellings(supported_path) {
+                // ...and so is the VALUE: the one attribute either listing searches is the
+                // record's identity name, which is not case-exact.
+                for (value_spelling, value) in spellings(name) {
+                    let case = format!(
+                        "{operation}: {path_spelling} path {path:?}, \
+                         {value_spelling} value {value:?}"
+                    );
+                    let listed = filtered_ids(
+                        &router,
+                        listing,
+                        STORE,
+                        Some(json!([{ "AttributePath": path, "AttributeValue": value }])),
+                        &case,
+                    )
+                    .await;
+                    assert_eq!(
+                        listed,
+                        vec![id.clone()],
+                        "case {case:?}: expected the filter to select {id}, got {listed:?}"
+                    );
+                }
+            }
+        }
+
+        // A value no record holds selects nothing, and that is an empty page rather than a
+        // refusal.
+        let case = format!("{operation}: a value no record holds");
+        let none = filtered_ids(
+            &router,
+            listing,
+            STORE,
+            Some(json!([{ "AttributePath": supported_path, "AttributeValue": "nobody.holds.this" }])),
+            &case,
+        )
+        .await;
+        assert!(
+            none.is_empty(),
+            "case {case:?}: expected the filter to select nothing, got {none:?}"
+        );
+
+        // No `Filters` member, and the empty list the modelled `length 0..1` lower bound
+        // admits, each select every record.
+        let every_id: BTreeSet<&String> = created.iter().map(|(_, id)| id).collect();
+        for (row_case, filters) in [
+            ("no Filters member", None),
+            ("an empty Filters list", Some(json!([]))),
+        ] {
+            let case = format!("{operation}: {row_case}");
+            let listed = filtered_ids(&router, listing, STORE, filters, &case).await;
+            assert_eq!(
+                listed.iter().collect::<BTreeSet<_>>(),
+                every_id,
+                "case {case:?}: expected every record, got {listed:?}"
+            );
+        }
+
+        // A path this listing does not search is a fault of the REQUEST, so it is refused
+        // before the identity store the same request names is resolved: the second store
+        // below is one this emulator does not serve, which on its own answers
+        // `ResourceNotFoundException`, and the filter's refusal is still the answer.
+        for path in ATTRIBUTE_PATHS
+            .into_iter()
+            .filter(|path| !path.eq_ignore_ascii_case(supported_path))
+        {
+            for (store_case, store) in [
+                ("the seeded store", STORE),
+                ("a store this emulator does not serve", MISSING_STORE),
+            ] {
+                let case = format!("{operation}: unsupported path {path:?} against {store_case}");
+                let body = refused(
+                    &router,
+                    operation,
+                    json!({
+                        "IdentityStoreId": store,
+                        "Filters": [{ "AttributePath": path, "AttributeValue": "alpha" }],
+                    }),
+                    400,
+                    "ValidationException",
+                    &case,
+                )
+                .await;
+                let message = error_message(&body);
+                for named in [path, operation, supported_path] {
+                    assert!(
+                        message.contains(named),
+                        "case {case:?}: expected the refusal to name {named:?}, got {message:?}"
+                    );
+                }
+                refusal_shapes.insert(
+                    message
+                        .replace(operation, "<Operation>")
+                        .replace(supported_path, "<SupportedPath>")
+                        .replace(path, "<Path>"),
+                );
+            }
+        }
+    }
+
+    assert_eq!(
+        refusal_shapes.len(),
+        1,
+        "expected one refusal sentence behind every row, got {refusal_shapes:?}"
+    );
 }

@@ -173,31 +173,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The (deprecated) `Filters` member carries at most one filter — the modelled
         // `Filters` list is `length 0..1` — which restricts the listing to the users
-        // whose named attribute holds the filter's value. `UserName` is the
-        // only attribute path `ListUsers` searches, so a filter naming another one is a
-        // syntax error in the request rather than a listing of nothing. SCIM attribute
-        // names are case-insensitive (RFC 7643 §2.1), as the sibling `ListGroups` and
-        // `GetGroupId` already read theirs, so `username` names the same attribute as
-        // `UserName`. Resolved from the request ALONE, before any state is touched, so
-        // the refusal the filter earns is the answer whether or not the identifier
-        // beside it names a store this emulator holds.
-        let filter = input.filters.as_deref().unwrap_or_default().first();
-        if let Some(filter) = filter {
-            if !filter
-                .attribute_path
-                .eq_ignore_ascii_case(crate::state::USER_FILTER_ATTRIBUTE_PATH)
-            {
-                return Err(ListUsersErrorModeled::ValidationException(
-                    crate::state::validation(format!(
-                        "AttributePath {:?} is not an attribute ListUsers can filter on; \
-                         the supported attribute path is {}",
-                        filter.attribute_path,
-                        crate::state::USER_FILTER_ATTRIBUTE_PATH
-                    )),
-                )
-                .into());
-            }
-        }
+        // whose named attribute holds the filter's value. Which filters a listing accepts,
+        // how one naming an attribute path the listing does not search is refused and
+        // which records one selects are the SAME rule for both listings of this service,
+        // so the rule is the shared one ([`crate::state::ListingFilter`]); what is this
+        // operation's own is the attribute path it searches — `UserName` — and the
+        // operation the refusal names. Resolved from the request ALONE, before any state
+        // is touched, so the refusal the filter earns is the answer whether or not the
+        // identifier beside it names a store this emulator holds.
+        let filter = crate::state::ListingFilter::resolve(
+            input.filters.as_deref(),
+            Self::NAME,
+            crate::state::USER_FILTER_ATTRIBUTE_PATH,
+        )
+        .map_err(ListUsersErrorModeled::ValidationException)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListUsersErrorModeled::InternalServerException(crate::state::store_unavailable())
@@ -213,21 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.resolve_store(&store_key);
 
         // Filtering happens before paging, so a page is `MaxResults` MATCHING users
-        // rather than a page of the store sliced down to the matches. The one attribute
-        // this listing filters on is the user's NAME, which is not case-exact, so the
-        // value is compared the way every other claim on that name is
-        // (`crate::state::identity_names_match`): the filter selects the user that holds
-        // the name, not the users that spell it a particular way.
+        // rather than a page of the store sliced down to the matches. What a filter
+        // selects is the shared rule's answer; the user's own attribute reader is what
+        // this listing hands it.
         let users: Vec<&crate::state::User> = store
             .users_in_order()
             .into_iter()
-            .filter(|user| {
-                filter.is_none_or(|filter| {
-                    user.attribute(&filter.attribute_path).is_some_and(|value| {
-                        crate::state::identity_names_match(value, &filter.attribute_value)
-                    })
-                })
-            })
+            .filter(|user| filter.matches(|path| user.attribute(path)))
             .collect();
 
         // How `MaxResults` bounds a page, how a `NextToken` resumes one and when the next
