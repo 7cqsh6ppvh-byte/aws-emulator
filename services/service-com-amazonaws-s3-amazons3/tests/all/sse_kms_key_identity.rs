@@ -370,7 +370,12 @@ async fn an_alias_is_resolved_at_the_write_so_retargeting_it_leaves_stored_objec
 /// `GET /<bucket>?session` — `CreateSession`, whose encryption settings are what "Amazon S3
 /// will use … to protect new objects in the directory bucket", so its `SSEKMSKeyId` reports
 /// the key those objects are encrypted under.
-async fn create_session(
+///
+/// `pub(crate)`: the ONE vend of this crate's suites that assert on the vend's own ANSWER
+/// rather than on the token alone — the round-trip suite
+/// ([`super::directory_bucket_kms_session_round_trip`]) takes its vends through it rather
+/// than standing up a second copy.
+pub(crate) async fn create_session(
     router: &MultiServiceRouter,
     bucket_name: &str,
     headers: &[(&str, &str)],
