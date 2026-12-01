@@ -44,7 +44,7 @@ const SESSION_UNAVAILABLE: &str = "Session is not available";
 const UNKNOWN_SESSION: &str = "Session not found.";
 
 /// The fixed words a LISTING refuses a continuation token it did not issue with.
-const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token provided.";
+const INVALID_PAGINATION_TOKEN: &str = "Invalid token value";
 
 /// The fixed words a statement RESULT read refuses a fetch token it did not
 /// issue with.

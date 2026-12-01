@@ -112,21 +112,21 @@ fn arn_service(resource: &str) -> Option<&str> {
 /// belongs to an action no ARN format is defined for — one published with no resource type at
 /// all ([`ACTIONS_WITHOUT_RESOURCE_TYPES`]) or named in a spelling that is no action.
 ///
-/// For an action performed on a resource of IAM — the service this crate emulates, so the one
-/// whose resource types and ARN form it holds ([`IAM_ACTION_RESOURCE_TYPES`]) — the template
-/// is that resource type's own ARN as this account mints one ([`super::user_arn`] and the
-/// builders beside it): the type, the separator its resources are named after, and no
-/// resource name, since the result is about the TYPE rather than about one resource of it.
-/// For an action of another service it is the ARN format that service publishes its resources
-/// under ([`SERVICE_ARN_TEMPLATES`], and otherwise the general form of an ARN), whose
-/// variable segments stay as the publication writes them: this crate names no resource type
-/// of another service.
+/// For EVERY action, whatever service owns the resource type it acts on, the template is the
+/// ARN FORM that service publishes its resources under ([`SERVICE_ARN_TEMPLATES`], and
+/// otherwise the general form of an ARN), whose variable segments stay as the publication
+/// writes them: the value is "not a specific customer-provided resource ARN", so no segment of
+/// it is filled in from this account or from the resource type the action acts on — not even
+/// for IAM, the service this crate emulates, whose own published form
+/// (`arn:aws:iam::${Account}:${ResourceType}/${ResourceName}`) is what a result about a
+/// resource type of IAM names.
 ///
 /// What a result reports where the simulation named NO resource of its own is a different
 /// question, answered by [`simulated_collection`]: there the action was simulated against no
 /// resource at all rather than against several, so what the result names is the collection it
-/// was simulated over — recorded behaviour answers the two differently, and the two readings
-/// are therefore kept apart rather than folded into one.
+/// was simulated over — an ARN of this account, since that collection is a resource the
+/// documents are really decided against. Recorded behaviour answers the two differently, and
+/// the two readings are therefore kept apart rather than folded into one.
 #[must_use]
 pub fn resource_arn_template(action: &str) -> String {
     let wildcard = || super::simulated_decisions::ANY_RESOURCE.to_string();
@@ -137,11 +137,6 @@ pub fn resource_arn_template(action: &str) -> String {
         return wildcard();
     };
     let service = service.to_ascii_lowercase();
-    if service == IAM_NAMESPACE {
-        if let Some(resource_type) = iam_resource_type(action) {
-            return iam_resource_type_arn(resource_type);
-        }
-    }
     match SERVICE_ARN_TEMPLATES
         .iter()
         .find(|(published, _)| *published == service)
@@ -240,7 +235,7 @@ fn iam_collection_resource_type(action: &str) -> Option<&'static str> {
 /// hide in the list (asserted below).
 ///
 /// A row's action is performed over a collection rather than on one resource of a type, so no
-/// action is a row here and in [`IAM_ACTION_RESOURCE_TYPES`] both (asserted below). Whether it
+/// action is a row here and in `IAM_ACTION_RESOURCE_TYPES` both (asserted below). Whether it
 /// is also one of the actions [`ACTIONS_WITHOUT_RESOURCE_TYPES`] records is a SEPARATE
 /// question, which that catalog answers for the pair-level reading beside this one: it is an
 /// excerpt that resolves a gap permissively, so an account-wide reader it holds no row for is
@@ -263,10 +258,16 @@ const IAM_COLLECTION_RESOURCE_TYPES: &[(&str, &str)] = &[
 const IAM_NAMESPACE: &str = "iam";
 
 /// The IAM resource type `action` is performed on, or `None` for an action
-/// [`IAM_ACTION_RESOURCE_TYPES`] holds no row for.
+/// `IAM_ACTION_RESOURCE_TYPES` holds no row for.
 ///
 /// Action names are not distinguished by case in the policy language, so the comparison is
 /// case-folded, the way every other lookup over an action in this module is.
+///
+/// A CROSS-CHECK of the catalogs this module serves answers from rather than one of those
+/// answers: what a simulation reports about a resource type is the ARN FORM the owning
+/// service publishes ([`resource_arn_template`]), which names no single type, so nothing
+/// served reads an action's own type.
+#[cfg(test)]
 #[must_use]
 fn iam_resource_type(action: &str) -> Option<&'static str> {
     IAM_ACTION_RESOURCE_TYPES
@@ -289,14 +290,18 @@ fn iam_resource_type(action: &str) -> Option<&'static str> {
 /// of ([`ACTIONS_ON_ANOTHER_SERVICE`]).
 ///
 /// It is an EXCERPT, as the catalogs above it are: an action no row names is one whose
-/// resource type this crate cannot write the ARN of, and [`resource_arn_template`] answers it
-/// with the service's published ARN format instead. An action published with NO resource type
+/// resource type this crate cannot write the ARN of. What a simulation REPORTS about a
+/// resource type is the ARN form the owning service publishes
+/// ([`resource_arn_template`]), which names no single type, so this catalog is a
+/// cross-check of the catalogs that are served rather than one of them — which is why it is
+/// held for the suite below alone. An action published with NO resource type
 /// belongs in [`ACTIONS_WITHOUT_RESOURCE_TYPES`] rather than here, which is what makes the
 /// wildcard its answer, and the COLLECTION one of those is performed over is named by
 /// [`IAM_COLLECTION_RESOURCE_TYPES`].
 ///
 /// Ascending, so a new row is filed at its place rather than appended and a duplicate cannot
 /// hide in the list (asserted below).
+#[cfg(test)]
 const IAM_ACTION_RESOURCE_TYPES: &[(&str, &str)] = &[
     ("iam:AddClientIDToOpenIDConnectProvider", "oidc-provider"),
     ("iam:AddRoleToInstanceProfile", "instance-profile"),
@@ -449,12 +454,11 @@ const IAM_ACTION_RESOURCE_TYPES: &[(&str, &str)] = &[
 /// A service whose resources are not owned by an account carries neither region nor account —
 /// which is why the general form cannot stand for it. Every other service's resources are
 /// named `arn:aws:<service>:<region>:<account>:<type>/<path>`, which [`resource_arn_template`]
-/// writes as the template directly; the resources of IAM — the service this crate emulates —
-/// are named from [`IAM_ACTION_RESOURCE_TYPES`] instead of from a template.
+/// writes as the template directly.
 const SERVICE_ARN_TEMPLATES: &[(&str, &str)] = &[
     // IAM is global to its partition, so its resources carry an owning account and no region.
-    // Reached for an action of IAM whose resource type [`IAM_ACTION_RESOURCE_TYPES`] holds no
-    // row for, since a type this crate cannot name is one whose ARN it cannot write.
+    // Its own published form names the resource type as a variable segment like every other,
+    // which is what a result about a resource type of IAM reports.
     ("iam", "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}"),
     // An S3 bucket's name is global, so neither the region nor the owning account is written
     // into the ARN of a bucket or of an object in one — the example
@@ -784,13 +788,16 @@ mod tests {
         }
     }
 
-    /// RULE: the ARN template of an action is the ARN of the resource type it acts on — this
-    /// account's own ARN of that type for a resource of IAM, the published format for another
-    /// service's — and the wildcard for an action no ARN format is defined for.
+    /// RULE: the ARN template of an action is the ARN FORM the service whose resources it acts
+    /// on publishes them under, its variable segments as published — for IAM's own resources as
+    /// much as for another service's — and the wildcard for an action no ARN format is defined
+    /// for.
     #[test]
     fn an_actions_template_is_the_arn_format_of_the_service_it_acts_on() {
         let any = super::super::simulated_decisions::ANY_RESOURCE;
-        let account = ::engine::emulator_account_id();
+        // The published ARN form of IAM's own resources, which every action acting on one of
+        // them reports.
+        let iam = "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}".to_string();
         // The rows differ along what the rule generalises over: whether the service is
         // regional, global to its partition or global outright, which resource type of IAM the
         // action acts on, whether the action acts on another service's resources, whether it
@@ -809,17 +816,17 @@ mod tests {
             (
                 "a role handover, on the role resource of a service global to its partition",
                 "iam:PassRole",
-                format!("arn:aws:iam::{account}:role/"),
+                iam.clone(),
             ),
             (
                 "a user read, on the user resource of the same service",
                 "iam:GetUser",
-                format!("arn:aws:iam::{account}:user/"),
+                iam.clone(),
             ),
             (
                 "a provider read, on a resource type named with a dash",
                 "iam:GetOpenIDConnectProvider",
-                format!("arn:aws:iam::{account}:oidc-provider/"),
+                iam.clone(),
             ),
             (
                 "an object read, on a service whose names are global",
@@ -829,7 +836,7 @@ mod tests {
             (
                 "a session mint, on the role resource it acts on",
                 "sts:AssumeRole",
-                format!("arn:aws:iam::{account}:role/"),
+                iam.clone(),
             ),
             (
                 "an action published with no resource type",
@@ -850,12 +857,12 @@ mod tests {
             (
                 "an IAM action in another casing",
                 "IAM:getrole",
-                format!("arn:aws:iam::{account}:role/"),
+                iam.clone(),
             ),
             (
                 "an IAM action no resource-type row names",
                 "iam:GetAccountEmailAddress",
-                "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}".to_string(),
+                iam.clone(),
             ),
         ];
 

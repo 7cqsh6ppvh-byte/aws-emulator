@@ -31,7 +31,6 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::event_source_mappings::{
     await_mapping_state, call, create_function, create_mapping, create_request, created_state,
     get_mapping, router_on, Answer, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE,
-    STATE_CREATING,
 };
 
 /// The `State` a mapping whose accepted update changed its CONFIGURATION carries, from
@@ -234,19 +233,15 @@ async fn an_update_replaces_the_members_it_states_and_settles_by_the_clock() {
             .unwrap_or_else(|| panic!("case {label:?}: the create answers an ARN"));
 
         // A create is accepted rather than applied, so what it answers is the transitional
-        // state — every create answers it, whatever polling it asked for. What this row then
-        // drives is the update of the mapping once the clock has settled it, so the state the
-        // settled mapping reports is waited for rather than raced.
-        let created_as = created_state();
+        // state where it has a poller to stand up, and the state its setting asks for where it
+        // has none. What this row then drives is the update of the mapping once the clock has
+        // settled it, so the state the settled mapping reports is waited for rather than raced.
+        let created_as = created_state(&case.create_extras);
         assert_eq!(
             created.string("State"),
             Some(created_as.to_string()),
             "case {label:?}: the create must answer {created_as}, got {}",
             created.text()
-        );
-        assert_eq!(
-            created_as, STATE_CREATING,
-            "case {label:?}: a create answers the transitional state"
         );
 
         // The settle out of the create window is owed by the CLOCK, so this waits for the

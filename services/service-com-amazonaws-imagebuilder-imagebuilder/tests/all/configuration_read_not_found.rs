@@ -12,11 +12,12 @@
 //! (`ResourceNotFoundException`, HTTP 404), and the message that refusal carries is the one
 //! the ROUTE's own recorded contract gives it:
 //!
-//! * a call addressed by a configuration's own ARN on its READ route — either family — and the
-//!   INFRASTRUCTURE configuration's delete report the ARN the request carried,
+//! * a call addressed by the INFRASTRUCTURE configuration's own ARN — its read and its
+//!   delete — reports the ARN the request carried,
 //!   quoted, naming no kind: "The resource ARN '<arn>' was not found.";
 //! * every other report names the resource KIND the ARN identifies — "The following required
-//!   resource '<Kind>' cannot be found: '<arn>'." — whether the call reads one of the
+//!   resource '<Kind>' cannot be found: '<arn>'." — whether the call READS a distribution
+//!   configuration, reads one of the
 //!   versioned families, deletes a distribution configuration, updates one, tags one or
 //!   resolves a reference to one.
 //!
@@ -309,7 +310,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    sentence: Sentence::Arn,
+    sentence: Sentence::Kind("DistributionConfiguration"),
 };
 
 /// The ARN a configuration of `family` named `name` carries in `region`, as the modelled

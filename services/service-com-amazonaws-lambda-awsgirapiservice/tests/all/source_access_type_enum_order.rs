@@ -267,21 +267,18 @@ async fn an_update_states_the_same_set_in_the_same_order_and_changes_nothing() {
     let function = "source-access-type-update";
     create_function(&router, function).await;
 
-    // A create is accepted rather than applied, so it answers the transitional state and
-    // the clock settles the mapping into the paused state its setting asked for; the update
-    // below follows that settle — waited for by LOOKING for the state, never by sleeping.
+    // A create with polling off has no poller to stand up, so it answers the paused state
+    // its setting asked for and the update below follows at once; the read-back is still
+    // waited for by LOOKING for the state, never by sleeping.
     let held = &["SASL_SCRAM_512_AUTH", "CLIENT_CERTIFICATE_TLS_AUTH"];
+    let extras = json!({
+        "Topics": [TOPIC],
+        "Enabled": false,
+        REQUEST_MEMBER: access_configurations(held),
+    });
     let created = create_mapping(
         &router,
-        &create_request(
-            function,
-            Some(MSK_SOURCE),
-            &json!({
-                "Topics": [TOPIC],
-                "Enabled": false,
-                REQUEST_MEMBER: access_configurations(held),
-            }),
-        ),
+        &create_request(function, Some(MSK_SOURCE), &extras),
     )
     .await;
     assert_eq!(
@@ -293,9 +290,9 @@ async fn an_update_states_the_same_set_in_the_same_order_and_changes_nothing() {
     );
     assert_eq!(
         created.string("State"),
-        Some(created_state().to_string()),
+        Some(created_state(&extras).to_string()),
         "a create answers {}, got {}",
-        created_state(),
+        created_state(&extras),
         created.text()
     );
     let uuid = created

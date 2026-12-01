@@ -39,7 +39,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::event_source_mappings::{
     await_mapping_state, call, create_function, create_mapping, create_request, created_state,
     get_mapping, list_mappings, router_on, Answer, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI,
-    QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
+    QUEUE_SOURCE, STATE_DISABLED, STATE_ENABLED,
 };
 
 /// The ends of the range `ScalingConfig$MaximumConcurrency` publishes
@@ -232,16 +232,12 @@ async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
         )
         .await;
         // The create is accepted rather than applied, so what it answers is the transitional
-        // state — read off the one statement of that rule these suites share rather than off
-        // the answer being checked.
-        assert_eq!(
-            created_state(),
-            STATE_CREATING,
-            "case {case:?}: a create answers the transitional state"
-        );
+        // state where it has a poller to stand up and the state its setting asks for where it
+        // has none — read off the one statement of that rule these suites share rather than
+        // off the answer being checked.
         assert_eq!(
             (created.status, created.string("State")),
-            (202, Some(created_state().to_string())),
+            (202, Some(created_state(&row.create_extras).to_string())),
             "case {case:?}: the mapping under test must be created, got {} {}",
             created.status,
             created.text()

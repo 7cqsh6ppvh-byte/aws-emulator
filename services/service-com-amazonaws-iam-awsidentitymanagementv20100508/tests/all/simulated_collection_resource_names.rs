@@ -250,9 +250,9 @@ async fn a_request_naming_resources_is_about_what_it_named() {
     let other_role = format!("arn:aws:iam::{account}:role/builder");
 
     // (the case, the action, the resources the request names, what its result is about): one
-    // resource of this service and one of another, then several of each — where a resource
-    // type of IAM is named by this account's own ARN of that type and another service's by the
-    // ARN format that service publishes.
+    // resource of this service and one of another, then several of each — where several
+    // resources leave the result about the ARN FORM the service that owns them publishes them
+    // under, IAM's own included.
     let rows: &[(&str, &str, Vec<&str>, String)] = &[
         (
             "one role",
@@ -264,7 +264,7 @@ async fn a_request_naming_resources_is_about_what_it_named() {
             "two roles",
             "iam:PassRole",
             vec![one_role.as_str(), other_role.as_str()],
-            format!("arn:aws:iam::{account}:role/"),
+            "arn:aws:iam::${Account}:${ResourceType}/${ResourceName}".to_string(),
         ),
         (
             "one object",

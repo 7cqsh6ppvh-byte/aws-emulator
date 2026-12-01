@@ -14,9 +14,13 @@
 //! shows each taking one required `@httpQuery` ARN and nothing else) — reports an ARN the
 //! calling Region resolves to nothing with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`) whose message quotes that ARN
-//! and names no kind: "The resource ARN '<arn>' was not found." The kind-naming sentence "The
-//! following required resource '<Kind>' cannot be found: '<arn>'." reports a resource some other
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the sentence it carries
+//! is the one that ROUTE's own recorded answer gives it: the DISTRIBUTION configuration's read
+//! names the resource KIND its ARN identifies, "The following required resource '<Kind>' cannot
+//! be found: '<arn>'.", the sentence every lookup of this service carries except where a route's
+//! own recording shows otherwise — and the INFRASTRUCTURE configuration's read is where it does,
+//! quoting the ARN and naming no kind: "The resource ARN '<arn>' was not found." The
+//! kind-naming sentence also reports a resource some other
 //! request REQUIRED a reference to — a mutation of it, a tagging write on it, or a create that
 //! had to resolve it — which the boundary test pins.
 //!
@@ -225,6 +229,19 @@ struct Family {
     read: &'static str,
     /// The delete that clears one, up to the ARN it takes in its query string.
     delete: &'static str,
+    /// The resource KIND this family's own READ names in a missing-resource report, or `None`
+    /// for the family whose read quotes the ARN alone.
+    read_names_kind: Option<&'static str>,
+}
+
+impl Family {
+    /// The whole sentence this family's own READ has to carry for `arn`.
+    fn read_sentence(self, arn: &str) -> String {
+        match self.read_names_kind {
+            Some(kind) => kind_sentence(kind, arn),
+            None => arn_sentence(arn),
+        }
+    }
 }
 
 /// The distribution configuration, as the model addresses it.
@@ -236,6 +253,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
+    read_names_kind: Some("DistributionConfiguration"),
 };
 
 /// The infrastructure configuration, as the model addresses it.
@@ -247,6 +265,7 @@ const INFRASTRUCTURE: Family = Family {
     minted: "infrastructureConfigurationArn",
     read: "/GetInfrastructureConfiguration?infrastructureConfigurationArn=",
     delete: "/DeleteInfrastructureConfiguration?infrastructureConfigurationArn=",
+    read_names_kind: None,
 };
 
 /// The ARN a configuration of `family` named `name` carries in `region` under `account`.
@@ -270,8 +289,8 @@ async fn create(router: &MultiServiceRouter, family: Family, region: &str, name:
 }
 
 /// RULE: the read of either configuration family reports an ARN the calling Region resolves to
-/// nothing by quoting that ARN and naming no kind, whatever form the ARN takes and whatever the
-/// reason it resolves to nothing — and the ARN is the sentence's ONLY variable part.
+/// nothing under the sentence its own route carries, whatever form the ARN takes and whatever the
+/// reason it resolves to nothing — and the ARN is that sentence's ONLY variable part.
 #[tokio::test]
 async fn a_configuration_read_reports_an_unresolvable_arn_quoted_and_unlabelled() {
     for family in [DISTRIBUTION, INFRASTRUCTURE] {
@@ -369,7 +388,7 @@ async fn a_configuration_read_reports_an_unresolvable_arn_quoted_and_unlabelled(
                 "GET",
                 &format!("{}{arn}", family.read),
                 None,
-                &arn_sentence(arn),
+                &family.read_sentence(arn),
             )
             .await;
             sentences.push(sentence);
@@ -380,7 +399,7 @@ async fn a_configuration_read_reports_an_unresolvable_arn_quoted_and_unlabelled(
         for (index, (row, _, arn)) in rows.iter().enumerate() {
             let case = format!("{} on {row}", family.label);
             let skeleton = sentences[index].replace(arn.as_str(), "<arn>");
-            let expected = format!("{ARN_SENTENCE_HEAD}<arn>{ARN_SENTENCE_TAIL}");
+            let expected = family.read_sentence("<arn>");
             assert_eq!(
                 skeleton, expected,
                 "case {case:?}: expected the fixed text {expected:?}, got {skeleton:?}"
@@ -406,7 +425,7 @@ async fn a_configuration_read_reports_an_unresolvable_arn_quoted_and_unlabelled(
             "GET",
             &format!("{}{repeated}", family.read),
             None,
-            &arn_sentence(&repeated),
+            &family.read_sentence(&repeated),
         )
         .await;
     }
@@ -415,7 +434,8 @@ async fn a_configuration_read_reports_an_unresolvable_arn_quoted_and_unlabelled(
 /// RULE's boundary: the kind-naming sentence reports a resource some request REQUIRED a reference
 /// to — a mutation of a configuration, a tagging write on one, or a create that had to resolve
 /// one — and the reads of the versioned families keep it too, so the ARN-only sentence belongs to
-/// the configuration READS rather than to every call that mentions a configuration.
+/// the INFRASTRUCTURE configuration's own read rather than to every call that mentions a
+/// configuration.
 #[tokio::test]
 async fn a_required_reference_that_resolves_to_nothing_names_its_kind() {
     let router = emulator();

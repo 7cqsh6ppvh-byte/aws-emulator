@@ -478,7 +478,10 @@ async fn a_resource_a_pipeline_reaches_is_deleted_only_once_the_pipeline_is_gone
                 read: "/GetDistributionConfiguration?distributionConfigurationArn=",
                 echoed: "distributionConfigurationArn",
                 dependency: dependency_message(&distribution),
-                missing: configuration_not_found_message(&distribution),
+                missing: required_resource_message(
+                    "DistributionConfiguration",
+                    &distribution,
+                ),
                 missing_on_delete: required_resource_message(
                     "DistributionConfiguration",
                     &distribution,

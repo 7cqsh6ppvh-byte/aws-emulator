@@ -45,7 +45,7 @@ const NO_SUCH_QUERY: &str = "Query does not exist.";
 const NO_SUCH_ENDPOINT: &str = "Redshift endpoint doesn't exist in this region.";
 
 /// AWS's refusal of a LISTING's continuation token it did not issue.
-const INVALID_PAGINATION_TOKEN: &str = "Invalid pagination token provided.";
+const INVALID_PAGINATION_TOKEN: &str = "Invalid token value";
 
 /// AWS's refusal of a statement RESULT's fetch token it did not issue, which is
 /// a different sentence from the listing one.

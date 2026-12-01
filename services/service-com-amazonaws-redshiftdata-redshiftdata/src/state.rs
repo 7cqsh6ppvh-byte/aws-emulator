@@ -295,9 +295,9 @@ pub const UNKNOWN_QUERY_STATUS: u16 = 400;
 ///
 /// Fixed text for every operation that pages a listing — the catalogue readers
 /// and the readers of this service's own statements and sessions: a token is
-/// opaque to the caller, so the refusal says only that the value is not a
-/// pagination token and never which operation minted (or did not mint) it.
-pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination token provided.";
+/// opaque to the caller, so the refusal says only that the VALUE is not a token
+/// this service can read, and never which operation minted (or did not mint) it.
+pub const INVALID_PAGINATION_TOKEN_MESSAGE: &str = "Invalid token value";
 
 /// The message the Data API answers a RESULT read's continuation token it did
 /// not issue with.

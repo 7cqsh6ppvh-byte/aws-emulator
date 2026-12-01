@@ -1,23 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What `CreateEventSourceMapping` answers does NOT follow the polling the request asked
-//! for.
+//! What `CreateEventSourceMapping` answers follows ONE thing the request asked for: whether
+//! it asked for polling.
 //!
-//! THE RULE: a create is accepted rather than applied — it answers 202 — so the mapping it
-//! answers is the one being STOOD UP whatever the request asked for: `State` is the
-//! transitional `Creating`, and the CLOCK then settles it into the state its `Enabled`
-//! setting asks for — `Enabled` where polling was asked for ("when true, the event source
-//! mapping is active") and `Disabled` where it was asked to be paused ("when false, Lambda
-//! pauses polling and invocation. Default: True"). A client that creates a mapping and polls
-//! it therefore watches it leave the transitional state for the one it asked for, whichever
-//! that is.
+//! THE RULE: a create is accepted rather than applied — it answers 202 — so a mapping with a
+//! POLLER to stand up is the one being STOOD UP: `State` is the
+//! transitional `Creating`, and the CLOCK then settles it into the `Enabled` its setting
+//! asks for ("when true, the event source
+//! mapping is active"). A mapping asked for with polling PAUSED has no poller to stand up
+//! ("when false, Lambda
+//! pauses polling and invocation. Default: True"), so it is created in the `Disabled` its
+//! setting asks for. A client that creates a mapping it asked to poll
+//! therefore watches it leave the transitional state for the one it asked for.
 //!
 //! Where the suites beside this one assert the rule row by row, this one asserts the
-//! invariant over the SETS: every create answered the SAME single state, the creates that
-//! asked to poll and the creates that asked to be paused answered that one state alike, and
-//! it is neither of the terminal states they settle into — so a create's answer is keyed on
-//! nothing the request carries. Every mapping still ends in the state its own request asked
-//! for, read back through `GetEventSourceMapping`.
+//! invariant over the SETS: every create that asked to POLL answered the same single
+//! transitional state, every create that asked to be PAUSED answered the same single terminal
+//! state, and NOTHING else the request carries — the event source it polls, the position it
+//! reads from — moves either answer. Every mapping still ends in the state its own request
+//! asked for, read back through `GetEventSourceMapping`.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) and which event source the mapping polls (a queue and a shard source,
@@ -48,7 +49,7 @@ struct Row {
 }
 
 /// Whether the row's request asked for polling to be PAUSED, which is the one thing the state
-/// its create answers may depend on.
+/// its create answers depends on.
 fn asks_to_be_paused(extras: &Value) -> bool {
     extras.get("Enabled").and_then(Value::as_bool) == Some(false)
 }
@@ -89,7 +90,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn the_state_a_create_answers_is_keyed_on_nothing_the_request_carries() {
+async fn the_state_a_create_answers_is_keyed_on_the_polling_it_asked_for_alone() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
@@ -121,9 +122,9 @@ async fn the_state_a_create_answers_is_keyed_on_nothing_the_request_carries() {
         // than off the answer being checked.
         assert_eq!(
             state,
-            created_state(),
+            created_state(&row.extras),
             "case {case:?}: expected the create to answer State {}, got {state:?}",
-            created_state()
+            created_state(&row.extras)
         );
         if asks_to_be_paused(&row.extras) {
             paused_states.insert(state);
@@ -139,22 +140,25 @@ async fn the_state_a_create_answers_is_keyed_on_nothing_the_request_carries() {
         created.push((case, uuid, settled_state(&row.extras)));
     }
 
-    // The invariant: ONE state for every create, whichever polling it asked for — the
-    // transitional one — and it is neither of the terminal states the mappings settle into,
-    // so the answer is keyed on nothing the request carries.
-    for (asked, answered) in [("to poll", &polling_states), ("to be paused", &paused_states)] {
+    // The invariant: ONE state for every create that asked to poll — the transitional one,
+    // which is neither terminal state — and ONE state for every create that asked to be
+    // paused, the state it asked for; nothing else the request carries moves either.
+    for (asked, answered, expected) in [
+        ("to poll", &polling_states, STATE_CREATING),
+        ("to be paused", &paused_states, STATE_DISABLED),
+    ] {
         assert_eq!(
             answered.iter().map(String::as_str).collect::<Vec<_>>(),
-            vec![STATE_CREATING],
-            "case a create that asked {asked}: expected the one transitional state, got \
+            vec![expected],
+            "case a create that asked {asked}: expected the one state {expected}, got \
              {answered:?}"
         );
     }
     for terminal in [STATE_ENABLED, STATE_DISABLED] {
         assert!(
-            !polling_states.contains(terminal) && !paused_states.contains(terminal),
-            "case the terminal state {terminal}: no create answers it, got {polling_states:?} \
-             and {paused_states:?}"
+            !polling_states.contains(terminal),
+            "case the terminal state {terminal}: no create that asked to poll answers it, got \
+             {polling_states:?}"
         );
     }
 

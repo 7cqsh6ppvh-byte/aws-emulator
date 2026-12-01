@@ -500,6 +500,20 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:*"],"Resource":"arn:aws:logs:*:*:*"},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::*"}]}"#),
     },
+    // The operator grant AWS publishes for a Lambda network connector at the account ROOT:
+    // the attachment a client puts on the role it operates one through. Its document is a
+    // grant this project has not read, so the entry carries none — what the catalog answers
+    // for is which ARNs AWS publishes.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSLambdaNetworkConnectorOperatorPolicy",
+        policy_id: "ANPA5QJZVMWTKLPHR7YN9",
+        default_version_id: "v1",
+        published: "2025-07-15T17:22:08Z",
+        revised: "2025-07-15T17:22:08Z",
+        is_attachable: true,
+        document: None,
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSLambda_FullAccess",

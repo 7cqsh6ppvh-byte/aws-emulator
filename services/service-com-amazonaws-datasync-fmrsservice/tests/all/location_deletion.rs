@@ -782,6 +782,7 @@ async fn a_location_two_tasks_share_stays_until_both_tasks_go() {
     )
     .await;
     assert_location_not_found(&second_delete, &arns[1], case);
+    // The two locations the tasks also referenced are released with them.
     for (index, arn) in [(0usize, &arns[0]), (2usize, &arns[2])] {
         assert_deleted(&router, arn, kinds[index].describe_operation, case).await;
     }
@@ -832,6 +833,16 @@ async fn a_referenced_location_is_refused_whatever_status_the_task_has() {
 
         assert_in_use(&router, &source, kinds[0].describe_operation, case).await;
         assert_task_still_names(&router, &task, &source, case).await;
+        // And the delete is served once the task that held it is gone, whichever status it
+        // had reached.
+        ok(
+            &router,
+            "DeleteTask",
+            serde_json::json!({ "TaskArn": task }),
+            case,
+        )
+        .await;
+        assert_deleted(&router, &source, kinds[0].describe_operation, case).await;
     }
 }
 

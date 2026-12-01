@@ -813,7 +813,10 @@ async fn a_dependency_refusal_quotes_only_the_arn_the_request_asked_to_delete() 
                     echoed: "distributionConfigurationArn",
                     delete_referrer: "/DeleteImagePipeline?imagePipelineArn=",
                     dependency: dependency_message(&distribution),
-                    missing: configuration_not_found_message(&distribution),
+                    missing: required_resource_message(
+                        "DistributionConfiguration",
+                        &distribution,
+                    ),
                     missing_on_delete: required_resource_message(
                         "DistributionConfiguration",
                         &distribution,

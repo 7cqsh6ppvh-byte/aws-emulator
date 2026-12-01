@@ -13,11 +13,12 @@
 //! (`ResourceNotFoundException`, HTTP 404), and WHICH SENTENCE it carries follows the
 //! ROUTE that looked the resource up:
 //!
-//! * a CONFIGURATION read — the route whose whole subject is one configuration's own ARN,
-//!   on either family — and the INFRASTRUCTURE configuration's
+//! * the INFRASTRUCTURE configuration's read — the route whose whole subject is that
+//!   configuration's own ARN — and its
 //!   delete report the ARN the request carried, quoted: "The
 //!   resource ARN '<arn>' was not found.", which names no kind.
-//! * everywhere else — the components, recipes, pipelines, images, workflows, and a
+//! * everywhere else — the components, recipes, pipelines, images, workflows, the
+//!   DISTRIBUTION configuration's own read, and a
 //!   configuration a request only referenced or mutated (a delete, an
 //!   update, a policy write, a tagging write or a reference) — the required resource it is:
 //!   "The following required resource '<Kind>' cannot be found: '<arn>'.", naming the kind
@@ -169,8 +170,8 @@ fn assert_reported_missing(
     );
 }
 
-/// Assert `status` and the answer are the not-found report the rule requires for a CONFIGURATION
-/// read, and for the INFRASTRUCTURE configuration's delete: HTTP 404, the same modelled error
+/// Assert `status` and the answer are the not-found report the rule requires for the
+/// INFRASTRUCTURE configuration's read and delete: HTTP 404, the same modelled error
 /// type, and the message that quotes `arn` and names no kind.
 fn assert_arn_not_found(case: &str, status: u16, body: &Value, arn: &str) {
     assert_not_found_shape(case, status, body);
@@ -362,8 +363,8 @@ fn distribution_arn(region: &str, normalized: &str) -> String {
 /// Which not-found class a lookup's answer carries.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MissingReport {
-    /// This service's own modelled not-found error for a READ addressed by a CONFIGURATION's
-    /// own ARN — either family — and for the INFRASTRUCTURE configuration's delete, quoting
+    /// This service's own modelled not-found error for a READ addressed by the INFRASTRUCTURE
+    /// configuration's own ARN, and for that configuration's delete, quoting
     /// the ARN the request carried and naming no kind.
     ConfigurationArn,
     /// This service's own modelled not-found error everywhere else, naming the kind and the
@@ -506,15 +507,15 @@ fn lookups_of(case: &str, region: &'static str, resource_type: &'static str, arn
             );
         }
         "DistributionConfiguration" => {
-            // The READ addressed by this configuration's own ARN quotes that ARN and names no
-            // kind, as the sibling infrastructure configuration's read does; every other
-            // route of this family names the kind its ARN identifies.
+            // EVERY route of this family — its read included — names the kind its ARN
+            // identifies; the sibling infrastructure configuration's read is the recorded
+            // exception that quotes the ARN alone.
             push(
                 "GetDistributionConfiguration",
                 "GET",
                 format!("/GetDistributionConfiguration?distributionConfigurationArn={arn}"),
                 None,
-                MissingReport::ConfigurationArn,
+                MissingReport::RequiredResource,
             );
             push(
                 "DeleteDistributionConfiguration",
