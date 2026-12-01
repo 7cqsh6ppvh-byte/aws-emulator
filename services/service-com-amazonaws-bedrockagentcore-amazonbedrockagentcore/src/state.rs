@@ -64,10 +64,13 @@
 //! credential out of the service holding it ([`resource_api_keys`]).
 //!
 //! The same plane also hands out the USER AUTHORIZATION SESSIONS of its OAuth2 resource-token
-//! flow ([`ResourceTokenAuthSessions`]): a session is handed out by the call that INITIATES a
-//! user authorization, and `CompleteResourceTokenAuth` confirms one — accepting only a session
-//! this plane handed out, inside its own window, for the very user the confirmation acts for,
-//! and refusing every other session URI as one class ([`resource_token_auth_sessions`]).
+//! flow ([`ResourceTokenAuthSessions`]): a session is handed out by `GetResourceOauth2Token`,
+//! the call that INITIATES a user authorization, and `CompleteResourceTokenAuth` confirms one —
+//! accepting only a session this plane handed out, inside its own window, for the very user the
+//! confirmation acts for, and refusing every other session URI as one class
+//! ([`resource_token_auth_sessions`]). Once the user has authorized, the same call the flow was
+//! started with issues the resource access token it was started for, recorded against the grant
+//! it was issued under ([`resource_oauth2_tokens`]).
 //!
 //! # The store has an explicit ceiling
 //!
@@ -164,6 +167,13 @@ pub use resource_api_keys::*;
 /// of one goes through.
 mod resource_token_auth_sessions;
 pub use resource_token_auth_sessions::*;
+
+/// The OAuth2 half of the plane's resource-credential flow: [`oauth2_provider_of_name`],
+/// [`resource_oauth2_authorization_url`] and [`mint_resource_oauth2_token`], which resolve the
+/// OAuth2 credential provider a call names against the plane that owns it, hand out the
+/// address a user authorizes it at, and issue the resource access token a flow ends in.
+mod resource_oauth2_tokens;
+pub use resource_oauth2_tokens::*;
 
 /// The batch-evaluation plane: [`BatchEvaluationRecord`], the job records
 /// `StartBatchEvaluation` writes and `GetBatchEvaluation` reports back.
@@ -590,6 +600,11 @@ pub struct ComAmazonawsBedrockagentcoreAmazonbedrockagentcoreState {
     /// each session's own window and by [`MAX_RESOURCE_TOKEN_AUTH_SESSIONS`]; see
     /// [`resource_token_auth_sessions`].
     pub resource_token_auth_sessions: ResourceTokenAuthSessions,
+    /// Every resource access token that flow ended in and has not pruned, keyed by the GRANT
+    /// it was issued under, so one grant is answered with one token for as long as that token
+    /// lives. Bounded by each issuance's own window and by
+    /// [`MAX_ISSUED_RESOURCE_OAUTH2_TOKENS`]; see [`resource_oauth2_tokens`].
+    pub resource_oauth2_tokens: IssuedResourceOauth2Tokens,
     /// The A/B tests `CreateABTest` created, keyed by the `abTestId` this emulator
     /// minted for each one. Bounded by [`MAX_AB_TESTS`]; see [`ab_tests`].
     pub ab_tests: BTreeMap<String, ABTestRecord>,

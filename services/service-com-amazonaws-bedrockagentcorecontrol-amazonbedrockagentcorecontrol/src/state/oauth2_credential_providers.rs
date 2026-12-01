@@ -25,10 +25,10 @@
 //! not an endpoint the API caller dials, and the one address of this emulator —
 //! never a host AWS answers on — so a redirect carrying an authorization code
 //! stays inside the emulated environment. Nothing of this service answers at that
-//! path yet: the 3-legged flow a user agent would arrive there from is the data
-//! plane's `GetResourceOauth2Token`, which still answers 501, so the address is
-//! published for vendor registration alone and the flow behind it is not claimed
-//! to work.
+//! path: the flow a user agent would arrive there from is the data plane's
+//! `GetResourceOauth2Token`, which hands a caller the consent address of its own
+//! user authorization session, so the callback is published for vendor
+//! registration alone.
 //!
 //! ## Where the client secret lives
 //!
@@ -101,9 +101,9 @@ pub const OAUTH2_AUTHORIZATION_CALLBACK_PATH: &str = "/identities/oauth2/callbac
 /// same redirect URI with its vendor.
 ///
 /// What a caller DOES with it is register it with that vendor; nothing of this
-/// service answers there yet, because the flow that would redirect a user agent
-/// to it is the data plane's own `GetResourceOauth2Token`, still a 501 stub (see
-/// this module's header).
+/// service answers there, because the address a user authorization of this flow
+/// is carried out at is the one the data plane's own `GetResourceOauth2Token`
+/// hands out (see this module's header).
 pub fn oauth2_authorization_callback_url(endpoint_base: &str) -> String {
     format!(
         "{}{OAUTH2_AUTHORIZATION_CALLBACK_PATH}",

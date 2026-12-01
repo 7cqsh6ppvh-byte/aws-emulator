@@ -1,15 +1,39 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetResourceOauth2Token
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetResourceOauth2Token`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! The first half of this plane's OAuth2 resource-token flow: the call a workload makes, with
+//! the workload access token it was minted, to obtain the OAuth 2.0 token of a resource — and
+//! the call that STARTS the user authorization when the flow it asks for needs one.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetResourceOauth2Token::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Four steps, in this order, so a refusal says only what the caller is entitled to know:
+//!
+//! 1. whether the CALLER may obtain a token of the provider it named is decided first, from
+//!    the IAM policies in force on the principal the request signed with
+//!    ([`crate::state::authorize`]), on the provider the request names
+//!    ([`crate::state::oauth2_credential_provider_resource`]) — as on every other call of this
+//!    plane;
+//! 2. the presented `workloadIdentityToken` is CHECKED against the issuances this service
+//!    recorded ([`crate::state::workload_of_identity_token`]) — that token is a credential
+//!    carried in the request BODY, so a token this service did not issue, or one the clock has
+//!    run out on, is the authorization verdict `AccessDeniedException` (403) with the fixed
+//!    sentence of that gate ([`crate::state::INVALID_WORKLOAD_ACCESS_TOKEN_MESSAGE`]) and
+//!    nothing is resolved. The issuance is also what says which workload identity and which
+//!    USER the flow acts for, rather than the bytes the caller sent;
+//! 3. the `resourceCredentialProviderName` is resolved against the plane that owns the
+//!    account's token vault ([`crate::state::oauth2_provider_of_name`]) — a name it holds no
+//!    OAuth2 credential provider under is `ResourceNotFoundException` (404), worded with this
+//!    plane's one sentence for a resource-credential miss. A `resourceOauth2ReturnUrl` is then
+//!    held against the workload identity's own allowed list, which is what the member is
+//!    documented to be bound by ([`crate::state::resource_oauth2_return_url_allowed`]);
+//! 4. the flow itself decides which of the two outputs the call is answered with
+//!    ([`crate::state::resource_oauth2_tokens`]): a flow needing no user, and one whose session
+//!    the user has already authorized, are answered with the resource's `accessToken`; a flow
+//!    whose user has not authorized yet is answered with the `authorizationUrl` that
+//!    authorization happens at and the `sessionUri` naming the session it belongs to, with
+//!    `sessionStatus` `IN_PROGRESS` while it is pending. A `sessionUri` no live session of this
+//!    account stands behind is reported as `FAILED` — which is what that member is for — so a
+//!    caller learns the session cannot be carried further without being told anything about
+//!    the sessions this account holds.
 //!
 //! ## Shape of an operation
 //!
@@ -194,18 +218,418 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetResourceOauth2Token` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetResourceOauth2TokenErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetResourceOauth2Token"))
+        let region = crate::state::request_region(ctx.parts());
+        // The resource this call addresses: the OAuth2 credential provider the request names,
+        // built from the request alone, so a refusal discloses nothing about what exists.
+        let resource = crate::state::oauth2_credential_provider_resource(
+            &region,
+            &input.resource_credential_provider_name,
+        );
+        // IAM decides BEFORE anything the request named is resolved.
+        crate::state::authorize(&*self.engine, ctx, Self::NAME, &resource)
+            .map_err(GetResourceOauth2TokenErrorModeled::AccessDeniedException)?;
+
+        let now = ::std::time::SystemTime::now();
+
+        // The TOKEN next: a call presenting one this service did not issue, or one its window
+        // has closed on, is refused without the provider being looked up at all — so the 404
+        // below is itself the proof that the token was accepted. The issuance is also what
+        // says which workload identity and which user this flow acts for.
+        let acting_for = {
+            let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+            let store = state.lock();
+            crate::state::workload_of_identity_token(
+                &store.workload_access_tokens,
+                &input.workload_identity_token,
+                now,
+            )
+            .cloned()
+            .ok_or_else(invalid_workload_access_token)?
+        };
+
+        // Then the provider, against the plane that owns the account's token vault. This
+        // plane's own guard is released first: the read below takes that plane's store.
+        let provider = crate::state::oauth2_provider_of_name(
+            &*self.engine,
+            &input.resource_credential_provider_name,
+        )
+        .map_err(provider_problem)?;
+
+        // A return URL is bound by the workload identity the flow acts for, so it is held
+        // against that identity's own allowed list before any authorization is started.
+        if let Some(return_url) = &input.resource_oauth2_return_url {
+            let allowed = crate::state::resource_oauth2_return_url_allowed(
+                &*self.engine,
+                &acting_for.workload_name,
+                return_url,
+            )
+            .ok_or_else(missing_state)?;
+            if !allowed {
+                return Err(validation(
+                    crate::state::resource_oauth2_return_url_not_allowed(
+                        &acting_for.workload_name,
+                    ),
+                ));
+            }
+        }
+
+        // A three-legged flow is authorized BY a user, and an on-behalf-of exchange exchanges
+        // that user's own token, so neither can be carried for a workload access token issued
+        // to the workload itself: there is nobody to authorize it and nobody to act for.
+        let user_federation = input.oauth2_flow == crate::state::OAUTH2_FLOW_USER_FEDERATION;
+        let on_behalf_of_user = user_federation
+            || input.oauth2_flow == crate::state::OAUTH2_FLOW_ON_BEHALF_OF_TOKEN_EXCHANGE;
+        if on_behalf_of_user && acting_for.user_id.is_none() {
+            return Err(validation(crate::state::resource_oauth2_flow_needs_a_user(
+                &input.oauth2_flow,
+            )));
+        }
+        let user_id = acting_for.user_id.clone().filter(|_| on_behalf_of_user);
+        let grant = crate::state::ResourceOauth2Grant::new(
+            &acting_for.workload_name,
+            user_id.as_deref(),
+            &input.resource_credential_provider_name,
+            &input.oauth2_flow,
+            &input.scopes,
+            // Who a token of this grant names as its recipients: the audiences the request
+            // asked for, else the resources it named, else the provider the token is of —
+            // which is the one recipient a request naming neither is asking about.
+            &recipients(&input, &provider),
+        );
+        // `forceAuthentication` "indicates whether to always initiate a new three-legged OAuth
+        // (3LO) flow, regardless of any existing session", so a request asking for one is
+        // answered from nothing this account already holds.
+        let forced = input.force_authentication.unwrap_or(false);
+
+        // A three-legged flow is carried by the USER, so nothing of the resource is answered
+        // until the session it was authorized through says the user has authorized it.
+        if user_federation {
+            if !forced {
+                // A session the request carries is what says that, and is read before anything
+                // is issued.
+                if let Some(session_uri) = input.session_uri.clone() {
+                    return match self.presented_session(&session_uri, &acting_for, &input, now)? {
+                        // Nothing this account holds stands behind it, so the flow it belongs
+                        // to cannot be carried further — which is what `FAILED` reports.
+                        PresentedSession::Unknown => Ok(GetResourceOauth2TokenOutput {
+                            authorization_url: None,
+                            access_token: None,
+                            session_uri: Some(session_uri),
+                            session_status: Some(crate::state::SESSION_STATUS_FAILED.to_string()),
+                        }),
+                        // Still waiting on the user, so the same address is handed out again:
+                        // it is the session's own handle, which has not changed.
+                        PresentedSession::Pending => {
+                            Ok(pending_authorization(ctx, &session_uri))
+                        }
+                        // The user has authorized it, so the token the flow was started for is
+                        // due.
+                        PresentedSession::Authorized => {
+                            self.issue_token(&region, &provider, &grant, &input, now, false)
+                        }
+                    };
+                }
+                // No session named: a token of this grant the account already holds is what a
+                // flow "regardless of any existing session" would be answered with.
+                if self.held_token(&grant, now)?.is_some() {
+                    return self.issue_token(&region, &provider, &grant, &input, now, false);
+                }
+            }
+            // Nothing stands behind this flow yet, so this call is what starts the user
+            // authorization — which is also what a forced request asks for whatever the
+            // account holds.
+            return self.start_authorization(ctx, &input, &acting_for, now);
+        }
+
+        self.issue_token(&region, &provider, &grant, &input, now, forced)
     }
+}
+
+/// How a `sessionUri` the request carried resolves against the sessions this account holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PresentedSession {
+    /// No live session this plane handed out for this very user, provider and workload stands
+    /// behind it.
+    Unknown,
+    /// A session of this flow the user has not authorized yet.
+    Pending,
+    /// A session the user has authorized, so the token it was started for is due.
+    Authorized,
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetResourceOauth2Token<Eng> {
+    /// What the `sessionUri` the request carried stands for at `now`.
+    ///
+    /// A READ of the sessions this plane handed out: a session is resolved only for the user
+    /// the presented workload access token acts for, the provider the request names and the
+    /// workload identity the token was issued from, so a session of another flow — like one
+    /// this plane never handed out and one the clock has closed — stands behind nothing here.
+    fn presented_session(
+        &self,
+        session_uri: &str,
+        acting_for: &crate::state::IssuedWorkloadAccessToken,
+        input: &GetResourceOauth2TokenInput,
+        now: ::std::time::SystemTime,
+    ) -> Result<PresentedSession, GetResourceOauth2TokenError> {
+        let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+        let store = state.lock();
+        let Some(held) = store
+            .resource_token_auth_sessions
+            .issued(session_uri, now)
+            .filter(|held| {
+                acting_for.user_id.as_deref() == Some(held.user_id.as_str())
+                    && held.workload_name == acting_for.workload_name
+                    && held.resource_credential_provider_name
+                        == input.resource_credential_provider_name
+            })
+        else {
+            return Ok(PresentedSession::Unknown);
+        };
+        Ok(if held.confirmed_at.is_some() {
+            PresentedSession::Authorized
+        } else {
+            PresentedSession::Pending
+        })
+    }
+
+    /// The token this account already holds for `grant` at `now`, when one is still usable.
+    ///
+    /// A READ: it is what makes two calls of one grant answer with one token, rather than each
+    /// obtaining another.
+    fn held_token(
+        &self,
+        grant: &crate::state::ResourceOauth2Grant,
+        now: ::std::time::SystemTime,
+    ) -> Result<Option<String>, GetResourceOauth2TokenError> {
+        let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+        let store = state.lock();
+        Ok(store
+            .resource_oauth2_tokens
+            .issued(grant, now)
+            .map(|held| held.token.clone()))
+    }
+
+    /// Start the user authorization of this flow: hand out the session it belongs to and the
+    /// address the user authorizes it at.
+    ///
+    /// Handing the session out is what this call DOES when the flow needs a user, so the
+    /// session is written — it is the record `CompleteResourceTokenAuth` confirms against, and
+    /// the one this call reads back on a later request carrying its URI.
+    fn start_authorization(
+        &self,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        input: &GetResourceOauth2TokenInput,
+        acting_for: &crate::state::IssuedWorkloadAccessToken,
+        now: ::std::time::SystemTime,
+    ) -> Result<GetResourceOauth2TokenOutput, GetResourceOauth2TokenError> {
+        // The user the authorization is started for, which is the user the session is bound
+        // to. A flow reaching here acts on behalf of one.
+        let user_id = acting_for
+            .user_id
+            .clone()
+            .ok_or_else(|| validation(crate::state::resource_oauth2_flow_needs_a_user(
+                &input.oauth2_flow,
+            )))?;
+        let session_uri = {
+            let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+            let mut store = state.lock();
+            // The discriminator, so two sessions handed out inside one millisecond are still
+            // two sessions.
+            let seq = store.next_seq();
+            let session_uri = crate::state::mint_resource_token_session_uri(now, seq);
+            store.resource_token_auth_sessions.record(
+                session_uri.clone(),
+                crate::state::ResourceTokenAuthSession {
+                    workload_name: acting_for.workload_name.clone(),
+                    resource_credential_provider_name: input
+                        .resource_credential_provider_name
+                        .clone(),
+                    user_id,
+                    issued_at: now,
+                    // The window AWS publishes no length for, so the plane's own: the session
+                    // stops being confirmable once the clock passes it, with no call needed to
+                    // make it so.
+                    expires_at: now + crate::state::RESOURCE_TOKEN_AUTH_SESSION_TTL,
+                    confirmed_at: None,
+                    seq,
+                },
+                now,
+            );
+            session_uri
+        };
+
+        Ok(pending_authorization(ctx, &session_uri))
+    }
+
+    /// Answer the resource's access token for `grant`: the one this account already holds while
+    /// it is usable, else one minted now and recorded against the grant.
+    ///
+    /// Obtaining the token is what this operation DOES, so the issuance is written: it is what
+    /// makes a second call of the same grant answer with the same token rather than with
+    /// another, for as long as that token lives.
+    fn issue_token(
+        &self,
+        region: &str,
+        provider: &crate::state::ResourceOauth2Provider,
+        grant: &crate::state::ResourceOauth2Grant,
+        input: &GetResourceOauth2TokenInput,
+        now: ::std::time::SystemTime,
+        forced: bool,
+    ) -> Result<GetResourceOauth2TokenOutput, GetResourceOauth2TokenError> {
+        let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+        let mut store = state.lock();
+        let held = (!forced)
+            .then(|| {
+                store
+                    .resource_oauth2_tokens
+                    .issued(grant, now)
+                    .map(|issued| issued.token.clone())
+            })
+            .flatten();
+        let access_token = match held {
+            Some(token) => token,
+            None => {
+                let seq = store.next_seq();
+                let expires_at = now + crate::state::RESOURCE_OAUTH2_TOKEN_TTL;
+                // Who the token names as its recipients: the audiences the request asked for,
+                // else the resources it named, else the provider the token is of — which is
+                // the one recipient a request naming neither is asking about.
+                // The authorization server the provider is configured against is what issues a
+                // token of it; a provider whose configuration states none leaves this
+                // service's own identity authority as the issuer.
+                let issuer = match &provider.authorization_server_issuer {
+                    Some(stated) => stated.clone(),
+                    None => crate::state::workload_access_token_issuer(region),
+                };
+                let token = crate::state::mint_resource_oauth2_token(
+                    &crate::state::ResourceOauth2TokenIssuer {
+                        issuer: &issuer,
+                        client_id: provider.client_id.as_deref(),
+                    },
+                    grant,
+                    now,
+                    expires_at,
+                    seq,
+                );
+                store.resource_oauth2_tokens.record(
+                    grant.clone(),
+                    crate::state::IssuedResourceOauth2Token {
+                        token: token.clone(),
+                        issued_at: now,
+                        expires_at,
+                    },
+                    now,
+                );
+                token
+            }
+        };
+        Ok(GetResourceOauth2TokenOutput {
+            authorization_url: None,
+            access_token: Some(access_token),
+            // "This matches the sessionId from the request", so the session the flow was
+            // carried under is reported back when the request named one, and no session is
+            // reported for a flow that needed none.
+            session_uri: input.session_uri.clone(),
+            // Neither status this member declares describes an authorization that has produced
+            // a token, so none is reported with one.
+            session_status: None,
+        })
+    }
+}
+
+/// How a flow still waiting on its user is answered: the address that authorization happens at,
+/// the session it belongs to, and the status of that session.
+///
+/// The address is the session's own handle, so a flow asked about twice before its user has
+/// authorized is handed the same address both times.
+fn pending_authorization(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    session_uri: &str,
+) -> GetResourceOauth2TokenOutput {
+    GetResourceOauth2TokenOutput {
+        authorization_url: Some(crate::state::resource_oauth2_authorization_url(
+            ctx,
+            session_uri,
+        )),
+        access_token: None,
+        session_uri: Some(session_uri.to_string()),
+        // The two statuses this member declares are `IN_PROGRESS` and `FAILED`, so a pending
+        // authorization is the first of them.
+        session_status: Some(crate::state::SESSION_STATUS_IN_PROGRESS.to_string()),
+    }
+}
+
+/// The recipients a minted token names: the `audiences` the request asked for, else the
+/// `resources` it named, else the provider the token is of.
+fn recipients(
+    input: &GetResourceOauth2TokenInput,
+    provider: &crate::state::ResourceOauth2Provider,
+) -> Vec<String> {
+    for named in [input.audiences.as_ref(), input.resources.as_ref()] {
+        if let Some(values) = named.filter(|values| !values.is_empty()) {
+            return values.clone();
+        }
+    }
+    vec![provider.credential_provider_arn.clone()]
+}
+
+/// How this operation answers when the provider the request named cannot be resolved: a name
+/// the account holds no OAuth2 credential provider under is the modelled 404, worded with this
+/// plane's one sentence for a resource-credential miss, and an owning store out of reach is a
+/// server failure rather than a statement about the request.
+fn provider_problem(
+    problem: crate::state::ResourceOauth2ProviderProblem,
+) -> GetResourceOauth2TokenError {
+    match problem {
+        crate::state::ResourceOauth2ProviderProblem::NoSuchProvider => {
+            GetResourceOauth2TokenErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(
+                        crate::state::RESOURCE_CREDENTIAL_PROVIDER_NOT_FOUND_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into()
+        }
+        crate::state::ResourceOauth2ProviderProblem::OwnerStoreUnavailable => missing_state(),
+    }
+}
+
+/// How this operation answers a `workloadIdentityToken` no live issuance of this service stands
+/// behind: the modelled authorization verdict on the credential the request carried, with the
+/// fixed sentence of that gate. Nothing of the presented value is quoted back — it is a
+/// credential, and the member is `@sensitive`.
+fn invalid_workload_access_token() -> GetResourceOauth2TokenError {
+    GetResourceOauth2TokenErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: Some(crate::state::INVALID_WORKLOAD_ACCESS_TOKEN_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The modelled refusal of a request this plane's own rules do not admit, rather than one whose
+/// members are malformed.
+///
+/// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source:
+/// `smithy_query(query="shape", shape="ValidationExceptionReason")`), which is the member-level
+/// failure each case here is.
+fn validation(message: String) -> GetResourceOauth2TokenError {
+    GetResourceOauth2TokenErrorModeled::ValidationException(ValidationException {
+        message,
+        reason: "FieldValidationFailed".to_string(),
+        field_list: None,
+    })
+    .into()
+}
+
+/// A modelled server failure carrying `message`.
+fn internal(message: &str) -> GetResourceOauth2TokenError {
+    GetResourceOauth2TokenErrorModeled::InternalServerException(InternalServerException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// The modelled server failure for an engine that carries no store this operation needs.
+fn missing_state() -> GetResourceOauth2TokenError {
+    internal("the shared engine does not carry this service's state")
 }
