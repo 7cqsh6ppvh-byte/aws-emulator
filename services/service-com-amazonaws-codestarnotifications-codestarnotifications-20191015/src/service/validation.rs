@@ -15,10 +15,13 @@
 //!   violation — and a clause names the offending MEMBER PATH and the CONSTRAINT it
 //!   broke, both the framework's own;
 //! * a member the model marks `@sensitive` is reported WITHOUT the value that broke the
-//!   constraint ([`SENSITIVE_MEMBERS`]): the clause reads `Value at '<path>' …`. The
-//!   member and the constraint are what a caller acts on, and echoing the value would
-//!   put a value the model says not to disclose into every client log that records an
-//!   error body;
+//!   constraint: the clause reads `Value at '<path>' …`. The member and the constraint
+//!   are what a caller acts on, and echoing the value would put a value the model says
+//!   not to disclose into every client log that records an error body. WHICH members
+//!   those are is read off the violation the walk hands over ([`Violation::sensitive`]),
+//!   which is set from the `@sensitive` trait on the member or its target shape — never
+//!   guessed from how the member path is spelled, since a member NAME is not unique to
+//!   one shape: three filter structures of this model name a plain enum member `Name`;
 //! * any other member's value is quoted back as the framework quotes it
 //!   (`Value '<value>' at '<path>' …`), which is the only place the server reports the
 //!   offending input to the caller;
@@ -48,25 +51,6 @@ use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 /// default would have answered with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// The members this service marks `@sensitive`, as a validation path spells them.
-///
-/// `smithy_query(query="shape",shape="NotificationRuleName,TargetAddress,Target")`: the
-/// `NotificationRuleName` and `TargetAddress` string shapes both carry `sensitive: true`
-/// and are the only sensitive shapes in this model. They are reached as the `Name` member
-/// of the create and update requests, as `TargetAddress` on the unsubscribe request, and
-/// as `Target$TargetAddress` nested inside the create and subscribe requests; a path
-/// segment is lowerCamel, so a violation on one of them is reported at `name` /
-/// `targetAddress` — the LAST segment of its path, wherever it is nested.
-const SENSITIVE_MEMBERS: &[&str] = &["name", "targetAddress"];
-
-/// Whether `path` names a member this service marks `@sensitive`.
-///
-/// The LAST segment decides: the member a violation is reported on is the one whose value
-/// would be echoed, whatever structure or collection it sits in.
-fn names_a_sensitive_member(path: &str) -> bool {
-    SENSITIVE_MEMBERS.contains(&path.split('.').next_back().unwrap_or(path))
-}
-
 /// The expressions this service PUBLISHES where they differ from the public model's
 /// spelling of the same `@pattern`, keyed by that spelling.
 ///
@@ -95,20 +79,14 @@ fn advertised_pattern(pattern: &str) -> &str {
         .unwrap_or(pattern)
 }
 
-/// The subject the framework renders for a violation carrying no value, and the subject a
-/// clause whose value is WITHHELD carries instead: a sensitive member's value is not
-/// absent, so it is not reported as `null`.
-const NULL_SUBJECT: &str = "Value null at '";
-const WITHHELD_SUBJECT: &str = "Value at '";
-
 /// One violation as a clause of the envelope.
 ///
-/// The requirement sentence and the member path are the framework's own
-/// ([`Violation::message`]), so this service cannot drift from them; what this chooses is
-/// the expression a `@pattern` advertises and whether the value is quoted.
+/// The requirement sentence, the member path and whether the value is quoted are the
+/// framework's own ([`Violation::message`]), so this service cannot drift from them: a
+/// violation the walk marked `@sensitive` carries no value and names only its path, every
+/// other one quotes what was submitted, and an absent member is the `null` it was. What
+/// this chooses is the expression a `@pattern` advertises.
 fn clause(violation: &Violation) -> String {
-    let withhold = (violation.value.is_some() || violation.sensitive)
-        && names_a_sensitive_member(&violation.path);
     let restated = Violation {
         path: violation.path.clone(),
         kind: match &violation.kind {
@@ -117,16 +95,10 @@ fn clause(violation: &Violation) -> String {
             }
             other => other.clone(),
         },
-        value: if withhold { None } else { violation.value.clone() },
+        value: violation.value.clone(),
         sensitive: violation.sensitive,
     };
-    let stated = restated.message();
-    if withhold {
-        // Rendered as the framework renders a violation with no value, then stripped of
-        // the `null` that stands for one: the value exists and is withheld.
-        return stated.replacen(NULL_SUBJECT, WITHHELD_SUBJECT, 1);
-    }
-    stated
+    restated.message()
 }
 
 /// The `ValidationException` message for a refused request: AWS's envelope over one
@@ -134,8 +106,8 @@ fn clause(violation: &Violation) -> String {
 ///
 /// The envelope is restated here rather than taken from
 /// [`aws_smithy_schema_server::envelope`], which renders it from the violations
-/// themselves: one clause of this dialect withholds a value the framework always
-/// renders, so the clauses are built first and joined after.
+/// themselves: a clause of this dialect advertises an expression the model spells
+/// differently, so the clauses are built first and joined after.
 fn envelope(violations: &[Violation]) -> Option<String> {
     let clauses: Vec<String> = violations.iter().map(clause).collect();
     match clauses.len() {
@@ -167,13 +139,26 @@ pub(crate) fn refused(refusal: &Refusal) -> Option<Refused> {
 mod tests {
     use super::*;
 
-    /// One violation of `kind` at `path`, holding `value`.
+    /// One violation of `kind` at `path`, holding `value`, on a member the walk did NOT
+    /// mark `@sensitive`.
     fn violation(path: &str, kind: ViolationKind, value: Option<&str>) -> Violation {
         Violation {
             path: path.to_string(),
             kind,
             value: value.map(str::to_string),
             sensitive: false,
+        }
+    }
+
+    /// One violation of `kind` at `path` as the walk hands it over for a member the model
+    /// marks `@sensitive`: the value is dropped and the mark is set, because the walk
+    /// redacts a sensitive member's violation as it records it.
+    fn withheld_violation(path: &str, kind: ViolationKind) -> Violation {
+        Violation {
+            path: path.to_string(),
+            kind,
+            value: None,
+            sensitive: true,
         }
     }
 
@@ -203,14 +188,7 @@ mod tests {
             ),
         ];
         for (case, path, kind, requirement) in rows {
-            let withheld = Violation {
-                path: path.to_string(),
-                kind,
-                // What the walk hands over for a member whose value it withheld.
-                value: None,
-                sensitive: true,
-            };
-            let stated = clause(&withheld);
+            let stated = clause(&withheld_violation(path, kind));
             let expected =
                 format!("Value at '{path}' failed to satisfy constraint: {requirement}");
             assert_eq!(
@@ -229,16 +207,43 @@ mod tests {
         );
     }
 
-    /// The sensitive member paths are the framework's own spelling of the model's member
-    /// names, not literals that can drift from them.
+    /// RULE: the WALK's mark decides whether a value is withheld, not how the member path
+    /// is spelled — two members of different shapes can be spelled alike, so one and the
+    /// same path states a withheld clause when the walk marked it and a quoted one when it
+    /// did not.
+    ///
+    /// The rows are paths this model really produces, for `@sensitive` and plain members
+    /// alike: `Name` is the member name of the `@sensitive` `NotificationRuleName` and of
+    /// three plain filter-name enums, and a filter's `Value` is plain wherever it appears
+    /// (`smithy_query(query="shape",shape="NotificationRuleName,TargetAddress,ListTargetsFilter")`).
     #[test]
-    fn the_sensitive_members_are_spelled_as_the_framework_spells_them() {
-        for member in ["Name", "TargetAddress"] {
-            let spelled = ::aws_smithy_schema_server::constraints::path::member(member);
-            assert!(
-                SENSITIVE_MEMBERS.contains(&spelled.as_str()),
-                "case {member:?}: expected the framework's spelling {spelled:?} among \
-                 {SENSITIVE_MEMBERS:?}"
+    fn the_walks_mark_decides_which_value_is_withheld_not_the_spelling_of_the_path() {
+        for path in [
+            "name",
+            "targetAddress",
+            "target.targetAddress",
+            "filters.1.member.name",
+            "filters.2.member.value",
+        ] {
+            let kind = ViolationKind::MaxLength(64);
+            let withheld = clause(&withheld_violation(path, kind.clone()));
+            let expected = format!(
+                "Value at '{path}' failed to satisfy constraint: Member must have length less \
+                 than or equal to 64"
+            );
+            assert_eq!(
+                withheld, expected,
+                "case {path:?} marked by the walk: expected {expected:?}, got {withheld:?}"
+            );
+
+            let quoted = clause(&violation(path, kind, Some("submitted")));
+            let expected = format!(
+                "Value 'submitted' at '{path}' failed to satisfy constraint: Member must have \
+                 length less than or equal to 64"
+            );
+            assert_eq!(
+                quoted, expected,
+                "case {path:?} unmarked: expected {expected:?}, got {quoted:?}"
             );
         }
     }
@@ -246,59 +251,100 @@ mod tests {
     /// RULE: a `@sensitive` member's clause names the member and the constraint and
     /// withholds the value; every other member's clause quotes it; an absent member is
     /// `null` either way.
+    ///
+    /// The rows differ along what the rule generalises over: whether the walk marked the
+    /// violation, the constraint class, how deeply the member is nested (top level, inside
+    /// a structure, and inside a list element), and whether a plain member happens to be
+    /// spelled like a `@sensitive` one — `ListEventTypesFilter$Name`,
+    /// `ListNotificationRulesFilter$Name` and `ListTargetsFilter$Name` are plain enums
+    /// this model also calls `Name`
+    /// (`smithy_query(query="shape",shape="ListEventTypesFilterName,ListTargetsFilterName")`).
     #[test]
     fn a_sensitive_members_value_is_withheld_and_nothing_else_is() {
-        // (case, path, kind, submitted value, the clause expected)
-        let rows: [(&str, &str, ViolationKind, Option<&str>, &str); 6] = [
+        // (case, the violation as the walk hands it over, the clause expected)
+        let rows: [(&str, Violation, &str); 9] = [
             (
                 "a sensitive member outside its pattern",
-                "name",
-                ViolationKind::Pattern(r"^[A-Za-z0-9\-_ ]+$".to_string()),
-                Some("bad name!"),
+                withheld_violation(
+                    "name",
+                    ViolationKind::Pattern(r"^[A-Za-z0-9\-_ ]+$".to_string()),
+                ),
                 r"Value at 'name' failed to satisfy constraint: Member must satisfy regular expression pattern: [A-Za-z0-9\-_ ]+$",
             ),
             (
                 "a sensitive member over its length maximum",
-                "targetAddress",
-                ViolationKind::MaxLength(320),
-                Some("sns"),
+                withheld_violation("targetAddress", ViolationKind::MaxLength(320)),
                 "Value at 'targetAddress' failed to satisfy constraint: Member must have length \
                  less than or equal to 320",
             ),
             (
                 "a sensitive member nested in a structure",
-                "target.targetAddress",
-                ViolationKind::MinLength(1),
-                Some(""),
+                withheld_violation("target.targetAddress", ViolationKind::MinLength(1)),
                 "Value at 'target.targetAddress' failed to satisfy constraint: Member must have \
                  length greater than or equal to 1",
             ),
             (
                 "a sensitive member that was absent",
-                "name",
-                ViolationKind::MissingRequiredMember,
-                None,
+                violation("name", ViolationKind::MissingRequiredMember, None),
                 "Value null at 'name' failed to satisfy constraint: Member must not be null",
             ),
             (
                 "a member the model does not mark sensitive",
-                "resource",
-                ViolationKind::Pattern(r"^arn:aws[^:\s]*:[^:\s]+$".to_string()),
-                Some("not-an-arn"),
+                violation(
+                    "resource",
+                    ViolationKind::Pattern(r"^arn:aws[^:\s]*:[^:\s]+$".to_string()),
+                    Some("not-an-arn"),
+                ),
                 r"Value 'not-an-arn' at 'resource' failed to satisfy constraint: Member must satisfy regular expression pattern: ^arn:aws[^:\s]*:[^:\s]+$",
             ),
             (
                 "a member whose name merely ends in a sensitive one's",
-                "ruleName",
-                ViolationKind::MaxLength(64),
-                Some("x"),
+                violation("ruleName", ViolationKind::MaxLength(64), Some("x")),
                 "Value 'x' at 'ruleName' failed to satisfy constraint: Member must have length \
                  less than or equal to 64",
             ),
+            (
+                "a plain filter-name enum, which this model also calls Name",
+                violation(
+                    "filters.1.member.name",
+                    ViolationKind::EnumValue(vec![
+                        "RESOURCE_TYPE".to_string(),
+                        "SERVICE_NAME".to_string(),
+                    ]),
+                    Some("SERVICE"),
+                ),
+                "Value 'SERVICE' at 'filters.1.member.name' failed to satisfy constraint: Member \
+                 must satisfy enum value set: [RESOURCE_TYPE, SERVICE_NAME]",
+            ),
+            (
+                "a plain filter-name enum of another listing",
+                violation(
+                    "filters.3.member.name",
+                    ViolationKind::EnumValue(vec![
+                        "TARGET_TYPE".to_string(),
+                        "TARGET_ADDRESS".to_string(),
+                        "TARGET_STATUS".to_string(),
+                    ]),
+                    Some("TARGET_NAME"),
+                ),
+                "Value 'TARGET_NAME' at 'filters.3.member.name' failed to satisfy constraint: \
+                 Member must satisfy enum value set: [TARGET_TYPE, TARGET_ADDRESS, \
+                 TARGET_STATUS]",
+            ),
+            (
+                "a plain filter value past its length maximum",
+                violation(
+                    "filters.2.member.value",
+                    ViolationKind::MaxLength(2048),
+                    Some("an-over-long-filter-value"),
+                ),
+                "Value 'an-over-long-filter-value' at 'filters.2.member.value' failed to satisfy \
+                 constraint: Member must have length less than or equal to 2048",
+            ),
         ];
 
-        for (case, path, kind, value, expected) in rows {
-            let stated = clause(&violation(path, kind, value));
+        for (case, violation, expected) in rows {
+            let stated = clause(&violation);
             assert_eq!(
                 stated, expected,
                 "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -309,10 +355,9 @@ mod tests {
     /// RULE: the envelope counts the clauses, and the code travels with the message.
     #[test]
     fn the_envelope_states_one_clause_per_violation() {
-        let one = Refusal::Invalid(vec![violation(
+        let one = Refusal::Invalid(vec![withheld_violation(
             "name",
             ViolationKind::MaxLength(64),
-            Some("over"),
         )]);
         let stated = refused(&one).expect("a constraint refusal is stated");
         assert_eq!(
@@ -329,7 +374,7 @@ mod tests {
         );
 
         let two = Refusal::Invalid(vec![
-            violation("name", ViolationKind::MaxLength(64), Some("over")),
+            withheld_violation("name", ViolationKind::MaxLength(64)),
             violation(
                 "resource",
                 ViolationKind::Pattern("^arn:.+$".to_string()),

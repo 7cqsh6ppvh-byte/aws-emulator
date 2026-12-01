@@ -11,8 +11,9 @@
 //!
 //! * a boundary constraint refusal states the member path and the constraint the
 //!   framework reported, withholds the value of a member the model marks `@sensitive`,
-//!   quotes it for every other member, and advertises the `@pattern` expression this
-//!   service publishes for the member;
+//!   quotes it for every other member — including a member a `@sensitive` shape merely
+//!   shares a NAME with, such as a listing's filter name — and advertises the `@pattern`
+//!   expression this service publishes for the member;
 //! * the name-already-taken refusal is the service's FIXED text: it interpolates neither
 //!   the submitted name nor the rule that holds it;
 //! * an absent notification rule is reported from the SUBMITTED ARN, in the form the
@@ -165,6 +166,135 @@ async fn a_boundary_refusal_withholds_a_sensitive_members_value_and_advertises_t
             "case {case:?}: expected {expected:?}, got {stated:?}"
         );
     }
+}
+
+/// RULE: a constraint refusal quotes the submitted value for every member the MODEL does
+/// not mark `@sensitive`, whatever that member is named — sensitivity is a property of the
+/// member and its target shape, never of how the member path happens to be spelled.
+///
+/// The three listing operations each carry a `Filters` list whose `Name` member targets a
+/// plain enum (`ListEventTypesFilterName`, `ListNotificationRulesFilterName`,
+/// `ListTargetsFilterName`: no `sensitive` trait — `smithy_query(query="shape",
+/// shape="ListEventTypesFilterName,ListNotificationRulesFilterName,ListTargetsFilterName")`),
+/// so a name none of those enums lists is refused with the value quoted back, exactly as
+/// `Resource` or `ClientRequestToken` is above — even though `NotificationRuleName`, which
+/// the model DOES mark `@sensitive`, is reached at a path spelled `name` too.
+///
+/// The rows differ along what the rule generalises over: which operation carried the
+/// filter, the form of the refused value (another listing's filter name, a lower-cased
+/// spelling of a listed one, a near miss, a plain word and a long value), and the POSITION
+/// the filter sits at in the list, which is what the reported path's element index is
+/// taken from.
+#[tokio::test]
+async fn a_refused_filter_name_quotes_the_value_because_no_filter_name_is_sensitive() {
+    // (the operation's path, a filter name its own enum lists, that enum's value set as
+    // the clause states it) — the value sets are the model's own
+    // (`smithy_query(query="shape",shape="ListEventTypesFilterName,ListNotificationRulesFilterName,ListTargetsFilterName")`).
+    let listings: [(&str, &str, &[&str]); 3] = [
+        (
+            "/listEventTypes",
+            "SERVICE_NAME",
+            &["RESOURCE_TYPE", "SERVICE_NAME"],
+        ),
+        (
+            "/listNotificationRules",
+            "RESOURCE",
+            &["EVENT_TYPE_ID", "CREATED_BY", "RESOURCE", "TARGET_ADDRESS"],
+        ),
+        (
+            "/listTargets",
+            "TARGET_TYPE",
+            &["TARGET_TYPE", "TARGET_ADDRESS", "TARGET_STATUS"],
+        ),
+    ];
+
+    // Values no filter-name enum of this model lists, so every listing refuses each of
+    // them. The last is long enough to show that nothing shortens the quoted value.
+    let long_name = "FILTER_".repeat(8);
+    let refused_names: [(&str, &str); 5] = [
+        ("a filter name of no listing", "TARGET_NAME"),
+        ("a listed name lower-cased", "service_name"),
+        ("a near miss of a listed name", "TARGET_ADDRESSES"),
+        ("a plain word", "Name"),
+        ("a long value", long_name.as_str()),
+    ];
+
+    // How many LISTED filters precede the refused one, so the reported element index
+    // varies: the path numbers list elements from 1.
+    let leading_counts = [0usize, 1, 3];
+
+    let emulator = Emulator::new();
+
+    for (path, listed, allowed) in listings {
+        for (value_case, refused) in refused_names {
+            for leading in leading_counts {
+                let mut filters: Vec<Value> = (0..leading)
+                    .map(|index| json!({ "Name": listed, "Value": format!("v-{index}") }))
+                    .collect();
+                filters.push(json!({ "Name": refused, "Value": "v-refused" }));
+                let position = leading + 1;
+
+                let case = format!("{value_case} at position {position} on {path}");
+                let (status, body) = emulator.post(path, &json!({ "Filters": filters })).await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: a constraint refusal is a 400, got {status} with {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ValidationException",
+                    "case {case:?}: got {body}"
+                );
+                let expected = format!(
+                    "1 validation error detected: Value '{refused}' at \
+                     'filters.{position}.member.name' failed to satisfy constraint: Member must \
+                     satisfy enum value set: [{}]",
+                    allowed.join(", ")
+                );
+                let stated = message(&body);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+            }
+        }
+
+        // The same request with every filter name listed is not refused at all: the rows
+        // above fail on the NAME they submitted, not on carrying filters.
+        let listed_filters: Vec<Value> = (0..3)
+            .map(|index| json!({ "Name": listed, "Value": format!("v-{index}") }))
+            .collect();
+        let (status, body) = emulator
+            .post(path, &json!({ "Filters": listed_filters }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case \"every filter name listed on {path}\": expected 200, got {status} with {body}"
+        );
+    }
+
+    // The contrast, on the one member of this model that IS `@sensitive` and is reached at
+    // a path spelled `name`: its value stays out of the message.
+    let secret_name = "secret name!";
+    let (status, body) = emulator
+        .post("/createNotificationRule", &create_body(secret_name))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"the sensitive Name outside its pattern\": expected 400, got {status} with {body}"
+    );
+    let stated = message(&body);
+    assert_eq!(
+        stated,
+        r"1 validation error detected: Value at 'name' failed to satisfy constraint: Member must satisfy regular expression pattern: [A-Za-z0-9\-_ ]+$",
+        "case \"the sensitive Name outside its pattern\": expected the withheld clause, got \
+         {stated:?}"
+    );
+    assert!(
+        !stated.contains(secret_name),
+        "case \"the sensitive Name outside its pattern\": the value must not be echoed, got \
+         {stated:?}"
+    );
 }
 
 /// RULE: a refusal over a `Target` that did not carry both of its members states the
