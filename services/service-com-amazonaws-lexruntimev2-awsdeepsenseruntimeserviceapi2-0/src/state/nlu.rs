@@ -276,12 +276,21 @@ pub fn interpret(model: &BotLocaleModel, text: &str, state: &SessionState) -> Tu
     let continued = state.intent.as_ref().filter(|intent| intent.name == name);
 
     // The slots the conversation has already filled for this intent survive the
-    // turn; a turn that moved to another intent starts from none.
-    let mut slots: HashMap<String, Slot> = continued
+    // turn; a turn that moved to another intent starts from none. They are read
+    // as the slots of the intent the locale declares ([`declared_slots`]), since
+    // a caller supplies a slot map of its own alongside the utterance and names
+    // a slot as the bot author wrote it: a value carried under another spelling
+    // of a declared slot is that slot's value for this turn too, so the dialog
+    // does not go on eliciting a slot the conversation already filled.
+    let authored = model.intent(&name);
+    let carried: HashMap<String, Slot> = continued
         .and_then(|intent| intent.slots.clone())
         .unwrap_or_default();
+    let mut slots: HashMap<String, Slot> = match authored {
+        Some(authored) => declared_slots(authored, &carried),
+        None => carried,
+    };
 
-    let authored = model.intent(&name);
     if let Some(authored) = authored {
         // Rule 2, from the utterance's own shape: the words a sample utterance
         // put in the slot's position.
@@ -350,6 +359,10 @@ pub fn interpret(model: &BotLocaleModel, text: &str, state: &SessionState) -> Tu
     // the conversation has filled for it or nothing at all. An intent the locale
     // does not declare has no slots to name, so the map is the one the session
     // carries for it.
+    //
+    // The map this turn worked on was already resolved against the intent above
+    // and every value it filled was keyed by the slot's own name, so this states
+    // the rule the reported map answers to rather than changing that map.
     let slots = match authored {
         Some(authored) => declared_slots(authored, &slots),
         None => slots,
@@ -420,6 +433,12 @@ pub fn interpret(model: &BotLocaleModel, text: &str, state: &SessionState) -> Tu
 /// dialog reached, and an intent that declares none reports an empty map. A name
 /// the intent does not declare is not a slot of it, so a stray entry a caller
 /// put in the session is not reported back.
+///
+/// Which entry of `filled` is a declared slot's value is the question
+/// [`ModelIntent::slot`] answers — a slot is named "as a bot author writes it in
+/// prose", without regard to case — so an entry whose key is another spelling of
+/// a declared slot is that slot's value here, and is reported under the spelling
+/// the bot declares ([`value_of`]).
 pub(crate) fn declared_slots(
     authored: &ModelIntent,
     filled: &HashMap<String, Slot>,
@@ -428,12 +447,36 @@ pub(crate) fn declared_slots(
         .slots
         .iter()
         .map(|slot| {
-            // Keyed by the slot's own name, which is what this dialog writes
-            // and what a caller seeding the session names the slot by.
-            let value = filled.get(&slot.name).cloned().unwrap_or_else(unfilled);
+            // Keyed by the slot's OWN name, which is what this dialog writes
+            // whichever spelling the caller that seeded it wrote.
+            let value = value_of(filled, &slot.name).cloned().unwrap_or_else(unfilled);
             (slot.name.clone(), value)
         })
         .collect()
+}
+
+/// The value a slot map holds for the slot `name` declares, looked up the way a
+/// slot of an intent is named anywhere else in this bot ([`ModelIntent::slot`]):
+/// the entries keyed exactly or differing only in case.
+///
+/// A map may be keyed by more than one spelling of the same slot, and which value
+/// a slot then holds may not depend on how that map happens to be iterated. What
+/// it holds is a value the caller FILLED for it: an entry carrying none says
+/// nothing about the slot — "if a slot has not been filled, the value is null"
+/// ([`is_unfilled`]) — so it does not hide a value another spelling carried.
+/// Among the entries that do carry one, the slot's own spelling wins, and the
+/// rest are settled by name order.
+fn value_of<'a>(slots: &'a HashMap<String, Slot>, name: &str) -> Option<&'a Slot> {
+    slots
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .min_by(|(left, left_value), (right, right_value)| {
+            let preferred = |key: &String, value: &Slot| (is_unfilled(value), key.as_str() != name);
+            preferred(left, left_value)
+                .cmp(&preferred(right, right_value))
+                .then_with(|| left.cmp(right))
+        })
+        .map(|(_, value)| value)
 }
 
 /// A slot the intent declares and the conversation has no value for: the entry
@@ -454,11 +497,18 @@ fn unfilled() -> Slot {
 /// eliciting the slot the dialog state already names keeps what that state holds
 /// for it, and the elicitation of another slot — which nothing has configured —
 /// carries neither.
+///
+/// Whether the state names THAT slot is decided as a slot of an intent is named
+/// anywhere else in this bot ([`ModelIntent::slot`]): without regard to case, so
+/// the settings a caller wrote beside another spelling of the same slot are the
+/// settings of the slot being elicited. The action reports the name the bot
+/// declares, which is what `slot` already is.
 fn elicit_slot(slot: &str, state: &SessionState) -> DialogAction {
-    let configured = state
-        .dialog_action
-        .as_ref()
-        .filter(|held| held.slot_to_elicit.as_deref() == Some(slot));
+    let configured = state.dialog_action.as_ref().filter(|held| {
+        held.slot_to_elicit
+            .as_deref()
+            .is_some_and(|named| named.eq_ignore_ascii_case(slot))
+    });
     DialogAction {
         r#type: DIALOG_ACTION_ELICIT_SLOT.to_string(),
         slot_to_elicit: Some(slot.to_string()),
