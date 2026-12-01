@@ -160,8 +160,10 @@ async fn a_written_preference_is_read_back_at_its_own_resource_type_and_scope() 
     let group = auto_scaling_group_arn("web-tier");
 
     // Rows differ along resource type, scope level, and which preference fields are set.
-    // Every value is from the model's own enums; `Idle`/`NotApplicable` resource types
-    // carry no settable preference of their own and are left out.
+    // Every value is from the model's own enums — a metric parameter from the list its own
+    // metric admits (`CustomizableMetricParameters$headroom`, `$threshold`); `Idle`/
+    // `NotApplicable` resource types carry no settable preference of their own and are left
+    // out.
     let cases: Vec<(&str, &str, Option<Value>, Value)> = vec![
         (
             "ec2 account default, no scope",
@@ -191,7 +193,7 @@ async fn a_written_preference_is_read_back_at_its_own_resource_type_and_scope() 
             json!({
                 "utilizationPreferences": [{
                     "metricName": "CpuUtilization",
-                    "metricParameters": {"threshold": "P95", "headroom": "PERCENT_10"},
+                    "metricParameters": {"threshold": "P95", "headroom": "PERCENT_0"},
                 }],
                 "savingsEstimationMode": "AfterDiscounts",
             }),
@@ -682,7 +684,7 @@ async fn delete_removes_only_the_named_preferences() {
             "preferredResources": [{"name": "Ec2InstanceTypes", "includeList": ["m5.large"]}],
             "utilizationPreferences": [{
                 "metricName": "MemoryUtilization",
-                "metricParameters": {"headroom": "PERCENT_0"},
+                "metricParameters": {"headroom": "PERCENT_10"},
             }],
         }),
     )

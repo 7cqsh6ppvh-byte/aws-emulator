@@ -14,12 +14,20 @@
 //!    (HTTP 400) and BEFORE touching the store, a preference set for a `resourceType` the
 //!    service does not support that preference for — so nothing a refused request named is
 //!    readable afterwards.
+//! 3. The same refusal, for a utilization preference whose metric parameter is not one the
+//!    model lists for the `metricName` it is set on: `headroom` publishes a value list per
+//!    metric and `threshold` publishes one metric only, so which values a parameter is
+//!    admitted from depends on the metric it customizes.
 //!
 //! Every call goes through the shared wire harness (`tests/all/harness.rs`), i.e. the same
 //! `MultiServiceRouter::dispatch` the emulator's front door uses, so what is asserted here
 //! is what a client sees.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_computeoptimizer_computeoptimizerservice::ops::types::{
+    CUSTOMIZABLE_METRIC_HEADROOM_VALUES, CUSTOMIZABLE_METRIC_NAME_VALUES,
+    CUSTOMIZABLE_METRIC_THRESHOLD_VALUES,
+};
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 
 use crate::harness::{
@@ -584,5 +592,342 @@ async fn put_refuses_a_preference_the_resource_type_does_not_support_and_stores_
                 "case {case:?}: a refused request must store nothing, got {read}"
             );
         }
+    }
+}
+
+/// The `ResourceType` a utilization preference may be set for: "you can only set CPU and
+/// memory utilization preferences for the Amazon EC2 instance resource type"
+/// (`PutRecommendationPreferences$utilizationPreferences`).
+const UTILIZATION_RESOURCE_TYPE: &str = "Ec2Instance";
+
+/// The two `CustomizableMetricName` values, as the model's own value set spells them.
+const METRIC_CPU: &str = "CpuUtilization";
+/// See [`METRIC_CPU`].
+const METRIC_MEMORY: &str = "MemoryUtilization";
+
+/// The `CustomizableMetricHeadroom` values the model lists for CPU utilization, from
+/// `CustomizableMetricParameters$headroom`: "the following lists the valid values for CPU and
+/// memory utilization … CPU utilization: `PERCENT_30 | PERCENT_20 | PERCENT_0`".
+const CPU_HEADROOM_VALUES: &[&str] = &["PERCENT_30", "PERCENT_20", "PERCENT_0"];
+
+/// The values the same member lists for memory utilization: "Memory utilization:
+/// `PERCENT_30 | PERCENT_20 | PERCENT_10`".
+const MEMORY_HEADROOM_VALUES: &[&str] = &["PERCENT_30", "PERCENT_20", "PERCENT_10"];
+
+/// The headroom values the metric `metric_name` admits, per the member's own lists above.
+fn admitted_headroom(metric_name: &str) -> &'static [&'static str] {
+    match metric_name {
+        METRIC_CPU => CPU_HEADROOM_VALUES,
+        METRIC_MEMORY => MEMORY_HEADROOM_VALUES,
+        other => panic!("case {other:?}: the model declares no such CustomizableMetricName"),
+    }
+}
+
+/// A `PutRecommendationPreferences` request setting one metric parameter on one metric.
+fn utilization_request(metric_name: &str, parameter: &str, value: &str) -> Value {
+    json!({
+        "resourceType": UTILIZATION_RESOURCE_TYPE,
+        "utilizationPreferences": [{
+            "metricName": metric_name,
+            "metricParameters": {parameter: value},
+        }],
+    })
+}
+
+/// The `metricParameters` of the one stored utilization preference, or `None` when the
+/// resource type holds no preference record at all.
+async fn stored_metric_parameters(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+) -> Option<Value> {
+    let (status, read) = call(
+        router,
+        "GetRecommendationPreferences",
+        json!({"resourceType": UTILIZATION_RESOURCE_TYPE}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from GetRecommendationPreferences, got {status}: {read}"
+    );
+    let details = read["recommendationPreferencesDetails"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a list of details, got {read}"))
+        .clone();
+    details.first().map(|detail| {
+        let entries = detail["utilizationPreferences"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected stored preferences, got {detail}"));
+        assert_eq!(
+            entries.len(),
+            1,
+            "case {case:?}: expected exactly the entry just written, got {detail}"
+        );
+        entries[0]["metricParameters"].clone()
+    })
+}
+
+/// Every `CustomizableMetricHeadroom` the model declares, set on every
+/// `CustomizableMetricName` it declares: the pair is accepted exactly when the member lists
+/// that value for that metric, an accepted one is readable back and in force for the
+/// account's resources, and a refused one stores nothing.
+#[tokio::test]
+async fn a_headroom_is_admitted_only_on_the_metric_the_model_lists_it_for() {
+    // The cross product of the model's own value sets, so a metric or a headroom value the
+    // model adds is covered the day it appears.
+    for metric_name in CUSTOMIZABLE_METRIC_NAME_VALUES {
+        for headroom in CUSTOMIZABLE_METRIC_HEADROOM_VALUES {
+            let case = format!("{headroom} on {metric_name}");
+            let admitted = admitted_headroom(metric_name);
+            // A fresh emulator per case, so what a later read reports is this case's request
+            // alone — which is what proves a refused request wrote nothing.
+            let router = emulator();
+            opt_in(&router).await;
+            let request = utilization_request(metric_name, "headroom", headroom);
+            let (status, body) = call(&router, "PutRecommendationPreferences", request).await;
+
+            if admitted.contains(headroom) {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a headroom the metric lists must be accepted, got {status}: \
+                     {body}"
+                );
+                let stored = stored_metric_parameters(&router, &case).await;
+                assert_eq!(
+                    stored,
+                    Some(json!({"headroom": headroom})),
+                    "case {case:?}: expected the headroom just written to be readable back, got \
+                     {stored:?}"
+                );
+                let effective = effective_for(&router, &instance_arn("i-0123456789abcdef0")).await;
+                let in_force = effective["utilizationPreferences"]
+                    .as_array()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected effective preferences, got {effective}")
+                    })
+                    .iter()
+                    .find(|entry| entry["metricName"] == json!(metric_name))
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: expected an entry for {metric_name}, {effective}")
+                    })
+                    .clone();
+                assert_eq!(
+                    in_force["metricParameters"]["headroom"],
+                    json!(headroom),
+                    "case {case:?}: expected the written headroom to be in force, got {in_force}"
+                );
+                continue;
+            }
+
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a headroom the metric does not list must be refused, got \
+                 {status}: {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidParameterValueException",
+                "case {case:?}: expected InvalidParameterValueException, got {body}"
+            );
+            let expected = format!(
+                "The value supplied for parameter utilizationPreferences is not valid: \
+                 {headroom} is not a valid headroom for {metric_name}. The valid values are {}.",
+                admitted.join(" | "),
+            );
+            assert_eq!(
+                body["message"],
+                json!(expected),
+                "case {case:?}: expected {expected:?}, got {body}"
+            );
+            let stored = stored_metric_parameters(&router, &case).await;
+            assert_eq!(
+                stored, None,
+                "case {case:?}: a refused request must store nothing, got {stored:?}"
+            );
+        }
+    }
+}
+
+/// Every `CustomizableMetricThreshold` the model declares, set on every
+/// `CustomizableMetricName`: the same rule's other side — "you can only specify the threshold
+/// value for CPU utilization", so memory utilization lists no threshold value at all and a
+/// threshold set on it is refused as a setting that is not available for it, whichever value
+/// it carries.
+#[tokio::test]
+async fn a_threshold_is_settable_on_the_metric_the_model_lists_it_for_only() {
+    for metric_name in CUSTOMIZABLE_METRIC_NAME_VALUES {
+        for threshold in CUSTOMIZABLE_METRIC_THRESHOLD_VALUES {
+            let case = format!("{threshold} on {metric_name}");
+            let router = emulator();
+            opt_in(&router).await;
+            let request = utilization_request(metric_name, "threshold", threshold);
+            let (status, body) = call(&router, "PutRecommendationPreferences", request).await;
+
+            if *metric_name == METRIC_CPU {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: a threshold is settable on {metric_name}, got {status}: {body}"
+                );
+                let stored = stored_metric_parameters(&router, &case).await;
+                assert_eq!(
+                    stored,
+                    Some(json!({"threshold": threshold})),
+                    "case {case:?}: expected the threshold just written to be readable back, got \
+                     {stored:?}"
+                );
+                continue;
+            }
+
+            assert_eq!(
+                status, 400,
+                "case {case:?}: a threshold is not settable on {metric_name}, got {status}: {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidParameterValueException",
+                "case {case:?}: expected InvalidParameterValueException, got {body}"
+            );
+            let expected = format!(
+                "The value supplied for parameter utilizationPreferences is not valid: the \
+                 threshold setting is not available for {metric_name}."
+            );
+            assert_eq!(
+                body["message"],
+                json!(expected),
+                "case {case:?}: expected {expected:?}, got {body}"
+            );
+            let stored = stored_metric_parameters(&router, &case).await;
+            assert_eq!(
+                stored, None,
+                "case {case:?}: a refused request must store nothing, got {stored:?}"
+            );
+        }
+    }
+}
+
+/// The rule holds over the FORMS a request carries its entries in, not only a single entry
+/// setting a single parameter: the first pair the metric does not admit is what the request is
+/// refused for, however many entries and parameters it carries, and a request whose every
+/// pair is admitted is stored whole.
+#[tokio::test]
+async fn the_metric_parameter_rule_holds_over_every_form_a_request_takes() {
+    // (case, the entries sent, the refusal expected, or None where the request is admitted)
+    let rows: Vec<(&str, Value, Option<String>)> = vec![
+        (
+            "both metrics, every pair admitted",
+            json!([
+                {
+                    "metricName": METRIC_CPU,
+                    "metricParameters": {"threshold": "P90", "headroom": "PERCENT_0"},
+                },
+                {"metricName": METRIC_MEMORY, "metricParameters": {"headroom": "PERCENT_10"}},
+            ]),
+            None,
+        ),
+        (
+            "a cpu entry carrying the memory-only headroom beside an admitted threshold",
+            json!([{
+                "metricName": METRIC_CPU,
+                "metricParameters": {"threshold": "P99_5", "headroom": "PERCENT_10"},
+            }]),
+            Some(format!(
+                "The value supplied for parameter utilizationPreferences is not valid: \
+                 PERCENT_10 is not a valid headroom for {METRIC_CPU}. The valid values are {}.",
+                CPU_HEADROOM_VALUES.join(" | "),
+            )),
+        ),
+        (
+            "a memory entry carrying both an unavailable threshold and a cpu-only headroom",
+            json!([{
+                "metricName": METRIC_MEMORY,
+                "metricParameters": {"threshold": "P95", "headroom": "PERCENT_0"},
+            }]),
+            Some(format!(
+                "The value supplied for parameter utilizationPreferences is not valid: the \
+                 threshold setting is not available for {METRIC_MEMORY}."
+            )),
+        ),
+        (
+            "an admitted cpu entry followed by a memory one that is not",
+            json!([
+                {"metricName": METRIC_CPU, "metricParameters": {"headroom": "PERCENT_30"}},
+                {"metricName": METRIC_MEMORY, "metricParameters": {"headroom": "PERCENT_0"}},
+            ]),
+            Some(format!(
+                "The value supplied for parameter utilizationPreferences is not valid: \
+                 PERCENT_0 is not a valid headroom for {METRIC_MEMORY}. The valid values are {}.",
+                MEMORY_HEADROOM_VALUES.join(" | "),
+            )),
+        ),
+        (
+            "an entry naming no metric, so no metric's list applies to it",
+            json!([{"metricParameters": {"headroom": "PERCENT_0"}}]),
+            None,
+        ),
+        (
+            "an entry carrying no parameter at all",
+            json!([{"metricName": METRIC_MEMORY}]),
+            None,
+        ),
+    ];
+
+    for (case, entries, refusal) in rows {
+        let router = emulator();
+        opt_in(&router).await;
+        let request = json!({
+            "resourceType": UTILIZATION_RESOURCE_TYPE,
+            "utilizationPreferences": entries.clone(),
+        });
+        let (status, body) = call(&router, "PutRecommendationPreferences", request).await;
+        let (read_status, read) = call(
+            &router,
+            "GetRecommendationPreferences",
+            json!({"resourceType": UTILIZATION_RESOURCE_TYPE}),
+        )
+        .await;
+        assert_eq!(
+            read_status, 200,
+            "case {case:?}: expected 200 from GetRecommendationPreferences, got {read_status}: \
+             {read}"
+        );
+        let details = read["recommendationPreferencesDetails"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a list of details, got {read}"));
+
+        let Some(expected) = refusal else {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: every pair is one the model lists, got {status}: {body}"
+            );
+            assert_eq!(
+                details.len(),
+                1,
+                "case {case:?}: expected the accepted preference to be stored, got {read}"
+            );
+            assert_eq!(
+                details[0]["utilizationPreferences"], entries,
+                "case {case:?}: expected the entries just written, got {read}"
+            );
+            continue;
+        };
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a refusal, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {body}"
+        );
+        assert_eq!(
+            body["message"],
+            json!(expected),
+            "case {case:?}: expected {expected:?}, got {body}"
+        );
+        assert!(
+            details.is_empty(),
+            "case {case:?}: a refused request must store nothing, got {read}"
+        );
     }
 }

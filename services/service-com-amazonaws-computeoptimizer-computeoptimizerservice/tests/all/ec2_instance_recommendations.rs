@@ -1611,22 +1611,19 @@ async fn projected_option_types(router: &MultiServiceRouter, case: &str) -> Vec<
 async fn the_utilization_preference_in_force_decides_how_big_the_option_is() {
     // The rows walk the vocabulary from the least capacity a preference can ask for to the
     // most: every `CustomizableMetricThreshold` (`P90` | `P95` | `P99_5`) at a rising
-    // `CustomizableMetricHeadroom` (`PERCENT_0` | `PERCENT_10` | `PERCENT_20` | `PERCENT_30`),
-    // with the documented defaults in force where nothing is stored. The instance runs an
-    // `m5.2xlarge` (8 vCPUs), and its CPU observation averages 30% with a 50% peak, so what each
-    // row asks for is a share of those 8 vCPUs that rises along the table.
+    // `CustomizableMetricHeadroom`, each metric's headroom taken from the values the model
+    // lists for THAT metric (`CustomizableMetricParameters$headroom` — CPU utilization:
+    // `PERCENT_30 | PERCENT_20 | PERCENT_0`, memory utilization:
+    // `PERCENT_30 | PERCENT_20 | PERCENT_10`), so every value either metric admits appears and
+    // neither metric is sent one it does not. The documented defaults are in force where
+    // nothing is stored. The instance runs an `m5.2xlarge` (8 vCPUs), and its CPU observation
+    // averages 30% with a 50% peak, so what each row asks for is a share of those 8 vCPUs that
+    // rises along the table.
     let rows: Vec<(&str, Option<Value>)> = vec![
         (
-            "the lowest percentile with no headroom",
+            "the lowest percentile with the narrowest headroom each metric admits",
             Some(json!([
                 utilization_entry("CpuUtilization", Some("P90"), "PERCENT_0"),
-                utilization_entry("MemoryUtilization", None, "PERCENT_0"),
-            ])),
-        ),
-        (
-            "the lowest percentile with the narrowest headroom",
-            Some(json!([
-                utilization_entry("CpuUtilization", Some("P90"), "PERCENT_10"),
                 utilization_entry("MemoryUtilization", None, "PERCENT_10"),
             ])),
         ),
@@ -1700,7 +1697,7 @@ async fn the_utilization_preference_in_force_decides_how_big_the_option_is() {
         &router,
         &utilization_preference(json!([
             utilization_entry("CpuUtilization", Some("P90"), "PERCENT_0"),
-            utilization_entry("MemoryUtilization", None, "PERCENT_0"),
+            utilization_entry("MemoryUtilization", None, "PERCENT_10"),
         ])),
     )
     .await;

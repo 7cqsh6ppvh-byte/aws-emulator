@@ -411,22 +411,53 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
         }
     }
 
-    // `utilizationPreferences`: "The threshold setting isn't available for memory
-    // utilization."
-    if let Some(preferences) = input
-        .utilization_preferences
-        .as_ref()
-        .filter(|preferences| !preferences.is_empty())
-    {
-        for preference in preferences {
-            let carries_threshold = preference
-                .metric_parameters
-                .as_ref()
-                .is_some_and(|parameters| parameters.threshold.is_some());
-            if preference.metric_name.as_deref() == Some(MEMORY_UTILIZATION) && carries_threshold {
+    // `utilizationPreferences`: a metric parameter is settable only to the values the model
+    // lists for the `metricName` the preference is set ON — `headroom` publishes a list per
+    // metric ("the following lists the valid values for CPU and memory utilization") and
+    // `threshold` publishes one metric only ("you can only specify the threshold value for CPU
+    // utilization", i.e. "the threshold setting isn't available for memory utilization", so
+    // memory lists no threshold value at all). The modelled enums carry the union of each
+    // member's values over the metrics, so which of them a value is admitted from is a relation
+    // between `metricName` and the parameters, checked here; the per-metric lists are the
+    // service's own ([`crate::state::metric_parameter_values`]), shared with everything that
+    // resolves a parameter into a sizing decision. A parameter the metric lists no value for is
+    // refused as a setting that is not available for it; one whose value is outside the
+    // metric's list is refused naming the value supplied and the values that metric admits.
+    for preference in input.utilization_preferences.iter().flatten() {
+        let Some(metric_name) = preference.metric_name.as_deref() else {
+            continue;
+        };
+        let Some(parameters) = preference.metric_parameters.as_ref() else {
+            continue;
+        };
+        for (parameter, supplied) in [
+            (
+                crate::state::METRIC_PARAMETER_THRESHOLD,
+                parameters.threshold.as_deref(),
+            ),
+            (
+                crate::state::METRIC_PARAMETER_HEADROOM,
+                parameters.headroom.as_deref(),
+            ),
+        ] {
+            let Some(supplied) = supplied else { continue };
+            // A metric the model does not declare carries no list of its own, so this rule has
+            // nothing to judge its parameters against.
+            let Some(valid) = crate::state::metric_parameter_values(metric_name, parameter) else {
+                continue;
+            };
+            if valid.is_empty() {
                 return Some(format!(
                     "The value supplied for parameter utilizationPreferences is not valid: the \
-                     threshold setting is not available for {MEMORY_UTILIZATION}.",
+                     {parameter} setting is not available for {metric_name}.",
+                ));
+            }
+            if !valid.contains(&supplied) {
+                return Some(format!(
+                    "The value supplied for parameter utilizationPreferences is not valid: \
+                     {supplied} is not a valid {parameter} for {metric_name}. The valid values \
+                     are {}.",
+                    valid.join(" | "),
                 ));
             }
         }
@@ -475,9 +506,6 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
 
     None
 }
-
-/// The `CustomizableMetricName` value whose headroom, but not threshold, is settable.
-const MEMORY_UTILIZATION: &str = "MemoryUtilization";
 
 /// What this operation answers a preference set for a `ResourceType` that preference does
 /// not apply to: the service's own constant refusal for the condition, which names the

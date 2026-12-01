@@ -83,10 +83,19 @@ struct Helper {
 /// it, the kind of value a helper is handed and answers (text, a number, a list, a map, a
 /// document), the FORM an argument takes (a published normalization form and one the reference
 /// publishes none of, an instant written at an offset and one written in UTC, a zone named by
-/// its region and one named by its offset), and the direction a conversion runs in.
+/// its region and one named by its offset), the FRACTION of a second a reading leaves (a whole
+/// second, one ending in a zero, one of a few milliseconds), and the direction a conversion
+/// runs in.
 fn helpers() -> Vec<Helper> {
     /// The instant every clock row converts, in milliseconds since the epoch.
     const INSTANT: i64 = 1_700_000_000_123;
+    /// The same second with no fraction left on it.
+    const INSTANT_WHOLE_SECOND: i64 = 1_700_000_000_000;
+    /// A reading whose millisecond fraction ENDS in a zero, which a renderer that trims
+    /// trailing zeros writes one digit short.
+    const INSTANT_TRAILING_ZERO: i64 = 1_700_000_000_120;
+    /// A reading of a few milliseconds past the second, whose fraction needs leading zeros.
+    const INSTANT_FEW_MILLIS: i64 = 1_700_000_000_003;
     let row = |case: &'static str, field: &'static str, expression: String, expected: Value| {
         Helper {
             case,
@@ -252,6 +261,31 @@ fn helpers() -> Vec<Helper> {
                     "expressionNames": {"#version": "version"},
                     "expressionValues": {":version_eq": {"N": 3}},
                 },
+            }),
+        ),
+        row(
+            "the ISO 8601 text of readings whose fraction of the second differs",
+            "precision",
+            format!(
+                "{{whole: util.time.epochMilliSecondsToISO8601({INSTANT_WHOLE_SECOND}), \
+                   trailingZero: util.time.epochMilliSecondsToISO8601({INSTANT_TRAILING_ZERO}), \
+                   leadingZeros: util.time.epochMilliSecondsToISO8601({INSTANT_FEW_MILLIS}), \
+                   parsedWhole: util.time.parseISO8601ToEpochMilliSeconds\
+                     ('2023-11-14T22:13:20.000Z'), \
+                   parsedTrailingZero: util.time.parseISO8601ToEpochMilliSeconds\
+                     ('2023-11-14T22:13:20.120Z')}}"
+            ),
+            // The reference writes an instant at MILLISECOND precision
+            // (`util.time.nowISO8601`: "2018-02-06T19:01:35.749Z"), so the fraction carries
+            // three digits whatever the reading's own last digits are — a whole second is
+            // `.000` and a reading ending in a zero keeps it — and the text reads back as the
+            // reading it was written from.
+            json!({
+                "whole": "2023-11-14T22:13:20.000Z",
+                "trailingZero": "2023-11-14T22:13:20.120Z",
+                "leadingZeros": "2023-11-14T22:13:20.003Z",
+                "parsedWhole": INSTANT_WHOLE_SECOND,
+                "parsedTrailingZero": INSTANT_TRAILING_ZERO,
             }),
         ),
     ]

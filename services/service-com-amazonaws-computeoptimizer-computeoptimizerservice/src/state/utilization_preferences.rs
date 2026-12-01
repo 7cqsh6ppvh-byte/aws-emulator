@@ -70,6 +70,57 @@ pub fn threshold_percentile(value: &str) -> Option<f64> {
         .then_some(percentile)
 }
 
+/// The `CustomizableMetricParameters` member names, spelled as the model spells them, so a
+/// refusal naming the parameter names it the way the request did.
+pub const METRIC_PARAMETER_THRESHOLD: &str = "threshold";
+/// See [`METRIC_PARAMETER_THRESHOLD`].
+pub const METRIC_PARAMETER_HEADROOM: &str = "headroom";
+
+/// The `CustomizableMetricHeadroom` values the model lists for CPU utilization: "the
+/// following lists the valid values for CPU and memory utilization … CPU utilization:
+/// `PERCENT_30 | PERCENT_20 | PERCENT_0`" (`CustomizableMetricParameters$headroom`), in the
+/// order the member lists them.
+const CPU_UTILIZATION_HEADROOM_VALUES: &[&str] = &["PERCENT_30", "PERCENT_20", "PERCENT_0"];
+
+/// The `CustomizableMetricHeadroom` values the same member lists for memory utilization:
+/// "Memory utilization: `PERCENT_30 | PERCENT_20 | PERCENT_10`", in the order it lists them.
+const MEMORY_UTILIZATION_HEADROOM_VALUES: &[&str] = &["PERCENT_30", "PERCENT_20", "PERCENT_10"];
+
+/// The values the model lists as valid for ONE `CustomizableMetricParameters` member —
+/// `parameter`, one of [`METRIC_PARAMETER_THRESHOLD`] / [`METRIC_PARAMETER_HEADROOM`] — when
+/// it is set on the `CustomizableMetricName` `metric_name`: `None` for a metric the model does
+/// not declare, and an EMPTY slice for a parameter that metric lists no value for, i.e. one
+/// that is not settable on it at all.
+///
+/// Each member publishes its values PER METRIC — `headroom` enumerates them for CPU and for
+/// memory utilization ([`CPU_UTILIZATION_HEADROOM_VALUES`],
+/// [`MEMORY_UTILIZATION_HEADROOM_VALUES`]), and `threshold` publishes one metric only ("you can
+/// only specify the threshold value for CPU utilization"), so memory utilization lists no
+/// threshold value. The modelled enums carry the UNION of a member's values over the metrics
+/// (`crate::ops::types::CUSTOMIZABLE_METRIC_HEADROOM_VALUES`,
+/// `crate::ops::types::CUSTOMIZABLE_METRIC_THRESHOLD_VALUES`), so which of them a value is
+/// admitted from is a relation between a preference's `metricName` and its parameters that no
+/// single member constraint can state. It is stated once here, for the writer that admits a
+/// utilization preference.
+pub fn metric_parameter_values(
+    metric_name: &str,
+    parameter: &str,
+) -> Option<&'static [&'static str]> {
+    let values: &'static [&'static str] = match (metric_name, parameter) {
+        (METRIC_CPU_UTILIZATION, METRIC_PARAMETER_HEADROOM) => CPU_UTILIZATION_HEADROOM_VALUES,
+        (METRIC_MEMORY_UTILIZATION, METRIC_PARAMETER_HEADROOM) => {
+            MEMORY_UTILIZATION_HEADROOM_VALUES
+        }
+        (METRIC_CPU_UTILIZATION, METRIC_PARAMETER_THRESHOLD) => {
+            crate::ops::types::CUSTOMIZABLE_METRIC_THRESHOLD_VALUES
+        }
+        // "The threshold setting isn't available for memory utilization."
+        (METRIC_MEMORY_UTILIZATION, METRIC_PARAMETER_THRESHOLD) => &[],
+        _ => return None,
+    };
+    Some(values)
+}
+
 /// The relative slack a capacity comparison allows: the capacity a candidate has to provide is
 /// a share of another capacity multiplied by a headroom, so a candidate sized EXACTLY at the
 /// figure that arithmetic reached is an option whichever way its last bit fell, rather than one
@@ -185,6 +236,64 @@ mod tests {
                 threshold: threshold.map(str::to_string),
                 headroom: headroom.map(str::to_string),
             }),
+        }
+    }
+
+    /// A metric's own value list for a parameter is drawn from the modelled enum's values and
+    /// nothing else, and between them the metrics account for EVERY value that enum declares:
+    /// the enum carries the union, so no metric may admit a value outside it and no value of
+    /// it may be admitted by no metric.
+    #[test]
+    fn each_metrics_parameter_values_come_from_the_modelled_enum() {
+        // (parameter, the enum carrying the union of its values over the metrics)
+        let parameters: [(&str, &[&str]); 2] = [
+            (
+                METRIC_PARAMETER_HEADROOM,
+                CUSTOMIZABLE_METRIC_HEADROOM_VALUES,
+            ),
+            (
+                METRIC_PARAMETER_THRESHOLD,
+                CUSTOMIZABLE_METRIC_THRESHOLD_VALUES,
+            ),
+        ];
+        for (parameter, union) in parameters {
+            let mut admitted: Vec<&str> = Vec::new();
+            for metric_name in [METRIC_CPU_UTILIZATION, METRIC_MEMORY_UTILIZATION] {
+                let values = metric_parameter_values(metric_name, parameter).unwrap_or_else(|| {
+                    panic!("case {metric_name:?}/{parameter:?}: expected a value list, got none")
+                });
+                for value in values {
+                    assert!(
+                        union.contains(value),
+                        "case {metric_name:?}/{parameter:?}: {value} is not a value the model \
+                         declares, got {values:?}"
+                    );
+                    if !admitted.contains(value) {
+                        admitted.push(value);
+                    }
+                }
+            }
+            for value in union {
+                assert!(
+                    admitted.contains(value),
+                    "case {parameter:?}: {value} is admitted by no metric, got {admitted:?}"
+                );
+            }
+        }
+        // A metric the model does not declare has no list of its own, and neither has a
+        // parameter outside `CustomizableMetricParameters`.
+        for (metric_name, parameter) in [
+            ("", METRIC_PARAMETER_HEADROOM),
+            ("StorageUtilization", METRIC_PARAMETER_HEADROOM),
+            ("CpuUtilizations", METRIC_PARAMETER_THRESHOLD),
+            (METRIC_CPU_UTILIZATION, "percentile"),
+            (METRIC_MEMORY_UTILIZATION, ""),
+        ] {
+            let values = metric_parameter_values(metric_name, parameter);
+            assert!(
+                values.is_none(),
+                "case {metric_name:?}/{parameter:?}: expected no value list, got {values:?}"
+            );
         }
     }
 
