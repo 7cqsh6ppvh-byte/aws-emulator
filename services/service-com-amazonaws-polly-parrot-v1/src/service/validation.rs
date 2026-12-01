@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The accepted value set this service STATES when it refuses a value outside an
-//! enumerated member.
+//! enumerated member — and, for the one member whose accepted domain is not that set, what
+//! it accepts.
 //!
 //! RULE: a request-shape refusal states an enumerated member's accepted values as the
 //! SERVICE publishes that enum's set — its own membership, in its own fixed order —
@@ -19,11 +20,12 @@
 //! framework underneath it, so this service cannot word a constraint differently from
 //! any other.
 //!
-//! Which values the service ACCEPTS is a different question, and stays with the model:
-//! the enum a member targets is what admits or refuses a value. A set this service
-//! publishes a statement of may therefore list fewer values than the model declares —
-//! that is what Amazon Polly's own refusal does — and listing a value is not what makes
-//! it acceptable.
+//! Which values the service ACCEPTS is a different question: a set this service publishes
+//! a statement of may list fewer values than the model declares — that is what Amazon
+//! Polly's own refusal does — and listing a value is not what makes it acceptable. For
+//! `LanguageCode` the accepted domain is WIDER than the model's enum as well, so the
+//! member is judged here rather than by the boundary walk ([`accepts_language_code`] and
+//! [`refused_language_code`], reached from every operation that takes the member).
 //!
 //! Two paths reach this module, so a header-bound member and a body member state one
 //! enum's set identically — both from the VIOLATIONS the framework reports, never from a
@@ -36,7 +38,7 @@
 //!   ([`service_common::event_stream::read_request`]) and is handed the same violations.
 
 use service_common::validation_message::{in_stated_enum_order, StatedEnumValueSets};
-use smithy_server_runtime::{Refusal, Refused, Violation};
+use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
 
 use crate::ops::types::{LANGUAGE_CODE_VALUES, TASK_STATUS_VALUES};
 
@@ -164,6 +166,91 @@ pub fn one_unechoed_member_refusal(name: &str, constraint: &str) -> String {
     )
 }
 
+/// How the boundary walk names the `LanguageCode` member of a request, in the lowerCamel
+/// convention it names members by — the same name whichever operation carries it and
+/// whichever HTTP binding it arrives in.
+const LANGUAGE_CODE_MEMBER: &str = "languageCode";
+
+/// The language subtag of one language code: the part in front of its region, or the whole
+/// code for a value that names a language without one.
+fn language_subtag_of(code: &str) -> &str {
+    match code.split_once('-') {
+        Some((language, _)) => language,
+        None => code,
+    }
+}
+
+/// Whether `subtag` names a language THIS SERVICE SPEAKS — one the model's `LanguageCode`
+/// enum declares a code for, in any region.
+fn speaks_language(subtag: &str) -> bool {
+    LANGUAGE_CODE_VALUES
+        .iter()
+        .any(|declared| language_subtag_of(declared) == subtag)
+}
+
+/// Whether `subtag` is a region subtag as a language tag writes one: two upper-case ASCII
+/// letters.
+fn is_region_subtag(subtag: &str) -> bool {
+    subtag.len() == 2 && subtag.bytes().all(|byte| byte.is_ascii_uppercase())
+}
+
+/// Whether `value` is a `LanguageCode` this service ACCEPTS.
+///
+/// The accepted domain is wider than the model's `LanguageCode` enum and wider than the
+/// set a refusal states ([`STATED_LANGUAGE_CODE_VALUES`]): what a request may name is a
+/// language this service SPEAKS, in any region spelling of it, so a regional variant the
+/// enum does not happen to declare is accepted and recorded as it was sent. OBSERVED:
+/// `en-CA` — no value of the model's enum and of no stated set — is accepted, kept on the
+/// task it starts and synthesized (recorded trace
+/// `polly.start-speech-synthesis-task-unlisted-language-code-rejected`), while a value
+/// naming no language at all is refused with the stated set (recorded trace
+/// `polly.synthesize-speech-language-not-supported-error`). So the set drives the MESSAGE
+/// and the language drives acceptance.
+///
+/// Compared exactly: a differently-cased spelling is a different value, and a code that is
+/// not a language and a region is no language code at all.
+#[must_use]
+pub fn accepts_language_code(value: &str) -> bool {
+    if LANGUAGE_CODE_VALUES.contains(&value) {
+        return true;
+    }
+    let Some((language, region)) = value.split_once('-') else {
+        return false;
+    };
+    speaks_language(language) && is_region_subtag(region)
+}
+
+/// The sentence a `LanguageCode` outside the accepted domain is refused with, or `None`
+/// for a value this service accepts (and for a request that names no language at all,
+/// which asks for the voice's own).
+///
+/// The member's constraint traits are off the boundary walk (`skip_validation` on every
+/// input shape that carries it), so this is where such a value is refused — and it is
+/// refused in the words that walk would have used: the violation this service states for
+/// an enumerated member ([`stated_envelope`]), in the framework's own envelope, so one
+/// rejected language code reads alike whichever layer refused it.
+#[must_use]
+pub fn refused_language_code(value: Option<&str>) -> Option<String> {
+    let value = value?;
+    if accepts_language_code(value) {
+        return None;
+    }
+    let violation = Violation {
+        path: LANGUAGE_CODE_MEMBER.to_string(),
+        // The DECLARED set, which `stated_envelope` replaces with the set this service
+        // publishes a statement of — the one path every other enum refusal takes.
+        kind: ViolationKind::EnumValue(
+            LANGUAGE_CODE_VALUES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+        ),
+        value: Some(value.to_string()),
+        sensitive: false,
+    };
+    Some(stated_envelope(std::slice::from_ref(&violation)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +361,72 @@ mod tests {
             stated_envelope(&[]),
             String::new(),
             "no violation is no sentence"
+        );
+    }
+
+    /// RULE: a language code is accepted when it names a language the service SPEAKS —
+    /// one its enum declares a code for — in any two-letter region spelling of it, and
+    /// refused otherwise; the refusal is the one sentence the boundary walk words for an
+    /// enumerated member, with the set this service publishes in it.
+    #[test]
+    fn a_spoken_language_is_accepted_in_any_region_and_nothing_else_is() {
+        // Every value the model declares is one the member accepts: widening a domain
+        // cannot narrow it.
+        for declared in LANGUAGE_CODE_VALUES {
+            assert!(
+                accepts_language_code(declared),
+                "declared code {declared:?} must be accepted"
+            );
+        }
+
+        // (case, value, accepted?) — the rows differ along the region spelling, the
+        // language, the separator, the case and the number of subtags.
+        let rows: [(&str, &str, bool); 12] = [
+            ("a region the enum omits", "en-CA", true),
+            ("another region of that language", "en-PH", true),
+            ("a three-letter primary subtag", "yue-HK", true),
+            ("a language with no region", "arb", true),
+            ("an unassigned primary subtag", "xx-XX", false),
+            ("an unassigned primary subtag in a real region", "zz-CA", false),
+            ("the wrong separator", "en_CA", false),
+            ("the wrong case in the language", "EN-CA", false),
+            ("a lower-case region", "en-ca", false),
+            ("a three-letter region", "en-CAN", false),
+            ("a primary subtag alone", "en", false),
+            ("a declared code with a suffix", "en-US-x", false),
+        ];
+        for (case, value, accepted) in rows {
+            assert_eq!(
+                accepts_language_code(value),
+                accepted,
+                "case {case:?} ({value:?}): expected accepted={accepted}"
+            );
+            let refusal = refused_language_code(Some(value));
+            if accepted {
+                assert_eq!(
+                    refusal, None,
+                    "case {case:?}: an accepted value is not refused, got {refusal:?}"
+                );
+            } else {
+                let expected = stated_envelope(&[enum_violation(
+                    "languageCode",
+                    value,
+                    LANGUAGE_CODE_VALUES,
+                )]);
+                assert_eq!(
+                    refusal.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?}: wrong refusal, got {refusal:?}"
+                );
+            }
+        }
+
+        // A request that names no language asks for the voice's own, so there is nothing
+        // to refuse.
+        assert_eq!(
+            refused_language_code(None),
+            None,
+            "an absent language code is not a refusal"
         );
     }
 }

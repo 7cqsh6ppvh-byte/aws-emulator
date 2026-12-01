@@ -33,6 +33,16 @@ use service_com_amazonaws_polly_parrot_v1::service::validation::{
 
 use crate::lexicons_and_speech::{error_code, json, Polly};
 
+/// The suite for the member's whole accepted DOMAIN, which the stated set does not bound.
+///
+/// Declared here rather than in `tests/all.rs`: this crate still roots its one test target
+/// at that hand-declared file, which the merge gate refuses any fix to edit, so a new suite
+/// is declared by the suite whose subject it extends. A directory under `tests/all/`
+/// holding no `mod.rs` is not a suite of its own, so this is the one declaration of these
+/// tests.
+#[path = "stated_enum_value_set/accepted_language_code_domain.rs"]
+mod accepted_language_code_domain;
+
 /// The accepted `LanguageCode` values Amazon Polly's own refusal lists, in the order it
 /// lists them, as the recorded response carries them.
 const OBSERVED_LANGUAGE_CODE_SET: &str = "en-IE, ar-AE, en-US, fr-BE, en-IN, es-MX, en-ZA, \
@@ -360,16 +370,22 @@ async fn the_task_status_filter_states_the_published_set() {
     );
 }
 
-/// RULE: the statement is per clause, so a request breaking two enums states the
-/// published set for the one and the declared set for the other, in the one envelope.
+/// RULE: the statement is per clause, so a request breaking two enums states each enum's
+/// own accepted set, in the one envelope the boundary walk words both in.
+///
+/// The two enums here are ones that WALK judges. `LanguageCode` is not one of them: its
+/// accepted domain is the SERVICE's own and is wider than the enum the model declares (see
+/// `crate::accepted_language_code_domain`), so that member is judged by each operation
+/// rather than by the walk — and its refusal is the same sentence, in the same envelope,
+/// which the second half of this test pins.
 #[tokio::test]
 async fn one_refusal_states_each_enums_own_set() {
     let polly = Polly::new();
     let request = serde_json::json!({
         "Text": "Two members outside their enums.",
         "OutputFormat": "flac",
+        "TextType": "html",
         "VoiceId": "Aditi",
-        "LanguageCode": "xx-XX",
     });
     let response = polly.synthesize(&request).await;
     assert_eq!(
@@ -385,7 +401,7 @@ async fn one_refusal_states_each_enums_own_set() {
         "both violations must be reported in one envelope, got {actual:?}"
     );
     for expected in [
-        format!("Member must satisfy enum value set: [{OBSERVED_LANGUAGE_CODE_SET}]"),
+        format!("Member must satisfy enum value set: [{DECLARED_TEXT_TYPE_SET}]"),
         format!("Member must satisfy enum value set: [{DECLARED_OUTPUT_FORMAT_SET}]"),
     ] {
         assert!(
@@ -399,10 +415,38 @@ async fn one_refusal_states_each_enums_own_set() {
         .split(&['[', ']'][..])
         .flat_map(|chunk| chunk.split(", "))
         .collect();
-    for value in STATED_LANGUAGE_CODE_VALUES {
+    for value in DECLARED_OUTPUT_FORMAT_SET.split(", ") {
         assert!(
             listed.contains(value),
-            "the stated LanguageCode set must list {value:?}, got {actual:?}"
+            "the stated OutputFormat set must list {value:?}, got {actual:?}"
+        );
+    }
+
+    // The enum the OPERATION judges states its published set in the same envelope: one
+    // clause, naming the member, the value sent and the service's own set.
+    let one_bad_language = serde_json::json!({
+        "Text": "One member outside the accepted languages.",
+        "OutputFormat": "mp3",
+        "VoiceId": "Aditi",
+        "LanguageCode": "xx-XX",
+    });
+    let refused = polly.synthesize(&one_bad_language).await;
+    assert_eq!(
+        (refused.status().as_u16(), error_code(&refused)),
+        (400, "ValidationException".to_string()),
+        "a language code naming no language is refused, got {:?}",
+        String::from_utf8_lossy(refused.body())
+    );
+    let stated = message("a language outside the accepted domain", &refused);
+    assert_eq!(
+        stated,
+        one_violation("languageCode", "xx-XX", OBSERVED_LANGUAGE_CODE_SET),
+        "wrong message, got {stated:?}"
+    );
+    for value in STATED_LANGUAGE_CODE_VALUES {
+        assert!(
+            stated.contains(value),
+            "the stated LanguageCode set must list {value:?}, got {stated:?}"
         );
     }
 }

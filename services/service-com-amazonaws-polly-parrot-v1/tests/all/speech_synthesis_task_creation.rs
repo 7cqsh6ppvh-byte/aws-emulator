@@ -20,7 +20,8 @@
 //! this emulator is REACHED at — the emulator's own endpoint the answering request arrived
 //! on, else the address this process is served at — and never at a host AWS publishes, with
 //! the object addressed path-style beneath it, `/<bucket>/<key-prefix>.<task-id>.<suffix>`
-//! (and `/<bucket>/<task-id>.<suffix>` where the request named no prefix).
+//! (and `/<bucket>/<task-id>.<suffix>` where the request named no prefix), which
+//! [`output_key`] spells once for every suite that asserts it.
 //! Every serialization of the task envelope reports that one location, and following it
 //! reaches the object the completed task wrote. The rows differ along the address the caller
 //! reached the emulator at, the base this process is served at, the output format, the key
@@ -37,6 +38,17 @@ use crate::lexicons_and_speech::{error_code, json, pls, Polly};
 use crate::support::get_task;
 use crate::synthesis_tasks::{list, task_ids};
 use service_com_amazonaws_polly_parrot_v1::state::TASK_COMPLETION_DELAY;
+
+/// The suite for the KEY the task's output object takes, the characters a request is
+/// billed for and the offsets an `ssml` speech mark reports.
+///
+/// Declared here rather than in `tests/all.rs`: this crate still roots its one test target
+/// at that hand-declared file, which the merge gate refuses any fix to edit, so a new suite
+/// is declared by the suite whose subject it extends. A directory under `tests/all/`
+/// holding no `mod.rs` is not a suite of its own, so this is the one declaration of these
+/// tests.
+#[path = "speech_synthesis_task_creation/task_output_keys_and_billing.rs"]
+mod task_output_keys_and_billing;
 
 /// The status a task is created in, out of the model's `TaskStatus` values
 /// (`scheduled | inProgress | completed | failed`).
@@ -83,7 +95,11 @@ struct Expected {
 /// The key the output object of a task started with `key_prefix` carries: the prefix, the
 /// minted id and the format's suffix, each separated from the next by a single `.`, with no
 /// leading separator where the request named no prefix.
-fn output_key(key_prefix: &str, task_id: &str, suffix: &str) -> String {
+///
+/// Written out here rather than read off the handler, so the rule is asserted and not
+/// echoed. `pub(crate)` because the whole `tests/all/` tree is one test crate and the
+/// suites about the output OBJECT check the same key.
+pub(crate) fn output_key(key_prefix: &str, task_id: &str, suffix: &str) -> String {
     if key_prefix.is_empty() {
         format!("{task_id}.{suffix}")
     } else {

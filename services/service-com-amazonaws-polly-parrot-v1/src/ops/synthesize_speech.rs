@@ -713,11 +713,16 @@ pub mod ssml {
     }
 }
 
-/// The characters Amazon Polly bills for.
+/// The characters Amazon Polly bills for in one submitted text.
 ///
-/// Every character of plain text; for `ssml`, the text content only, because "SSML
-/// tags are not counted as billed characters" (`TextLengthExceededException`). The
-/// text content of an SSML document is every character it carries between its tags,
+/// What is billed is what is SPOKEN. For plain text that is the text with the whitespace
+/// at its edges removed — whitespace in front of the first word and behind the last is not
+/// uttered, so it is not billable (OBSERVED: recorded trace
+/// `polly.stream-closed-event-counts-the-characters-of-every-text-event`, where a plain
+/// text ending in a space bills one character fewer than it carries). For `ssml` it is the
+/// text content only, because "SSML tags are not counted as billed characters"
+/// (`TextLengthExceededException`). The text content of an SSML document is every character
+/// it carries between its tags,
 /// however that character is spelled: a character written as an entity reference or a
 /// numeric character reference bills as the one character it stands for, the same way
 /// a literal one does. The
@@ -730,7 +735,25 @@ pub mod ssml {
 /// refused rather than billed. The whitespace XML admits there is XML's own
 /// ([`crate::service::xml::is_xml_whitespace`]), not every character Unicode calls
 /// blank.
+///
+/// One PIECE of a longer utterance is counted by [`billed_characters_of_a_piece`] instead:
+/// there the edges are not the utterance's.
 pub fn billed_characters(text: &str, text_type: &str) -> Result<usize, String> {
+    if text_type != "ssml" {
+        return Ok(text.trim().chars().count());
+    }
+    billed_characters_of_a_piece(text, text_type)
+}
+
+/// The characters billed for one PIECE of a continuing utterance — one `TextEvent` of an
+/// input stream — where the whole utterance is the pieces run together.
+///
+/// Whitespace at a piece's edge sits BETWEEN pieces rather than at the edge of what was
+/// submitted, so it separates two words of one utterance and is billed: a stream's
+/// `StreamClosedEvent` counts each plain-text event's characters in full (OBSERVED:
+/// recorded trace `polly.stream-closed-event-counts-the-characters-of-every-text-event`).
+/// `ssml` is read and billed exactly as [`billed_characters`] reads it.
+pub fn billed_characters_of_a_piece(text: &str, text_type: &str) -> Result<usize, String> {
     if text_type != "ssml" {
         return Ok(text.chars().count());
     }
@@ -960,6 +983,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let output_format = input.output_format.as_str();
+        // The accepted domain of `LanguageCode` is the service's own and is wider than
+        // the model's enum, so the member is judged here rather than by the boundary walk
+        // (`skip_validation` in `super::types::synthesize_speech_types`) — the same rule,
+        // and the same words, the asynchronous path applies.
+        if let Some(message) =
+            crate::service::validation::refused_language_code(input.language_code.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         let content_type = content_type_for(output_format).ok_or_else(|| {
             crate::scaffolded::Scaffolded::validation(format!(
                 "OutputFormat must be one of {}; got {output_format}",
@@ -1195,7 +1227,7 @@ mod tests {
     #[test]
     fn ssml_tags_are_not_billed() {
         let plain = billed_characters("hello world", "text").expect("plain text is never invalid");
-        assert_eq!(plain, 11, "plain text bills every character");
+        assert_eq!(plain, 11, "plain text bills every character it utters");
         let ssml = billed_characters("<speak>hello world</speak>", "ssml").expect("valid ssml");
         assert_eq!(ssml, 11, "SSML tags are not billed, got {ssml}");
         // A character spelled as a reference is text content, so it bills as the one

@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-polly-parrot-v1.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.polly#SynthesizeSpeechInput")]
+// `skip_validation = ["LanguageCode"]`: the same member, judged by the handler for the
+// same reason as `start_speech_synthesis_task_types` — its accepted domain is wider than
+// the model's enum, which only the service knows.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.polly#SynthesizeSpeechInput",
+    skip_validation = ["LanguageCode"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct SynthesizeSpeechInput {
     pub engine: Option<String>,

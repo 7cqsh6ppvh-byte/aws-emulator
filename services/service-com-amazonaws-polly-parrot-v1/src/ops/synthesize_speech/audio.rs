@@ -158,7 +158,7 @@ pub fn ogg_vorbis(samples: &[f32], sample_rate: u32) -> Option<Vec<u8>> {
 /// The speech-mark stream a `json` request carries: one JSON object per line.
 ///
 /// A mark reports `start` and `end` only where it covers a stretch of the text — a
-/// `sentence` or a `word` does, a `viseme` and an `ssml` mark are points in time — which
+/// `sentence`, a `word` and an `ssml` mark do, a `viseme` is a point in time alone — which
 /// is the shape Amazon Polly's `application/x-json-stream` carries.
 pub fn speech_marks_stream(marks: &[super::SpeechMark]) -> Vec<u8> {
     let mut out = Vec::new();

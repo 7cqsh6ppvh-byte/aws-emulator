@@ -348,6 +348,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let output_format = input.output_format.as_str();
+        // What a `LanguageCode` may name is the service's own domain — a language it
+        // speaks, in any region spelling — which is wider than the enum the model
+        // declares, so the member is judged here rather than by the boundary walk
+        // (`skip_validation` in `super::types::start_speech_synthesis_task_types`), in the
+        // words that walk uses. Refused BEFORE any task is minted, so a refused request
+        // records nothing.
+        if let Some(message) =
+            crate::service::validation::refused_language_code(input.language_code.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         // The model's own `OutputFormat` domain, read off the same mapping the
         // synchronous path encodes with, so a value outside it is refused here rather
         // than becoming an output location naming a format nothing produces.
@@ -396,9 +407,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // What gets billed is what is synthesized: every character of plain text, and
-        // for `ssml` the document's text content — which is also where an `ssml` input
-        // that is not a readable document is refused.
+        // What gets billed is what is SPOKEN: plain text without the whitespace at its
+        // edges, and for `ssml` the document's text content — which is also where an
+        // `ssml` input that is not a readable document is refused.
         let billed = billed_characters(&input.text, text_type).map_err(|_| {
             StartSpeechSynthesisTaskErrorModeled::InvalidSsmlException(
                 crate::service::errors::invalid_ssml(),

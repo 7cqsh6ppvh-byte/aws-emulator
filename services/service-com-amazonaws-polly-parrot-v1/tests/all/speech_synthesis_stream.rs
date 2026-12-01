@@ -904,6 +904,115 @@ async fn ssml_text_is_read_as_a_document_and_bills_only_its_text_content() {
     }
 }
 
+/// RULE: a `TextEvent`'s text is one PIECE of the session's utterance rather than a whole
+/// submitted text, so whitespace at a piece's edge sits BETWEEN two words of that
+/// utterance and is billed with it: `StreamClosedEvent$RequestCharacters` is every
+/// plain-text event's characters in full plus each `ssml` event's text content. The
+/// single-request path bills what a caller SUBMITS, whose edges are the utterance's own
+/// and are not spoken, so the same text bills fewer characters there.
+///
+/// The rows span what the rule generalises over: one event and several, the edge
+/// whitespace a row carries (trailing, leading, both, none, nothing but whitespace) and a
+/// plain piece beside an `ssml` one.
+#[tokio::test]
+async fn a_text_events_edge_whitespace_is_billed_with_the_piece_it_separates() {
+    // (case, the pieces the session sends with their `TextType`, the characters it bills)
+    type Row<'r> = (&'r str, &'r [(&'r str, Option<&'r str>)], usize);
+    let rows: [Row; 6] = [
+        ("no edge whitespace at all", &[("Nothing to trim", None)], 15),
+        (
+            "one piece with a trailing space",
+            &[("Counting begins in one event, ", None)],
+            30,
+        ),
+        (
+            "two pieces, each ending in the space that joins it to the next",
+            &[
+                ("Counting begins in one event, ", None),
+                ("continues in a second one, ", None),
+                ("and stops.", None),
+            ],
+            67,
+        ),
+        (
+            "a piece of nothing but whitespace, which still separates two pieces",
+            &[("one", None), ("  ", None), ("two", None)],
+            8,
+        ),
+        (
+            "leading and trailing whitespace on the same piece",
+            &[(" between the words ", None)],
+            19,
+        ),
+        (
+            "a plain piece beside an ssml one, which bills its text content",
+            &[
+                ("Counting begins in one event, ", None),
+                ("<speak>and ends here.</speak>", Some("ssml")),
+            ],
+            44,
+        ),
+    ];
+
+    for (case, pieces, billed) in rows {
+        let polly = Polly::new();
+        let headers = stream_headers(&[]);
+        let mut events: Vec<Vec<u8>> = pieces
+            .iter()
+            .map(|(text, text_type)| text_event(text, *text_type, None))
+            .collect();
+        events.push(close_stream_event());
+        let response = stream(&polly, &headers, &events).await;
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "case {case:?}: the stream must be served, got {} {:?}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+        let frames = decode_frames(case, response.body());
+        let closed = stream_closed(case, &frames);
+        assert_eq!(
+            closed.get("RequestCharacters").and_then(Value::as_i64),
+            Some(billed as i64),
+            "case {case:?}: the session bills every piece as it was sent, expected {billed}, \
+             got {closed}"
+        );
+    }
+
+    // The contrast: the SAME text submitted on its own bills without the whitespace at
+    // its edges, because there those edges are the utterance's and nothing speaks them.
+    let polly = Polly::new();
+    for (case, text, submitted, streamed) in [
+        ("a trailing space", "Counting begins in one event, ", 29, 30),
+        ("leading and trailing", " between the words ", 17, 19),
+        ("nothing but whitespace", "  ", 0, 2),
+    ] {
+        let response = polly
+            .synthesize(&json!({
+                "Engine": STREAMING_ENGINE,
+                "OutputFormat": "pcm",
+                "VoiceId": STREAMING_VOICE,
+                "Text": text,
+            }))
+            .await;
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "case {case:?}: the single request must be served, got {} {:?}",
+            response.status(),
+            String::from_utf8_lossy(response.body())
+        );
+        let reported = header(&response, "x-amzn-RequestCharacters");
+        assert_eq!(
+            reported,
+            submitted.to_string(),
+            "case {case:?}: one submitted text bills {submitted} rather than the {streamed} a \
+             piece of a stream does, got {reported:?}"
+        );
+    }
+}
+
 /// RULE: every name in `LexiconNames` is resolved in the lexicon store of the Region
 /// the request was signed for, so a lexicon stored in that Region is accepted and
 /// the same name in another Region is not.

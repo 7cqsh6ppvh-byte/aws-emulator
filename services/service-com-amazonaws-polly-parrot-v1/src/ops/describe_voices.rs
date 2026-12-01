@@ -219,6 +219,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The accepted domain of `LanguageCode` is the service's own and is wider than the
+        // model's enum, so the filter's value is judged here rather than by the boundary
+        // walk (`skip_validation` in `super::types::describe_voices_types`): a language
+        // this service speaks selects the voices that speak it, and a value naming no
+        // language is refused in the words the boundary walk uses.
+        if let Some(message) =
+            crate::service::validation::refused_language_code(input.language_code.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
         // This operation is not paginated, so the service mints no continuation token
         // for it: a non-empty `NextToken` is one it could not have issued, and is
         // refused before any state is read rather than answered with a partial list.

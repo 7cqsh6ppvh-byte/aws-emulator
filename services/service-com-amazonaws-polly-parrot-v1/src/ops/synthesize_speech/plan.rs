@@ -554,7 +554,11 @@ impl<'a> Builder<'a> {
                                 self.marks.push(SpeechMark {
                                     time: self.time_ms as u64,
                                     mark_type: "ssml",
-                                    span: None,
+                                    // The stretch of `Text` the mark covers is the
+                                    // `<mark/>` element itself: it annotates a position
+                                    // in the caller's own document, so the offsets a
+                                    // consumer aligns on are that element's.
+                                    span: Some((start, end.max(start))),
                                     value: label,
                                 });
                             }

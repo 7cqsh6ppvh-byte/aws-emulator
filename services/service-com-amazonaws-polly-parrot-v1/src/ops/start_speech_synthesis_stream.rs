@@ -118,8 +118,8 @@ use super::types::*;
 #[allow(unused_imports)]
 use crate::service::types_local::*;
 use super::synthesize_speech::{
-    audio, billed_characters, default_sample_rate, lexicon, plan, render, resolve_sample_rate,
-    valid_sample_rates, DEFAULT_TEXT_TYPE, SYNTHESIS_TIME_BUDGET,
+    audio, billed_characters_of_a_piece, default_sample_rate, lexicon, plan, render,
+    resolve_sample_rate, valid_sample_rates, DEFAULT_TEXT_TYPE, SYNTHESIS_TIME_BUDGET,
 };
 use aws_smithy_eventstream::frame::{read_message_from, write_message_to};
 use aws_smithy_runtime_api::http::{Request, Response};
@@ -499,9 +499,12 @@ async fn frame_stream(
             )));
         }
         // `ssml` text is read as a real XML document against the published SSML
-        // vocabulary, and what is billed is its text content; plain text bills every
-        // character. The same rule, and the same reader, `SynthesizeSpeech` applies.
-        let billed = billed_characters(&text_event.text, text_type)
+        // vocabulary, and what is billed is its text content. An event's plain text is one
+        // PIECE of the session's utterance rather than a whole submitted text, so the
+        // whitespace at its edges separates two words of that utterance and is billed with
+        // it — the same reader `SynthesizeSpeech` applies, counting a piece rather than a
+        // whole.
+        let billed = billed_characters_of_a_piece(&text_event.text, text_type)
             .map_err(|_| inbound_event_refusal(crate::service::errors::INVALID_SSML.to_string()))?;
         synthesized = synthesized.saturating_add(billed);
         if synthesized > MAX_STREAM_CHARACTERS {
@@ -767,7 +770,9 @@ fn encoded_chunk(output_format: &str, sample_rate: u32, samples: &[f32]) -> Opti
 /// EMPTY: every member of the settings shape is header-bound (its event-stream
 /// payload member is excluded from it), so an empty body is what keeps the body
 /// codec from being pointed at event-stream frames, and the model's own enums and
-/// bounds are what admit or refuse the request. `Err` carries the refusal sentence
+/// bounds are what admit or refuse the request — with `LanguageCode`'s own accepted
+/// domain, which is wider than its enum, judged beside them. `Err` carries the refusal
+/// sentence
 /// the framework's own boundary would have worded, built from the VIOLATIONS the shared
 /// reader hands back ([`service_common::event_stream::read_request`]) through this
 /// service's own statement of them ([`crate::service::validation::stated_envelope`]) — so
@@ -802,6 +807,18 @@ fn settings_from_headers(
         }
         // A request the codec could not read at all has no violation to state.
         RequestRefusal::Unreadable(message) => message,
+    })
+    .and_then(|settings: StartSpeechSynthesisStreamSettings| {
+        // `LanguageCode`'s accepted domain is the service's own and is wider than the
+        // model's enum, so the member is off the reader's walk (`skip_validation` in
+        // `crate::ops::types::start_speech_synthesis_stream_types`) and judged here — in
+        // the same words, so a header-bound language code and a body-bound one of another
+        // operation are refused alike.
+        match crate::service::validation::refused_language_code(settings.language_code.as_deref())
+        {
+            Some(message) => Err(message),
+            None => Ok(settings),
+        }
     })
 }
 

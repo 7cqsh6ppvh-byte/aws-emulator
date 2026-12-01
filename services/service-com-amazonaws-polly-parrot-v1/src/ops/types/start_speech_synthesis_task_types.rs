@@ -16,7 +16,16 @@ use crate::service::types_local::StartedSynthesisTask;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-polly-parrot-v1.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.polly#StartSpeechSynthesisTaskInput")]
+// `skip_validation = ["LanguageCode"]`: the member's accepted domain is WIDER than the
+// `LanguageCode` enum the model declares — a language this service speaks, in any region
+// spelling of it — so the constraint comes off the boundary walk and the handler judges
+// the value, in the very words that walk would have used
+// (`crate::service::validation::refused_language_code`). It drops only this member's
+// constraint traits; every other member of the shape is still walked.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.polly#StartSpeechSynthesisTaskInput",
+    skip_validation = ["LanguageCode"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartSpeechSynthesisTaskInput {
     pub engine: Option<String>,

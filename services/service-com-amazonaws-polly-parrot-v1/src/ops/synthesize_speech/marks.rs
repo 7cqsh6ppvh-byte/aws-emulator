@@ -4,9 +4,11 @@
 //!
 //! The four mark types the model declares describe the SAME utterance the audio formats
 //! carry, so they all come off the timeline [`super::plan`] builds and are produced by
-//! [`super::audio::speech_marks_stream`]. A `sentence` and a `word` mark cover a stretch
-//! of `Text` and report its byte offsets; a `viseme` and an `ssml` mark are points in
-//! time and report none.
+//! [`super::audio::speech_marks_stream`]. A mark that covers a stretch of `Text` reports
+//! its byte offsets: a `sentence` and a `word` cover the text they are spoken from, and an
+//! `ssml` mark covers the `<mark/>` element it was left by, which is the position in the
+//! caller's own document that it annotates. A `viseme` is a point in time alone and
+//! reports no offsets.
 
 /// The engines that produce NO speech marks, so a request asking for marks on one of
 /// them is refused rather than served.
@@ -50,8 +52,9 @@ pub struct SpeechMark {
     /// `"sentence"`, `"word"`, `"viseme"` or `"ssml"` — one of the values
     /// `SpeechMarkType` enumerates.
     pub mark_type: &'static str,
-    /// The byte offsets in `Text` of the stretch this mark covers, for the two mark
-    /// types that cover one; `None` for a mark that is a point in time.
+    /// The byte offsets in `Text` of the stretch this mark covers — the text a `sentence`
+    /// or a `word` is spoken from, the `<mark/>` element an `ssml` mark was left by —
+    /// and `None` for a mark that covers no stretch of the text at all.
     pub span: Option<(usize, usize)>,
     /// What the mark carries: the text a `sentence` or `word` covers, the mouth shape of
     /// a `viseme`, or the name of an `ssml` mark.
