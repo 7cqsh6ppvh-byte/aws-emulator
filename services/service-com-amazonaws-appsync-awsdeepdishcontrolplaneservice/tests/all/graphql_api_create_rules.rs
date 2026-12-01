@@ -451,10 +451,10 @@ async fn an_absent_or_unknown_member_value_is_refused_naming_the_member() {
         );
     }
 
-    // A value outside the member's enumerated set is refused too, naming the member
-    // and the values the set permits. The rejected value is NOT echoed: it is
-    // precisely the value the set does not contain (see this crate's
-    // `error_contract` suite, which owns that rule).
+    // A value outside the member's enumerated set is refused too — with AppSync's own
+    // sentence for that member rather than the generic constraint report, so neither the
+    // permitted set nor the rejected value is stated (this crate's `enum_member_refusals`
+    // suite owns that rule and spans the members it covers).
     let mut config = complete.clone();
     config
         .as_object_mut()
@@ -480,13 +480,14 @@ async fn an_absent_or_unknown_member_value_is_refused_naming_the_member() {
          {body:?}"
     );
     let message = body["message"].as_str().unwrap_or_default();
+    assert_eq!(
+        message, "Invalid dataSourceLevelMetricsBehavior given.",
+        "case unknown behavior: expected the member's own sentence, got {message:?}"
+    );
     assert!(
-        message.contains("dataSourceLevelMetricsBehavior")
-            && message.contains("FULL_REQUEST_DATA_SOURCE_METRICS")
-            && message.contains("PER_DATA_SOURCE_METRICS")
-            && !message.contains("NO_SUCH_BEHAVIOR"),
-        "case unknown behavior: the refusal must name the member and its permitted values \
-         without echoing the rejected one, got {message:?}"
+        !message.contains("PER_DATA_SOURCE_METRICS") && !message.contains("NO_SUCH_BEHAVIOR"),
+        "case unknown behavior: expected neither the permitted set nor the rejected value \
+         stated, got {message:?}"
     );
 }
 

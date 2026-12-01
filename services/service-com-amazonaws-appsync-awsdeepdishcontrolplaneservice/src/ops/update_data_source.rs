@@ -270,19 +270,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Then the service role: a data source of a type AppSync can only reach by
         // assuming one cannot be left without it, so an update that would do so is
-        // refused before the stored record is replaced.
-        if crate::state::data_source_needs_service_role(
+        // refused before the stored record is replaced, in the sentence the
+        // requirement's own validation states — the same reading the create uses.
+        if let Some(message) = crate::state::service_role_refusal(
             &updated.r#type,
             crate::state::selects_iam_authorization(updated.http_config.as_ref()),
-        ) && updated
-            .service_role_arn
-            .as_deref()
-            .is_none_or(str::is_empty)
-        {
+            updated.service_role_arn.as_deref(),
+        ) {
             return Err(UpdateDataSourceErrorModeled::BadRequestException(BadRequestException {
-                message: Some(
-                    crate::state::service_role_refusal_message(&updated.r#type).to_string(),
-                ),
+                message: Some(message.to_string()),
                 ..Default::default()
             })
             .into());

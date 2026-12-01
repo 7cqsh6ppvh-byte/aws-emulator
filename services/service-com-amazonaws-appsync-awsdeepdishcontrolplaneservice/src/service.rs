@@ -50,6 +50,11 @@ use std::sync::Arc;
 /// takes it there.
 pub mod authorization;
 
+/// The SENTENCE this service states a value outside a modelled enumerated type's value set
+/// in, for the members whose refusal AppSync words itself — and why a member absent from
+/// that table keeps the validating layer's own report.
+mod enum_refusals;
+
 /// The Event API's DATA plane: the two sockets each `Api` is served on — the HTTP endpoint
 /// a publisher POSTs to and the real-time endpoint a subscriber opens a WebSocket against
 /// — which are what the hostnames in `Api$dns` publish. They are SOCKETS rather than
@@ -87,12 +92,12 @@ const BAD_REQUEST_CODE: &str = "BadRequestException";
 /// refusals below that only adjust the WORDING must keep answering under the code the
 /// caller would otherwise have seen.
 ///
-/// It is kept for ONE class of refusal: a value outside an enumerated type's value set,
-/// which the corpus records this service answering under this code
-/// ([`without_rejected_enum_values`]) — except for the two enumerated members it records
-/// under its own code, the `format` a report is asked in ([`format_refusal`]) and the
-/// `runtime.name` a request names its code's runtime by ([`runtime_name_refusal`]). Every
-/// other constraint class answers under the service's own [`BAD_REQUEST_CODE`].
+/// It is kept for ONE class of refusal: a value outside an enumerated type's value set at a
+/// member this service states no sentence of its own for, which the corpus records this
+/// service answering under this code ([`without_rejected_enum_values`]) — the `format` a
+/// report is asked in ([`format_refusal`]) and every member whose own sentence is stated in
+/// [`enum_refusals`] answer under the service's [`BAD_REQUEST_CODE`] instead. Every other
+/// constraint class answers under that code too.
 const FRAMEWORK_REFUSAL_CODE: &str = "ValidationException";
 
 /// Every member this service's model constrains with `@range`, with the bounds the
@@ -301,8 +306,9 @@ const FORMAT_MEMBER: &str = "format";
 ///
 /// The framework's generic report would name `ValidationException`, a shape no operation
 /// of this service models, so a client matching on `BadRequestException` would never
-/// fire. Every OTHER member whose enumerated value set a request falls outside keeps the
-/// framework's wording with the rejected value lifted out
+/// fire. It is stated here rather than in [`enum_refusals`] because that table carries the
+/// members AppSync states FIXED text for, and this one sentence quotes the rejected value.
+/// A member in neither keeps the framework's wording with the rejected value lifted out
 /// ([`without_rejected_enum_values`]).
 fn format_refusal(violations: &[Violation]) -> Option<Refused> {
     violations.iter().find_map(|violation| {
@@ -454,38 +460,6 @@ fn recited_value_set(allowed: &[String]) -> Option<&'static [&'static str]> {
     })
 }
 
-/// The member path a request names the RUNTIME of the code it carries by: `AppSyncRuntime`
-/// is reached as the `runtime` member of every operation that takes code
-/// (`smithy_query(query="shape", shape="AppSyncRuntime")`), and its `name` targets the
-/// enumerated `RuntimeName`.
-const RUNTIME_NAME_PATH: &str = "runtime.name";
-
-/// AppSync's own refusal for a `runtime.name` outside the enumerated set `RuntimeName`
-/// declares: its `BadRequestException`, carrying the same aggregated constraint report the
-/// framework states — the member path and the permitted values, the rejected value withheld
-/// ([`without_rejected_enum_values`]) — under the code the operations that take a runtime
-/// model for a request that is not well formed.
-///
-/// The DECISION and the sentence are the framework's; only the CODE is restated, because
-/// `ValidationException` is a shape no operation of this service models, so a client's
-/// typed-error dispatch over the runtime it named would never fire.
-///
-/// `None` when no violation is that member's value set, which leaves every other
-/// enumerated member to the framework's own code ([`without_rejected_enum_values`]).
-fn runtime_name_refusal(violations: &[Violation]) -> Option<Refused> {
-    let names_the_runtime = violations.iter().any(|violation| {
-        violation.path == RUNTIME_NAME_PATH && matches!(violation.kind, ViolationKind::EnumValue(_))
-    });
-    if !names_the_runtime {
-        return None;
-    }
-    let stated = without_rejected_enum_values(violations)?;
-    Some(Refused {
-        code: BAD_REQUEST_CODE.to_string(),
-        ..stated
-    })
-}
-
 /// The framework's aggregated constraint report with the rejected value lifted out of
 /// every ENUM clause, or `None` when no clause echoes one.
 ///
@@ -526,45 +500,6 @@ fn without_rejected_enum_values(violations: &[Violation]) -> Option<Refused> {
         code: FRAMEWORK_REFUSAL_CODE.to_string(),
         message,
     })
-}
-
-/// The member path a request names a sync configuration's RESOLUTION STRATEGY by:
-/// `SyncConfig$conflictHandler` is reached as the `conflictHandler` member of the
-/// `syncConfig` every operation that writes a resolver or a function carries
-/// (`smithy_query(query="shape", shape="SyncConfig")`), and it targets the enumerated
-/// `ConflictHandlerType`.
-const CONFLICT_HANDLER_PATH: &str = "syncConfig.conflictHandler";
-
-/// The text AppSync states a `conflictHandler` outside that value set in: its own fixed
-/// sentence about the strategy, which names neither the member path, nor the permitted set,
-/// nor the rejected value.
-const CONFLICT_HANDLER_MESSAGE: &str =
-    "Conflict Handler specified must be a valid Conflict Handler type.";
-
-/// AppSync's own refusal for a `conflictHandler` outside the enumerated set
-/// `ConflictHandlerType` declares: its `BadRequestException` carrying
-/// [`CONFLICT_HANDLER_MESSAGE`] — the sentence the SERVICE states that member in, in place of
-/// the aggregated constraint report the framework's walk builds.
-///
-/// Unlike [`runtime_name_refusal`], which keeps the framework's sentence under the service's
-/// code, this member's recordings show a sentence of AppSync's own, so both the code and the
-/// text are the service's. Only `conflictHandler`: every other enumerated member of a sync
-/// configuration keeps the report ([`without_rejected_enum_values`]), which no recording
-/// words differently.
-///
-/// `None` when no violation is that member's value set, so every other refusal is left to
-/// the wordings the rest of this file states.
-fn conflict_handler_refusal(violations: &[Violation]) -> Option<Refused> {
-    violations
-        .iter()
-        .find(|violation| {
-            violation.path == CONFLICT_HANDLER_PATH
-                && matches!(violation.kind, ViolationKind::EnumValue(_))
-        })
-        .map(|_| Refused {
-            code: BAD_REQUEST_CODE.to_string(),
-            message: CONFLICT_HANDLER_MESSAGE.to_string(),
-        })
 }
 
 /// The member every tagging operation addresses its resource by.
@@ -787,6 +722,63 @@ fn declared_form_refusal(violations: &[Violation]) -> Option<Refused> {
     })
 }
 
+/// How this service WORDS a request the validating layer refused before any handler ran:
+/// the one place its refusals are worded, asked with the OPERATION the request named where
+/// that is in hand (`None` where it is not, which only the wordings that do not depend on
+/// it can answer).
+///
+/// AppSync states these classes itself, in this order — the first that answers is the
+/// refusal, so a request breaking several rules is stated in the voice of the first rule
+/// this service states:
+///
+/// * a TAGGING `resourceArn` whose value cannot be a resource ARN at all is its
+///   own `BadRequestException` with the service's sentence for a malformed ARN —
+///   naming the vendor it expected when the value is an ARN of another one
+///   ([`resource_arn_refusal`]) — the only client error its operations model;
+/// * a Lambda authorizer's cached-result lifetime outside its modelled window is
+///   its own `BadRequestException` naming the lifetime and the bound the value
+///   crossed ([`authorizer_ttl_refusal`]), which is the sentence the service states
+///   that limit in rather than the form it states a page or batch size in;
+/// * a member the model rules out outright — absent though required, or
+///   outside its modelled `@range` — is its own `BadRequestException` naming
+///   that member, and its range when it has one ([`member_refusal`]); the
+///   framework's `ValidationException` is a shape no operation of this service
+///   models;
+/// * a value outside an enumerated type's value set at a member whose refusal AppSync
+///   WORDS ITSELF is its own `BadRequestException` carrying that sentence
+///   ([`enum_refusals`]), which for a few members is the operation's own; a `format` is
+///   refused by naming the member and the rejected value ([`format_refusal`]); and every
+///   OTHER enumerated member names the member path and the permitted values WITHOUT
+///   echoing the rejected value ([`without_rejected_enum_values`]), under the validating
+///   layer's own code, which is what this service's recordings show for them;
+/// * a tag whose VALUE carries a character tags may not hold is its own
+///   `BadRequestException` stating the tag grammar ([`tag_value_refusal`]), the way the
+///   service states the grammar of a tag key;
+/// * a `code` past the ceiling its target shape declares is its own
+///   `BadRequestException` naming that ceiling ([`code_length_refusal`]), so the
+///   submitted definition is not echoed back into the message;
+/// * a `functionId` outside the form its target shape declares is its own
+///   `BadRequestException` stating that identifier as invalid
+///   ([`function_id_refusal`]), echoing neither the submitted id nor the expression;
+/// * a value that breaks the FORM its target shape declares — a `@length` bound or
+///   a `@pattern` — is its own `BadRequestException` carrying the framework's own
+///   constraint report ([`declared_form_refusal`]), because the sentence is right and
+///   only the code was a shape no operation of this service models.
+///
+/// Every other refusal keeps the framework's wording and code (`None`).
+pub(crate) fn stated_refusal(operation: Option<&str>, violations: &[Violation]) -> Option<Refused> {
+    resource_arn_refusal(violations)
+        .or_else(|| authorizer_ttl_refusal(violations))
+        .or_else(|| member_refusal(violations))
+        .or_else(|| format_refusal(violations))
+        .or_else(|| enum_refusals::stated(operation, violations))
+        .or_else(|| without_rejected_enum_values(violations))
+        .or_else(|| tag_value_refusal(violations))
+        .or_else(|| code_length_refusal(violations))
+        .or_else(|| function_id_refusal(violations))
+        .or_else(|| declared_form_refusal(violations))
+}
+
 /// The `com-amazonaws-appsync-awsdeepdishcontrolplaneservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -968,57 +960,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this service
-        // reword it. AppSync states three of those classes itself:
-        //
-        // * a TAGGING `resourceArn` whose value cannot be a resource ARN at all is its
-        //   own `BadRequestException` with the service's sentence for a malformed ARN —
-        //   naming the vendor it expected when the value is an ARN of another one
-        //   (`resource_arn_refusal`) — the only client error its operations model;
-        // * a Lambda authorizer's cached-result lifetime outside its modelled window is
-        //   its own `BadRequestException` naming the lifetime and the bound the value
-        //   crossed (`authorizer_ttl_refusal`), which is the sentence the service states
-        //   that limit in rather than the form it states a page or batch size in;
-        // * a member the model rules out outright — absent though required, or
-        //   outside its modelled `@range` — is its own `BadRequestException` naming
-        //   that member, and its range when it has one (`member_refusal`); the
-        //   framework's `ValidationException` is a shape no operation of this service
-        //   models;
-        // * a value outside an enumerated type's value set names the member path and
-        //   the permitted values WITHOUT echoing the rejected value
-        //   (`without_rejected_enum_values`), under the framework's own code — except
-        //   for the `format` a report is asked in, which the service refuses by naming
-        //   the member and the rejected value (`format_refusal`), the `runtime.name`
-        //   a request names its code's runtime by, which keeps that sentence under the
-        //   service's own `BadRequestException` (`runtime_name_refusal`), and a sync
-        //   configuration's `conflictHandler`, which the service states a sentence of its
-        //   own for (`conflict_handler_refusal`);
-        // * a tag whose VALUE carries a character tags may not hold is its own
-        //   `BadRequestException` stating the tag grammar (`tag_value_refusal`), the way the
-        //   service states the grammar of a tag key;
-        // * a `code` past the ceiling its target shape declares is its own
-        //   `BadRequestException` naming that ceiling (`code_length_refusal`), so the
-        //   submitted definition is not echoed back into the message;
-        // * a `functionId` outside the form its target shape declares is its own
-        //   `BadRequestException` stating that identifier as invalid
-        //   (`function_id_refusal`), echoing neither the submitted id nor the expression;
-        // * a value that breaks the FORM its target shape declares — a `@length` bound or
-        //   a `@pattern` — is its own `BadRequestException` carrying the framework's own
-        //   constraint report (`declared_form_refusal`), because the sentence is right and
-        //   only the code was a shape no operation of this service models.
-        //
-        // Every other refusal keeps the framework's wording and code.
+        // reword it. It carries the violations alone, so the wording is chosen here
+        // with no operation in hand; the layer every operation of this service is served
+        // behind asks `stated_refusal` with the operation the request named, which is
+        // what the few members worded differently by two operations need.
         match refusal {
-            Refusal::Invalid(violations) => resource_arn_refusal(violations)
-                .or_else(|| authorizer_ttl_refusal(violations))
-                .or_else(|| member_refusal(violations))
-                .or_else(|| format_refusal(violations))
-                .or_else(|| runtime_name_refusal(violations))
-                .or_else(|| conflict_handler_refusal(violations))
-                .or_else(|| without_rejected_enum_values(violations))
-                .or_else(|| tag_value_refusal(violations))
-                .or_else(|| code_length_refusal(violations))
-                .or_else(|| function_id_refusal(violations))
-                .or_else(|| declared_form_refusal(violations)),
+            Refusal::Invalid(violations) => stated_refusal(None, violations),
             // Authentication refusals, and any refusal kind added later, keep the
             // framework's wording.
             _ => None,

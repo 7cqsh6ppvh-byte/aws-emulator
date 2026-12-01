@@ -18,7 +18,9 @@
 //! * the one type whose requirement depends on its configuration is HTTP: a plain
 //!   endpoint needs no role, one whose `authorizationConfig` selects `AWS_IAM` — the
 //!   only `AuthorizationType` value, i.e. "the authorization type is Signature
-//!   Version 4" — does.
+//!   Version 4" — does, and that requirement is stated in the sentence its own
+//!   validation uses: the service's refusal for a string validated as non-empty, where a
+//!   role-assuming TYPE names the member instead.
 //!
 //! The table spans every `DataSourceType` the model declares, each row carrying its
 //! own per-type configuration so the refusal under test is the role's and not a
@@ -79,11 +81,14 @@ pub(crate) fn reported_service_role<'a>(
     sent.filter(|_| needs_service_role(data_source_type))
 }
 
-/// The refusal a data source with no role takes: the sentence every type states it in,
-/// and the one `AMAZON_DYNAMODB`'s own validation states, which ends on the member rather
-/// than on a full stop.
+/// The refusal a data source with no role takes: the sentence every role-assuming type
+/// states it in, the one `AMAZON_DYNAMODB`'s own validation states, which ends on the
+/// member rather than on a full stop, and the one an IAM-authorized HTTP endpoint's own
+/// validation states, which names no member at all — the role it was handed is the empty
+/// string that sentence is about.
 const ROLE_REFUSAL: &str = "Service role arn not specified.";
 const DYNAMO_ROLE_REFUSAL: &str = "Service role arn not specified";
+const HTTP_ROLE_REFUSAL: &str = "The validated string is empty";
 
 /// The sentence a data source of this `type` with no role is refused with.
 fn role_refusal(data_source_type: &str) -> &'static str {
@@ -525,8 +530,9 @@ async fn an_iam_authorized_http_endpoint_needs_a_service_role() {
                  got {created:?}"
             );
             assert_eq!(
-                created.message, ROLE_REFUSAL,
-                "case {case:?} without a role: expected the role refusal, got {created:?}"
+                created.message, HTTP_ROLE_REFUSAL,
+                "case {case:?} without a role: expected the role refusal an IAM-authorized \
+                 endpoint states, got {created:?}"
             );
             let read = get_data_source(&router, &api_id, &name).await;
             assert_eq!(

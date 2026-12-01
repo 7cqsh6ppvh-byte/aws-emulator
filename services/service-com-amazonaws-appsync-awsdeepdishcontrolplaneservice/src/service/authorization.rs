@@ -97,7 +97,7 @@ use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_s
 use ::service_common::iam_authorization::{self as iam, Decision};
 use ::service_common::validation::SubmittedEcho;
 use ::smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, Refusal, ServerHttpProtocol, Service,
+    BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
     Violation,
 };
 
@@ -620,18 +620,21 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 // await below would make this future non-`Send`.
                 return refusal_response(svc.definition().protocol(), &denial);
             }
-            // The modelled input constraints, worded by this service's own seam
-            // (`Service::override_refusal`, the one place its refusals are worded) over the
-            // violations as a reading of the REQUEST restores them: the validating walk
-            // summarises a COMPOSITE member's value as its size (`<n> entries`), which is
-            // wire text AWS never emits, and that seam is handed the violations alone — so
-            // the value has to be put back where the request is still in hand. A refusal the
-            // seam declines is left to the walk behind the delegate exactly as before, and
-            // the violations are the framework's own, so nothing is refused here that it
-            // would accept.
+            // The modelled input constraints, worded by this service's own wording
+            // (`crate::service::stated_refusal`, the one place its refusals are worded —
+            // the same choice `Service::override_refusal` makes, asked here with the
+            // OPERATION this request named, which the seam itself is not handed and a few
+            // members are worded differently by two operations) over the violations as a
+            // reading of the REQUEST restores them: the validating walk summarises a
+            // COMPOSITE member's value as its size (`<n> entries`), which is wire text AWS
+            // never emits, and that wording is handed the violations alone — so the value
+            // has to be put back where the request is still in hand. A refusal the wording
+            // declines is left to the walk behind the delegate exactly as before, and the
+            // violations are the framework's own, so nothing is refused here that it would
+            // accept.
             let refused = submitted_violations::<Op>(svc.definition().protocol(), req);
             if !refused.is_empty() {
-                if let Some(stated) = svc.override_refusal(&Refusal::Invalid(refused.clone())) {
+                if let Some(stated) = crate::service::stated_refusal(Some(Op::NAME), &refused) {
                     return svc.definition().refusal_response(
                         ProtocolError::Invalid(refused),
                         Some(stated),

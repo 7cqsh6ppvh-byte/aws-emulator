@@ -278,20 +278,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // data source", and the model leaves it optional because some data source
         // types need no credentials at all. A data source of a type AppSync can only
         // reach by assuming a role, with no role, is one AppSync could never invoke,
-        // so the create is refused rather than stored — nothing has been written at
-        // this point, so the refusal leaves nothing behind.
-        if crate::state::data_source_needs_service_role(
+        // so the create is refused rather than stored — in the sentence the
+        // requirement's own validation states (see
+        // `crate::state::service_role_refusal`, the one reading this create and
+        // `UpdateDataSource` share). Nothing has been written at this point, so the
+        // refusal leaves nothing behind.
+        if let Some(message) = crate::state::service_role_refusal(
             &record.r#type,
             crate::state::selects_iam_authorization(record.http_config.as_ref()),
-        ) && record
-            .service_role_arn
-            .as_deref()
-            .is_none_or(str::is_empty)
-        {
+            record.service_role_arn.as_deref(),
+        ) {
             return Err(CreateDataSourceErrorModeled::BadRequestException(BadRequestException {
-                message: Some(
-                    crate::state::service_role_refusal_message(&record.r#type).to_string(),
-                ),
+                message: Some(message.to_string()),
                 ..Default::default()
             })
             .into());

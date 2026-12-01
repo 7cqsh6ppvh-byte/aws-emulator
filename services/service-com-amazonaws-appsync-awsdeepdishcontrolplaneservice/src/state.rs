@@ -3865,6 +3865,52 @@ pub fn service_role_refusal_message(data_source_type: &str) -> &'static str {
     }
 }
 
+/// The text the service states a data source left without the service role its HTTP
+/// endpoint's IAM authorization needs in: its own refusal for a string it validates as
+/// non-empty, which names neither the member nor a value — the role it was handed is the
+/// empty string the message is about.
+///
+/// Recorded behavior: an HTTP data source whose `authorizationConfig` selects
+/// [`IAM_AUTHORIZATION_TYPE`], carrying no `serviceRoleArn`, is refused with this sentence,
+/// where a data source of a role-assuming TYPE carrying none is refused by naming the
+/// member ([`SERVICE_ROLE_NOT_SPECIFIED_MESSAGE`]). The requirement is the same one; the
+/// sentence is the one the validation that enforces it states, which for the endpoint's
+/// signing settings is this.
+pub const EMPTY_STRING_MESSAGE: &str = "The validated string is empty";
+
+/// How the service refuses a data source whose request leaves it without the
+/// `serviceRoleArn` its type or its configuration needs — `None` when the request
+/// describes a data source AppSync can reach.
+///
+/// Three outcomes: a data source that needs no role at all
+/// ([`data_source_needs_service_role`], `iam_authorized` saying whether an HTTP endpoint's
+/// authorization selects IAM) is never refused for one; an HTTP endpoint authorized with
+/// IAM and left without a role is refused as an empty string ([`EMPTY_STRING_MESSAGE`]),
+/// the sentence that requirement's own validation states; and a role-assuming TYPE left
+/// without one is refused by naming the member, in the sentence that type's own validation
+/// states ([`service_role_refusal_message`]).
+///
+/// A role the request carries EMPTY names no role AppSync could assume, so it is read as a
+/// request carrying none.
+///
+/// Shared by the create and the update, so the two read one request alike.
+pub fn service_role_refusal(
+    data_source_type: &str,
+    iam_authorized: bool,
+    service_role_arn: Option<&str>,
+) -> Option<&'static str> {
+    if !data_source_needs_service_role(data_source_type, iam_authorized) {
+        return None;
+    }
+    if service_role_arn.is_some_and(|role| !role.is_empty()) {
+        return None;
+    }
+    if data_source_type == HTTP_DATA_SOURCE_TYPE {
+        return Some(EMPTY_STRING_MESSAGE);
+    }
+    Some(service_role_refusal_message(data_source_type))
+}
+
 /// The service role a data source of this `type` KEEPS out of the `serviceRoleArn` a
 /// create or update request carried.
 ///

@@ -8,9 +8,9 @@
 //! > `APPSYNC_JS` (`smithy_query(query="shape", shape="AppSyncRuntime,RuntimeName")`), and
 //! > no operation that takes a runtime models `ValidationException` — the one client-input
 //! > error they model is `BadRequestException` (400). So a `runtime.name` outside that value
-//! > set is refused under `BadRequestException`, carrying the aggregated constraint report
-//! > that names the member path and the permitted values and withholds the rejected value,
-//! > whichever operation the runtime was named on.
+//! > set is refused under `BadRequestException` carrying AppSync's own sentence for it,
+//! > which diagnoses the runtime as unsupported and names neither the member path, nor the
+//! > permitted set, nor the rejected value — whichever operation the runtime was named on.
 //!
 //! The rows span what the rule generalises over: the operation the runtime is named on
 //! (every one whose input carries an `AppSyncRuntime`) and the rejected value.
@@ -25,6 +25,11 @@ use super::functions::create_data_source;
 
 /// The one value `RuntimeName` declares.
 const APPSYNC_JS: &str = "APPSYNC_JS";
+
+/// The sentence AppSync states a runtime outside that value set in. Written out here rather
+/// than read off the service's own table, so a change of wording is caught rather than
+/// followed.
+const RUNTIME_REFUSAL: &str = "The provided runtime is not supported.";
 
 /// The only `runtimeVersion` the runtime has: "Currently, the only allowed version is
 /// `1.0.0`" (`AppSyncRuntime$runtimeVersion`).
@@ -151,7 +156,7 @@ async fn with_runtime_name(
 }
 
 /// A `runtime.name` outside the value set is the service's own `BadRequestException`,
-/// carrying the constraint report that withholds the rejected value.
+/// carrying AppSync's sentence for an unsupported runtime.
 #[tokio::test]
 async fn a_runtime_name_outside_the_value_set_is_a_bad_request() {
     let router = router();
@@ -167,24 +172,23 @@ async fn a_runtime_name_outside_the_value_set_is_a_bad_request() {
                 "case {case:?}: expected 400 BadRequestException, got {answer:?}"
             );
             assert_eq!(
-                answer.message,
-                format!(
-                    "1 validation error detected: Value at 'runtime.name' failed to satisfy \
-                     constraint: Member must satisfy enum value set: [{APPSYNC_JS}]"
-                ),
-                "case {case:?}: expected the member path and the permitted set, got {answer:?}"
+                answer.message, RUNTIME_REFUSAL,
+                "case {case:?}: expected {RUNTIME_REFUSAL:?}, got {answer:?}"
             );
             assert!(
-                !answer.message.contains(rejected) || rejected.is_empty(),
-                "case {case:?}: expected the rejected value to be withheld, got {answer:?}"
+                !answer.message.contains("runtime.name")
+                    && !answer.message.contains(APPSYNC_JS)
+                    && (rejected.is_empty() || !answer.message.contains(rejected)),
+                "case {case:?}: expected the sentence to name neither the member, nor the \
+                 permitted set, nor the rejected value, got {answer:?}"
             );
         }
 
         // The same request with the one value the set holds is not refused for its
         // runtime: whatever each operation then answers, it is not this refusal.
         let answer = with_runtime_name(&router, request, APPSYNC_JS).await;
-        assert!(
-            !answer.message.contains("runtime.name"),
+        assert_ne!(
+            answer.message, RUNTIME_REFUSAL,
             "case {}: expected the accepted runtime name not to be refused, got {answer:?}",
             request.label
         );
