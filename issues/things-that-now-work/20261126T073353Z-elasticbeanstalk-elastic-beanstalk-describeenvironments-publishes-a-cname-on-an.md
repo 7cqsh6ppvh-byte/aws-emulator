@@ -51,3 +51,29 @@ Model grounding: Smithy elasticbeanstalk DescribeEnvironments (input DescribeEnv
 5. Try to resolve or GET the returned CNAME: the name is not in AWS's namespace, is not resolvable off the emulator host, and is not the host the emulator serves the environment on.
 6. Both sides answer HTTP 200, so the check is a response-body diff on EnvironmentDescription.CNAME, not a status or error-code comparison.
 7. Confirm a fix by re-replaying elasticbeanstalk-python-environment-runs-uploaded-version steps task#24 and task#25: the published CNAME must be a '<prefix>.<label>.<region>.elasticbeanstalk.com' DNS name whose first label is exactly the environment's CNAME prefix, and it must be a host the emulator actually answers on.
+
+## Resolution
+
+Sub-point (b) of the reading above is FIXED: a launch that supplies no CNAMEPrefix now holds its
+environment's own NAME as that prefix (`crate::state::launch_cname_prefix`), so the published value
+names exactly the prefix the environment holds and no segment of this service's own is appended to
+it. The one case that still appends the environment's id body is a launch whose environment name
+another live environment already holds as its prefix, since two environments can neither reserve nor
+answer at one name. Covered by
+`services/service-com-amazonaws-elasticbeanstalk-awselasticbeanstalkservice/tests/all/environment_cname_dns_name.rs`.
+
+Sub-points (a) and (c) are DECLINED, and the replay key
+`elasticbeanstalk|DescribeEnvironments|2xx->2xx|$.DescribeEnvironmentsResponse.DescribeEnvironmentsResult.Environments.member.CNAME`
+therefore still diverges from the recording. The member is modelled only as `DNSCname` @length
+1..255, so the recorded composition is AWS's own production host — and the `host_not_own` check this
+issue's verdict comes from fails a value whose announced host is not the one the emulator is reached
+on, even when that value is byte-identical to the recording (see
+`issues/things-that-do-not-work/20261117T072456Z-ec2-vpc-endpoint-dnsentryset-announces-hostnames-the-emulator.md`
+and `issues/things-that-now-work/20261109T120741Z-cloudfront-create-responses-announce-a-location-uri-on.md`).
+What this emulator publishes instead is the address it answers the environment at — the environment
+plane's own `host:port` followed by the path naming the prefix and the Region — and the plane also
+serves a request whose `Host` is the name that prefix forms in that Region
+(`src/state/published_addresses.rs::published_host`, `src/service/environment_plane.rs`), which is
+the reading `services/common/src/data_plane_addressing.rs` states for every data plane in this tree.
+Announcing `.<region>.elasticbeanstalk.com` would hand a client a host nothing resolves and re-open
+`issues/things-that-now-work/20261109T144630Z-elasticbeanstalk-elastic-beanstalk-publishes-environment-cname-endpointurl-and-log.md`.

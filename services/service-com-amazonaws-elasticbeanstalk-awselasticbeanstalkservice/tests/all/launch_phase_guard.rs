@@ -242,22 +242,23 @@ async fn a_launch_publishes_its_cname_once_it_has_been_assigned_one() {
             );
         }
 
-        // Once the provisioning has finished the environment publishes the address
-        // it reserved, whose path names that prefix.
+        // Once the provisioning has finished the environment publishes the name it
+        // reserved, whose first label is that prefix.
         wait_for_status(&emulator, case, row.environment, eb::state::STATUS_READY).await;
         let cname = reported_cname(&emulator, case, row.environment)
             .await
             .unwrap_or_else(|| panic!("case {case:?}: expected a CNAME once the launch is done"));
         let expected_prefix = row.cname_prefix.map(str::to_string).unwrap_or_else(|| {
-            // "If not specified, the CNAME is generated automatically by
-            // appending a random alphanumeric string to the environment name."
-            format!("{}-", row.environment)
+            // A launch that named no prefix is published under the environment's
+            // own name; what makes the name unique is the environment's own
+            // sub-domain label inside it.
+            row.environment.to_string()
         });
         let carried = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
-            panic!("case {case:?}: expected the published address to name a prefix, got {cname:?}")
+            panic!("case {case:?}: expected the published name to carry a prefix, got {cname:?}")
         });
-        assert!(
-            carried.1.starts_with(&expected_prefix),
+        assert_eq!(
+            carried.1, expected_prefix,
             "case {case:?}: the assigned CNAME must carry the prefix the launch reserved \
              ({expected_prefix:?}), got {cname:?}"
         );

@@ -3195,7 +3195,10 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// already holds is never handed out twice.
     pub fn next_environment_id(&mut self) -> String {
         loop {
-            let candidate = format!("e-{}", random_id_body(ENVIRONMENT_ID_BODY_LENGTH));
+            let candidate = format!(
+                "{ENVIRONMENT_ID_PREFIX}{}",
+                random_id_body(ENVIRONMENT_ID_BODY_LENGTH)
+            );
             if !self.environments.contains_key(&candidate) {
                 return candidate;
             }
@@ -4713,6 +4716,9 @@ pub const TAG_KEY_IN_BOTH_LISTS_MESSAGE: &str =
 /// alphanumerics is the form the real service issues one in.
 pub const ENVIRONMENT_ID_BODY_LENGTH: usize = 10;
 
+/// What an `EnvironmentId` begins with, ahead of its body.
+pub const ENVIRONMENT_ID_PREFIX: &str = "e-";
+
 /// `length` random lowercase hexadecimal characters, for an opaque
 /// server-generated id.
 ///
@@ -4781,6 +4787,52 @@ pub fn is_legal_cname_prefix(prefix: &str) -> bool {
         && prefix
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+/// The CNAME PREFIX a launch takes: the one the request supplied, and otherwise
+/// the one generated for a launch that named none.
+///
+/// "If not specified, the CNAME is generated automatically by appending a random
+/// alphanumeric string to the environment name"
+/// (`CreateEnvironmentMessage$CNAMEPrefix`) — and the PREFIX such a launch ends up
+/// holding is the environment's own NAME: the label Elastic Beanstalk appends its
+/// generated string to is the sub-domain of the name it publishes, which sits
+/// BEHIND the prefix, so the first label of a published name is the environment's
+/// name alone. That prefix is what a client reads back out of the published value
+/// and what `CheckDNSAvailability` then reports as taken, so nothing of this
+/// service's own may be appended to it.
+///
+/// Two live environments can neither reserve nor answer at one name
+/// ([`environment_holding_cname_prefix`]), so a launch whose environment name is a
+/// prefix another one already holds takes that name with its own id body appended
+/// — the one case where the generated prefix is not the environment name alone.
+///
+/// A name the caller never chose as a prefix is held to the prefix SYNTAX where it
+/// is used rather than here: the published value carries it folded into one DNS
+/// label (`::service_common::data_plane_addressing::dns_label`, which
+/// [`environment_cname`] applies), and that label is what the store compares and
+/// `CheckDNSAvailability` reports on, so a name no host label could carry still
+/// names one prefix and one environment.
+pub fn launch_cname_prefix(
+    store: &ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState,
+    region: &str,
+    environment_name: &str,
+    environment_id: &str,
+    supplied: Option<&str>,
+) -> String {
+    if let Some(supplied) = supplied {
+        return supplied.to_string();
+    }
+    // Compared as the LABEL a published value carries the prefix as, which is what
+    // the store holds a prefix as ([`environment_cname`] folds it).
+    let label = ::service_common::data_plane_addressing::dns_label(environment_name);
+    if environment_holding_cname_prefix(store, region, &label).is_none() {
+        return environment_name.to_string();
+    }
+    format!(
+        "{environment_name}-{}",
+        environment_id.trim_start_matches(ENVIRONMENT_ID_PREFIX)
+    )
 }
 
 /// The live environment in `store` that HOLDS the CNAME the prefix

@@ -421,15 +421,16 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         // manifest named and no ARN rather than an ARN nothing answers to.
         let platform_arn = named_platform_version(region, manifest.solution_stack.as_deref(), None)
             .map(|version| version.platform_arn(region));
+        // A manifest declares no CNAME prefix, so a composed environment gets the
+        // generated one every launch that names none gets.
+        let cname_prefix = launch_cname_prefix(self, region, environment_name, &environment_id, None);
         let environment = Environment::launching(EnvironmentLaunch {
             environment_id,
             environment_name: environment_name.to_string(),
             sequence,
             region,
             addressing,
-            // A manifest declares no CNAME prefix, so a composed environment
-            // gets the generated one every launch that names none gets.
-            cname_prefix: None,
+            cname_prefix,
             application_name,
             version_label: Some(version_label.to_string()),
             solution_stack_name: manifest.solution_stack.clone(),

@@ -44,11 +44,11 @@ pub struct EnvironmentLaunch<'a> {
     /// names are announced in and the address its instances answer at
     /// ([`super::published_addressing`]).
     pub addressing: &'a PublishedAddressing,
-    /// The CNAME prefix the launch was asked for, if any: "if not specified,
-    /// the CNAME is generated automatically by appending a random alphanumeric
-    /// string to the environment name", which is this environment's own unique
-    /// id body here, so every environment gets a distinct CNAME.
-    pub cname_prefix: Option<String>,
+    /// The CNAME prefix this environment takes: the one the request supplied, or
+    /// the one generated for a launch that named none
+    /// ([`super::launch_cname_prefix`], which both launching calls resolve it
+    /// through).
+    pub cname_prefix: String,
     pub application_name: &'a str,
     pub version_label: Option<String>,
     pub solution_stack_name: Option<String>,
@@ -95,12 +95,6 @@ impl Environment {
             environment_links,
             request_id,
         } = launch;
-        let cname_prefix = cname_prefix.unwrap_or_else(|| {
-            format!(
-                "{environment_name}-{}",
-                environment_id.trim_start_matches("e-")
-            )
-        });
         let created = now();
         // The ADDRESS this environment publishes: the socket the plane is served
         // on, then the path naming the prefix it carries in its Region — an

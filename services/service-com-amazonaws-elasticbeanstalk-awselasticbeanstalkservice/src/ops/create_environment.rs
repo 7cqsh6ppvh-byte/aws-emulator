@@ -647,6 +647,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
                 ctx,
                 &crate::state::launch_instance_profile(&option_settings),
             );
+        // "If not specified, the CNAME is generated automatically by appending a
+        // random alphanumeric string to the environment name": which name a launch
+        // that supplied none is published under is the store's one reading of that
+        // question.
+        let cname_prefix = crate::state::launch_cname_prefix(
+            &store,
+            &region,
+            &environment_name,
+            &environment_id,
+            input.cname_prefix.as_deref(),
+        );
         // The record itself is the one every launch of this service produces
         // ([`crate::state::EnvironmentLaunch`]), built from what this request
         // resolved: the status and health a new environment starts in, the
@@ -659,10 +670,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             sequence,
             region: &region,
             addressing,
-            // "If not specified, the CNAME is generated automatically by
-            // appending a random alphanumeric string to the environment name",
-            // which the launch derives from the environment's own id.
-            cname_prefix: input.cname_prefix.clone(),
+            cname_prefix,
             application_name: &input.application_name,
             version_label: input.version_label.clone(),
             solution_stack_name,

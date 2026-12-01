@@ -270,17 +270,13 @@ async fn an_environment_publishes_an_address_this_emulator_answers_at() {
         .to_string();
 
         // The prefix the launch holds: the one it supplied, or the environment's
-        // own name with its unique id body appended for a launch that supplied
-        // none — and the LABEL that prefix forms in the published address, which is
-        // that prefix as one DNS label, since the published value is the authority
-        // of an address a client dials.
-        let prefix = row.cname_prefix.clone().unwrap_or_else(|| {
-            format!(
-                "{}-{}",
-                row.environment_name,
-                environment_id.trim_start_matches("e-")
-            )
-        });
+        // own NAME for a launch that supplied none — and the LABEL that prefix
+        // forms in the published address, which is that prefix as one DNS label,
+        // since the published value is the authority of an address a client dials.
+        let prefix = row
+            .cname_prefix
+            .clone()
+            .unwrap_or_else(|| row.environment_name.to_string());
         let label = service_common::data_plane_addressing::dns_label(&prefix);
 
         // The FORM, as the shared assertion spells it: the socket the plane is

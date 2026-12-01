@@ -1060,9 +1060,9 @@ async fn the_application_and_environment_lifecycle_runs_end_to_end() {
         .to_string();
     assert!(
         eb::state::environment_address_parts(&cname)
-            .is_some_and(|(_region, prefix)| prefix.starts_with("my-env-1-")),
+            .is_some_and(|(_region, prefix)| prefix == "my-env-1"),
         "case {case:?}: the assigned CNAME must carry the generated prefix of this \
-         environment, got {cname:?}"
+         environment — its own name, got {cname:?}"
     );
     assert_eq!(
         described.values_at("Environments/member/CNAME"),
@@ -1354,9 +1354,10 @@ async fn created_environments_are_derived_from_the_request_and_persisted() {
         let expected_prefix = case
             .cname_prefix
             .map(str::to_string)
-            // With no prefix the environment name carries one appended
-            // alphanumeric string — its own unique id body.
-            .unwrap_or_else(|| format!("{name}-{}", environment_id.trim_start_matches("e-")));
+            // With no prefix the environment is published under its own NAME:
+            // what makes the name it publishes unique is the environment's own
+            // sub-domain label inside it.
+            .unwrap_or_else(|| name.to_string());
         assert_eq!(
             created.expect("EnvironmentArn", name),
             format!(
