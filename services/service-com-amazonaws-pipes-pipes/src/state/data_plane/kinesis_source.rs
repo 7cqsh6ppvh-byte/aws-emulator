@@ -85,13 +85,16 @@ enum Cursor {
     AfterSequenceNumber(String),
 }
 
-/// Where each shard of a Kinesis stream source has been read up to, for the length of one
-/// poller.
+/// Where each shard of a Kinesis stream source has been read up to.
+///
+/// The position is the PIPE's and outlives any one poller of it
+/// ([`super::SourcePositions`]), so a pipe stopped and started again reads on from where it
+/// stood rather than taking its configured `StartingPosition` up a second time.
 ///
 /// Bounded by the stream's own shard count: a shard the stream no longer lists is
 /// forgotten, and a closed shard that has been read to its end is remembered only by its
 /// id.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Cursors {
     /// The position each live shard is read from next, by shard id.
     shards: BTreeMap<String, Cursor>,
@@ -101,7 +104,7 @@ pub(super) struct Cursors {
     /// it and wraps round at the end of the stream, so each shard is served in turn rather
     /// than one busy shard starving the rest.
     last_served: Option<String>,
-    /// The instant this poller took its position in the stream up, for a `LATEST` pipe.
+    /// The instant this pipe took its position in the stream up, for a `LATEST` pipe.
     /// The configured position applies to the shards the stream had THEN; a shard the
     /// stream gains afterwards is read from its own beginning, so no record appended to it
     /// is skipped.

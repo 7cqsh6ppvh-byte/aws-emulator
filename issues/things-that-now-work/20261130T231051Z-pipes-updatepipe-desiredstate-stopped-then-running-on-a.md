@@ -61,3 +61,42 @@ Caveat recorded for the fixer, not a requirement: this check's own protocol cont
 8. UpdatePipe(Name=<name>, RoleArn=<role arn>, DesiredState="RUNNING") -> expect 200 with DesiredState="RUNNING"; poll DescribePipe until CurrentState=="RUNNING", then poll the target for the withheld body. If it never arrives, the resume does not re-drive the poller against the backlog accumulated while stopped — that is the defect.
 9. DeletePipe(Name) and poll DescribePipe until it raises NotFoundException (404).
 10. Re-replay pipes.update-pipe-desired-state-halts-then-resumes-delivery to confirm the fix.
+
+## Resolution
+
+Cause 1's second half — "the next call that makes the pipe RUNNING again resumes consumption of
+everything that accumulated while it was stopped" — was genuinely broken, for every source read
+SHARD BY SHARD. Where the pipe has read its source up to was a local of the poller TASK
+(`SourcePositions` in `services/service-com-amazonaws-pipes-pipes/src/state/data_plane.rs`), so it
+died with the poller the stop ended: the `UpdatePipe(DesiredState=RUNNING)` that resumed the pipe
+stood a poller up that took the pipe's configured `StartingPosition` up a SECOND time. A `LATEST`
+pipe then skipped every record appended while it was stopped — permanently, with the control plane
+reporting `RUNNING` — and a `TRIM_HORIZON` or `AT_TIMESTAMP` one re-read from the configured point
+and handed over again what it had already delivered. The queue-sourced half of the toggle held
+(nothing consumed while `STOPPED`, the backlog left visible and counted, delivered on resume),
+because a queue holds the backlog itself.
+
+The position is now the PIPE's, kept on its own record (`PipeRecord::source_positions`): a poller
+loads it when it starts and writes it back after every pass that moves it, so a poller stood up
+after an earlier one — by the `DesiredState` toggle, by `StopPipe`/`StartPipe`, or by the supervisor
+— reads ON from where the pipe stood. A DynamoDB-stream shard also records the sequence number of
+the newest record the pipe finished with, so a shard whose iterator has passed the 15 minutes
+`GetShardIterator` documents is re-opened from after that record rather than from the configured
+position, and an expired iterator is a handle the pipe replaces instead of a read it retries for
+ever.
+
+Pinned by `core/router/tests/all/pipes_stream_source_resumes_where_the_stop_left_it.rs`: five rows
+over the source kind the position is carried for (Kinesis data stream, DynamoDB stream), the
+configured `StartingPosition` (`LATEST`, `TRIM_HORIZON`, `AT_TIMESTAMP`), the `BatchSize` the
+resumed poll runs under and the size of the backlog the stop withholds (one, two and three
+records). Each row delivers a record while `RUNNING`, toggles to `STOPPED` through `UpdatePipe`,
+appends its backlog, proves nothing reaches the target over a quiet window, toggles back to
+`RUNNING` and requires exactly the backlog — nothing skipped and nothing re-delivered. Before the
+fix the first row delivered nothing at all after the resume.
+
+Why the replay verdict is unchanged: the recorded check is killed at the harness's 60.0 s cap inside
+its OWN fixed waiting, as this filing's caveat anticipated — a ~40 s re-read of `CurrentState` after
+the stop settles plus a ~45 s receive-all drain window, about 85 s that no server answer shortens —
+and the verdict carries no frame, so none of its five assertions is evaluated. The whole sequence
+the check drives costs about two seconds of emulator work: the 23 pipes suites of
+`core/router/tests/all`, this one among them, run in 45.7 s.

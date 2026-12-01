@@ -2293,6 +2293,16 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         entry: DiscoveredResourceEntry,
     ) -> Option<RecordedItemChange> {
         let key = (entry.resource_type.clone(), entry.resource_id.clone());
+        // An observation taken BEFORE the newest item the inventory holds says nothing about
+        // the state the resource is in now: a configuration item IS the state the resource
+        // was in at the instant it was captured, so a reading from before that instant can
+        // neither record a later state nor replace the one that does. It is dropped, which is
+        // what keeps two observations in flight at once — the pass the clock owed and one a
+        // request performed — from recording what the EARLIER of them read after what the
+        // later one did.
+        if self.holds_an_item_captured_after(&key, &entry) {
+            return None;
+        }
         // A resource still in the state recording RESUMED at records NOTHING: that state is
         // what the stopped window left behind, and Config does not record a configuration
         // change made while the recorder was stopped (`state::resumed_recording`). The
@@ -2391,6 +2401,23 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             self.discovered_resources.remove(&key);
         }
         change
+    }
+
+    /// Whether the inventory already holds a configuration item for `key` captured AFTER the
+    /// one `entry` would record — which makes `entry` a reading of a state a later reading
+    /// has already superseded ([`Self::record_discovered_resource`]).
+    fn holds_an_item_captured_after(
+        &self,
+        key: &(String, String),
+        entry: &DiscoveredResourceEntry,
+    ) -> bool {
+        let Some(captured_at) = entry.last_recorded_at else {
+            return false;
+        };
+        self.discovered_resources
+            .get(key)
+            .and_then(|held| held.last_recorded_at)
+            .is_some_and(|held_at| held_at > captured_at)
     }
 
     /// The configuration recorder that is RECORDING right now, if any: Config

@@ -126,6 +126,13 @@
 //! RUNNING the poller consumes nothing, but it does take up its position in a stream
 //! source ([`establish_cursors`]), so a change made to the table between the call that
 //! started the pipe and the moment it is running is not one the pipe silently skipped.
+//! That position is the PIPE's, kept on its own record ([`SourcePositions`]) rather than in
+//! the task that reads it: `StartingPosition` says where the pipe begins reading when it
+//! first takes a position up, so a pipe whose poller has ended and been stood up again
+//! reads ON from where it stood — which is what makes the resume of a sharded source
+//! deliver everything appended while the pipe was stopped, exactly as a queue source's
+//! undeleted backlog does, instead of skipping it or handing over again what was already
+//! delivered.
 //!
 //! Every call this module makes goes to the emulator it is running inside, over the
 //! in-process callback ([`smithy_server_runtime::EmbeddedEmulator`]): the pipe reaches
@@ -294,10 +301,11 @@ const STREAM_SEGMENT: &str = "/stream/";
 /// `arn:…:kinesis:…:stream/<name>`.
 const KINESIS_STREAM_RESOURCE: &str = "stream";
 
-/// The `StartingPosition` values a DynamoDB stream source may name, as the shard
-/// iterator type each one reads from. Source: `DynamoDBStreamStartPosition` in
-/// `smithy-model/com-amazonaws-pipes-pipes.json` (`TRIM_HORIZON`, `LATEST`), which are
-/// also two of DynamoDB Streams' own `ShardIteratorType` values.
+/// The `StartingPosition` values a DynamoDB stream source may name. Source:
+/// `DynamoDBStreamStartPosition` in `smithy-model/com-amazonaws-pipes-pipes.json`
+/// (`TRIM_HORIZON`, `LATEST`): a shard is read from its oldest retained record for the
+/// first, and from the instant the pipe took its position up for the second
+/// ([`shard_iterator`]).
 const TRIM_HORIZON_POSITION: &str = "TRIM_HORIZON";
 const LATEST_POSITION: &str = "LATEST";
 
@@ -499,9 +507,16 @@ async fn poll_pipe(
         pipe: &pipe_name,
     };
     let mut clients = Clients::default();
-    // Where the stream sources this poller may read have been read up to, for the length
-    // of this poller.
-    let mut positions = SourcePositions::default();
+    // Where the stream sources this pipe reads have been read up to. The position is the
+    // PIPE's and not this task's ([`SourcePositions`]): it is loaded from the pipe's own
+    // record here and written back as it moves, so this poller reads ON from where an
+    // earlier one left off rather than taking the configured starting position up again.
+    let mut positions = state
+        .lock()
+        .pipes
+        .get(&pipe_name)
+        .map(|pipe| pipe.source_positions.clone())
+        .unwrap_or_default();
     // What the batch this pipe's source stands at has cost in failed attempts, which is
     // what the retries its source parameters allow are spent against.
     let mut attempts = BatchAttempts::default();
@@ -539,9 +554,14 @@ async fn poll_pipe(
                          position yet; it tries again"
                     );
                 }
+                remember_positions(&state, &pipe_name, &positions);
                 ::tokio::time::sleep(POLL_INTERVAL).await;
             }
             Pass::Unserved(detail) => {
+                // Whatever the pass that found this configuration learned about the pipe's
+                // position before it gave up stays with the pipe, so the poller a later
+                // reconfiguration stands up carries it.
+                remember_positions(&state, &pipe_name, &positions);
                 // The claim is given up only if the pipe's record STILL asks for a
                 // configuration no stage here serves, re-read inside the critical section
                 // the claim is released through: a call that reconfigured the pipe while
@@ -596,6 +616,7 @@ async fn poll_pipe(
                     &mut attempts,
                 )
                 .await;
+                remember_positions(&state, &pipe_name, &positions);
                 match moved {
                     Batch::Moved { events } => {
                         metrics.count(super::metrics::EVENT_COUNT_METRIC, events);
@@ -721,6 +742,25 @@ async fn poll_pipe(
                 }
             }
         }
+    }
+}
+
+/// Keep the position this pipe's source has been read up to ON the pipe's own record, so the
+/// poller that reads it next — this one, or one stood up after it has ended — carries on from
+/// there ([`SourcePositions`]).
+///
+/// Written after every pass that could have moved it, under a lock of its own, so a poller that
+/// ends between two passes leaves the pipe standing at the position it reached. A pipe the store
+/// no longer holds keeps no position: it is gone with the record, so a pipe later created under
+/// the same name takes up the position its own configuration names.
+fn remember_positions(
+    state: &::engine::ServiceState<ComAmazonawsPipesPipesState>,
+    pipe: &str,
+    positions: &SourcePositions,
+) {
+    let mut store = state.lock();
+    if let Some(record) = store.pipes.get_mut(pipe) {
+        record.source_positions = positions.clone();
     }
 }
 
@@ -1704,14 +1744,18 @@ async fn finish_batch(
             SourceAdvance::MovedOn
         }
         Polled::Records(batch) => {
+            let batch_identifiers = stream_identifiers(&batch.records);
             let processed = match finished {
                 // The shard is read from the position AFTER the delivered records from now
-                // on. A shard whose answer carried no next position is closed and drained,
-                // so it is taken off the walk rather than read from its start again.
+                // on — the newest of them is where it now stands. A shard whose answer
+                // carried no next position is closed and drained, so it is taken off the
+                // walk rather than read from its start again.
                 Finished::WholeBatch => {
-                    positions
-                        .stream
-                        .advance(&batch.shard, batch.next_iterator.clone());
+                    positions.stream.advance(
+                        &batch.shard,
+                        batch.next_iterator.clone(),
+                        batch_identifiers.last().map(String::as_str),
+                    );
                     return SourceAdvance::MovedOn;
                 }
                 Finished::Records(processed) => processed,
@@ -1720,17 +1764,18 @@ async fn finish_batch(
             // first record the target did not process is where the shard must be read on
             // from. A batch whose very first record was not processed moves the position not
             // at all, so the whole of it is read again — and the pass made no progress.
-            let batch_identifiers = stream_identifiers(&batch.records);
             let Some(through) = checkpointed_through(&batch_identifiers, processed) else {
                 return SourceAdvance::HeadUnprocessed;
             };
             match shard_iterator_after(callback, clients, record, run, &batch.shard, through).await
             {
                 Ok(iterator) => {
-                    positions.stream.advance(&batch.shard, iterator);
+                    positions
+                        .stream
+                        .advance(&batch.shard, iterator, Some(through));
                     SourceAdvance::MovedOn
                 }
-                // The position this poller holds is kept, so the batch is read again in
+                // The position this pipe holds is kept, so the batch is read again in
                 // full: at-least-once, which is what a stream source promises.
                 Err(detail) => {
                     ::tracing::warn!(
@@ -2075,64 +2120,99 @@ struct StreamBatch {
     records: Vec<::aws_sdk_dynamodbstreams::types::Record>,
 }
 
-/// Where a DynamoDB-stream source has been read up to, for the length of one poller.
+/// Where a DynamoDB-stream source has been read up to.
 ///
 /// A shard iterator names an immutable position and is not consumed by the read it
-/// serves, so the position a shard is read FROM is kept here until the batch read from it
+/// serves, so the HANDLE a shard is read through is kept here until the batch read from it
 /// has been delivered: a failed delivery re-reads the same records rather than skipping
-/// them, which is the at-least-once a stream source promises.
+/// them, which is the at-least-once a stream source promises. Beside it is the POSITION
+/// itself, as the sequence number of the newest record the pipe has finished with on that
+/// shard: "a shard iterator expires 15 minutes after it is returned to the requester"
+/// (`GetShardIterator`) while a sequence number does not, so a shard whose handle is spent
+/// is opened afresh from after that record rather than from the pipe's configured starting
+/// position.
 ///
-/// Both maps are bounded by the stream's own shard count: a shard the stream no longer
+/// Every map is bounded by the stream's own shard count: a shard the stream no longer
 /// lists is forgotten, and a drained closed shard is remembered only by its id.
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 struct StreamCursors {
-    /// The position each live shard is read from next, by shard id.
+    /// The handle each live shard is read through next, by shard id.
     shards: BTreeMap<String, String>,
+    /// The newest record this pipe has FINISHED with on each live shard, by shard id, as
+    /// the sequence number that record carries: where the shard stands when no handle for
+    /// it is usable any more.
+    finished: BTreeMap<String, String>,
     /// The shards that are closed and read to their end, which are not read again.
     drained: BTreeSet<String>,
     /// The shard the last pass moved a batch from. The next pass lists the shards AFTER
     /// it and wraps round at the end of the stream, so each shard is served in turn
     /// rather than one busy shard starving the rest.
     last_served: Option<String>,
-    /// Whether this poller has taken up its position in the stream at all. The
-    /// configured `StartingPosition` applies to the shards the stream had THEN; a shard
-    /// the stream gains afterwards is read from its own beginning, so no change made to
-    /// it is skipped.
-    started: bool,
+    /// The instant this PIPE took its position in the stream up, for a `LATEST` pipe.
+    /// The configured position applies to the shards the stream had THEN — and, unlike the
+    /// shard's tip, it does not move when a shard is opened again — so a shard the stream
+    /// gains afterwards is read from its own beginning and no record appended to it is
+    /// skipped.
+    started_at: Option<SystemTime>,
 }
 
 impl StreamCursors {
     /// Take up the position after a delivered batch, or retire a shard that is closed and
     /// drained.
-    fn advance(&mut self, shard: &str, next_iterator: Option<String>) {
+    ///
+    /// `through` is the sequence number of the newest record the batch finished with, when
+    /// the caller knows it: the POSITION the shard now stands at, which outlives the
+    /// handle `next_iterator` names.
+    fn advance(&mut self, shard: &str, next_iterator: Option<String>, through: Option<&str>) {
+        if let Some(through) = through {
+            self.finished.insert(shard.to_string(), through.to_string());
+        }
         match next_iterator {
             Some(iterator) => {
                 self.shards.insert(shard.to_string(), iterator);
             }
             None => {
                 self.shards.remove(shard);
+                self.finished.remove(shard);
                 self.drained.insert(shard.to_string());
             }
         }
+    }
+
+    /// Forget the handle this shard was read through, keeping the position it stands at: the
+    /// next pass opens the shard afresh from there.
+    fn handle_spent(&mut self, shard: &str) {
+        self.shards.remove(shard);
     }
 
     /// Forget every shard the stream no longer lists, so what this holds is bounded by
     /// the stream as it is now.
     fn retain_listed(&mut self, listed: &BTreeSet<String>) {
         self.shards.retain(|shard, _| listed.contains(shard));
+        self.finished.retain(|shard, _| listed.contains(shard));
         self.drained.retain(|shard| listed.contains(shard));
     }
 }
 
-/// Where the STREAM sources this poller may read have been read up to, for the length of
-/// one poller.
+/// Where the STREAM sources a pipe reads have been read up to.
+///
+/// It belongs to the PIPE and lives on its record ([`PipeRecord::source_positions`]), not to the
+/// task that happens to be polling it: `StartingPosition` is "the position in a stream from which
+/// to start reading", so it says where the pipe begins reading when it FIRST takes that position
+/// up, and from then on the pipe reads on from where it left off. A poller loads the pipe's
+/// position when it starts and writes it back as it moves ([`remember_positions`]), so a poller
+/// stood up after an earlier one ended — by the lifecycle call that puts a `STOPPED` pipe back to
+/// `RUNNING`, or by the supervisor standing a poller back up — resumes consumption of everything
+/// that accumulated in the meantime instead of taking the configured position up again, which
+/// would skip it (`LATEST`) or hand what was already delivered over again (`TRIM_HORIZON`,
+/// `AT_TIMESTAMP`).
 ///
 /// A pipe reads from exactly one source, so only the member for the kind its `Source`
-/// names is ever filled; they are held together so one poller carries one position for
+/// names is ever filled; they are held together so one pipe carries one position for
 /// whatever its record names, and a reconfiguration that changes the source kind cannot
 /// hand the new source the old one's place.
-#[derive(Default)]
-struct SourcePositions {
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SourcePositions {
     /// Where a DynamoDB-stream source has been read up to.
     stream: StreamCursors,
     /// Where a Kinesis-stream source has been read up to.
@@ -2297,18 +2377,25 @@ async fn open_shards(
     starting_position: &str,
     cursors: &mut StreamCursors,
 ) -> Result<Vec<(String, Option<String>)>, String> {
+    // The instant this pipe's configured position is read as, fixed the first time it takes
+    // one up and kept from then on ([`StreamCursors::started_at`]).
+    let started_at = *cursors.started_at.get_or_insert_with(SystemTime::now);
     let shards = list_shards(callback, clients, record, run, cursors).await?;
     let mut opened = Vec::with_capacity(shards.len());
     for shard in shards {
-        let iterator =
-            shard_iterator(callback, clients, record, run, &shard, starting_position, cursors)
-                .await?;
+        let iterator = shard_iterator(
+            callback,
+            clients,
+            record,
+            run,
+            &shard,
+            starting_position,
+            started_at,
+            cursors,
+        )
+        .await?;
         opened.push((shard, iterator));
     }
-    // Every shard of the stream as it is now holds a position of its own, so the
-    // configured starting position has been applied; a shard the stream gains after this
-    // is read from its own beginning.
-    cursors.started = true;
     Ok(opened)
 }
 
@@ -2338,12 +2425,23 @@ async fn collect_stream_batch(
             continue;
         };
         let (mut records, mut next) =
-            get_records(callback, clients, record, run, &iterator, run.batch_size).await?;
+            match get_records(callback, clients, record, run, &iterator, run.batch_size).await {
+                Ok(answered) => answered,
+                Err(failure) => {
+                    if failure.handle_spent {
+                        // The handle is spent, not the position: it is forgotten here so the
+                        // next pass opens this shard afresh from where the pipe stands on it.
+                        cursors.handle_spent(&shard);
+                    }
+                    return Err(failure.detail);
+                }
+            };
         if records.is_empty() {
             // A closed shard that answered nothing more is drained: it is retired here
-            // rather than read again, because its position cannot move any further.
+            // rather than read again, because its position cannot move any further. An
+            // open one is left standing where it is, through the handle it already holds.
             if next.is_none() {
-                cursors.advance(&shard, None);
+                cursors.advance(&shard, None, None);
             }
             continue;
         }
@@ -2356,8 +2454,9 @@ async fn collect_stream_batch(
                 break;
             };
             let wanted = run.batch_size - records.len();
-            let (more, after) =
-                get_records(callback, clients, record, run, &iterator, wanted).await?;
+            let (more, after) = get_records(callback, clients, record, run, &iterator, wanted)
+                .await
+                .map_err(|failure| failure.detail)?;
             if more.is_empty() {
                 ::tokio::time::sleep(POLL_INTERVAL).await;
             } else {
@@ -2477,12 +2576,21 @@ async fn describe_shards(
     })
 }
 
-/// The position a shard is read from on this pass, minting one when this poller holds
+/// The position a shard is read from on this pass, minting a handle when this pipe holds
 /// none, or `None` for a shard it is finished with.
 ///
-/// The configured `StartingPosition` is where the shards the stream had when the poller
-/// took up its position are read from; a shard it gains afterwards is read from its own
-/// beginning, so nothing appended to a new shard is skipped.
+/// A shard the pipe has already finished records on is opened from AFTER the newest of
+/// them — the position it stands at, which no lapse of time moves — so a pipe whose handle
+/// on that shard is spent, or that was stopped and resumed, reads on from there. A shard it
+/// has finished none on is opened at the position its configuration names, read as a FLOOR
+/// rather than as wherever the shard's tip is now: `LATEST` is "start reading just after the
+/// most recent stream record in the shard" (`GetShardIterator$ShardIteratorType`) AT THE
+/// INSTANT THE PIPE TOOK ITS POSITION UP, which is the same set of records as everything
+/// appended from that instant on and, unlike the tip, is the same answer every time the
+/// shard is opened. A shard the stream gained after that instant is read from its own
+/// beginning, because "if the timestamp is older than the current trim horizon, the iterator
+/// points to the oldest untrimmed stream record".
+#[allow(clippy::too_many_arguments)]
 async fn shard_iterator(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
@@ -2490,6 +2598,7 @@ async fn shard_iterator(
     run: &RunningPipe,
     shard: &str,
     starting_position: &str,
+    started_at: SystemTime,
     cursors: &mut StreamCursors,
 ) -> Result<Option<String>, String> {
     if cursors.drained.contains(shard) {
@@ -2501,26 +2610,37 @@ async fn shard_iterator(
     if let Some(detail) = record.refusal(GET_SHARD_ITERATOR_ACTION, &run.source_arn) {
         return Err(detail);
     }
-    let from = if cursors.started {
-        ::aws_sdk_dynamodbstreams::types::ShardIteratorType::TrimHorizon
-    } else {
-        iterator_type(starting_position)
-    };
-    let answer = clients
+    let request = clients
         .dynamodbstreams(callback, &run.source_region)
         .get_shard_iterator()
         .stream_arn(&run.source_arn)
-        .shard_id(shard)
-        .shard_iterator_type(from)
-        .send()
-        .await
-        .map_err(|error| {
-            format!(
-                "the shard {shard} of the source stream {} could not be opened ({})",
-                run.source_arn,
-                ::aws_smithy_types::error::display::DisplayErrorContext(&error)
+        .shard_id(shard);
+    let request = match cursors.finished.get(shard) {
+        Some(sequence_number) => request
+            .shard_iterator_type(
+                ::aws_sdk_dynamodbstreams::types::ShardIteratorType::AfterSequenceNumber,
             )
-        })?;
+            .sequence_number(sequence_number),
+        None if starting_position == TRIM_HORIZON_POSITION => request
+            .shard_iterator_type(::aws_sdk_dynamodbstreams::types::ShardIteratorType::TrimHorizon),
+        None if starting_position == LATEST_POSITION => request
+            .shard_iterator_type(::aws_sdk_dynamodbstreams::types::ShardIteratorType::AtTimestamp)
+            .timestamp(::aws_sdk_dynamodbstreams::primitives::DateTime::from(
+                started_at,
+            )),
+        // A value outside `DynamoDBStreamStartPosition` never reaches here — the boundary
+        // validator refuses one — and is read as the shard's oldest retained record rather
+        // than as a position that would silently skip records.
+        None => request
+            .shard_iterator_type(::aws_sdk_dynamodbstreams::types::ShardIteratorType::TrimHorizon),
+    };
+    let answer = request.send().await.map_err(|error| {
+        format!(
+            "the shard {shard} of the source stream {} could not be opened ({})",
+            run.source_arn,
+            ::aws_smithy_types::error::display::DisplayErrorContext(&error)
+        )
+    })?;
     // A shard that is closed and already past its end has no iterator to read from.
     let Some(iterator) = answer.shard_iterator else {
         cursors.drained.insert(shard.to_string());
@@ -2567,17 +2687,15 @@ async fn shard_iterator_after(
     Ok(answer.shard_iterator)
 }
 
-/// The shard iterator type the configured `StartingPosition` reads from. Both values
-/// `DynamoDBStreamStartPosition` admits are DynamoDB Streams' own iterator types.
-fn iterator_type(starting_position: &str) -> ::aws_sdk_dynamodbstreams::types::ShardIteratorType {
-    match starting_position {
-        LATEST_POSITION => ::aws_sdk_dynamodbstreams::types::ShardIteratorType::Latest,
-        TRIM_HORIZON_POSITION => ::aws_sdk_dynamodbstreams::types::ShardIteratorType::TrimHorizon,
-        // A value outside the enum never reaches here — the boundary validator refuses one
-        // — and is read as the stream's oldest retained record rather than as a position
-        // that would silently skip records.
-        _ => ::aws_sdk_dynamodbstreams::types::ShardIteratorType::TrimHorizon,
-    }
+/// Why one `GetRecords` on a DynamoDB-stream shard did not answer.
+struct ShardReadFailure {
+    /// What a failed source stage reports.
+    detail: String,
+    /// Whether the HANDLE this read presented is past its lifetime — "a shard iterator
+    /// expires 15 minutes after it is returned to the requester" (`GetShardIterator`) — so
+    /// the handle is spent while the position the pipe stands at is not: the shard is
+    /// opened afresh rather than read through this handle again.
+    handle_spent: bool,
 }
 
 /// One `GetRecords` from `iterator` for at most `wanted` records: the records it answered
@@ -2598,10 +2716,13 @@ async fn get_records(
         Vec<::aws_sdk_dynamodbstreams::types::Record>,
         Option<String>,
     ),
-    String,
+    ShardReadFailure,
 > {
     if let Some(detail) = record.refusal(GET_RECORDS_ACTION, &run.source_arn) {
-        return Err(detail);
+        return Err(ShardReadFailure {
+            detail,
+            handle_spent: false,
+        });
     }
     let limit = i32::try_from(wanted).unwrap_or(i32::MAX).max(1);
     let answer = clients
@@ -2611,12 +2732,15 @@ async fn get_records(
         .limit(limit)
         .send()
         .await
-        .map_err(|error| {
-            format!(
+        .map_err(|error| ShardReadFailure {
+            detail: format!(
                 "the source stream {} could not be read ({})",
                 run.source_arn,
                 ::aws_smithy_types::error::display::DisplayErrorContext(&error)
-            )
+            ),
+            handle_spent: error.as_service_error().is_some_and(
+                ::aws_sdk_dynamodbstreams::operation::get_records::GetRecordsError::is_expired_iterator_exception,
+            ),
         })?;
     Ok((
         answer.records.unwrap_or_default(),

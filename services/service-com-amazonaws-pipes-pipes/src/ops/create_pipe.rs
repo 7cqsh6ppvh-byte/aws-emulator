@@ -418,6 +418,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_modified_time: now,
             log_configuration: input.log_configuration.as_ref().map(log_configuration_of),
             kms_key_identifier: input.kms_key_identifier.clone(),
+            // A pipe has read nothing of its source yet, so it stands at no position: the
+            // first poller to read a source read shard by shard takes up the one this
+            // pipe's `StartingPosition` names, and every later one carries on from where
+            // the pipe stood ([`crate::state::data_plane::SourcePositions`]).
+            source_positions: Default::default(),
         };
 
         let output = CreatePipeOutput {

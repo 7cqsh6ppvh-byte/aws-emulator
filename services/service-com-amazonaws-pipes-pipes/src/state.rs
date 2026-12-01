@@ -1354,6 +1354,12 @@ pub struct PipeRecord {
     /// poller makes move the reading on, and a move that could not be completed leaves it
     /// with no reader at all. Nothing a request carries reaches it.
     pub processing_result: Option<String>,
+    /// Where this pipe has read its source up to, for a source read SHARD BY SHARD. It is the
+    /// pipe's own position and not its poller's, so a pipe whose poller ended — stopped
+    /// through `DesiredState`, or a task stood back up — reads on from here rather than taking
+    /// its configured `StartingPosition` up again ([`data_plane::SourcePositions`]). Nothing a
+    /// request carries reaches it, and no response reports it.
+    pub(crate) source_positions: data_plane::SourcePositions,
 }
 
 impl PipeRecord {
