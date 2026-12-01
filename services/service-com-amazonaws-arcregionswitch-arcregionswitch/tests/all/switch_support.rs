@@ -7,7 +7,9 @@
 //! Nothing here asserts a rule of its own — each suite does that. It exists so the suites
 //! about starting an execution ([`crate::start_plan_execution_authorization`],
 //! [`crate::plan_execution_event_bus`], [`crate::execution_start_event`],
-//! [`crate::execution_refusal_messages`], [`crate::plan_execution_role_evaluation`]) drive
+//! [`crate::execution_refusal_messages`], [`crate::plan_execution_role_evaluation`]) and
+//! about what the end of an approval window does
+//! ([`crate::approval_window_closure`]) drive
 //! the emulator through the same `MultiServiceRouter::dispatch` the router serves on a
 //! socket, so what they observe is what an SDK observes: `awsJson1_0`, `POST /`,
 //! `X-Amz-Target: ArcRegionSwitch.<Operation>`.
@@ -433,13 +435,20 @@ pub(crate) fn allow(actions: Value, resource: Value) -> Value {
 /// model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`:
 /// `approvalRole` is required and `timeoutMinutes` is `@range(min: 1)` with `@default: 60`.
 pub(crate) fn approval_step(name: &str) -> Value {
+    approval_step_with_window(name, 60)
+}
+
+/// The same step with the approval window spelled out, for a case about what the end of
+/// that window does: `timeout_minutes` is `ExecutionApprovalConfiguration$timeoutMinutes`,
+/// whose published range starts at 1.
+pub(crate) fn approval_step_with_window(name: &str, timeout_minutes: u32) -> Value {
     json!({
         "name": name,
         "executionBlockType": "ManualApproval",
         "executionBlockConfiguration": {
             "executionApprovalConfig": {
                 "approvalRole": role_arn("Approver"),
-                "timeoutMinutes": 60,
+                "timeoutMinutes": timeout_minutes,
             }
         }
     })

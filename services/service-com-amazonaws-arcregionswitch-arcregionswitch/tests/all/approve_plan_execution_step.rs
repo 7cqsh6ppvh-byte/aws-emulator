@@ -252,8 +252,9 @@ enum Ending {
     Declined,
     /// The clock reached a step this emulator cannot perform.
     FailedAtAnUnsupportedStep,
-    /// Nobody decided its approval inside the window the step configures.
-    ApprovalWindowClosed,
+    /// Nobody decided its approval inside the window the step configures, and the
+    /// operator skipped the step that failure paused it on.
+    ApprovalWindowClosedThenSkipped,
 }
 
 /// Once a plan is ongoing no execution, a decision has nothing to apply to: it is the
@@ -270,7 +271,10 @@ async fn a_decision_is_refused_once_the_plan_is_ongoing_no_execution() {
             "failed at a step this emulator cannot perform",
             Ending::FailedAtAnUnsupportedStep,
         ),
-        ("its approval window closed", Ending::ApprovalWindowClosed),
+        (
+            "its approval window closed and the failed step was skipped",
+            Ending::ApprovalWindowClosedThenSkipped,
+        ),
     ];
 
     for (case, ending) in cases {
@@ -284,7 +288,7 @@ async fn a_decision_is_refused_once_the_plan_is_ongoing_no_execution() {
                 vec![unperformable_step("ScaleUp"), approval_step("Approve", 60)]
             }
             // The shortest window the member's range allows.
-            Ending::ApprovalWindowClosed => vec![approval_step("Approve", 1)],
+            Ending::ApprovalWindowClosedThenSkipped => vec![approval_step("Approve", 1)],
         };
         let plan_arn = plan_with_steps(&emulator, case, "ending", steps).await;
         let execution_id = start_execution(&emulator, case, &plan_arn).await;
@@ -314,7 +318,30 @@ async fn a_decision_is_refused_once_the_plan_is_ongoing_no_execution() {
             }
             // The clock already ended it when it reached the unsupported step.
             Ending::FailedAtAnUnsupportedStep => {}
-            Ending::ApprovalWindowClosed => emulator.settle_ahead(Duration::from_secs(120)),
+            Ending::ApprovalWindowClosedThenSkipped => {
+                // The window closes undecided, which fails the step and PAUSES the
+                // execution; skipping that step is what lets the workflow run out of
+                // steps and end.
+                emulator.settle_ahead(Duration::from_secs(120));
+                let (status, body) = emulator
+                    .call(
+                        "UpdatePlanExecutionStep",
+                        &json!({
+                            "planArn": plan_arn,
+                            "executionId": execution_id,
+                            "stepName": "Approve",
+                            "actionToTake": "skip",
+                            "comment": "past the stuck gate",
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: skipping the failed step expected 200, got {status} with \
+                     {body}"
+                );
+                emulator.wait_for_the_clock().await;
+            }
         }
 
         // The execution is in a state it never leaves, and the plan is ongoing none.
@@ -455,7 +482,7 @@ async fn a_decision_naming_an_execution_the_plan_is_not_ongoing_is_not_found() {
     );
     assert_eq!(
         error_message(&body),
-        format!("No execution {other} found for plan {plan_arn}"),
+        state::execution_not_found_message(other),
         "case {case:?}: expected the request-derived message, got {body}"
     );
 

@@ -730,11 +730,11 @@ async fn a_pause_stops_the_clock_and_a_resume_serves_what_it_still_owed() {
         "case {case:?}: the resume should restore the approval wait, got {waiting:?}"
     );
     emulator.settle_ahead(WINDOW * 2);
-    let timed_out = execution_state(&emulator, case, &plan_arn, &execution_id).await;
+    let paused_by_the_step = execution_state(&emulator, case, &plan_arn, &execution_id).await;
     assert_eq!(
-        timed_out, "planExecutionTimedOut",
-        "case {case:?}: the window resumes running from the resume, so it closes undecided, \
-         got {timed_out:?}"
+        paused_by_the_step, "pausedByFailedStep",
+        "case {case:?}: the window resumes running from the resume, so it closes undecided and \
+         fails the step, got {paused_by_the_step:?}"
     );
 
     let events = event_types(&emulator, &plan_arn, &execution_id).await;
@@ -747,7 +747,8 @@ async fn a_pause_stops_the_clock_and_a_resume_serves_what_it_still_owed() {
             "stepPendingApproval",
             "executionPaused",
             "executionStarted",
-            "executionFailed",
+            "stepFailed",
+            "stepPausedByError",
         ],
         "case {case:?}: every pause and resume should be on the timeline, got {events:?}"
     );
@@ -986,7 +987,7 @@ async fn a_plan_or_an_execution_this_emulator_does_not_hold_is_not_found() {
         );
         let message = error_message(&body);
         let expected = if known_plan {
-            format!("No execution {asked_execution} found for plan {asked_plan}")
+            state::execution_not_found_message(&asked_execution)
         } else {
             format!("Plan not found for ARN: {asked_plan}")
         };

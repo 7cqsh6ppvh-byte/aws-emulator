@@ -25,7 +25,7 @@
 //! 5. **A plan's Region pair.** The two Regions of a plan are two DIFFERENT Regions, so
 //!    `CreatePlan` refuses a pair that names one Region twice and stores nothing.
 //! 6. **The approval window.** An approval nobody decides inside the window its own
-//!    execution block configures ends the execution `planExecutionTimedOut`.
+//!    execution block configures fails that step and pauses the execution on it.
 //!
 //! Every case drives the emulator through the same `MultiServiceRouter::dispatch` the
 //! router serves on a socket, so what these tests observe is what an SDK observes:
@@ -965,9 +965,10 @@ async fn create_plan_refuses_a_region_pair_that_names_one_region_twice() {
 }
 
 /// RULE 6: an approval nobody decides inside the window its own execution block
-/// configures ends the execution `planExecutionTimedOut`, and releases the plan.
+/// configures fails the STEP and PAUSES the execution on it — it has not ended, so it
+/// carries no `endTime` and still holds its plan.
 #[tokio::test]
-async fn an_undecided_approval_times_out_when_its_own_window_closes() {
+async fn an_undecided_approval_fails_its_step_and_pauses_the_execution() {
     // The rows are windows across the member's published range
     // (`ExecutionApprovalConfiguration$timeoutMinutes`, `@range(min: 1)`,
     // `@default: 60`): its minimum, its default, and a day.
@@ -999,20 +1000,25 @@ async fn an_undecided_approval_times_out_when_its_own_window_closes() {
             halfway["executionState"]
         );
 
-        // Past its end the execution has timed out.
+        // Past its end the step has failed and the execution stands on it, paused.
         emulator.settle_ahead(window + EXECUTION_START_SPAN + Duration::from_secs(60));
-        let timed_out = get_execution(&emulator, &case, &plan_arn, &execution_id).await;
+        let paused = get_execution(&emulator, &case, &plan_arn, &execution_id).await;
         assert_eq!(
-            timed_out["executionState"],
-            json!("planExecutionTimedOut"),
-            "case {case:?}: past the window expected planExecutionTimedOut, got {}",
-            timed_out["executionState"]
+            paused["executionState"],
+            json!("pausedByFailedStep"),
+            "case {case:?}: past the window expected pausedByFailedStep, got {}",
+            paused["executionState"]
         );
         assert_eq!(
-            timed_out["stepStates"][0]["status"],
-            json!("canceled"),
-            "case {case:?}: expected the undecided step canceled, got {}",
-            timed_out["stepStates"][0]
+            paused["stepStates"][0]["status"],
+            json!("failed"),
+            "case {case:?}: expected the undecided step failed, got {}",
+            paused["stepStates"][0]
+        );
+        assert!(
+            paused.get("endTime").is_none_or(Value::is_null),
+            "case {case:?}: a paused execution has not ended, so it reports no endTime, got {}",
+            paused["endTime"]
         );
 
         let (_, page) = emulator
@@ -1023,20 +1029,29 @@ async fn an_undecided_approval_times_out_when_its_own_window_closes() {
             .await;
         let reason = page["items"]
             .as_array()
-            .and_then(|items| items.iter().find(|event| event["type"] == json!("executionFailed")))
+            .and_then(|items| items.iter().find(|event| event["type"] == json!("stepFailed")))
             .map(|event| event["error"].clone())
             .unwrap_or(Value::Null);
         assert_eq!(
             reason,
             json!(APPROVAL_TIMEOUT_REASON),
-            "case {case:?}: expected the approval-timeout reason, got {reason}"
+            "case {case:?}: expected the approval-timeout reason on the stepFailed event, got \
+             {reason}"
+        );
+        let types = event_types(&emulator, &plan_arn, &execution_id).await;
+        assert!(
+            types.contains(&"stepPausedByError".to_string())
+                && !types.contains(&"executionSucceeded".to_string()),
+            "case {case:?}: expected the failure to pause the execution and nothing to have \
+             succeeded, got {types:?}"
         );
 
-        // A timed-out execution holds the plan no longer.
-        let (status, deleted) = emulator.call("DeletePlan", &json!({"arn": plan_arn})).await;
+        // A paused execution has not ended, so it holds its plan still.
+        let (status, refused) = emulator.call("DeletePlan", &json!({"arn": plan_arn})).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: DeletePlan after the timeout expected 200, got {status} with {deleted}"
+            status, 400,
+            "case {case:?}: DeletePlan while the execution is paused expected 400, got {status} \
+             with {refused}"
         );
     }
 }

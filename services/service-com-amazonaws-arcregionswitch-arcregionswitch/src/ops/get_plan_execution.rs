@@ -213,10 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(execution) = store.executions.get(&key) else {
             return Err(GetPlanExecutionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: format!(
-                        "No execution {} found for plan {}",
-                        input.execution_id, input.plan_arn
-                    ),
+                    message: crate::state::execution_not_found_message(&input.execution_id),
                 },
             )
             .into());

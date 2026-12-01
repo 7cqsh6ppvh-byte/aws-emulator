@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ApprovalOutcome::NoSuchPlan => Err(
                 ApprovePlanExecutionStepErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: format!("Plan not found for ARN: {}", input.plan_arn),
+                        message: crate::state::plan_not_found_message(&input.plan_arn),
                     },
                 )
                 .into(),
@@ -197,10 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ApprovalOutcome::NoSuchExecution => Err(
                 ApprovePlanExecutionStepErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: format!(
-                            "No execution {} found for plan {}",
-                            input.execution_id, input.plan_arn
-                        ),
+                        message: crate::state::execution_not_found_message(&input.execution_id),
                     },
                 )
                 .into(),

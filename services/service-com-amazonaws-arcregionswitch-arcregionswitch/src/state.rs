@@ -82,9 +82,12 @@ pub const PENDING_MANUAL_APPROVAL: &str = "pendingManualApproval";
 /// while it stands here — a `resume` is the call that puts it back where it stood.
 pub const PAUSED_BY_OPERATOR: &str = "pausedByOperator";
 
-/// The `ExecutionState` of an execution stopped at a step that failed. Nothing in this
-/// emulator produces it (a step it cannot perform fails the whole execution), but it is
-/// the other state a `resume` lifts, so it is named where that rule is written.
+/// The `ExecutionState` of an execution stopped at a step that failed.
+///
+/// It is NOT terminal: the execution still holds the plan and carries no `endTime`, and
+/// the operator calls are what move it on — `UpdatePlanExecutionStep` to take the failed
+/// step out of the way, `UpdatePlanExecution`'s `resume`, or a cancel. A manual-approval
+/// step whose window closes undecided is what this emulator reaches it from.
 pub const PAUSED_BY_FAILED_STEP: &str = "pausedByFailedStep";
 
 /// The `ExecutionState` values a `resume` lifts, from the model's `ExecutionState` enum.
@@ -105,11 +108,19 @@ pub const MODE_UNGRACEFUL: &str = "ungraceful";
 /// which has nothing to perform.
 pub const COMPLETED: &str = "completed";
 
+/// The `ExecutionState` of an execution that ran out of steps with a step of it NOT
+/// completed: one an operator skipped ([`STEP_SKIPPED`]), say. The workflow ran to its
+/// end, but not every step of it did what it was there for.
+pub const COMPLETED_WITH_EXCEPTIONS: &str = "completedWithExceptions";
+
 /// The `ExecutionState` of an execution stopped by a declined approval.
 pub const CANCELED: &str = "canceled";
 
-/// The `ExecutionState` of an execution whose manual-approval step was neither approved
-/// nor declined inside the window its own execution block configures.
+/// The `ExecutionState` of a plan execution that ran past the overall timeout of the PLAN
+/// EXECUTION itself, rather than past the window of one execution block of it (an approval
+/// block whose window closes undecided stops at [`PAUSED_BY_FAILED_STEP`] instead).
+/// Nothing in this emulator produces it — no plan-wide timeout is configurable — but it is
+/// one of the states an execution never leaves, so it is named where that rule is written.
 pub const PLAN_EXECUTION_TIMED_OUT: &str = "planExecutionTimedOut";
 
 /// The state an execution reaches when a step of it was not performed, from the model's
@@ -140,11 +151,11 @@ pub const UNSUPPORTED_EXECUTION_REASON: &str =
      another service's resources, which this emulator does not run, so the step was not \
      performed.";
 
-/// Why an execution waiting for a manual approval ends in [`PLAN_EXECUTION_TIMED_OUT`],
-/// recorded the same way.
+/// Why a manual-approval step nobody decided reaches [`STEP_FAILED`], recorded on the
+/// `stepFailed` event of the step that pauses the execution.
 pub const APPROVAL_TIMEOUT_REASON: &str =
     "The manual-approval step was neither approved nor declined inside the approval \
-     window its execution block configures, so the plan execution timed out.";
+     window its execution block configures, so the step failed.";
 
 /// Why a step whose execution block was being performed fails: the block's own timeout
 /// closed with no answer from the work it drove.
@@ -170,13 +181,18 @@ pub const STEP_RUNNING: &str = "running";
 pub const STEP_COMPLETED: &str = "completed";
 
 /// The `StepStatus` of a step that reached a negative outcome of its own: one this
-/// emulator could not perform, one whose Lambda invocation failed, and one whose manual
-/// approval was DECLINED.
+/// emulator could not perform, one whose Lambda invocation failed, one whose manual
+/// approval was DECLINED, and one whose approval window closed with nobody deciding it.
 pub const STEP_FAILED: &str = "failed";
 
 /// The `StepStatus` of a step stopped from outside itself rather than by an outcome of its
-/// own: its approval window closed before anybody decided it.
+/// own: the plan execution it belongs to was stopped while it stood there.
 pub const STEP_CANCELED: &str = "canceled";
+
+/// The `StepStatus` of a step an operator took out of the execution's way with
+/// `UpdatePlanExecutionStep`'s `skip` action, so the workflow carries on past it without
+/// it having been performed.
+pub const STEP_SKIPPED: &str = "skipped";
 
 /// The `ExecutionEventType` recorded when an execution is created.
 pub const EVENT_EXECUTION_PENDING: &str = "executionPending";
@@ -201,6 +217,20 @@ pub const EVENT_STEP_SUCCEEDED: &str = "stepSucceeded";
 /// The `ExecutionEventType` recorded when a step reached a negative outcome of its own:
 /// the event carries what it failed with.
 pub const EVENT_STEP_FAILED: &str = "stepFailed";
+
+/// The `ExecutionEventType` recorded when a failed step leaves the execution standing on
+/// it at [`PAUSED_BY_FAILED_STEP`]: it follows the step's own [`EVENT_STEP_FAILED`] and
+/// says what the failure did to the execution.
+pub const EVENT_STEP_PAUSED_BY_ERROR: &str = "stepPausedByError";
+
+/// The `ExecutionEventType` recorded when an operator skips a step.
+pub const EVENT_STEP_SKIPPED: &str = "stepSkipped";
+
+/// The `ExecutionEventType` recorded when ONE step is re-pointed at
+/// [`MODE_UNGRACEFUL`], as against the execution-wide
+/// [`EVENT_BEHAVIOR_CHANGED_TO_UNGRACEFUL`].
+pub const EVENT_STEP_BEHAVIOR_CHANGED_TO_UNGRACEFUL: &str =
+    "stepExecutionBehaviorChangedToUngraceful";
 
 /// The `ExecutionEventType` recorded when an execution reaches [`COMPLETED`].
 pub const EVENT_EXECUTION_SUCCEEDED: &str = "executionSucceeded";
@@ -348,7 +378,7 @@ pub const TERMINAL_EXECUTION_STATES: &[&str] = &[
     CANCELED,
     COMPLETED,
     "completedMonitoringApplicationHealth",
-    "completedWithExceptions",
+    COMPLETED_WITH_EXCEPTIONS,
     FAILED,
     PLAN_EXECUTION_TIMED_OUT,
 ];
@@ -452,6 +482,22 @@ fn is_region_label(value: &str) -> bool {
 /// shape's `@httpError` names.
 pub fn plan_not_found_message(arn: &str) -> String {
     format!("Plan not found for ARN: {arn}")
+}
+
+/// The `ResourceNotFoundException` message for an `executionId` this emulator holds no
+/// execution of the addressed plan under, built from the id the REQUEST carried.
+///
+/// An `ExecutionId` is carried on the wire as `<region>/<id>` ([`execution_id`]), and this
+/// refusal names only the id itself: the Region prefix the request spelled is split off
+/// ([`execution_id_parts`]) and nothing else is interpolated — not the Region, not the
+/// plan. One function so every operation that looks an execution up renders it
+/// identically — `GetPlanExecution`, `ListPlanExecutionEvents`, `UpdatePlanExecution`,
+/// `UpdatePlanExecutionStep` and `ApprovePlanExecutionStep`.
+pub fn execution_not_found_message(execution_id: &str) -> String {
+    format!(
+        "Execution not found for execution: {}",
+        execution_id_parts(execution_id).1
+    )
 }
 
 /// The HTTP status a Region-scoped (`...InRegion`) read answers a plan `arn` it cannot
@@ -1247,6 +1293,63 @@ pub enum ExecutionUpdateOutcome {
     StateDisallows { state: String },
 }
 
+/// What `UpdatePlanExecutionStep` asks of ONE step of an execution, parsed from the
+/// modelled `UpdatePlanExecutionStepAction` the request carries
+/// (`smithy_query(query="shape", shape="UpdatePlanExecutionStepAction", model_path="services/service-com-amazonaws-arcregionswitch-arcregionswitch/smithy-model/com-amazonaws-arcregionswitch-arcregionswitch.json")`:
+/// `skip | switchToUngraceful`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepUpdate {
+    /// Take the step out of the execution's way: it reports [`STEP_SKIPPED`] without
+    /// having been performed, and the workflow carries on past it.
+    Skip,
+    /// Run this one step in [`MODE_UNGRACEFUL`], leaving the rest of the execution in the
+    /// mode it is in.
+    SwitchToUngraceful,
+}
+
+impl StepUpdate {
+    /// The update one modelled `UpdatePlanExecutionStepAction` value asks for; `None` for
+    /// a value the enum does not declare, which the boundary validator has already
+    /// refused.
+    pub fn of(action: &str) -> Option<Self> {
+        match action {
+            "skip" => Some(Self::Skip),
+            "switchToUngraceful" => Some(Self::SwitchToUngraceful),
+            _ => None,
+        }
+    }
+
+    /// What this update would do to the step, for the message of a refusal that names the
+    /// status it was refused from.
+    pub fn effect(&self) -> &'static str {
+        match self {
+            Self::Skip => "skipped",
+            Self::SwitchToUngraceful => "switched to ungraceful mode",
+        }
+    }
+}
+
+/// What [`ComAmazonawsArcregionswitchArcregionswitchState::apply_step_update`] found when
+/// it tried to apply one, so `UpdatePlanExecutionStep` can answer the right failure for
+/// each case.
+#[derive(Debug)]
+pub enum StepUpdateOutcome {
+    /// The update was admitted, and whatever it had to change is changed.
+    Applied,
+    /// This emulator holds no plan under that ARN.
+    NoSuchPlan,
+    /// That plan holds no execution with that id.
+    NoSuchExecution,
+    /// That execution runs no step of that name.
+    NoSuchStep,
+    /// The execution reports `state`, which it never leaves: its steps are past updating.
+    ExecutionEnded { state: String },
+    /// The step is one the clock has not reached, so there is nothing to skip yet.
+    StepNotStarted,
+    /// The step has already ended, reporting `status`: what it did is what it did.
+    StepEnded { status: String },
+}
+
 /// Per-service state for com-amazonaws-arcregionswitch-arcregionswitch. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsArcregionswitchArcregionswitchState {
@@ -1405,8 +1508,9 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     ///
     /// The step the execution stands on decides which transition it is:
     ///
-    /// * a step waiting for a manual approval whose window has closed →
-    ///   [`PLAN_EXECUTION_TIMED_OUT`];
+    /// * a step waiting for a manual approval whose window has closed → the step
+    ///   [`STEP_FAILED`] and the execution [`PAUSED_BY_FAILED_STEP`], which is not an
+    ///   ending: it keeps its plan and waits for an operator;
     /// * a step being performed whose block's timeout has closed with no answer →
     ///   [`FAILED`], with [`PERFORMANCE_TIMEOUT_REASON`];
     /// * the next step not reached yet, when it IS a manual-approval block →
@@ -1416,7 +1520,8 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     ///   [`settle_due`] to invoke;
     /// * the next step not reached yet, when it is any other block → [`FAILED`], because
     ///   that block drives another service's resources and nothing performed it;
-    /// * no step left to reach → [`COMPLETED`].
+    /// * no step left to reach → [`COMPLETED`], or [`COMPLETED_WITH_EXCEPTIONS`] when a
+    ///   step of it did not complete.
     fn advance_execution(&mut self, key: &(String, String), due: SystemTime) {
         let at = reported_instant(due);
         let Some(execution) = self.executions.get(key) else {
@@ -1542,25 +1647,48 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
                 self.finish_execution(key);
             }
             Advance::ApprovalWindowClosed(index) => {
-                let name = self.mark_step(key, index, STEP_CANCELED, at, true);
+                // The window the step's own execution block configures closed with no
+                // decision in it: that is the STEP's negative outcome, not the plan
+                // execution's. The step failed, and the execution stops ON it — paused,
+                // not ended: it stamps no `endTime`, keeps holding its plan and stays
+                // open to the operator calls that move a paused execution on.
+                let name = self.mark_step(key, index, STEP_FAILED, at, true);
                 if let Some(execution) = self.executions.get_mut(key) {
-                    execution.execution_state = PLAN_EXECUTION_TIMED_OUT.to_string();
+                    execution.execution_state = PAUSED_BY_FAILED_STEP.to_string();
                     execution.updated_at = at;
-                    execution.end_time = Some(at);
+                    execution.resumes_to = None;
+                    execution.owed_on_resume = None;
                 }
                 self.push_detailed_event(
                     key,
-                    EVENT_EXECUTION_FAILED,
-                    name,
+                    EVENT_STEP_FAILED,
+                    name.clone(),
                     None,
                     Some(APPROVAL_TIMEOUT_REASON.to_string()),
                     at,
                 );
-                self.finish_execution(key);
+                self.push_detailed_event(key, EVENT_STEP_PAUSED_BY_ERROR, name, None, None, at);
+                // The clock owes a paused execution nothing: what it waits for now is a
+                // call.
+                self.schedule(key, None);
             }
             Advance::WorkflowDone => {
+                // Every step of the workflow is done. One that did not COMPLETE — a step
+                // an operator skipped out of the execution's way — is the exception
+                // `completedWithExceptions` reports: the workflow ran to its end, but not
+                // every step of it did what it was there for.
+                let with_exceptions = self.executions.get(key).is_some_and(|execution| {
+                    execution.step_states.iter().any(|step| {
+                        step.status.as_deref().is_some_and(|status| status != STEP_COMPLETED)
+                    })
+                });
+                let reached = if with_exceptions {
+                    COMPLETED_WITH_EXCEPTIONS
+                } else {
+                    COMPLETED
+                };
                 if let Some(execution) = self.executions.get_mut(key) {
-                    execution.execution_state = COMPLETED.to_string();
+                    execution.execution_state = reached.to_string();
                     execution.updated_at = at;
                     execution.end_time = Some(at);
                 }
@@ -1584,7 +1712,7 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
     /// steps. Declining stops the execution: the step reached a negative outcome OF ITS
     /// OWN, so it reports [`STEP_FAILED`] while the execution reports [`CANCELED`], and
     /// the plan is released. [`STEP_CANCELED`] stays what it says — a step stopped from
-    /// outside itself, which is what the approval window closing undecided does to one.
+    /// outside itself rather than by an outcome of its own.
     pub fn apply_approval(
         &mut self,
         key: &(String, String),
@@ -1758,6 +1886,131 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             self.push_detailed_event(key, event, None, comment, None, at);
         }
         ExecutionUpdateOutcome::Applied
+    }
+
+    /// Apply one `UpdatePlanExecutionStep` action to ONE step of one execution.
+    ///
+    /// The operation updates a step of an IN-PROGRESS execution, so an execution that has
+    /// reached a state it never leaves has no step left to update
+    /// ([`StepUpdateOutcome::ExecutionEnded`]), and an execution that is still running is
+    /// the one whose step the request names.
+    ///
+    /// * [`StepUpdate::Skip`] takes the step out of the execution's way: it reports
+    ///   [`STEP_SKIPPED`] without having been performed, the execution is between steps
+    ///   again and the clock owes it the next one after [`EXECUTION_START_SPAN`] — which
+    ///   is how an operator gets a switch past the step that [`PAUSED_BY_FAILED_STEP`]
+    ///   stopped it on. A step the clock has NOT reached has nothing to take out of the
+    ///   way yet ([`StepUpdateOutcome::StepNotStarted`]).
+    /// * [`StepUpdate::SwitchToUngraceful`] re-points that one step at
+    ///   [`MODE_UNGRACEFUL`], leaving the rest of the execution in the mode it is in.
+    ///
+    /// Either way a step that has already ended is past updating
+    /// ([`StepUpdateOutcome::StepEnded`]): what it did is what it did. An execution the
+    /// OPERATOR paused keeps its pause — the skip records the step, and the `resume` is
+    /// what drives the workflow on from it.
+    pub fn apply_step_update(
+        &mut self,
+        key: &(String, String),
+        update: StepUpdate,
+        step_name: &str,
+        comment: Option<String>,
+        now: SystemTime,
+    ) -> StepUpdateOutcome {
+        if !self.plans.contains_key(&key.0) {
+            return StepUpdateOutcome::NoSuchPlan;
+        }
+        let Some(execution) = self.executions.get(key) else {
+            return StepUpdateOutcome::NoSuchExecution;
+        };
+        if execution.is_terminal() {
+            return StepUpdateOutcome::ExecutionEnded {
+                state: execution.execution_state.clone(),
+            };
+        }
+        let Some(index) = execution.step_named(step_name) else {
+            return StepUpdateOutcome::NoSuchStep;
+        };
+        let status = execution
+            .step_states
+            .get(index)
+            .and_then(|step| step.status.clone())
+            .unwrap_or_else(|| STEP_NOT_STARTED.to_string());
+        let held_by_operator = execution.execution_state == PAUSED_BY_OPERATOR;
+
+        let at = reported_instant(now);
+        match update {
+            StepUpdate::Skip => {
+                if status == STEP_NOT_STARTED {
+                    return StepUpdateOutcome::StepNotStarted;
+                }
+                if [STEP_COMPLETED, STEP_SKIPPED, STEP_CANCELED].contains(&status.as_str()) {
+                    return StepUpdateOutcome::StepEnded { status };
+                }
+                let name = self.mark_step(key, index, STEP_SKIPPED, at, true);
+                if let Some(execution) = self.executions.get_mut(key) {
+                    execution.updated_at = at;
+                    if comment.is_some() {
+                        execution.comment = comment.clone();
+                    }
+                    if held_by_operator {
+                        // The step the pause interrupted is gone, so the resume puts the
+                        // execution between steps rather than back into a wait for it.
+                        execution.resumes_to = Some(IN_PROGRESS.to_string());
+                        execution.owed_on_resume = Some(EXECUTION_START_SPAN);
+                    } else {
+                        execution.execution_state = IN_PROGRESS.to_string();
+                        execution.resumes_to = None;
+                        execution.owed_on_resume = None;
+                    }
+                }
+                self.push_detailed_event(key, EVENT_STEP_SKIPPED, name, comment, None, at);
+                if !held_by_operator {
+                    // The step is out of the way: the clock owes the execution the next
+                    // one, so a caller reading straight after the skip still sees the
+                    // execution between steps.
+                    self.schedule(key, Some(now + EXECUTION_START_SPAN));
+                }
+            }
+            StepUpdate::SwitchToUngraceful => {
+                if [STEP_COMPLETED, STEP_SKIPPED, STEP_CANCELED, STEP_FAILED]
+                    .contains(&status.as_str())
+                {
+                    return StepUpdateOutcome::StepEnded { status };
+                }
+                let already = self
+                    .executions
+                    .get(key)
+                    .and_then(|execution| execution.step_states.get(index))
+                    .and_then(|step| step.step_mode.clone())
+                    .as_deref()
+                    == Some(MODE_UNGRACEFUL);
+                // The step already runs that way: the action is admitted and there is
+                // nothing for it to change, so nothing is recorded either.
+                if already {
+                    return StepUpdateOutcome::Applied;
+                }
+                let mut name = None;
+                if let Some(execution) = self.executions.get_mut(key) {
+                    execution.updated_at = at;
+                    if comment.is_some() {
+                        execution.comment = comment.clone();
+                    }
+                    if let Some(step) = execution.step_states.get_mut(index) {
+                        step.step_mode = Some(MODE_UNGRACEFUL.to_string());
+                        name = step.name.clone();
+                    }
+                }
+                self.push_detailed_event(
+                    key,
+                    EVENT_STEP_BEHAVIOR_CHANGED_TO_UNGRACEFUL,
+                    name,
+                    comment,
+                    None,
+                    at,
+                );
+            }
+        }
+        StepUpdateOutcome::Applied
     }
 
     /// Move the step at `index` to `status`, timestamping it, and report its name.
