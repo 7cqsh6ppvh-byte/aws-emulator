@@ -181,9 +181,11 @@ pub fn member_by_wire_name<'a>(schema: &'a Schema, key: &str) -> Option<&'a Sche
 /// string on the wire), an array into a list, an object into a map, a structure or a union,
 /// and anything at all into a `document`. A timestamp reads from either a number or a
 /// string, because `@timestampFormat` decides which. An integral shape reads only a whole
-/// number its width holds: a fraction, or a value past that width, is no more readable than
-/// a string. JSON `null` is ABSENCE rather than a type error — an absent member the model
-/// requires is the constraint layer's refusal, not the codec's.
+/// number its width holds — asked of the number's VALUE rather than of the form its text
+/// spelled it in, so a whole number written as a float or with an exponent (`1.0`, `1e3`) is
+/// the whole number it holds, while a fraction, or a value past that width, is no more
+/// readable than a string ([`whole_value`]). JSON `null` is ABSENCE rather than a type error
+/// — an absent member the model requires is the constraint layer's refusal, not the codec's.
 ///
 /// Here beside the two halves above because a request layer that refuses an unreadable
 /// value has to decide WHETHER the value is readable before it can say what it could not be
@@ -226,9 +228,38 @@ pub fn reads_as(target: ShapeType, value: &Value) -> bool {
 /// Whether `number` is a whole number the inclusive range `min..=max` holds — the range of
 /// the integral shape it is being read into.
 fn fits_integral(number: &serde_json::Number, min: i64, max: i64) -> bool {
-    number
-        .as_i64()
-        .is_some_and(|held| (min..=max).contains(&held))
+    whole_value(number).is_some_and(|held| (min..=max).contains(&held))
+}
+
+/// The whole number `number` HOLDS, or `None` for a number that holds no whole number a
+/// signed 64-bit value covers.
+///
+/// It is the number's VALUE that is asked, never the form its text spelled it in: `1`, `1.0`
+/// and `1e3` are whole numbers however JSON wrote them, so each is read into an integral
+/// member whose width holds it, while `1.5` is a whole number in no spelling. A codec reading
+/// such a member reads the value, so a layer deciding readability ahead of one has to ask of
+/// the value too.
+///
+/// `None` covers both ways a number holds no such whole number: a value carrying a fraction,
+/// and a whole value past the signed 64-bit range — which is past every integral shape's
+/// width, whether the text spelled it as an unsigned literal the widest signed form cannot
+/// hold or as a float of that magnitude.
+fn whole_value(number: &serde_json::Number) -> Option<i64> {
+    if let Some(held) = number.as_i64() {
+        return Some(held);
+    }
+    if number.as_u64().is_some() {
+        return None;
+    }
+    let held = number.as_f64()?;
+    // The float bounds of the signed 64-bit range, as the HALF-OPEN interval the conversion
+    // below is exact over: `9223372036854775808` is one past the widest signed value, and the
+    // nearest float to it is itself, so a float of exactly that magnitude holds no whole
+    // number this range covers — it is refused here rather than read as the widest value a
+    // saturating conversion would land on.
+    const PAST_THE_WIDEST: f64 = 9_223_372_036_854_775_808.0;
+    (held.fract() == 0.0 && (-PAST_THE_WIDEST..PAST_THE_WIDEST).contains(&held))
+        .then_some(held as i64)
 }
 
 #[cfg(test)]
@@ -394,6 +425,75 @@ mod tests {
                 "a number past an integer's width",
                 json!(i64::from(i32::MAX) + 1),
                 ShapeType::Integer,
+                false,
+            ),
+            // The form the text spelled a whole number in does not decide: each of these is
+            // the whole number it holds.
+            (
+                "a whole number written as a float into an integer",
+                json!(1.0),
+                ShapeType::Integer,
+                true,
+            ),
+            ("zero written as a float", json!(0.0), ShapeType::Integer, true),
+            (
+                "a negative whole number written as a float",
+                json!(-5.0),
+                ShapeType::Integer,
+                true,
+            ),
+            (
+                "a whole number written with an exponent",
+                json!(1e3),
+                ShapeType::Integer,
+                true,
+            ),
+            (
+                "a whole number written as a float into a long",
+                json!(1_700_000_000.0),
+                ShapeType::Long,
+                true,
+            ),
+            (
+                "a float holding an integer's widest value",
+                json!(f64::from(i32::MAX)),
+                ShapeType::Integer,
+                true,
+            ),
+            (
+                "a float one past an integer's width",
+                json!(f64::from(i32::MAX) + 1.0),
+                ShapeType::Integer,
+                false,
+            ),
+            (
+                "a float into a byte's widest value",
+                json!(127.0),
+                ShapeType::Byte,
+                true,
+            ),
+            (
+                "a float one past a byte's width",
+                json!(128.0),
+                ShapeType::Byte,
+                false,
+            ),
+            (
+                "a whole number past the widest signed value",
+                json!(u64::try_from(i64::MAX).expect("the widest signed value is unsigned too") + 1),
+                ShapeType::Long,
+                false,
+            ),
+            (
+                "a float past the widest signed value",
+                json!(1e19),
+                ShapeType::Long,
+                false,
+            ),
+            (
+                "a fraction however small into a long",
+                json!(1.000_000_1),
+                ShapeType::Long,
                 false,
             ),
             ("a fraction into a double", json!(7.5), ShapeType::Double, true),
