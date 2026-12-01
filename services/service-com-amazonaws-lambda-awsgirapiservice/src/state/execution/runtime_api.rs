@@ -289,6 +289,7 @@ mod tests {
             region: "us-east-1".to_string(),
             architecture: "x86_64".to_string(),
             restored_from_a_snapshot,
+            layers: Vec::new(),
         }
     }
 

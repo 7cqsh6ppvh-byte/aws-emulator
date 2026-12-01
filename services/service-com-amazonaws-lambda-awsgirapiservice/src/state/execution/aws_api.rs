@@ -2860,6 +2860,9 @@ impl AwsAccess {
                 identity: self.identity.as_ref(),
                 published: self.published.as_ref(),
                 sandbox: self.sandbox.as_ref(),
+                // The extension surface of the environment reads the value it serves by
+                // CALLING the service that holds it, through this same seam.
+                serving: Some(self),
             },
         ))
     }
@@ -3564,26 +3567,43 @@ fn refused_members(
     error_type: Option<&str>,
     body: &str,
 ) -> ::std::collections::BTreeMap<String, String> {
+    let Some(shape) = refusal_class(error_type, body) else {
+        return ::std::collections::BTreeMap::new();
+    };
+    super::sdk_model::client_exports(token)
+        .error_members
+        .get(&shape)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// WHICH error CLASS one refusal names, read the way a client reads it: the shape the answer
+/// named in its own header ([`ERROR_TYPE_HEADER`]), else the one its document names in
+/// `__type`, with the namespace prefix and the URL suffix either of them may carry stripped
+/// off. `None` for an answer that names no class at all.
+///
+/// The ONE reading of that question here: [`refused_members`] looks a shape's members up by it,
+/// and the extension surface an execution environment serves reports it as the class of the
+/// refusal it answers ([`super::parameters_secrets_extension`]), so two readers of one refusal
+/// cannot disagree about which class it names.
+pub(super) fn refusal_class(error_type: Option<&str>, body: &str) -> Option<String> {
     let document = ::serde_json::from_str::<::serde_json::Value>(body).ok();
     let named = document
         .as_ref()
         .and_then(|document| document.get("__type"))
         .and_then(::serde_json::Value::as_str);
-    let Some(shape) = [error_type, named]
+    // Bound rather than answered straight out of the reading: the reading borrows the parsed
+    // document, which this block owns, so the class is taken as a value of its own before that
+    // document goes.
+    let class = [error_type, named]
         .into_iter()
         .flatten()
         .filter_map(|named| named.split('#').next_back())
         .filter_map(|named| named.split(':').next())
         .map(str::trim)
         .find(|named| !named.is_empty())
-    else {
-        return ::std::collections::BTreeMap::new();
-    };
-    super::sdk_model::client_exports(token)
-        .error_members
-        .get(shape)
-        .cloned()
-        .unwrap_or_default()
+        .map(str::to_string);
+    class
 }
 
 /// SigV4-sign one in-process request, as the identity the invocation was given.

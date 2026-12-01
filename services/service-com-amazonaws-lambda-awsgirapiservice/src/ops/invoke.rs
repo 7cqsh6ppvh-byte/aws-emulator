@@ -784,6 +784,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .zip_bytes
                         .clone(),
                     layer_zips: crate::state::layer_archives(&resolved_config.layers),
+                    layer_arns: crate::state::layer_version_arns(&resolved_config.layers),
                     payload: payload.clone(),
                     client_context: client_context.clone(),
                     tenant_id: input.tenant_id.clone(),
@@ -993,6 +994,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_default(),
             zip_bytes,
             layer_zips: crate::state::layer_archives(&resolved_config.layers),
+            layer_arns: crate::state::layer_version_arns(&resolved_config.layers),
             payload,
             client_context: client_context.clone(),
             tenant_id: input.tenant_id.clone(),

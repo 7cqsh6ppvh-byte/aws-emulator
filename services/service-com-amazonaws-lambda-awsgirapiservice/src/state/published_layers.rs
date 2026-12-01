@@ -147,6 +147,25 @@ pub fn published_layer(name: &str) -> Option<&'static PublishedLayer> {
     PUBLISHED_LAYERS.iter().find(|layer| layer.name == name)
 }
 
+/// Whether `layer_version_arn` names a published version of the AWS Parameters and Secrets
+/// Lambda Extension — the layer whose presence in a function's `Layers` is what RUNS that
+/// extension inside the function's execution environment, and so what makes the environment
+/// serve the extension's own endpoint
+/// ([`crate::state::execution::parameters_secrets_extension`]).
+///
+/// Read off the layer the ARN NAMES rather than compared against one spelling of it: the
+/// extension is published as one build per instruction set architecture
+/// ([`PUBLISHED_LAYERS`]) and into every Region, so each build's ARN in each Region names the
+/// same extension.
+#[must_use]
+pub fn names_the_parameters_and_secrets_extension(layer_version_arn: &str) -> bool {
+    match parse_layer_version_arn(layer_version_arn) {
+        Some(LayerVersionReference::Published { name, .. }) => published_layer(&name)
+            .is_some_and(|layer| layer.parameter_path == PARAMETERS_AND_SECRETS_EXTENSION_PATH),
+        Some(LayerVersionReference::AwsManaged) | None => false,
+    }
+}
+
 /// The record of the layer Lambda publishes under `name` in `region`, as the reads report a
 /// stored layer — so a published version is reported through [`LayerRecord`]'s own
 /// renderings rather than through a second one that could disagree with them.

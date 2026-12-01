@@ -18,6 +18,7 @@
 //! writes its other calendar values with. A conversion it cannot make — text that is no
 //! instant, a number that is no epoch reading, a pattern that lays out a field this does not
 //! publish — is a FAULT naming the value, as every other helper of this library states one,
+//! publish — is a FAULT naming the value, as every other helper of this library states one,
 //! rather than a value nothing computed.
 
 use ::serde_json::Value as Json;

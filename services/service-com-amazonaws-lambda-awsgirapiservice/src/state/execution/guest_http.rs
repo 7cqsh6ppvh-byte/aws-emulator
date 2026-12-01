@@ -189,6 +189,13 @@ pub struct Sending<'a> {
     /// through. `None` for a run that was given no sandbox, where those two interfaces have no
     /// environment to answer from.
     pub sandbox: Option<&'a super::runtime_api::Sandbox>,
+    /// The seam an interface this emulator serves INSIDE that sandbox makes its OWN calls
+    /// through, for a request addressed at the extension surface of the environment
+    /// ([`super::parameters_secrets_extension`]): that extension serves the value it was asked
+    /// for by CALLING the service that holds it, as the invocation's own identity, through the
+    /// very seam the handler's SDK calls go through. `None` for a run that was given no such
+    /// seam, where that interface has nothing to read a value through.
+    pub serving: Option<&'a super::aws_api::AwsAccess>,
 }
 
 /// Make ONE request, as `sending` states it.
@@ -240,6 +247,34 @@ pub async fn sent(sending: &Sending<'_>) -> Result<Answered, Refusal> {
         // it holds: a path it publishes nothing at is answered as that.
         super::runtime_api::Reached::NeverAnswered
         | super::runtime_api::Reached::Elsewhere => {}
+    }
+    // The EXTENSION SURFACE of the environment is answered by the host for the same reason: the
+    // loopback port an extension running in the sandbox publishes is no service of this
+    // emulator and nothing is signed for it, so what a handler reading a secret through it
+    // reaches is that extension ([`super::parameters_secrets_extension`]). It serves the read
+    // by calling the service that holds the value through `serving`, so a request made with no
+    // such seam reaches it nowhere.
+    if let Some(access) = sending.serving {
+        match super::parameters_secrets_extension::answered(
+            &super::parameters_secrets_extension::Serving {
+                access,
+                request: &super::runtime_api::Requested {
+                    method: &method,
+                    url: sending.url,
+                    headers: sending.headers,
+                    body: sending.body,
+                    sandbox: sending.sandbox,
+                },
+                within: sending.within,
+            },
+        )
+        .await
+        {
+            super::runtime_api::Reached::Answered(answered) => return Ok(answered),
+            // Every request that interface serves is answered; it holds none.
+            super::runtime_api::Reached::NeverAnswered
+            | super::runtime_api::Reached::Elsewhere => {}
+        }
     }
     let addressed = addressed(sending.url, sending.default_region)
         .or_else(|| {

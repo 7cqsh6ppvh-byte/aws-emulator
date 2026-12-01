@@ -414,6 +414,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .zip_bytes
                     .clone(),
                 layer_zips: crate::state::layer_archives(&resolved_config.layers),
+                layer_arns: crate::state::layer_version_arns(&resolved_config.layers),
                 payload: input.invoke_args.clone(),
                 // This operation carries neither member, so the run is given neither: a
                 // `ClientContext` and a `TenantId` reach a function only when the call that

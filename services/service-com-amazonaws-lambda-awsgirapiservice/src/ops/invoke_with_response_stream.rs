@@ -485,6 +485,7 @@ impl<Eng: Send + Sync + 'static> InvokeWithResponseStream<Eng> {
                 .zip_bytes
                 .clone(),
             layer_zips: crate::state::layer_archives(&resolved_config.layers),
+            layer_arns: crate::state::layer_version_arns(&resolved_config.layers),
             payload: payload.to_vec(),
             client_context,
             tenant_id: input.tenant_id.clone(),

@@ -681,6 +681,7 @@ impl<Eng: Send + Sync + 'static> FunctionUrlPlane<Eng> {
                 .zip_bytes
                 .clone(),
             layer_zips: crate::state::layer_archives(&resolved_config.layers),
+            layer_arns: crate::state::layer_version_arns(&resolved_config.layers),
             payload: self.event_for(target, incoming, ctx, &trace.header),
             // A function URL request carries no `ClientContext` and no `TenantId`: both are
             // members of the `Invoke` API, which this plane is not. Neither does it carry an

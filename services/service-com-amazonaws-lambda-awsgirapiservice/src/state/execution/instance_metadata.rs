@@ -731,6 +731,7 @@ mod tests {
             region: region.to_string(),
             architecture: "arm64".to_string(),
             restored_from_a_snapshot: false,
+            layers: Vec::new(),
         }
     }
 

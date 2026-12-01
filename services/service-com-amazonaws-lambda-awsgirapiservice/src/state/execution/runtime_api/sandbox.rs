@@ -48,6 +48,15 @@ pub struct FunctionFacts {
     /// ([`super::RESTORE_NEXT_PATH`]): an environment that was never restored has no restore
     /// phase, so that path is no route of its runtime API.
     pub restored_from_a_snapshot: bool,
+    /// The LAYER VERSIONS this execution environment mounted, as the function's configuration
+    /// names them ([`super::super::layer_version_arns`]).
+    ///
+    /// WHICH extensions the environment runs is what this says, because an extension is
+    /// delivered to an environment as a layer: the endpoint the AWS Parameters and Secrets
+    /// extension serves inside the environment is served exactly where that extension's own
+    /// layer is mounted ([`super::super::parameters_secrets_extension`]). Empty for an
+    /// environment that mounts none.
+    pub layers: Vec<String>,
 }
 
 /// ONE extension registered in this sandbox.
@@ -220,6 +229,7 @@ mod tests {
             region: "us-east-1".to_string(),
             architecture: "x86_64".to_string(),
             restored_from_a_snapshot: false,
+            layers: Vec::new(),
         }
     }
 

@@ -149,6 +149,10 @@ pub mod runtime_api;
 /// published at: the token a read presents, and the environment's own placement.
 pub mod instance_metadata;
 
+/// The EXTENSION SURFACE an environment that mounts the AWS Parameters and Secrets Lambda
+/// Extension serves inside itself, at the loopback port that extension publishes.
+pub mod parameters_secrets_extension;
+
 /// The TLS layer of the standard library a running Python handler imports, supplied beside
 /// the socket interface it is built on.
 pub mod guest_tls;
@@ -327,6 +331,23 @@ pub fn layer_archives(layers: &[super::FunctionLayer]) -> Vec<Arc<Vec<u8>>> {
         .iter()
         .take(MAX_RUN_LAYER_ARCHIVES)
         .filter_map(|layer| layer.zip_bytes.clone())
+        .collect()
+}
+
+/// The LAYER VERSIONS one function's configuration holds, in the order it names them, at
+/// most [`MAX_RUN_LAYER_ARCHIVES`] of them: the ARN of each, as the resolved configuration
+/// states it.
+///
+/// What the ARNs say that the archives beside them cannot is WHICH layer the environment
+/// mounted. A layer Lambda itself publishes ([`super::published_layers`]) is held here as no
+/// archive at all, so an execution environment that runs an extension Lambda publishes is
+/// recognised by the version it mounts and not by bytes.
+#[must_use]
+pub fn layer_version_arns(layers: &[super::FunctionLayer]) -> Vec<String> {
+    layers
+        .iter()
+        .take(MAX_RUN_LAYER_ARCHIVES)
+        .map(|layer| layer.arn.clone())
         .collect()
 }
 
@@ -788,6 +809,14 @@ pub struct Invocation {
     /// root, where a later layer's entry wins over an earlier one's. Shared rather than
     /// copied: a published layer version is immutable.
     pub layer_zips: Vec<Arc<Vec<u8>>>,
+    /// The ARNs of those same LAYERS, in the same order ([`layer_version_arns`]): WHICH layer
+    /// versions the execution environment mounted.
+    ///
+    /// It is what says which extensions the environment RUNS, because an extension is
+    /// delivered as a layer: an environment mounting the layer Lambda publishes the AWS
+    /// Parameters and Secrets extension as serves that extension's own endpoint inside itself
+    /// ([`parameters_secrets_extension`]). Empty for a function that mounts none.
+    pub layer_arns: Vec<String>,
     /// The event payload the caller sent.
     pub payload: Vec<u8>,
     /// The `ClientContext` the caller sent, already decoded from base64 to its JSON text.
@@ -1059,6 +1088,11 @@ pub async fn run_invocation(
         // Whether this environment was RESTORED FROM A SNAPSHOT, which is what decides
         // whether its runtime API has a restore phase to serve at all ([`runtime_api`]).
         restored_from_a_snapshot: invocation.restored_from_a_snapshot,
+        // WHICH layer versions this environment mounted, which is what says which EXTENSIONS
+        // it runs: an extension is delivered as a layer, and the endpoint one serves inside
+        // the environment is served only where that layer is mounted
+        // ([`parameters_secrets_extension`]).
+        layers: invocation.layer_arns.clone(),
     })
     // The METADATA SESSION it reads that service through is the ENVIRONMENT's, not this one
     // invocation's: a session token stays good for the lifetime it was issued for however many
@@ -2342,8 +2376,14 @@ pub(super) const LOG_STREAM_VARIABLE: &str = "AWS_LAMBDA_LOG_STREAM_NAME";
 const CREDENTIAL_VARIABLES: &[&str] = &[
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",
-    "AWS_SESSION_TOKEN",
+    SESSION_TOKEN_VARIABLE,
 ];
+
+/// The one of [`CREDENTIAL_VARIABLES`] that carries the SESSION TOKEN, named on its own
+/// because another interface of the execution environment reads the run's token through it:
+/// the extension surface authenticates a read against the very token the run was given
+/// ([`parameters_secrets_extension`]).
+const SESSION_TOKEN_VARIABLE: &str = "AWS_SESSION_TOKEN";
 
 /// What those three variables carry for one run: the TEMPORARY credentials of the session of
 /// the function's execution role this invocation's calls are signed as
@@ -2706,6 +2746,7 @@ mod tests {
             architecture: "x86_64".to_string(),
             zip_bytes: None,
             layer_zips: Vec::new(),
+            layer_arns: Vec::new(),
             payload: Vec::new(),
             client_context: None,
             tenant_id: None,

@@ -828,6 +828,7 @@ mod tests {
             timeout: 3,
             zip_bytes: None,
             layer_zips: Vec::new(),
+            layer_arns: Vec::new(),
             payload: br#"{"fail":true,"seq":0}"#.to_vec(),
             client_context: None,
             tenant_id: None,

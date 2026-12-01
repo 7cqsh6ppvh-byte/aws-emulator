@@ -437,6 +437,11 @@ aws-smithy-eventstream = "0.60"
 # or a query parameter's value is percent-encoded on the way into one
 # (`state::execution::rest_json`).
 percent-encoding = "2.3"
+# The QUERY of a request a handler makes to the extension surface of its own execution
+# environment (`state::execution::parameters_secrets_extension`), read with the maintained
+# reader of the `application/x-www-form-urlencoded` form a URL's query is written in — the
+# same reading the SDK's own signer applies to one. Already in this workspace's lock file.
+form_urlencoded = "1"
 # `generate_db_auth_token` is not an API call: the SDKs build the authentication token a
 # database login presents by SigV4-PRESIGNING a request in the client
 # (`state::execution::db_auth_token`). `aws-sigv4` is the SDK's own signer, in that
@@ -569,8 +574,8 @@ service-com-amazonaws-iot-awsiotservice = { workspace = true }
 # declare for it here.
 service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = true }
 # The token-minting tests read the query fields of a minted authentication token the way a
-# client reads them, with the same query-string reader the SDK's own signer uses.
-form_urlencoded = "1"
+# client reads them, with the same query-string reader the SDK's own signer uses — which is a
+# `[dependencies]` entry of its own, so there is nothing to declare for it here.
 # The secret a handler's own Secrets Manager call reads, mounted beside lambda on ONE engine:
 # the value, the key it is held under and the role policies that decide the read are written
 # with those services' own operations.
