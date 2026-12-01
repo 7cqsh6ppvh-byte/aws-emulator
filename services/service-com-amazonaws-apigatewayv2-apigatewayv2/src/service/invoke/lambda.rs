@@ -182,12 +182,32 @@ pub fn function_target(uri: &str) -> Option<FunctionTarget> {
     })
 }
 
-/// Run `target` with `payload` as its event, giving it `timeout` to answer.
+/// Run `target` with `payload` as its event, giving the gateway `timeout` to be answered in.
 ///
 /// The invocation is synchronous — "RequestResponse (default) – Invoke the function
 /// synchronously. Keep the connection open until the function returns a response or times
 /// out" — because the route's answer IS the function's answer, so there is nothing to serve
 /// until the run ends.
+///
+/// `timeout` bounds how long THIS GATEWAY WAITS, not how long the function is allowed to run:
+/// an invocation the gateway made is one Lambda performs to the end, and a run that overruns
+/// the deadline is "an integration that RAN and did not answer in time" (see the module docs)
+/// rather than one that was taken away mid-run. What the run does — the lines it logs, the
+/// calls its handler makes, the records it writes — is therefore there afterwards, exactly as
+/// it is for a caller that invoked the function itself, while the api answers the gateway's
+/// own refusal for an integration that produced no response in time
+/// ([`Unreached::TimedOut`]). The function's OWN `Timeout` is what bounds the run, and Lambda
+/// applies it.
+///
+/// So the call is made on a task of its own and only the WAIT for it is bounded: dropping the
+/// handle of a spawned task does not stop the task, while awaiting the call under a deadline
+/// here would drop the call itself and leave the run half-performed.
+///
+/// What that task may consume is bounded by the component that OWNS the run rather than by
+/// this wait: Lambda admits an invocation against its own run envelope before anything runs
+/// (`crate::state::execution` there, one permit per megabyte of the run's `MemorySize`), and
+/// the function's own `Timeout` ends it, so a caller that stops waiting cannot leave work
+/// growing behind it. The task holds nothing of this request and no lock of this service.
 pub async fn invoke_function(
     callback: &EmbeddedEmulator,
     target: &FunctionTarget,
@@ -199,8 +219,13 @@ pub async fn invoke_function(
         .function_name(&target.arn)
         .payload(::aws_smithy_types::Blob::new(payload))
         .send();
-    let answered = match ::tokio::time::timeout(timeout, call).await {
-        Ok(answered) => answered,
+    let running = ::tokio::spawn(call);
+    let answered = match ::tokio::time::timeout(timeout, running).await {
+        Ok(Ok(answered)) => answered,
+        // The invocation did not finish at all — nothing came back to tell a refusal from a
+        // run, so there is no function response to map and the api answers the class it
+        // answers every unreached function with.
+        Ok(Err(joined)) => return Err(Unreached::Refused(joined.to_string())),
         Err(_elapsed) => return Err(Unreached::TimedOut(timeout)),
     };
     let output = match answered {
