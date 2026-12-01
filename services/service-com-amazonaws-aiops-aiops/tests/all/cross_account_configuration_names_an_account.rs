@@ -321,7 +321,7 @@ fn rows() -> Vec<Row> {
     vec![
         // --- accepted: a complete ARN naming another account, in several forms ---
         Row {
-            case: "an empty list names no configuration at all",
+            case: "an empty list configures no cross-account access",
             entries: json!([]),
             refused: None,
         },
@@ -508,13 +508,14 @@ async fn a_stored_cross_account_configuration_names_another_account() {
             );
 
             // Accepted means STORED: both writes' lists are what a later read reports,
-            // and an empty list stores no configuration at all.
+            // the empty list included — a member the request carried is reported back
+            // whatever its size.
             let sent = row
                 .entries
                 .as_array()
                 .expect("every row sends a list")
                 .clone();
-            let want = (!sent.is_empty()).then_some(Value::Array(sent));
+            let want = Some(Value::Array(sent));
             let created_arn = created
                 .get("arn")
                 .and_then(Value::as_str)

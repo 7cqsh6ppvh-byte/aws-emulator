@@ -159,10 +159,16 @@ pub struct InvestigationGroup {
     pub role_arn: String,
     pub encryption_configuration: Option<EncryptionConfiguration>,
     pub retention_in_days: Option<i64>,
-    pub tag_key_boundaries: Vec<String>,
-    pub chatbot_notification_channel: BTreeMap<String, Vec<String>>,
+    /// `tagKeyBoundaries` as the last write that named it supplied it — `Some([])`
+    /// once a write cleared it, `None` only while no write ever named it.
+    pub tag_key_boundaries: Option<Vec<String>>,
+    /// `chatbotNotificationChannel`, stored the same way: present once a write
+    /// supplied one, the empty map included.
+    pub chatbot_notification_channel: Option<BTreeMap<String, Vec<String>>>,
     pub is_cloud_trail_event_history_enabled: Option<bool>,
-    pub cross_account_configurations: Vec<CrossAccountConfiguration>,
+    /// `crossAccountConfigurations`, stored the same way; the model admits the empty
+    /// list (`@length` 0..25), so an empty one is a configured value, not an absence.
+    pub cross_account_configurations: Option<Vec<CrossAccountConfiguration>>,
     /// The IAM resource policy document, present only once a Put stored one.
     pub policy: Option<String>,
     pub tags: BTreeMap<String, String>,
@@ -173,26 +179,33 @@ pub struct InvestigationGroup {
 }
 
 impl InvestigationGroup {
-    /// `chatbotNotificationChannel` as the wire shape wants it: omitted when the
-    /// group carries no channel at all.
+    // A read reports what the group stores. A collection member a write supplied is
+    // part of the group's configuration whatever its size — an empty collection is a
+    // value a caller chose, and it is what the model admits — so the reader reports
+    // the stored collection and a caller never has to tell "configured as empty"
+    // apart from "the member was omitted". Only a member no write ever supplied, and
+    // for which the service documents no default, has nothing to report and is absent.
+
+    /// `chatbotNotificationChannel` as the wire shape wants it: the stored channel
+    /// map, absent only while no write ever named one.
     pub fn chatbot_notification_channel_output(&self) -> Option<HashMap<String, Vec<String>>> {
-        (!self.chatbot_notification_channel.is_empty()).then(|| {
-            self.chatbot_notification_channel
+        self.chatbot_notification_channel.as_ref().map(|channel| {
+            channel
                 .iter()
                 .map(|(topic, configs)| (topic.clone(), configs.clone()))
                 .collect()
         })
     }
 
-    /// `tagKeyBoundaries`, omitted when none were ever set.
+    /// `tagKeyBoundaries`: the stored list, absent only while none was ever set.
     pub fn tag_key_boundaries_output(&self) -> Option<Vec<String>> {
-        (!self.tag_key_boundaries.is_empty()).then(|| self.tag_key_boundaries.clone())
+        self.tag_key_boundaries.clone()
     }
 
-    /// `crossAccountConfigurations`, omitted when none were ever set.
+    /// `crossAccountConfigurations`: the stored list, absent only while none was ever
+    /// set.
     pub fn cross_account_configurations_output(&self) -> Option<Vec<CrossAccountConfiguration>> {
-        (!self.cross_account_configurations.is_empty())
-            .then(|| self.cross_account_configurations.clone())
+        self.cross_account_configurations.clone()
     }
 
     /// Record that `principal` just changed this group.

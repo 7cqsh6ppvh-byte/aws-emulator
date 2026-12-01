@@ -393,18 +393,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .retention_in_days
                     .unwrap_or(crate::state::DEFAULT_RETENTION_IN_DAYS),
             ),
-            tag_key_boundaries: input.tag_key_boundaries.unwrap_or_default(),
+            // A collection member the request carries is stored EXACTLY as it came,
+            // the empty collection included: the caller configured it, so every later
+            // read reports it. A member the request omits is stored as nothing, and a
+            // read reports nothing for it — neither member documents a value the
+            // service applies in that case.
+            tag_key_boundaries: input.tag_key_boundaries,
             chatbot_notification_channel: input
                 .chatbot_notification_channel
-                .unwrap_or_default()
-                .into_iter()
-                .collect(),
+                .map(|channel| channel.into_iter().collect()),
             is_cloud_trail_event_history_enabled: Some(
                 input
                     .is_cloud_trail_event_history_enabled
                     .unwrap_or(crate::state::DEFAULT_CLOUD_TRAIL_EVENT_HISTORY_ENABLED),
             ),
-            cross_account_configurations: input.cross_account_configurations.unwrap_or_default(),
+            cross_account_configurations: input.cross_account_configurations,
             policy: None,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             created_by: principal.clone(),

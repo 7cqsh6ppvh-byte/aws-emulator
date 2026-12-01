@@ -1018,7 +1018,10 @@ async fn a_cross_account_source_role_must_name_another_account() {
                 .unwrap_or_default()
                 .to_string();
             let group = get_ok(&router, region, &arn, case).await;
-            let want = list.as_array().filter(|list| !list.is_empty());
+            // The list is reported back exactly as the request gave it, the empty list
+            // included: a collection the caller supplied is stored configuration
+            // whatever its size.
+            let want = list.as_array();
             assert_eq!(
                 group
                     .get("crossAccountConfigurations")
@@ -1089,6 +1092,14 @@ async fn a_cross_account_source_role_must_name_another_account() {
             assert_eq!(
                 status, 200,
                 "case {case:?} on update: expected 200, got {status} / {answer:?}"
+            );
+            let group = get_ok(&router, region, &arn, case).await;
+            assert_eq!(
+                group
+                    .get("crossAccountConfigurations")
+                    .and_then(Value::as_array),
+                list.as_array(),
+                "case {case:?} on update: expected the list stored as given, got {group:?}"
             );
             // Put the control back for the next row.
             update_in(

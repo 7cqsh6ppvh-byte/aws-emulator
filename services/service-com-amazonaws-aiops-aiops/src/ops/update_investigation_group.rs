@@ -319,12 +319,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         group.encryption_configuration = Some(crate::state::stored_encryption_configuration(
             input.encryption_configuration,
         ));
+        // A collection member the request carries replaces the stored one EXACTLY as
+        // it came, the empty collection included: clearing a member is a configuration
+        // the caller chose, so the stored value stays what the request said and every
+        // later read reports it rather than answering as if the member had never been
+        // named.
         if let Some(tag_key_boundaries) = input.tag_key_boundaries {
-            group.tag_key_boundaries = tag_key_boundaries;
+            group.tag_key_boundaries = Some(tag_key_boundaries);
         }
         if let Some(chatbot_notification_channel) = input.chatbot_notification_channel {
             group.chatbot_notification_channel =
-                chatbot_notification_channel.into_iter().collect();
+                Some(chatbot_notification_channel.into_iter().collect());
         }
         // `isCloudTrailEventHistoryEnabled` documents what the service does when the
         // request omits it — "The default is true." — so EVERY write of this group
@@ -338,7 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or(crate::state::DEFAULT_CLOUD_TRAIL_EVENT_HISTORY_ENABLED),
         );
         if let Some(cross_account_configurations) = input.cross_account_configurations {
-            group.cross_account_configurations = cross_account_configurations;
+            group.cross_account_configurations = Some(cross_account_configurations);
         }
         group.touch(&principal, modified_at);
 
