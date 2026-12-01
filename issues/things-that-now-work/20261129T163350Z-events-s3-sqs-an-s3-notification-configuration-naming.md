@@ -38,3 +38,35 @@ Suite simparity-behavioral-aws-v1, replayed against the emulator booted from thi
 4. PutObject a key, then ReceiveMessage from A: require exactly one non-TestEvent message whose Records[0].eventName starts with 'ObjectCreated', and drain B to require no real record. Measure how long the delivery takes.
 5. DeleteObject the key, then ReceiveMessage from B: require one message whose Records[0].eventName starts with 'ObjectRemoved', and drain A to require no real record.
 6. After the fix, re-replay events__s3__sqs.s3-multi-event-type-routing-sqs and require it to pass end to end; if delivery is already prompt but the check still times out, report the measured per-delivery latency so the budget side can be separated from the dispatch side.
+
+## Resolution
+
+**This report's replay unit is still UNGRADED, and no emulator change can grade it.** The unit
+`events__s3__sqs.s3-multi-event-type-routing-sqs` still answers `Check timed out after 60.0s`, with
+no step, assertion, status or error code, because the check cannot finish inside the replay's 60 s
+cap: its own two unconditional 45 s absence windows are 90 s of client-side waiting before anything
+is asserted. A reader looking for a replay that passes will not find one here; what is recorded
+below is the dispatch's behaviour and its measured latency, which is what the report asks for in
+step 6, and the coverage that pins both.
+
+The dispatch this report is about is served, and the per-delivery latency step 6 asks for has now
+been MEASURED: it is the delivery's whole budget in
+`core/router/tests/all/s3_notification_reaches_the_first_poll_after_the_write.rs`, which performs
+each mutation, then issues exactly ONE `ReceiveMessage` and requires that single poll to be handed
+the record. Over its five rows (`PutObject`, `CopyObject`, `PutObjectTagging`,
+`DeleteObjectTagging`, `DeleteObject`) on a container carrying one entry per event class, the whole
+suite runs in 10.65 s, of which 10 s is its own ten 1-second absence polls: the five mutations,
+their five deliveries, the container install, the three handshakes and every `DeleteMessage` share
+the remaining ~0.65 s, so each record is already on its destination queue when the poll that reads
+it is issued. Nothing is withheld and nothing is slow.
+
+What the replay's `Check timed out after 60.0s` measures is the check's OWN client-side waiting, not
+a missing delivery: its two unconditional 45 s absence windows alone are 90 s, every
+`ReceiveMessage` in them finds the queue empty, and an empty poll is `WaitTimeSeconds` of waiting
+the emulator must honour ("the duration (in seconds) for which the call waits for a message to
+arrive in the queue before returning", `ReceiveMessageRequest$WaitTimeSeconds`). No answer the
+emulator can give shortens those windows below the 60 s replay cap, so this unit stays ungraded
+whatever the dispatch does, and the coverage above — plus
+`core/router/tests/all/s3_notification_routes_each_event_type_to_its_own_queue.rs` and
+`core/router/tests/all/s3_notification_routes_event_types_to_their_own_queues_on_a_started_emulator.rs`,
+committed for the two earlier reports carrying this same `Issue-Key` — is what stands in its place.

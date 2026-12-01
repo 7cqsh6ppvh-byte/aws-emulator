@@ -51,7 +51,14 @@ const SOURCE_ARN_KEY: &str = "aws:SourceArn";
 
 /// The `Event` of the validation handshake a queue receives when it is attached as a
 /// destination: it carries no `Records` and is not an object event.
-const TEST_EVENT: &str = "s3:TestEvent";
+///
+/// `pub(crate)` here and on the request helpers, the container `Entry` and the `Mutation` below
+/// because the sibling suite
+/// [`crate::s3_notification_reaches_the_first_poll_after_the_write`] drives the same wiring and
+/// the same mutations against the same assembled router, and pins WHEN each publication is
+/// handed over rather than which entry it belongs to: one copy for both, so neither can drift
+/// from the way a client reaches this emulator.
+pub(crate) const TEST_EVENT: &str = "s3:TestEvent";
 
 /// How long a row waits for the asynchronous delivery of an object event, and how often it
 /// looks while waiting. Deliberately generous: this suite shares its host with the rest of the
@@ -112,7 +119,7 @@ fn authorization(service: &str) -> String {
 }
 
 /// One Amazon SQS call (`awsJson1_0`, `AmazonSQS.<Operation>`) that must be answered.
-async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -139,7 +146,7 @@ async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Va
 
 /// Dispatch one request against S3's REST surface, path-style, and assert the status the
 /// operation answers a success with.
-async fn s3_ok(
+pub(crate) async fn s3_ok(
     router: &MultiServiceRouter,
     case: &str,
     method: &str,
@@ -173,7 +180,7 @@ async fn s3_ok(
 
 /// A queue called `name` whose own access policy lets Amazon S3 publish `bucket`'s
 /// notifications to it: its url and the ARN Amazon SQS reports for it.
-async fn given_queue(
+pub(crate) async fn given_queue(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -225,16 +232,16 @@ fn grant(resource: &str, bucket: &str) -> String {
 
 /// One `QueueConfiguration` of a row's container: the `Id` it is recorded and reports records
 /// under, and the `Events` it is notified of.
-struct Entry {
-    id: &'static str,
-    events: &'static [&'static str],
+pub(crate) struct Entry {
+    pub(crate) id: &'static str,
+    pub(crate) events: &'static [&'static str],
 }
 
 /// `PUT /<bucket>?notification` with one `QueueConfiguration` per entry, each naming the queue
 /// of the same position. The elements are the ones S3's own model binds the list to
 /// (`smithy_query(query="shape",shape="NotificationConfiguration")`: `QueueConfigurations` ->
 /// `QueueConfiguration`, whose `QueueArn` is `Queue` and whose `Events` is `Event`).
-async fn put_notification(
+pub(crate) async fn put_notification(
     router: &MultiServiceRouter,
     case: &str,
     bucket: &str,
@@ -266,7 +273,7 @@ async fn put_notification(
 
 /// Which object mutation a beat performs, named by the `Event` value the change produces.
 #[derive(Debug, Clone, Copy)]
-enum Mutation {
+pub(crate) enum Mutation {
     /// `PutObject` — `s3:ObjectCreated:Put`.
     Put(&'static str),
     /// `CopyObject` — `s3:ObjectCreated:Copy`, from the first key to the second.
@@ -281,7 +288,7 @@ enum Mutation {
 
 impl Mutation {
     /// The key the change is made on, which is the key the record it owes names.
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Put(key)
             | Self::Copy(_, key)
@@ -292,7 +299,7 @@ impl Mutation {
     }
 
     /// Make the change against `bucket`, asserting the status the operation answers.
-    async fn perform(self, router: &MultiServiceRouter, case: &str, bucket: &str) {
+    pub(crate) async fn perform(self, router: &MultiServiceRouter, case: &str, bucket: &str) {
         // The copy source travels in a HEADER rather than in the body, which is what makes a
         // `PUT` of an object a `CopyObject` (`CopyObjectRequest$CopySource`).
         let source = match self {
