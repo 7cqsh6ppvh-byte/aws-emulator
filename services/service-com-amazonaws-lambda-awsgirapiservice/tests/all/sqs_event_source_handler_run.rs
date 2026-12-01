@@ -29,9 +29,15 @@
 //! The harness — the router with Lambda and Amazon SQS on one engine, the queue fixture, the
 //! function whose package runs and the waits for what the clock owes — is the shared one in
 //! `event_source_mappings.rs`, so every suite over this surface drives the same wire.
+//!
+//! The first suite MAKES the poll passes it observes ([`DrivenPolling`]) rather than waiting a
+//! span of its own choosing for the background loop to have made them: a pass has happened when
+//! the call that made it answers — every batch it took has been handed to the function, what the
+//! report left out has been deleted and what the attempt came to is recorded — so what the suite
+//! then reads is the state those passes left and not a bet on how fast the host runs.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -44,10 +50,9 @@ use service_com_amazonaws_lambda_awsgirapiservice::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
-    await_function_active, await_mapping_state, call, call_sqs, create_queue,
-    create_running_function, get_mapping, given_enabled_mapping, messages_held, queue_held,
-    queue_message_counts, router_with_queues, send_message, LOOK_AGAIN, MAPPINGS_URI,
-    STATE_DISABLED,
+    await_function_active, call, call_sqs, create_queue, create_running_function,
+    driven_router_with_queues, get_mapping, given_enabled_mapping, held_until, messages_held,
+    queue_held, queue_message_counts, router_with_queues, send_message, DrivenPolling, LOOK_AGAIN,
 };
 use crate::synchronous_invoke_run::package;
 
@@ -55,27 +60,46 @@ use crate::synchronous_invoke_run::package;
 /// `PUT /2015-03-31/functions/{FunctionName}/code`).
 const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
-/// The `VisibilityTimeout` every source queue below hides a delivered message for, and the
-/// `Timeout` of the function it maps onto: a queue only maps onto a function it outlasts, and
-/// a short window makes a message the handler did not process come back promptly.
+/// The `VisibilityTimeout` the dead-letter suite's source queue hides a delivered message for,
+/// and the `Timeout` of the function it maps onto: a queue only maps onto a function it
+/// outlasts, and a short window makes a message the handler did not process come back promptly.
 const VISIBILITY_TIMEOUT: i64 = 2;
+
+/// The same pair for the first suite, whose passes are its own: nothing there waits for a hold
+/// to lapse, so the span is stated with room for a handler's run on a loaded host instead of
+/// being kept short. A run cut off at the function's `Timeout` is an attempt that processed
+/// nothing, so a span the host can miss would decide what the queue is left holding.
+const ATTEMPT_SECONDS: i64 = 10;
+
+/// That same span as a [`Duration`]: the hold one delivery of such a queue takes, which is how
+/// far past the previous pass the next one is made.
+const ATTEMPT_SPAN: Duration = Duration::from_secs(ATTEMPT_SECONDS.unsigned_abs());
+
+/// How many passes a row of the first suite may take before the queue holds what the report
+/// named.
+///
+/// A count of PASSES and not a span: one pass takes every batch the waiting messages make,
+/// hands each to the function and deletes what the report left out, so a row needs one. The
+/// rest is room for a pass whose invocation did not get its share of the run capacity, each
+/// made past the hold the previous one took so a batch no attempt processed is waiting again.
+const PASSES_PER_ROW: u32 = 4;
 
 /// The marker a message body carries to be one the handler reports as unprocessed. Nothing in
 /// the emulator reads it: the handler reads it out of the record's own body.
 const POISON: &str = "poison";
 
-/// How long these suites watch the QUEUES for the state the clock owes them: a mapping's pass
-/// polling, invoking and deleting, a message no attempt processed coming back and being moved
-/// to the dead-letter queue, and a move task draining it. Every wait over a queue here is
-/// given this much room, the longest of them deciding it; the waits for what the CONTROL
-/// plane owes — a function going `Active`, a mapping settling into its state — keep the
-/// shared harness's own budget, since none of them waits on a queue.
+/// How long the dead-letter suite watches the QUEUES for the state the clock owes them: a
+/// message no attempt processed coming back and being moved to the dead-letter queue, and a
+/// move task draining it. Every wait over a queue there is given this much room, the longest
+/// of them deciding it; the waits for what the CONTROL plane owes — a function going `Active`,
+/// a mapping settling into its state — keep the shared harness's own budget, since none of
+/// them waits on a queue.
 ///
 /// The bound is PATIENCE, not a weakened expectation: every assertion below is unchanged.
 /// It is taken from what the EMULATOR itself allows ONE attempt rather than being picked
 /// here — the wait for a share of the run capacity ([`PERMIT_WAIT`]) and the wait for the
-/// run's own answer ([`HOST_WAIT_CEILING`]) — with room for the several passes a row waits
-/// for, because a whole-workspace test run shares its cores with every other suite.
+/// run's own answer ([`HOST_WAIT_CEILING`]) — with room for the several passes that suite
+/// waits for, because a whole-workspace test run shares its cores with every other suite.
 const WATCH_BUDGET: Duration = PERMIT_WAIT
     .saturating_add(HOST_WAIT_CEILING)
     .saturating_add(Duration::from_secs(30));
@@ -130,105 +154,25 @@ def lambda_handler(event, context):
     return {"processed": [record["messageId"] for record in event["Records"]]}
 "#;
 
-/// Every body the queue `url` addresses still holds, read through `ReceiveMessage` until it
-/// hands over nothing more.
-async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> BTreeSet<String> {
-    let mut bodies: BTreeSet<String> = BTreeSet::new();
-    let deadline = Instant::now() + WATCH_BUDGET;
-    while Instant::now() < deadline {
-        let (status, answered) = call_sqs(
-            router,
-            "ReceiveMessage",
-            &json!({
-                "QueueUrl": url,
-                "MaxNumberOfMessages": 10,
-                // Long enough that a message counted here is not handed over again while
-                // this loop reads the rest.
-                "VisibilityTimeout": 300,
-            }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: ReceiveMessage answered {status} {answered}"
-        );
-        let handed = answered["Messages"].as_array().cloned().unwrap_or_default();
-        if handed.is_empty() {
-            // Nothing visible right now. The queue holds nothing else once what it reports is
-            // accounted for by what this loop has taken.
-            let counts = queue_message_counts(router, case, url).await;
-            if usize::try_from(messages_held(counts)).unwrap_or(usize::MAX) <= bodies.len() {
-                break;
-            }
-            tokio::time::sleep(LOOK_AGAIN).await;
-            continue;
-        }
-        for message in handed {
-            bodies.insert(
-                message["Body"]
-                    .as_str()
-                    .unwrap_or_else(|| panic!("case {case:?}: a message with no Body"))
-                    .to_string(),
-            );
-        }
-    }
-    bodies
-}
-
-/// Pause the mapping `uuid` names and wait until it reports `Disabled`, so nothing competes
-/// with this test for the queue's messages: "when false, Lambda pauses polling and
-/// invocation".
-async fn pause_mapping(router: &MultiServiceRouter, case: &str, uuid: &str) {
-    let paused = call(
-        router,
-        "PUT",
-        &format!("{MAPPINGS_URI}/{uuid}"),
-        &json!({ "Enabled": false }),
-    )
-    .await;
-    assert_eq!(
-        paused.status,
-        202,
-        "case {case:?}: UpdateEventSourceMapping answered {} {}",
-        paused.status,
-        paused.text()
-    );
-    await_mapping_state(router, case, uuid, STATE_DISABLED).await;
-}
-
-/// Wait until the queue `url` addresses holds `expected` messages AND the mapping has
-/// reported `wanted` as a `LastProcessingResult`, answering what was last held and every
-/// distinct result reported on the way.
+/// Make a pass of every queue mapping of `driven`'s store and answer what the mapping `uuid`
+/// names reported for the attempt that pass made, when it made one.
 ///
-/// Both conditions are waited for together, and the results are collected as they are
-/// reported: a pass deletes the messages its attempt processed BEFORE it records what that
-/// attempt came to, and the pass after it is handed only the messages the report left behind —
-/// which is a different attempt reporting a different result. So an assertion about the
-/// attempt that CONSUMED the batch reads the results seen while the queue converged, rather
-/// than whatever the mapping happens to report once it has.
-async fn held_and_results(
+/// A pass is AWAITED, so by the time this answers the batches it took have been handed to the
+/// function, what each report left out has been deleted and what each attempt came to has been
+/// recorded — which is why the result is read right after it rather than watched for.
+///
+/// `at` is the instant the pass is made at: the passes after the first are made past the hold
+/// the one before them took, so a batch whose attempt never happened is the queue's to hand
+/// over again instead of still being held — which is what waiting that hold out would have
+/// achieved, without waiting for it.
+async fn pass_result(
     router: &MultiServiceRouter,
-    case: &str,
-    url: &str,
+    driven: &mut DrivenPolling,
     uuid: &str,
-    expected: u32,
-    wanted: &str,
-) -> (u32, Vec<String>) {
-    let deadline = Instant::now() + WATCH_BUDGET;
-    let mut seen: Vec<String> = Vec::new();
-    loop {
-        if let Some(result) = get_mapping(router, uuid).await.string("LastProcessingResult") {
-            if seen.last() != Some(&result) {
-                seen.push(result);
-            }
-        }
-        let held = queue_held(router, case, url).await;
-        let settled = held == expected && seen.iter().any(|result| result == wanted);
-        if settled || Instant::now() >= deadline {
-            return (held, seen);
-        }
-        tokio::time::sleep(LOOK_AGAIN).await;
-    }
+    at: SystemTime,
+) -> Option<String> {
+    driven.poll_once_at(at).await;
+    get_mapping(router, uuid).await.string("LastProcessingResult")
 }
 
 /// One message of a row: its body, and the `MessageGroupId` it is sent under when the queue is
@@ -265,6 +209,9 @@ fn queue_name(case: &str, fifo: bool) -> String {
 /// does — whatever message group each message belongs to.
 #[tokio::test]
 async fn a_partial_batch_report_deletes_every_message_it_does_not_name() {
+    // Every row RUNS handlers, so this suite takes the target's one invocation stream for as
+    // long as it does.
+    let _stream = crate::invoke_request_id::one_invocation_stream_at_a_time().await;
     let rows = [
         // The recorded shape: one FIFO message group whose FIRST message the handler will not
         // process, and two later messages of that SAME group that it does — those two are
@@ -381,9 +328,12 @@ async fn a_partial_batch_report_deletes_every_message_it_does_not_name() {
 
     for row in rows {
         let case = row.case;
-        let router = router_with_queues();
+        // The poll passes of this row's store are the row's own to make, so what is asserted
+        // below is the state the passes it made left behind rather than whatever a background
+        // loop had got to by an instant of this suite's choosing.
+        let (router, mut driven) = driven_router_with_queues();
         let function = format!("esm-report-fn-{}", case.replace(' ', "-"));
-        let mut attributes = json!({ "VisibilityTimeout": VISIBILITY_TIMEOUT.to_string() });
+        let mut attributes = json!({ "VisibilityTimeout": ATTEMPT_SECONDS.to_string() });
         if row.fifo {
             // A FIFO queue is created as one, and its sends carry no deduplication id, so the
             // queue derives one from the body ("ContentBasedDeduplication — enables
@@ -397,7 +347,7 @@ async fn a_partial_batch_report_deletes_every_message_it_does_not_name() {
             case,
             &function,
             &reporting_handler(),
-            VISIBILITY_TIMEOUT,
+            ATTEMPT_SECONDS,
             &json!({ "QUEUE_ARN": arn }),
         )
         .await;
@@ -419,17 +369,27 @@ async fn a_partial_batch_report_deletes_every_message_it_does_not_name() {
         }
 
         // The queue comes to hold exactly as many messages as the handler reported: the rest
-        // were deleted by the mapping, which is the observation the rule makes.
+        // were deleted by the mapping, which is the observation the rule makes. One pass takes
+        // every batch the waiting messages make — a message already waiting when a read opens
+        // is one that read is answered with — so the row is settled by the first pass, and
+        // every result each of them reported is collected on the way.
         let expected = u32::try_from(row.left_behind.len()).unwrap_or(u32::MAX);
-        let (held, results) = held_and_results(
-            &router,
-            case,
-            &url,
-            &uuid,
-            expected,
-            LAST_PROCESSING_RESULT_OK,
-        )
-        .await;
+        let mut held = u32::MAX;
+        let mut results: Vec<String> = Vec::new();
+        for pass in 0..PASSES_PER_ROW {
+            let lapsed = ATTEMPT_SPAN.saturating_mul(pass);
+            if let Some(result) =
+                pass_result(&router, &mut driven, &uuid, SystemTime::now() + lapsed).await
+            {
+                if results.last() != Some(&result) {
+                    results.push(result);
+                }
+            }
+            held = queue_held(&router, case, &url).await;
+            if held == expected && results.iter().any(|seen| seen == LAST_PROCESSING_RESULT_OK) {
+                break;
+            }
+        }
         assert_eq!(
             held, expected,
             "case {case:?}: the queue must be left holding the {} message(s) the report named, \
@@ -438,18 +398,20 @@ async fn a_partial_batch_report_deletes_every_message_it_does_not_name() {
         );
 
         // The attempt that consumed the batch reported itself as such. It is read from the
-        // results seen WHILE the deletions happened, because a later pass is handed only the
-        // messages the report left behind and reports what it made of those.
+        // results every pass reported, because a later pass is handed only the messages the
+        // report left behind and reports what it made of those.
         assert!(
             results.iter().any(|result| result == LAST_PROCESSING_RESULT_OK),
             "case {case:?}: the mapping must report {LAST_PROCESSING_RESULT_OK} for the attempt \
              that consumed part of its batch, saw {results:?}"
         );
 
-        // And the messages left are the ones the report NAMED, body for body — read after the
-        // mapping is paused, so nothing hands them over from under this reader.
-        pause_mapping(&router, case, &uuid).await;
-        let remaining = drain(&router, case, &url).await;
+        // And the messages left are the ones the report NAMED, body for body: what the queue
+        // HOLDS, as its own record of its messages. The messages a report named are hidden for
+        // the hold their delivery took — that is how each comes back for another attempt — so a
+        // consumer's `ReceiveMessage` could only hand them over after waiting that hold out,
+        // while the record says the same thing at every instant it is read.
+        let remaining: BTreeSet<String> = held_until(driven.engine(), &arn).into_keys().collect();
         let wanted: BTreeSet<String> = row
             .left_behind
             .iter()
