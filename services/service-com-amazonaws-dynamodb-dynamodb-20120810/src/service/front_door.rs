@@ -279,7 +279,7 @@ impl ErasedOperation for EndpointSurface {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            match unserved(req) {
+            let answered = match unserved(req) {
                 // The front door's own answers name the request they answered exactly as
                 // every other response of this service does; they carry no body checksum,
                 // because neither is a document of this API.
@@ -295,7 +295,12 @@ impl ErasedOperation for EndpointSurface {
                 // TARGET above, which is what it would be answered with — reported like
                 // every other document of this API.
                 None => super::reported(unknown_operation_response(req)),
-            }
+            };
+            // And, like every other response of this service, each of them tells a browser
+            // that sent it what it may read of the answer (`super::cross_origin`): what the
+            // endpoint's own surface answers is an HTTP response to a page as much as an
+            // operation's is.
+            super::cross_origin::stated(req, answered)
         })
     }
 

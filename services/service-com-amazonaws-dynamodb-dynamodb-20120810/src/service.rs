@@ -81,6 +81,16 @@
 //! stamped by [`reported`]: the request it answered (below) and the CRC-32 of its own body
 //! ([`body_checksum`]), which an SDK validates every DynamoDB response against.
 //!
+//! ## What a browser is told about an answer
+//!
+//! A request that states the address of the page it was sent from is a BROWSER's, and the
+//! answer to one carries the two cross-origin headers without which the browser hands the
+//! page neither the response nor the headers an SDK classifies a failure by — on a success
+//! exactly as on a refusal. That layer lives in [`cross_origin`] and, like the two reports
+//! above, is stamped wherever an answer is made: at the dispatch below for a response an
+//! operation produced, at the endpoint's own surface ([`front_door`]), and at the definition
+//! wrapper for every response produced ahead of an operation.
+//!
 //! ## Naming the request a response answers
 //!
 //! Every response AWS sends names the request it answered, in the response header the
@@ -168,6 +178,11 @@ mod body_checksum;
 /// served under, and what a target naming no bound operation is refused with.
 mod front_door;
 
+/// What this endpoint tells a BROWSER about an answer it gave a page: the cross-origin
+/// permission every response to a request that states an origin carries, stamped at the
+/// layers below every response passes through.
+mod cross_origin;
+
 /// Which bulk-operation targets the table this service routes through binds — read back at
 /// the layer that routes them, because a target missing from it is answered as an operation
 /// this endpoint does not have.
@@ -226,6 +241,21 @@ fn reported(
     resp: aws_smithy_runtime_api::http::Response,
 ) -> aws_smithy_runtime_api::http::Response {
     body_checksum::with_body_checksum_header(with_request_id_header(resp))
+}
+
+/// One answer of this service as a client reads it off the wire: what the response reports
+/// about itself ([`reported`]), the media type the REQUEST named this endpoint's API under
+/// ([`front_door::announced`]), and what a BROWSER is told about reading it
+/// ([`cross_origin::stated`]).
+///
+/// The three statements every layer that has both the request and the rendered response in
+/// hand makes, in one place, so a response an operation produced and a response produced
+/// ahead of one cannot state a different set of them.
+fn answering(
+    req: &aws_smithy_runtime_api::http::Request,
+    resp: aws_smithy_runtime_api::http::Response,
+) -> aws_smithy_runtime_api::http::Response {
+    cross_origin::stated(req, front_door::announced(req, reported(resp)))
 }
 
 /// The error code this service answers an input-constraint violation with: the
@@ -1376,7 +1406,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // its query-string presentation never looked at ([`request_signature`], which
             // words every other signature fault at the refusal seam instead).
             if let Some(refusal) = request_signature::two_forms_refusal(req) {
-                return front_door::announced(req, reported(refusal));
+                return answering(req, refusal);
             }
             // The REGION gate, ahead of every operation: DynamoDB is reached through a
             // REGIONAL endpoint, and a Region the account has not turned on serves it
@@ -1387,7 +1417,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // request reached, not of the operation it named
             // ([`crate::state::region_is_enabled_for_account`]).
             if let Some(refusal) = region_refusal(&*self.engine, ctx) {
-                return front_door::announced(req, reported(refusal));
+                return answering(req, refusal);
             }
             // `override_operation` returns this type only for a request the routing
             // table can serve, so the lookup below resolves; a request that cannot be
@@ -1399,7 +1429,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                 .ok()
                 .and_then(|key| Some((key, svc.definition().routing_table().get(key)?)));
             let Some((operation, op)) = routed else {
-                return reported(front_door::unknown_operation_response(req));
+                return answering(req, front_door::unknown_operation_response(req));
             };
             // DESERIALIZATION precedes every later layer, and the BODY is where it starts:
             // bytes that are not one complete JSON object are no body of this protocol at
@@ -1431,7 +1461,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                     if let Some(refusal) =
                         request_layer::serialization_refusal(svc, req, prose.as_ref())
                     {
-                        return front_door::announced(req, reported(refusal));
+                        return answering(req, refusal);
                     }
                     req
                 }
@@ -1443,7 +1473,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                 // its clauses in, which the scope below is not entered for yet.
                 request_layer::BodyReading::Invalid(violations) => {
                     if let Some(message) = body_violation_refusal(operation, req, violations) {
-                        return front_door::announced(req, reported(validation_refusal(message)));
+                        return answering(req, validation_refusal(message));
                     }
                     req
                 }
@@ -1454,7 +1484,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // ([`attribute_value_members`]). Every other value keeps the codec's own refusal,
             // which the dispatch below raises.
             if let Some(message) = attribute_value_members::enveloped_refusal(operation, req) {
-                return front_door::announced(req, reported(validation_refusal(message)));
+                return answering(req, validation_refusal(message));
             }
             // And the same rules over every OTHER position an attribute value stands in,
             // which state the fact alone rather than an envelope of a member's own
@@ -1463,7 +1493,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // codec names the union rather than the rule, or reads one of several datatypes
             // and serves a request AWS refuses \u2014 so it is answered while the body is in hand.
             if let Some(message) = attribute_value_members::value_refusal(operation, req) {
-                return front_door::announced(req, reported(validation_refusal(message)));
+                return answering(req, validation_refusal(message));
             }
             // What serving this request TAKES is measured around the operation's own run,
             // which is the elapsed time its latency series reports
@@ -1566,7 +1596,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // and the writes a condition turned down, settled under the store's lock and
             // published with it released ([`crate::state::request_outcome_metrics`]).
             crate::state::publish_pending_request_outcomes(&*self.engine);
-            front_door::announced(req, reported(answered))
+            answering(req, answered)
         })
     }
 
@@ -2471,24 +2501,34 @@ const AUTHENTICATION_REFUSAL: StatedAuthenticationRefusal = StatedAuthentication
     missing_credential: None,
 };
 
-/// The `com-amazonaws-dynamodb-dynamodb-20120810` emulated service: the generated [`ServiceDefinition`] plus
-/// the behavioral seams this file owns.
+/// The generated entry as this service holds it: the model-derived half, with its three
+/// framework-level error renderers wrapped OUTERMOST in what a browser is told about reading
+/// such a response ([`cross_origin`]), inside that so a response no operation produced still
+/// names the request it answers, inside that the layer that states an authentication refusal
+/// in this service's own codes ([`AUTHENTICATION_REFUSAL`]), and INSIDE both the AUDITED
+/// routing table every request this service serves is resolved through
+/// ([`management_events`]).
 ///
-/// Generic over the engine type `Eng` so this file names no concrete engine; the
-/// router builds one shared engine and hands it to `new`.
-pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    /// The generated entry, with its three framework-level error renderers wrapped so a
-    /// response no operation produced still names the request it answers, inside that the
-    /// layer that states an authentication refusal in this service's own codes
-    /// ([`AUTHENTICATION_REFUSAL`]), and INSIDE both the AUDITED routing table every
-    /// request this service serves is resolved through ([`management_events`]).
-    entry: RequestIdEnvelopeDefinition<
+/// Named once here rather than spelled at the field and at the constructor, because the
+/// nesting IS the layering: a layer added or re-ordered is one edit.
+type StatedEntry<Eng> = cross_origin::CrossOriginStatedDefinition<
+    RequestIdEnvelopeDefinition<
         request_signature::FaultStatedDefinition<
             AuthenticationRefusalDefinition<
                 management_events::AuditedDefinition<crate::ServiceDefinition<Eng>>,
             >,
         >,
     >,
+>;
+
+/// The `com-amazonaws-dynamodb-dynamodb-20120810` emulated service: the generated [`ServiceDefinition`] plus
+/// the behavioral seams this file owns.
+///
+/// Generic over the engine type `Eng` so this file names no concrete engine; the
+/// router builds one shared engine and hands it to `new`.
+pub struct EmulatedService<Eng: Send + Sync + 'static> {
+    /// The generated entry, wrapped layer by layer ([`StatedEntry`]).
+    entry: StatedEntry<Eng>,
     /// The dispatch `override_operation` hands back, which carries the served
     /// operation's clause form into [`Service::override_refusal`] and names the request
     /// on the response. Held on the service because that seam returns a borrow of
@@ -2510,24 +2550,28 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // management-event recorder (see [`management_events`]).
         let audited = management_events::audited_table(&engine);
         Self {
-            entry: RequestIdEnvelopeDefinition::reporting(
-                // The SIGNATURE-fault layer is outside the credential one, because it
-                // answers the refusals that are about the REQUEST's signature material and
-                // leaves the identity failures — a key id that resolves to no credential —
-                // to the layer below it.
-                request_signature::FaultStatedDefinition::new(AuthenticationRefusalDefinition::new(
-                    // The audited table is the INNERMOST wrapper, so every layer that
-                    // resolves an operation for a request — the router, this service's own
-                    // dispatch, the envelope wrappers around it — reaches the audited
-                    // operation, and no request can be served by a path that records
-                    // nothing.
-                    management_events::AuditedDefinition::new(
-                        crate::ServiceDefinition::new(Arc::clone(&engine)),
-                        audited,
+            entry: cross_origin::CrossOriginStatedDefinition::new(
+                RequestIdEnvelopeDefinition::reporting(
+                    // The SIGNATURE-fault layer is outside the credential one, because it
+                    // answers the refusals that are about the REQUEST's signature material and
+                    // leaves the identity failures — a key id that resolves to no credential —
+                    // to the layer below it.
+                    request_signature::FaultStatedDefinition::new(
+                        AuthenticationRefusalDefinition::new(
+                            // The audited table is the INNERMOST wrapper, so every layer that
+                            // resolves an operation for a request — the router, this service's own
+                            // dispatch, the envelope wrappers around it — reaches the audited
+                            // operation, and no request can be served by a path that records
+                            // nothing.
+                            management_events::AuditedDefinition::new(
+                                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                                audited,
+                            ),
+                            AUTHENTICATION_REFUSAL,
+                        ),
                     ),
-                    AUTHENTICATION_REFUSAL,
-                )),
-                reported,
+                    reported,
+                ),
             ),
             clause_form_scope: OperationScopedClauseForm { engine },
             endpoint_surface: front_door::EndpointSurface,
@@ -2620,7 +2664,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // A request the endpoint's own surface owns never reaches this seam:
         // `override_operation` is asked first and claims it there.
-        Some(reported(front_door::unknown_operation_response(req)))
+        Some(answering(req, front_door::unknown_operation_response(req)))
     }
 
     fn override_framework_error(

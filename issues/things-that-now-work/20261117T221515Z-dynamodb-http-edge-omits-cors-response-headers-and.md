@@ -41,6 +41,21 @@ Traces: dynamodb-http-origin-header-carries-cors-allow-origin#task#2.
 Cause 1 — ListTables with an Origin header: expected headers access-control-allow-origin='*' and access-control-expose-headers='x-amzn-RequestId,x-amzn-ErrorType,x-amzn-ErrorMessage,Date,smithy-protocol' on the 400 response; actual both missing (status 400 matched).
 Cause 2 — ListTables with an Origin header: expected 200 with TableNames=[] and the same two headers; actual 403 with TableNames and both headers missing.
 
+## Status after the fix
+
+Cause 1 is fixed: every response of this endpoint — whichever layer produced it, success or
+error — now carries the two cross-origin headers when the request states an `Origin`
+(`services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/service/cross_origin.rs`).
+
+Cause 2 is NOT fixed and cannot be fixed from a service crate: the 403 is the CORE's, not
+this service's. `refuse_cross_site_browsers`
+(`vendor/smithy-server-runtime/src/multi_service_router.rs`) refuses every request carrying
+an `Origin` header before any operation runs, and `vendor/` is read-only here. Serving such a
+request needs that core guard to stop treating the presence of an `Origin` as grounds for
+refusal (deciding on the browser's unforgeable `Sec-Fetch-Site`, and/or admitting a request
+whose SigV4 signature verifies, which a cross-site page cannot produce). The refusal itself
+is unchanged by this fix; it merely became legible to the page that sent it.
+
 ## Steps to Reproduce
 1. Replay fixture dynamodb-http-origin-header-carries-cors-allow-origin (task#1 and task#2) against the emulator.
 2. POST to the DynamoDB endpoint with X-Amz-Target: DynamoDB_20120810.ListTables, a valid sigv4 signature and an 'Origin: https://example.com' header; observe HTTP 403 instead of 200 with TableNames=[].
