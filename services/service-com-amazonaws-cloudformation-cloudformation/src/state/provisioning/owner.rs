@@ -360,12 +360,19 @@ impl Owner {
     /// the ones the declaration carries rather than about every setting of the type
     /// ([`dynamodb_table::readiness`]). `None` means the declaration is not known here, and
     /// an arm that reads it then holds to whatever that service reports about the resource.
+    ///
+    /// `putting_back` is whether the deployment asking is putting a configuration BACK rather
+    /// than deploying one a client submitted
+    /// ([`super::StackProvenance::putting_back`]): a resource that is itself a STACK is judged
+    /// against it, since a child that rolled its own failed update back is already in the
+    /// configuration a put-back asks for ([`nested_stack::readiness`]).
     pub(super) async fn readiness(
         self,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         region: &str,
         physical_resource_id: &str,
         declared: Option<&Value>,
+        putting_back: bool,
     ) -> Result<Readiness, Refusal> {
         match self {
             Self::Builtin(provisioner) => {
@@ -492,7 +499,13 @@ impl Owner {
             // `CreateStack` answers as soon as the stack's creation has STARTED, so the
             // parent's resource is held open until CloudFormation reports the child settled.
             Self::NestedStack => {
-                Box::pin(nested_stack::readiness(ctx, region, physical_resource_id)).await
+                Box::pin(nested_stack::readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                    putting_back,
+                ))
+                .await
             }
             // `RotateSecret` answers while the rotation it started is still in flight, so
             // the resource is held open until the owning service reports the secret settled

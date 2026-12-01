@@ -313,6 +313,12 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // resource, so it is read off the resource it created rather than computed here.
         EKS_ADDON | EKS_NODEGROUP => &["Arn"],
         SSM_ASSOCIATION => &[SSM_ASSOCIATION_ID_ATTRIBUTE],
+        // A resource policy publishes the two values Systems Manager computes for it — the id
+        // it minted and the hash of the version in force — which are the properties its schema
+        // marks read-only.
+        crate::state::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY => {
+            crate::state::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY_ATTRIBUTES
+        }
         // A patch baseline publishes the id Systems Manager minted for it, which is also what
         // its `Ref` returns.
         crate::state::provisioning::ssm_patch_baseline::SSM_PATCH_BASELINE => {
@@ -890,6 +896,11 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         MQ_CONFIGURATION => &["Arn", "Id", MQ_CONFIGURATION_REVISION_ATTRIBUTE],
         EVENTS_RULE => &["Arn"],
         EVENTS_EVENT_BUS => EVENTS_EVENT_BUS_ATTRIBUTES,
+        // A parameter publishes the two properties of it a read answers: its `Type` and its
+        // `Value`. The others are ones its schema marks write-only
+        // ([`write_only_properties`]) — the description, the pattern a value must match and the
+        // tier it is stored in all travel to `PutParameter` and are answered by no attribute —
+        // so a read naming one of them is a read of an attribute the type does not have.
         SSM_PARAMETER => &["Type", "Value"],
         STEP_FUNCTIONS_ACTIVITY => &["Arn", "Name"],
         STEP_FUNCTIONS_STATE_MACHINE => &["Arn", "Name"],
@@ -1107,6 +1118,22 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW
         || resource_type
             == crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TARGET
+        // ...and so is a TASK registered with one: `RegisterTaskWithMaintenanceWindow` takes no
+        // identifier for the task either and answers the `WindowTaskId` it minted, the handle
+        // `GetMaintenanceWindowTask`, `UpdateMaintenanceWindowTask` and
+        // `DeregisterTaskFromMaintenanceWindow` each take beside the window.
+        || resource_type
+            == crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TASK
+        // An OpsItem is one more: `CreateOpsItem` takes the operational issue's own title,
+        // description and source and no identifier at all, and answers the `oi-…` `OpsItemId`
+        // it minted — the handle `GetOpsItem` and `UpdateOpsItem` each take, and what this
+        // type's `Ref` returns.
+        || resource_type == crate::state::provisioner::ssm_ops_items::SSM_OPS_ITEM
+        // A resource policy is one more: `PutResourcePolicy` takes the resource the policy is
+        // on and the document, no identifier, and answers the `PolicyId` it minted — the handle
+        // every later put and the delete each take beside that resource.
+        || resource_type
+            == crate::state::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY
         // A PATCH BASELINE is one more: `CreatePatchBaseline` takes the `Name` the baseline
         // is CALLED by and the patches it approves, no identifier at all, and answers the
         // `pb-…` `BaselineId` Systems Manager minted — the handle `GetPatchBaseline`,
@@ -3128,6 +3155,19 @@ pub fn unsupported_attribute_reason(resource_type: &str, attribute: &str) -> Str
     format!("Requested attribute {attribute} does not exist in schema for {resource_type}")
 }
 
+/// What CloudFormation says about an `Fn::GetAtt` naming a property the type's schema HAS but
+/// marks WRITE-ONLY: "Attribute '<attribute>' does not exist." Fixed text around the attribute
+/// the template asked for.
+///
+/// A DIFFERENT sentence from the one above, because it is a different fact: the schema carries
+/// the property, so nothing can be said about it not being in the schema — what does not exist
+/// is the ATTRIBUTE, the property being an input the create carries and no value any read
+/// answers ([`write_only_properties`]). The name alone, and no type: the type is not what the
+/// author has to change.
+pub fn write_only_attribute_reason(attribute: &str) -> String {
+    format!("Attribute '{attribute}' does not exist.")
+}
+
 /// Every resource of `template` whose declaration reads an attribute the resource it names
 /// does not publish, as `(the resource named, the attribute read)` keyed by the resource whose
 /// declaration reads it.
@@ -3362,6 +3402,12 @@ fn is_not_an_attribute_of_the_type(
     let Some(resource) = scope.resources.get(logical_id) else {
         return false;
     };
+    // A property the type's schema marks WRITE-ONLY is no attribute of the type whatever the
+    // resource's own record happens to carry ([`super::write_only_properties`]): it travels to
+    // the create and is answered by no read, so a read of it can never resolve.
+    if super::is_write_only_property(&resource.resource_type, attribute) {
+        return true;
+    }
     if publishes_attribute(&resource.attributes, attribute) {
         return false;
     }

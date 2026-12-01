@@ -1166,9 +1166,12 @@ pub(crate) fn return_values(
         // "Ref returns the event bus name"; Fn::GetAtt: Arn, Name
         // ([`EVENTS_EVENT_BUS_ATTRIBUTES`]).
         EVENTS_EVENT_BUS => (name.to_string(), event_bus_attributes(region, name)),
-        // "Ref returns the name of the parameter"; Fn::GetAtt: Type, Value — the two
-        // required properties of the declaration, which is what the parameter Systems
-        // Manager holds carries.
+        // "Ref returns the name of the parameter"; Fn::GetAtt: Type, Value — the two properties
+        // of a parameter a read of it answers. The others the declaration may carry are
+        // members the type's schema marks WRITE-ONLY
+        // ([`crate::state::template::write_only_properties`]): its description, its allowed
+        // pattern and its tier each travel to `PutParameter` and are an attribute of nothing,
+        // so a read of one can never resolve.
         SSM_PARAMETER => {
             for attribute in ["Type", "Value"] {
                 if let Some(declared) = properties
@@ -1177,6 +1180,22 @@ pub(crate) fn return_values(
                 {
                     attributes.insert(attribute.to_string(), declared);
                 }
+            }
+            (name.to_string(), attributes)
+        }
+        // "Ref returns the policy id"; Fn::GetAtt: PolicyHash, PolicyId — the two values
+        // Systems Manager computes for a stored policy. That service MINTS both: the id when
+        // it stores the policy, and the hash per VERSION of it, so each stands in
+        // ([`service_assigned_document`]) until `super::provisioning` has stored the policy and
+        // re-pointed them at what that service really answered.
+        crate::state::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY => {
+            for attribute in
+                crate::state::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY_ATTRIBUTES
+            {
+                attributes.insert(
+                    (*attribute).to_string(),
+                    service_assigned_document(name, attribute),
+                );
             }
             (name.to_string(), attributes)
         }

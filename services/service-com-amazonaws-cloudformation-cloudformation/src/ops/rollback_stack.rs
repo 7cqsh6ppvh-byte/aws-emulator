@@ -267,7 +267,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // have to be put back or deleted.
                 stack.region.clone(),
                 operation_id,
-                stack.provenance(),
+                // This deployment PUTS BACK the configuration the stack's resources already
+                // carried, which is what says a nested stack resting in the status its own
+                // rollback left is in the state being asked for
+                // ([`crate::state::provisioning::StackProvenance::putting_back`]).
+                crate::state::provisioning::StackProvenance {
+                    putting_back: true,
+                    ..stack.provenance()
+                },
                 work,
                 // The records the stack HOLDS, which is the set a discarding rollback
                 // reports a deletion of.

@@ -40,8 +40,9 @@ fn computed_attributes(resource_type: &str) -> BTreeMap<String, String> {
         resource_type: resource_type.to_string(),
         properties: ::serde_json::json!({
             "Engine": "aurora-mysql",
-            // The two required properties of an `AWS::SSM::Parameter`, which are also
-            // the two values that type publishes.
+            // The two required properties of an `AWS::SSM::Parameter`, which are also the two
+            // values that type publishes — the `Description` beside them is write-only
+            // ([`crate::state::template::write_only_properties`]).
             "Type": "String",
             "Value": "a-value",
             // The stream an `AWS::DynamoDB::Table` enables, which is what makes that type

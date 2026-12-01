@@ -981,6 +981,22 @@ pub struct StackProvenance {
     /// Read off the stack with the store locked ([`super::StoredStack::provenance`]), like
     /// every other member here, so the walk judges the waits the operation really opened.
     pub gated_by_signals: BTreeSet<String>,
+    /// Whether this deployment PUTS BACK a configuration the stack's resources already
+    /// carried — the rollback of a failed operation, the resumption of one, the revert of a
+    /// failed update — rather than deploying a configuration a client submitted.
+    ///
+    /// It is what says, of a resource that is itself a STACK, whether a child resting in the
+    /// status its OWN rollback left is the state being asked for: a nested stack whose update
+    /// failed rolls itself back to the configuration it had, so a parent putting that same
+    /// configuration back finds the child already in it
+    /// ([`nested_stack::readiness`]) — while a parent deploying a client's revision over such
+    /// a child is asking for something the child has not come up in, which fails the parent's
+    /// resource.
+    ///
+    /// Set by the operations that drive a stack's own rollback (`settle_due_rollbacks`,
+    /// `RollbackStack`, `ContinueUpdateRollback`); `false` for every deployment of a submitted
+    /// template, which is what `CreateStack`, `UpdateStack` and `ExecuteChangeSet` deploy.
+    pub putting_back: bool,
 }
 
 /// Whether THIS deployment is what puts back a resource whose change it could not carry
@@ -2034,6 +2050,13 @@ pub async fn advance_stabilisations_in(
                                 region,
                                 &barrier.physical_resource_id,
                                 declared.as_ref(),
+                                // A wait is only ever opened where the owning service really
+                                // STARTED the work and has not finished it, so what this asks
+                                // about is that work — never a state the resource was already
+                                // resting in, which is the question
+                                // [`StackProvenance::putting_back`] answers at the probe a
+                                // put-back makes itself.
+                                false,
                             ))
                             .await
                         }
@@ -3201,6 +3224,11 @@ pub async fn reconcile(
                                     region,
                                     &resource.physical_resource_id,
                                     Some(&resource.properties),
+                                    // Whether this deployment is putting a configuration
+                                    // BACK, which decides what a resource already resting in
+                                    // the state its own rollback left means
+                                    // ([`StackProvenance::putting_back`]).
+                                    stack.putting_back,
                                 ))
                                 .await
                             }

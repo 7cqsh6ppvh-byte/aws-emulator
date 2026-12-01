@@ -28,7 +28,9 @@
 //! Only a plan's ADDITIONS fail the validation, and only those whose name the template
 //! states: a resource whose name CloudFormation generates is unique by construction, and one
 //! the plan MODIFIES or REMOVES already exists because the stack has it. Nor does a name fail
-//! it for a type whose owning service VERSIONS its resources ([`owning_service_versions`]): a
+//! it for a type whose owning service VERSIONS its resources ([`owning_service_versions`]), or
+//! whose resource that service ALWAYS holds and a deployment OVERWRITES
+//! ([`owning_service_overwrites`]): a
 //! create that mints a new revision under a name already in use is a create that can be
 //! carried out. The question is put
 //! to the service that OWNS the type, through the same in-process read drift detection asks
@@ -240,7 +242,7 @@ pub fn named_resources(
     template::provision(template, &scope, &mut budget)
         .into_iter()
         .filter(|provisioned| states_its_name(template, provisioned))
-        .filter(|provisioned| !owning_service_versions(&provisioned.resource_type))
+        .filter(|provisioned| !name_in_use_is_no_obstacle(&provisioned.resource_type))
         .map(|provisioned| NamedResource {
             logical_id: provisioned.logical_id,
             resource_type: provisioned.resource_type,
@@ -277,6 +279,29 @@ fn states_its_name(template: &Template, provisioned: &StoredResource) -> bool {
 fn owning_service_versions(resource_type: &str) -> bool {
     resource_type == template::BATCH_JOB_DEFINITION
         || resource_type == template::ECS_TASK_DEFINITION
+}
+
+/// Whether the resource a declaration of `resource_type` asks for is one the owning service
+/// ALWAYS holds, which the deployment OVERWRITES rather than creates.
+///
+/// Such a resource exists before any stack declared it and goes on existing after the stack is
+/// deleted: "services map a `SettingId` object to a setting value … you can't create a new
+/// `SettingId`, but you can overwrite the default value" — so an
+/// `AWS::SSM::ServiceSetting` is deployed through `UpdateServiceSetting` and deleted through
+/// `ResetServiceSetting` ([`super::provisioner::ssm_service_settings`]). A read that reports
+/// the resource therefore establishes nothing about what the deployment would do: it reports
+/// the value in force, which is exactly what the declaration is there to change, and refusing
+/// the operation for it would make the type undeployable.
+fn owning_service_overwrites(resource_type: &str) -> bool {
+    resource_type == super::provisioner::ssm_service_settings::SSM_SERVICE_SETTING
+}
+
+/// Whether a name the owning service already holds a resource under is no obstacle to the
+/// create this stage is about — either because that service VERSIONS the resources of the type
+/// ([`owning_service_versions`]) or because the resource is one it always holds and the
+/// deployment overwrites ([`owning_service_overwrites`]).
+fn name_in_use_is_no_obstacle(resource_type: &str) -> bool {
+    owning_service_versions(resource_type) || owning_service_overwrites(resource_type)
 }
 
 /// The resources a DEPLOYMENT would CREATE whose physical name its template STATES: what

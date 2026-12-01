@@ -404,6 +404,37 @@ pub const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: crate::state::provisioner::ssm_documents::SSM_DOCUMENT,
         required: &["Content"],
     },
+    // `AWS::SSM::MaintenanceWindowTask`: `RegisterTaskWithMaintenanceWindow` declares
+    // `WindowId`, `TaskArn` and `TaskType` required — there is no task without the window it
+    // belongs to, the thing it runs and the kind of task it is.
+    RequiredProperties {
+        resource_type: crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TASK,
+        required: &["TaskArn", "TaskType", "WindowId"],
+    },
+    // `AWS::SSM::OpsItem`: `CreateOpsItem` declares `Description`, `Source` and `Title`
+    // required — an operational work item is what it says, where it came from and what it is
+    // called.
+    RequiredProperties {
+        resource_type: crate::state::provisioner::ssm_ops_items::SSM_OPS_ITEM,
+        required: &["Description", "Source", "Title"],
+    },
+    // `AWS::SSM::ResourcePolicy`: `PutResourcePolicy` declares `ResourceArn` and `Policy`
+    // required — the resource the policy is on and the document itself — so a declaration
+    // stating either alone describes no policy that could be stored.
+    RequiredProperties {
+        resource_type: crate::state::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY,
+        required: &["Policy", "ResourceArn"],
+    },
+    // `AWS::SSM::ServiceSetting`: `UpdateServiceSetting` declares `SettingId` and
+    // `SettingValue` required, which the type publishes as `Id` and `Value` — the setting to
+    // overwrite and the value to put in force.
+    RequiredProperties {
+        resource_type: crate::state::provisioner::ssm_service_settings::SSM_SERVICE_SETTING,
+        required: &[
+            crate::state::provisioner::ssm_service_settings::SETTING_ID_PROPERTY,
+            "Value",
+        ],
+    },
     // `AWS::SNS::Subscription`: `Subscribe` declares `TopicArn` and `Protocol` required —
     // there is no subscription without the topic it is on and the protocol it is delivered
     // over.

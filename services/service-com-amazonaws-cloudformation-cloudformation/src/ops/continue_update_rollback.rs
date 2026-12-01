@@ -356,6 +356,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 against,
                 crate::state::provisioning::StackProvenance {
                     reapplied: part_changed,
+                    // ...and this deployment PUTS BACK the configuration the stack's
+                    // resources already carried
+                    // ([`crate::state::provisioning::StackProvenance::putting_back`]).
+                    putting_back: true,
                     ..stack.provenance()
                 },
                 // The role the resumed rollback's own calls are made under: the one in

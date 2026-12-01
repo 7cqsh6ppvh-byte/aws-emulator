@@ -675,6 +675,24 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TARGET => {
             &["ResourceType", "WindowId"]
         }
+        // A maintenance window TASK is in the same position: `WindowId` addresses the task
+        // rather than being a value of it, and `TaskType` is a member of the register and of no
+        // update (`UpdateMaintenanceWindowTask` takes what the task runs, its targets and the
+        // concurrency it is held to), so a declaration restating either asks for a different
+        // task.
+        crate::state::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TASK => {
+            &["TaskType", "WindowId"]
+        }
+        // An OpsItem belongs to the SOURCE its create stated: `Source` is a member of
+        // `CreateOpsItem` and of no member of `UpdateOpsItem`, so a declaration restating it
+        // asks for a different item.
+        crate::state::provisioner::ssm_ops_items::SSM_OPS_ITEM => &["Source"],
+        // A resource policy is the policy OF the resource its `ResourceArn` names: that ARN
+        // addresses the policy rather than being a value of it — every put and the delete take
+        // it — so a declaration naming another resource asks for a different policy.
+        crate::state::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY => {
+            &["ResourceArn"]
+        }
         // An Amplify UI Builder component, form or theme belongs to the app environment its
         // `AppId` and `EnvironmentName` name: both are URI labels of every call on one — the
         // create included — and that service publishes no call that moves an entity to another

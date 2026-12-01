@@ -716,15 +716,39 @@ impl Provisioner {
             // documents and managed nodes rather than the associations between them — so the
             // type is not taggable and no tags are propagated to one.
             Self::SsmAssociation => create_ssm_association(ctx, region, resource).await,
-            // `AWS::SSM::MaintenanceWindow` takes its own `Tags` property as a member of the
-            // create itself, and `AWS::SSM::MaintenanceWindowTarget` publishes no `Tags`
-            // property at all — Systems Manager tags the WINDOW, not the targets registered
-            // with it — so neither type has tags propagated to it here.
+            // `AWS::SSM::MaintenanceWindow` publishes `Tags` as the `[{Key, Value}]` list most
+            // types do, which is the shape `CreateMaintenanceWindow`'s own `Tags` member takes,
+            // so a window a stack creates carries the tags CloudFormation gives it beside the
+            // ones the declaration asks for. `AWS::SSM::MaintenanceWindowTarget` publishes no
+            // `Tags` property at all — Systems Manager tags the WINDOW, not the targets
+            // registered with it — so no tags are propagated to one.
             Self::SsmMaintenanceWindow => {
-                create_ssm_maintenance_window(ctx, region, resource).await
+                create_ssm_maintenance_window(ctx, region, resource, propagated).await
             }
             Self::SsmMaintenanceWindowTarget => {
                 create_ssm_maintenance_window_target(ctx, region, resource).await
+            }
+            // `AWS::SSM::MaintenanceWindowTask` publishes no `Tags` property either — Systems
+            // Manager tags the WINDOW, not the tasks registered with it — so no tags are
+            // propagated to one.
+            Self::SsmMaintenanceWindowTask => {
+                create_ssm_maintenance_window_task(ctx, region, resource).await
+            }
+            // `AWS::SSM::OpsItem` publishes `Tags` as the `[{Key, Value}]` list most types do,
+            // which is the shape `CreateOpsItem`'s own `Tags` member takes, so an OpsItem a
+            // stack creates carries the tags CloudFormation gives it beside the ones the
+            // declaration asks for.
+            Self::SsmOpsItem => {
+                ssm_ops_items::create_ssm_ops_item(ctx, region, resource, propagated).await
+            }
+            // Neither `AWS::SSM::ResourcePolicy` nor `AWS::SSM::ServiceSetting` publishes a
+            // `Tags` property: a policy on a resource and an account-level setting are no
+            // taggable resources of that service, so no tags are propagated to either.
+            Self::SsmResourcePolicy => {
+                ssm_resource_policies::create_ssm_resource_policy(ctx, region, resource).await
+            }
+            Self::SsmServiceSetting => {
+                ssm_service_settings::create_ssm_service_setting(ctx, region, resource).await
             }
             // `AWS::SSM::Document` publishes `Tags` as the `[{Key, Value}]` list most types
             // do, which is the shape `CreateDocument`'s own `Tags` member takes, so a

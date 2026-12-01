@@ -485,6 +485,31 @@ impl Provisioner {
             Self::SsmMaintenanceWindowTarget => {
                 describe_ssm_maintenance_window_target(ctx, region, resource).await
             }
+            // ...and of the TASK, which that service does publish a read of, addressed by the
+            // window and the task id the record carries.
+            Self::SsmMaintenanceWindowTask => {
+                describe_ssm_maintenance_window_task(ctx, region, resource).await
+            }
+            // Systems Manager's own read of the OpsItem the stack created, by the id it minted
+            // for it.
+            Self::SsmOpsItem => {
+                ssm_ops_items::describe_ssm_ops_item(ctx, region, physical_resource_id).await
+            }
+            // The policy is read out of the listing of the resource it is on, which only the
+            // record carries, by the id the put minted for it.
+            Self::SsmResourcePolicy => {
+                ssm_resource_policies::describe_ssm_resource_policy(ctx, region, resource).await
+            }
+            // Systems Manager's own read of the setting, by the setting id — this resource's
+            // physical id.
+            Self::SsmServiceSetting => {
+                ssm_service_settings::describe_ssm_service_setting(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
             // Systems Manager's own read of the document the stack created, by the name it was
             // created under.
             Self::SsmDocument => {

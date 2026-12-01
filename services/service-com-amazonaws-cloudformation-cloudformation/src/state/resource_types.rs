@@ -96,7 +96,12 @@ use super::provisioner::redshift_snapshot_copy_grants::REDSHIFT_SNAPSHOT_COPY_GR
 use super::provisioner::redshift_serverless::{
     REDSHIFT_SERVERLESS_NAMESPACE, REDSHIFT_SERVERLESS_SNAPSHOT, REDSHIFT_SERVERLESS_WORKGROUP,
 };
-use super::provisioner::ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TARGET;
+use super::provisioner::ssm_maintenance_windows::{
+    SSM_MAINTENANCE_WINDOW_TARGET, SSM_MAINTENANCE_WINDOW_TASK,
+};
+use super::provisioner::ssm_ops_items::SSM_OPS_ITEM;
+use super::provisioner::ssm_resource_policies::SSM_RESOURCE_POLICY;
+use super::provisioner::ssm_service_settings::SSM_SERVICE_SETTING;
 use super::provisioning::sagemaker_studio::SAGEMAKER_SPACE;
 use super::provisioning::ec2_ipam::{EC2_IPAM, EC2_IPAM_POOL, EC2_IPAM_SCOPE};
 use super::provisioning::s3files_resources::{
@@ -1175,9 +1180,20 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // publishes beside the window itself and which this emulator registers in that service
     // (`super::provisioner::ssm_maintenance_windows`).
     SSM_MAINTENANCE_WINDOW_TARGET,
+    // ...and the task such a window runs, which the resource reference publishes beside them
+    // and which this emulator registers in that service too.
+    SSM_MAINTENANCE_WINDOW_TASK,
+    // The operational work item of OpsCenter, created in that service
+    // (`super::provisioner::ssm_ops_items`).
+    SSM_OPS_ITEM,
     "AWS::SSM::Parameter",
     "AWS::SSM::PatchBaseline",
     "AWS::SSM::ResourceDataSync",
+    // The resource-based policy a Systems Manager resource carries, stored in that service
+    // (`super::provisioner::ssm_resource_policies`), and the account-level setting an `Id`
+    // names, put in force there (`super::provisioner::ssm_service_settings`).
+    SSM_RESOURCE_POLICY,
+    SSM_SERVICE_SETTING,
     // AWS Systems Manager Quick Setup. The configuration manager a template declares is
     // created in that service (`super::provisioner::ssm_quicksetup_configuration_managers`),
     // which is where its definitions are deployed from.

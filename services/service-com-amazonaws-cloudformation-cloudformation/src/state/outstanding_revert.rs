@@ -80,7 +80,14 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
             provisioning::reconcile(
                 ctx,
                 &owed.region,
-                &owed.provenance,
+                // This deployment PUTS BACK the configuration the stack's resources already
+                // carried, which is what says a nested stack resting in the status its own
+                // rollback left is in the state being asked for
+                // ([`provisioning::StackProvenance::putting_back`]).
+                &provisioning::StackProvenance {
+                    putting_back: true,
+                    ..owed.provenance.clone()
+                },
                 outstanding.previous.clone(),
                 &outstanding.applied,
                 // A rollback puts back a configuration this stack already deployed, so

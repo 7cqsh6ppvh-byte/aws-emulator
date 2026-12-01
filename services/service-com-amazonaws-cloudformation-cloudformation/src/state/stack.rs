@@ -877,7 +877,8 @@ impl StoredStack {
     ///
     /// Reported in CloudFormation's own words for an attribute a type's schema does not
     /// declare ([`template::unsupported_attribute_reason`]), around the type of the resource
-    /// the read names, since no resource is what went wrong.
+    /// the read names — or, for a property that schema HAS and marks write-only, in the
+    /// sentence it words for that ([`template::write_only_attribute_reason`]).
     pub fn unknown_output_attribute_failure(&self) -> Option<String> {
         self.unknown_output_attribute_failure_over(&self.current_resources())
     }
@@ -1232,20 +1233,7 @@ impl StoredStack {
         named: &str,
         attribute: &str,
     ) -> String {
-        let record = resources
-            .iter()
-            .find(|resource| resource.logical_id == named);
-        let answered = record
-            .filter(|resource| {
-                provisioning::custom_resource::is_custom_resource(&resource.resource_type)
-            })
-            .and_then(|_| {
-                self.stabilisations
-                    .iter()
-                    .filter(|barrier| barrier.logical_id == named)
-                    .find_map(|barrier| barrier.provider_request.as_ref())
-            });
-        match answered {
+        match self.provider_request_for(resources, named) {
             Some(request) => provisioning::custom_resource::vendor_response_missing_attribute(
                 attribute,
                 &self.stack_id,
@@ -1256,11 +1244,50 @@ impl StoredStack {
             // which is the type of the resource the read names; a `GetAtt` naming a logical id
             // the stack holds no record for cannot reach here, since only an attribute of a
             // resource the scope KNOWS is judged ([`template::unresolved_attributes`]).
-            None => template::unsupported_attribute_reason(
-                record.map(|resource| resource.resource_type.as_str()).unwrap_or_default(),
-                attribute,
-            ),
+            //
+            // A property the schema HAS and marks WRITE-ONLY is reported in the OTHER sentence
+            // CloudFormation words for an unresolvable read
+            // ([`template::write_only_attribute_reason`]): nothing can be said about such a
+            // property not being in the schema — what does not exist is the attribute.
+            None => {
+                let resource_type = self.record_type(resources, named);
+                if template::is_write_only_property(resource_type, attribute) {
+                    return template::write_only_attribute_reason(attribute);
+                }
+                template::unsupported_attribute_reason(resource_type, attribute)
+            }
         }
+    }
+
+    /// The PROVIDER REQUEST in flight for the resource `named`, where that resource is a
+    /// CUSTOM RESOURCE: the request whose answer is what an `Fn::GetAtt` on one resolves
+    /// against, which is what makes a read of it the provider's answer being short of a member
+    /// rather than an attribute the type does not have.
+    fn provider_request_for(
+        &self,
+        resources: &[StoredResource],
+        named: &str,
+    ) -> Option<&provisioning::custom_resource::ProviderRequest> {
+        resources
+            .iter()
+            .find(|resource| resource.logical_id == named)
+            .filter(|resource| {
+                provisioning::custom_resource::is_custom_resource(&resource.resource_type)
+            })
+            .and_then(|_| {
+                self.stabilisations
+                    .iter()
+                    .filter(|barrier| barrier.logical_id == named)
+                    .find_map(|barrier| barrier.provider_request.as_ref())
+            })
+    }
+
+    /// The TYPE of the record `named`, or the empty string where the records carry none.
+    fn record_type<'a>(&self, resources: &'a [StoredResource], named: &str) -> &'a str {
+        resources
+            .iter()
+            .find(|resource| resource.logical_id == named)
+            .map_or("", |resource| resource.resource_type.as_str())
     }
 
     /// The declarations of the deployment in flight as the PRE-DEPLOYMENT property validation
@@ -3869,6 +3896,10 @@ impl StoredStack {
                 .filter(|barrier| !self.barrier_satisfied(barrier))
                 .map(|barrier| barrier.logical_id().to_string())
                 .collect(),
+            // ...and a deployment deploys a configuration a client submitted unless the
+            // operation driving the stack's own ROLLBACK says it is putting one BACK
+            // ([`provisioning::StackProvenance::putting_back`]).
+            putting_back: false,
         }
     }
 

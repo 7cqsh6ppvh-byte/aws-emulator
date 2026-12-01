@@ -1270,6 +1270,34 @@ pub(super) enum Provisioner {
     /// ([`ssm_maintenance_windows`]).
     SsmMaintenanceWindow,
     SsmMaintenanceWindowTarget,
+    /// `AWS::SSM::MaintenanceWindowTask`: one task registered with such a window, which
+    /// `RegisterTaskWithMaintenanceWindow` registers, `UpdateMaintenanceWindowTask` changes
+    /// and `DeregisterTaskFromMaintenanceWindow` removes. Its identity is the `WindowTaskId`
+    /// that service MINTS, for the reason its two siblings' are
+    /// ([`ssm_maintenance_windows`]).
+    SsmMaintenanceWindowTask,
+    /// `AWS::SSM::OpsItem`: an operational work item of AWS Systems Manager OpsCenter, which
+    /// `CreateOpsItem` creates, `UpdateOpsItem` changes and `DeleteOpsItem` removes.
+    ///
+    /// Its identity is the `OpsItemArn` that service built around the `oi-…` `OpsItemId` it
+    /// MINTED — the create takes the issue's own title, description and source and no
+    /// identifier at all — which is why `template::identity_is_service_assigned` names the type
+    /// ([`ssm_ops_items`]).
+    SsmOpsItem,
+    /// `AWS::SSM::ResourcePolicy`: the resource-based policy a Systems Manager resource
+    /// carries, which `PutResourcePolicy` stores and `DeleteResourcePolicy` removes.
+    ///
+    /// Its identity is the `PolicyId` that service MINTS, and every call that changes or
+    /// removes the policy carries the `PolicyHash` of the version in force
+    /// ([`ssm_resource_policies`]).
+    SsmResourcePolicy,
+    /// `AWS::SSM::ServiceSetting`: the account-level setting an `Id` names, whose value
+    /// `UpdateServiceSetting` overwrites and `ResetServiceSetting` puts back.
+    ///
+    /// The setting's identity is the `SettingId` the declaration states — "you can't create a
+    /// new `SettingId`, but you can overwrite the default value" — so nothing of that
+    /// identifier is Systems Manager's to mint ([`ssm_service_settings`]).
+    SsmServiceSetting,
     /// `AWS::SSM::Document`: a document of AWS Systems Manager — a command document, a
     /// runbook, a session document — which `CreateDocument` creates under the name the stack
     /// decided, `UpdateDocument` adds a new version to and `DeleteDocument` removes.
@@ -2175,6 +2203,12 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TARGET => {
             Some(Provisioner::SsmMaintenanceWindowTarget)
         }
+        ssm_maintenance_windows::SSM_MAINTENANCE_WINDOW_TASK => {
+            Some(Provisioner::SsmMaintenanceWindowTask)
+        }
+        ssm_ops_items::SSM_OPS_ITEM => Some(Provisioner::SsmOpsItem),
+        ssm_resource_policies::SSM_RESOURCE_POLICY => Some(Provisioner::SsmResourcePolicy),
+        ssm_service_settings::SSM_SERVICE_SETTING => Some(Provisioner::SsmServiceSetting),
         ssm_documents::SSM_DOCUMENT => Some(Provisioner::SsmDocument),
         STEP_FUNCTIONS_ACTIVITY => Some(Provisioner::StepFunctionsActivity),
         SCHEDULER_SCHEDULE_GROUP => Some(Provisioner::SchedulerScheduleGroup),
@@ -2974,6 +3008,33 @@ impl Provisioner {
             }
             Self::SsmMaintenanceWindowTarget => {
                 delete_ssm_maintenance_window_target(ctx, region, resource).await
+            }
+            // A TASK is addressed the same way its sibling target is: by the window it belongs
+            // to and the id the register minted for it, both of which only the record carries.
+            Self::SsmMaintenanceWindowTask => {
+                delete_ssm_maintenance_window_task(ctx, region, resource).await
+            }
+            // An OpsItem is removed by the id inside the identifier the stack published, which
+            // `DeleteOpsItem` takes ([`ssm_ops_items`]).
+            Self::SsmOpsItem => {
+                ssm_ops_items::delete_ssm_ops_item(ctx, region, physical_resource_id).await
+            }
+            // A resource policy is addressed by the resource it is on, the id the put minted
+            // and the hash of the version in force; only the record carries the first two, so
+            // that delete takes the record.
+            Self::SsmResourcePolicy => {
+                ssm_resource_policies::delete_ssm_resource_policy(ctx, region, resource).await
+            }
+            // Deleting a service setting is putting the service team's own default back
+            // (`ResetServiceSetting`), addressed by the setting id, which is this resource's
+            // physical id.
+            Self::SsmServiceSetting => {
+                ssm_service_settings::delete_ssm_service_setting(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
             }
             // A document is addressed by its name, which is this resource's physical id.
             Self::SsmDocument => delete_ssm_document(ctx, region, physical_resource_id).await,
@@ -3913,9 +3974,23 @@ mod eks_cluster_workloads;
 /// ([`super::template::replacement_properties`] reads which of them are create-only).
 pub(in crate::state) mod s3_table_buckets;
 mod ssm_associations;
+/// The two readings every per-type arm here needs about one declaration and the answer the
+/// owning service gave it — the request a declaration describes, and the identifier that
+/// service minted — which the AWS Systems Manager arms below share.
+mod declared_requests;
+use declared_requests::*;
 /// The AWS Systems Manager MAINTENANCE WINDOW arms: visible to the rest of this service's
-/// state because both types' own NAMES live here, beside the arms that provision them.
+/// state because all three types' own NAMES live here, beside the arms that provision them.
 pub(in crate::state) mod ssm_maintenance_windows;
+/// The AWS Systems Manager OpsCenter arm: the OpsItem an `AWS::SSM::OpsItem` declares. Visible
+/// to the rest of this service's state for the same reason — the type's own NAME lives here.
+pub(in crate::state) mod ssm_ops_items;
+/// The AWS Systems Manager RESOURCE POLICY arm, beside the type's own name and the attributes
+/// it publishes, which the return-value catalogue keys its entry for the type by.
+pub(in crate::state) mod ssm_resource_policies;
+/// The AWS Systems Manager SERVICE SETTING arms, beside the type's own name and the property
+/// its identity is read from, which the naming rules key their entry for the type by.
+pub(in crate::state) mod ssm_service_settings;
 /// The AWS Systems Manager DOCUMENT arms: visible to the rest of this service's state because
 /// the type's own NAME lives here, beside the arms that provision it.
 pub(in crate::state) mod ssm_documents;

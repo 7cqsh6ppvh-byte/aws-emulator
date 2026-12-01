@@ -535,16 +535,27 @@ fn is_absent(refusal: &Refusal) -> bool {
 /// still being worked on, a `*_COMPLETE` that is not a rollback is the stack as the
 /// declaration asked for it, and a `*_FAILED` or a rollback is a child that did not come up —
 /// which fails the parent's resource rather than holding it until the window runs out.
+///
+/// `putting_back` is what that last reading turns on. A nested stack whose own update failed
+/// rolls ITSELF back to the configuration it had, which is what `UPDATE_ROLLBACK_COMPLETE`
+/// says it is in: so for the parent's own ROLLBACK — which asks for exactly that
+/// configuration ([`super::StackProvenance::putting_back`]) — the child is already in the
+/// state being asked for and the parent's resource is put back, while for a parent deploying a
+/// revision a client submitted it is a child that did not come up in the state asked for. That
+/// is what makes a failure inside a nesting roll every level above it back rather than parking
+/// the ancestors in a rollback nothing could carry out: each level rolls its own update back,
+/// and the level above it finds the configuration it was putting back already in force.
 pub(super) async fn readiness(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     physical_resource_id: &str,
+    putting_back: bool,
 ) -> Result<Readiness, Refusal> {
     let (status, reason) = reported_status(ctx, region, physical_resource_id).await?;
     if status.ends_with(IN_PROGRESS_SUFFIX) {
         return Ok(Readiness::Pending(status));
     }
-    if settled_as_asked(&status) {
+    if settled_as_asked(&status) || (putting_back && rolled_itself_back(&status)) {
         return Ok(Readiness::Ready);
     }
     Ok(Readiness::Failed(embedded_failure(
@@ -552,6 +563,18 @@ pub(super) async fn readiness(
         &status,
         reason.as_deref(),
     )))
+}
+
+/// Whether a settled status is the one a stack that rolled ITS OWN failed update back rests
+/// in — the configuration in force before that update, which is the configuration a parent
+/// putting its own update back is asking the child for.
+///
+/// Only the COMPLETED rollback of an update: a rollback that could not be carried out
+/// (`UPDATE_ROLLBACK_FAILED`) left the child's resources part-changed, which is no
+/// configuration a parent asked for, and a create that rolled back (`ROLLBACK_COMPLETE`)
+/// is a child that never came up at all.
+fn rolled_itself_back(status: &str) -> bool {
+    status == crate::state::status::UPDATE_ROLLBACK_COMPLETE
 }
 
 /// The attributes this type publishes once the nested stack is up: ONE per output the child

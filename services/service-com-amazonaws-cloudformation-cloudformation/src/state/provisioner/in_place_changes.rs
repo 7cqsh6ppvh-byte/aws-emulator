@@ -102,6 +102,38 @@ impl Provisioner {
             Self::SsmDocument => update_ssm_document(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateMaintenanceWindowTask` changes a registered task where it stands,
+            // addressed by the window and the id the register minted, so a changed declaration
+            // reaches that service as a change to the same task.
+            Self::SsmMaintenanceWindowTask => {
+                ssm_maintenance_windows::update_ssm_maintenance_window_task(
+                    ctx, region, resource, declared,
+                )
+                .await
+                .map(Some)
+            }
+            // `UpdateOpsItem` changes the OpsItem the id already names, so a changed
+            // declaration reaches OpsCenter as a change to the same item.
+            Self::SsmOpsItem => {
+                ssm_ops_items::update_ssm_ops_item(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            // `PutResourcePolicy` is the one call that stores a policy, so it is this type's
+            // update as well as its create: the declared document becomes a new VERSION of the
+            // policy the id already names, under the hash of the version in force.
+            Self::SsmResourcePolicy => {
+                ssm_resource_policies::update_ssm_resource_policy(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
+            // `UpdateServiceSetting` is the one call that puts a value in force for a setting,
+            // so it is this type's update as well as its create.
+            Self::SsmServiceSetting => {
+                ssm_service_settings::update_ssm_service_setting(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             // `UpdateGroup` "updates any of the properties for precedence, IAM role, or
             // description" of a group the pool already holds, so a changed declaration of
             // those reaches Amazon Cognito through it — while the two members that make the

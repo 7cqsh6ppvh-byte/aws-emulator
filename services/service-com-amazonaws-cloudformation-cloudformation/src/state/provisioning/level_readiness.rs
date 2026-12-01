@@ -92,6 +92,10 @@ pub(super) async fn settle(
                     region,
                     &pending.physical_resource_id,
                     Some(&pending.declared),
+                    // This level's resources were just CREATED by this walk, so there is no
+                    // previous configuration anything could be put back to
+                    // ([`super::StackProvenance::putting_back`]).
+                    false,
                 ))
                 .await
             }
