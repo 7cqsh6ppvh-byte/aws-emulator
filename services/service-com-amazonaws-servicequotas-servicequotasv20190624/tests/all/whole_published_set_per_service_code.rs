@@ -58,9 +58,9 @@ struct Row {
     description: Option<&'static str>,
     /// `(PeriodValue, PeriodUnit)` where AWS publishes a window for the quota.
     period: Option<(i64, &'static str)>,
-    /// `(MetricName, Service dimension)` where AWS publishes a usage series for the
-    /// quota.
-    metric: Option<(&'static str, &'static str)>,
+    /// `(MetricName, Service dimension, Resource dimension)` where AWS publishes a usage
+    /// series for the quota.
+    metric: Option<(&'static str, &'static str, &'static str)>,
 }
 
 /// A row published with neither a window nor a usage series.
@@ -120,10 +120,14 @@ const ROWS: &[Row] = &[
         1_000.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum number of instances that you can register in a Region using the same \
+             service.",
+        ),
     ),
     // The web FETCH tool's query rate, the second row of a code whose catalog carried
-    // one: measured in queries per second rather than counted.
+    // one: measured in queries per second rather than counted, with the sentence that
+    // names its own tool.
     row(
         "bedrock-websearch",
         "L-C4E07D49",
@@ -131,13 +135,15 @@ const ROWS: &[Row] = &[
         10.0,
         "Count/Second",
         true,
-        None,
+        Some(
+            "The maximum number of Bedrock Web Fetch Tool queries per second in this account \
+             in the current region.",
+        ),
     ),
     // The ONE metered row of this table, and the whole published set of a code that
     // published nothing: a count of resources in use, so it carries the window those
-    // counts are published over and the `AWS/Usage` series they are read from. The
-    // `Resource` dimension of that series is not citable, so the metric publishes the
-    // dimensions that are and no `Resource` at all.
+    // counts are published over and the `AWS/Usage` series they are read from, dimensions
+    // and all.
     Row {
         service_code: "cloudwatchpredictions",
         quota_code: "L-58896C49",
@@ -145,9 +151,12 @@ const ROWS: &[Row] = &[
         value: 500.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of CloudWatch Anomaly Detection models allowed per AWS \
+             account.",
+        ),
         period: Some((5, "MINUTE")),
-        metric: Some(("ResourceCount", "CloudWatch")),
+        metric: Some(("ResourceCount", "CloudWatch", "AnomalyDetector")),
     },
     // A CodeCatalyst plane published as FIXED, where most rows of this table are
     // adjustable: the flag is the quota's own published fact.
@@ -169,7 +178,8 @@ const ROWS: &[Row] = &[
         false,
         None,
     ),
-    // The two campaign planes of ONE Amazon Connect instance, each with its own limit.
+    // The two campaign planes of ONE Amazon Connect instance, each with its own limit and
+    // its own sentence, which this service publishes without a closing period.
     row(
         "connect-campaigns",
         "L-31C1321D",
@@ -177,7 +187,10 @@ const ROWS: &[Row] = &[
         500.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum total number of campaigns that an AWS account can configure per \
+             Connect instance",
+        ),
     ),
     row(
         "connect-campaigns",
@@ -186,7 +199,10 @@ const ROWS: &[Row] = &[
         50.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of active campaigns that an AWS account can configure per \
+             Connect instance",
+        ),
     ),
     // DataBrew's account planes beside its per-dataset one: the two RULESET planes are
     // published under codes of their own, with the limits of their own planes.
@@ -327,7 +343,7 @@ async fn a_published_row_carries_every_member_aws_publishes_under_its_code() {
             ),
         }
         match row.metric {
-            Some((metric_name, usage_service)) => {
+            Some((metric_name, usage_service, usage_resource)) => {
                 assert_eq!(
                     (
                         quota["UsageMetric"]["MetricNamespace"].as_str(),
@@ -336,6 +352,7 @@ async fn a_published_row_carries_every_member_aws_publishes_under_its_code() {
                         quota["UsageMetric"]["MetricDimensions"]["Service"].as_str(),
                         quota["UsageMetric"]["MetricDimensions"]["Class"].as_str(),
                         quota["UsageMetric"]["MetricDimensions"]["Type"].as_str(),
+                        quota["UsageMetric"]["MetricDimensions"]["Resource"].as_str(),
                     ),
                     (
                         Some("AWS/Usage"),
@@ -344,17 +361,10 @@ async fn a_published_row_carries_every_member_aws_publishes_under_its_code() {
                         Some(usage_service),
                         Some("None"),
                         Some("Resource"),
+                        Some(usage_resource),
                     ),
                     "case {case}: expected the series the quota's usage is published in, got \
                      {quota}"
-                );
-                // A dimension the catalog cannot cite is absent rather than guessed: a
-                // client reading the series resolves no metric instead of the wrong one.
-                assert!(
-                    quota["UsageMetric"]["MetricDimensions"]
-                        .get("Resource")
-                        .is_none(),
-                    "case {case}: an uncitable usage dimension must be absent, got {quota}"
                 );
             }
             None => assert_eq!(

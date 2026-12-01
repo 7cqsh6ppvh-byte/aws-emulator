@@ -175,9 +175,8 @@ const ROWS: &[Row] = &[
         Some("The maximum number of Omni agent credits per account per region per month."),
     ),
     // The web search tool's query RATE, measured in queries per second, beside the web
-    // FETCH tool's own rate: two tools of one service, each publishing its own row. No
-    // source available here states either sentence, so both publish none — the flag and
-    // the sentence are separate facts of a row.
+    // FETCH tool's own rate: two tools of one service, each publishing its own row with
+    // the sentence that names its own tool.
     row(
         "bedrock-websearch",
         "L-39158EC4",
@@ -185,7 +184,10 @@ const ROWS: &[Row] = &[
         10.0,
         "Count/Second",
         true,
-        None,
+        Some(
+            "The maximum number of Bedrock Web Search Tool queries per second in this account \
+             in the current region.",
+        ),
     ),
     row(
         "bedrock-websearch",
@@ -194,7 +196,10 @@ const ROWS: &[Row] = &[
         10.0,
         "Count/Second",
         true,
-        None,
+        Some(
+            "The maximum number of Bedrock Web Fetch Tool queries per second in this account \
+             in the current region.",
+        ),
     ),
     // CodeCatalyst's package and team planes: every one published as FIXED, which is the
     // opposite of the shape a row takes when the flag is not stated per row.

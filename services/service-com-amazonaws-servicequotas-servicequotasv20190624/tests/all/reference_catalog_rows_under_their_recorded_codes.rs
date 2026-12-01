@@ -61,7 +61,10 @@ const ROWS: &[Row] = &[
         quota_name: "[EventsV2] Events per second per custom event bus",
         value: 500_000.0,
         adjustable: false,
-        description: None,
+        description: Some(
+            "The maximum number of events per second ingested per custom event bus, counted \
+             across all event sources and all accounts the bus is shared with.",
+        ),
         period: Some((1, "SECOND")),
     },
     Row {
@@ -70,7 +73,11 @@ const ROWS: &[Row] = &[
         quota_name: "[EventsV2] Combined ingestion throughput and count per Event Group per second",
         value: 1500.0,
         adjustable: false,
-        description: None,
+        description: Some(
+            "The maximum event throughput per Event Group per Second. Counted as the sum of \
+             (number of events) + (total size of those events in KB) delivered to a given \
+             event group within any one-second window.",
+        ),
         period: Some((1, "SECOND")),
     },
     // events — a counted version 2 plane, with the sentence the recording words it with.
@@ -255,7 +262,9 @@ const ROWS: &[Row] = &[
         quota_name: "Steps per image workflow",
         value: 15.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of steps that a single image workflow can contain.",
+        ),
         period: None,
     },
     Row {
@@ -264,7 +273,10 @@ const ROWS: &[Row] = &[
         quota_name: "Image workflows per image",
         value: 10.0,
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of image workflows that can be associated with a single \
+             image.",
+        ),
         period: None,
     },
     Row {

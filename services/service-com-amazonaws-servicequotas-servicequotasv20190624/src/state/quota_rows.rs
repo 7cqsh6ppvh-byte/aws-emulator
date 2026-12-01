@@ -1413,11 +1413,11 @@ pub(super) fn ec2_resource_quotas() -> Vec<QuotaRow> {
 /// That listing also states the two VERSION 2 INGESTION rates `L-8331B29E` and `L-E2110C81`
 /// publish — the events a custom version 2 event bus takes PER SECOND, and the combined
 /// ingestion throughput and count of one Event Group per second — with the name and the
-/// limit it carries for each. Both are published per second, so each row carries the
-/// one-second window its own name states; that listing states neither row's sentence nor a
-/// usage series for it, so neither publishes one rather than the `PutTargets` and
-/// `ListRules` rate texts and call counts those codes had carried (see the module header).
-/// Those two rates name no code the listing states, so they are left to the
+/// limit it carries for each, and the sentence it words each with. Both are published per
+/// second, so each row carries the one-second window its own name states; that listing
+/// states no usage series for either, so neither publishes one rather than the
+/// `PutTargets` and `ListRules` call counts those codes had carried (see the module
+/// header). Those two rates name no code the listing states, so they are left to the
 /// default-quota-set gap.
 pub(super) fn events_quotas() -> Vec<QuotaRow> {
     vec![
@@ -1546,7 +1546,11 @@ pub(super) fn events_quotas() -> Vec<QuotaRow> {
         quota("[EventsV2] Events per second per custom event bus", 500_000.0)
             .code("L-8331B29E")
             .fixed()
-            .period(1, "SECOND"),
+            .period(1, "SECOND")
+            .describe(
+                "The maximum number of events per second ingested per custom event bus, \
+                 counted across all event sources and all accounts the bus is shared with.",
+            ),
         // The PutEvents rate: the recorded listing binds this code to the rate of the
         // event-INGEST API, so the row carries that API's name, its transactions per
         // second, the one-second window of the class and the call count of that API. Its
@@ -1617,7 +1621,12 @@ pub(super) fn events_quotas() -> Vec<QuotaRow> {
         )
         .code("L-E2110C81")
         .fixed()
-        .period(1, "SECOND"),
+        .period(1, "SECOND")
+        .describe(
+            "The maximum event throughput per Event Group per Second. Counted as the sum of \
+             (number of events) + (total size of those events in KB) delivered to a given \
+             event group within any one-second window.",
+        ),
         quota("Endpoints", 100.0)
             .code("L-EAC9A2AC")
             .describe("The maximum number of endpoints per account per Region."),
@@ -3374,10 +3383,9 @@ pub(super) fn guardduty_quotas() -> Vec<QuotaRow> {
 /// The same listing states the quota published under two more codes this catalog had bound
 /// to an account plane and to a per-API rate, each published below under the code it names:
 /// the image WORKFLOWS one image may run (`L-31E5726E`) and the STEPS one image workflow may
-/// contain (`L-D9E1BB3C`). It states no sentence for either, so each publishes none rather
-/// than the sentence of the row its code had carried; the account's IMAGE plane and the
-/// `ListComponents` rate they displaced name no code it states, so both are left to the
-/// default-quota-set gap.
+/// contain (`L-D9E1BB3C`), each with the sentence it words that plane with; the account's
+/// IMAGE plane and the `ListComponents` rate they displaced name no code it states, so both
+/// are left to the default-quota-set gap.
 ///
 /// The listing shows the remaining codes of this table carry quotas other than the ones
 /// served here but states neither their names nor their limits or sentences, so each keeps
@@ -3437,12 +3445,16 @@ pub(super) fn imagebuilder_quotas() -> Vec<QuotaRow> {
                  account in the current Region.",
             ),
         // The image WORKFLOWS one image may run, under the code the recorded listing binds
-        // that plane to and at the limit it carries for it: a count of what one image may
-        // hold rather than the account-wide IMAGE plane this code had carried, which names
-        // no code that listing states and is therefore left to the default-quota-set gap.
-        // That listing states no sentence for the row, so it publishes none rather than the
-        // image plane's (see the module header).
-        quota("Image workflows per image", 10.0).code("L-31E5726E"),
+        // that plane to, at the limit and with the sentence it carries for it: a count of
+        // what one image may hold rather than the account-wide IMAGE plane this code had
+        // carried, which names no code that listing states and is therefore left to the
+        // default-quota-set gap.
+        quota("Image workflows per image", 10.0)
+            .code("L-31E5726E")
+            .describe(
+                "The maximum number of image workflows that can be associated with a single \
+                 image.",
+            ),
         // The COMPONENT plane of one image recipe, which the recorded listing publishes
         // under this code: a count of the components a recipe may carry rather than the
         // build-concurrency plane this catalog had served under it, whose own code the
@@ -3569,12 +3581,14 @@ pub(super) fn imagebuilder_quotas() -> Vec<QuotaRow> {
             .unit("Kilobytes")
             .describe("The maximum size of the data field of a component."),
         // The STEPS one image workflow may contain, under the code the recorded listing
-        // binds that plane to and at the limit it carries for it: a count of what one
-        // workflow may hold rather than a request rate, so it carries neither a window nor
-        // an API's call count. That listing states no sentence for the row, so it publishes
-        // none rather than the `ListComponents` rate's, which names no code it states and is
-        // therefore left to the default-quota-set gap.
-        quota("Steps per image workflow", 15.0).code("L-D9E1BB3C"),
+        // binds that plane to, at the limit and with the sentence it carries for it: a
+        // count of what one workflow may hold rather than a request rate, so it carries
+        // neither a window nor an API's call count. The `ListComponents` rate this code had
+        // carried names no code that listing states and is therefore left to the
+        // default-quota-set gap.
+        quota("Steps per image workflow", 15.0)
+            .code("L-D9E1BB3C")
+            .describe("The maximum number of steps that a single image workflow can contain."),
         // The INFRASTRUCTURE CONFIGURATION plane of an account, under the code the
         // recorded listing binds it to, with the value and the sentence that listing
         // carries for it.

@@ -7,20 +7,24 @@ use super::*;
 /// Amazon Cognito Sync's published default-quota catalog.
 ///
 /// SOURCE: the recorded default-quota listing of the `cognito-sync` service code, which
-/// states which quota each `QuotaCode` names, the facts published under it and — for the
-/// rows below that carry one — the sentence it is published with.
+/// states which quota each `QuotaCode` names, the facts published under it and the
+/// sentence it is published with.
 ///
 /// Every row is published under the `L-` code AWS mints for it, in code order. A row
 /// measured rather than counted states its measure in its `Unit`, and its sentence states
-/// it in words. The sentence of the bulk-publish wait is not among the data available
-/// here, so that row publishes none rather than wording of this catalog's own.
+/// it in words.
 pub(in crate::state) fn cognito_sync_quotas() -> Vec<QuotaRow> {
     vec![
         // How long a bulk publish must wait before the next one may be started, which
-        // AWS publishes as not adjustable.
+        // AWS publishes as not adjustable. Its sentence states the measure in words, the
+        // way the measured rows below do.
         quota("Bulk publish wait time", 24.0)
             .code("L-239B0C0A")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum wait time for a bulk publish after a successful request in \
+                 hours.",
+            ),
         // The dataset plane of one identity.
         quota("Datasets per identity", 20.0)
             .code("L-2625A4A0")

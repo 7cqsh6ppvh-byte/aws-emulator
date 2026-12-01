@@ -9,17 +9,21 @@ use super::*;
 ///
 /// Every member of such a row but the tool's own name is the same across the class — the
 /// quota is named `Rate of <tool> queries`, measured in queries per second rather than
-/// counted, and published as adjustable — so one constructor fills it and two rows of the
+/// counted, published as adjustable, and worded as the queries of that tool one account
+/// may make per second in a Region — so one constructor fills it and two rows of the
 /// class cannot drift apart.
 ///
 /// The window and the usage series AWS meters a query rate of this service over are not
 /// among the data available here, so no row of the class publishes a `Period` or a
-/// `UsageMetric`, and the sentences this service words its rows with are not either, so
-/// no row publishes one.
+/// `UsageMetric`.
 fn tool_query_rate(code: &str, tool: &str, queries_per_second: f64) -> QuotaRow {
     quota(format!("Rate of {tool} queries"), queries_per_second)
         .code(code)
         .unit("Count/Second")
+        .describe(&format!(
+            "The maximum number of {tool} queries per second in this account in the current \
+             region."
+        ))
 }
 
 /// Amazon Bedrock Web Search's published default-quota catalog.

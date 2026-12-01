@@ -50,16 +50,14 @@ const SERVICE_CODES: &[&str] = &[
 /// The `(ServiceCode, QuotaCode)` pairs published WITHOUT a `Description`.
 ///
 /// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of each service states which
-/// quota some of its codes publish without stating every member of those rows. For the two
-/// version 2 INGESTION rates of `events`, the accounts one Firewall Manager admin account
-/// manages and the accounts a policy explicitly includes or excludes (`fms`), the four
-/// per-family planes of `fsx`, the managed EC2 fleets of a Region, the attributes of one
-/// matchmaking player, the `PolicyPeriodInMinutes` ceiling of a fleet configuration and the
-/// players of one matchmaking ticket (`gamelift`), and the image workflows of one image and
-/// the steps of one image workflow (`imagebuilder`), it states the quota's name and — for
-/// most of them — its limit, while stating no sentence, so each of those rows carries none
-/// rather than a sentence this catalog would be wording itself, which is what the rule
-/// forbids.
+/// quota some of its codes publish without stating every member of those rows. For the
+/// accounts one Firewall Manager admin account manages and the accounts a policy explicitly
+/// includes or excludes (`fms`), the four per-family planes of `fsx`, and the managed EC2
+/// fleets of a Region, the attributes of one matchmaking player, the
+/// `PolicyPeriodInMinutes` ceiling of a fleet configuration and the players of one
+/// matchmaking ticket (`gamelift`), it states the quota's name and — for most of them — its
+/// limit, while stating no sentence, so each of those rows carries none rather than a
+/// sentence this catalog would be wording itself, which is what the rule forbids.
 ///
 /// One `glue` code is the same case reached from the other side: no source states the quota
 /// it publishes, so it keeps the row it has carried — the account's security configurations
@@ -69,8 +67,6 @@ const SERVICE_CODES: &[&str] = &[
 /// `pub(crate)` so the suites that assert "every row carries its published sentence"
 /// read the one list rather than each keeping a copy of it.
 pub(crate) const PUBLISHED_WITHOUT_A_DESCRIPTION: &[(&str, &str)] = &[
-    ("events", "L-8331B29E"),
-    ("events", "L-E2110C81"),
     ("fms", "L-450C679C"),
     ("fms", "L-98694ACE"),
     ("fsx", "L-57578687"),
@@ -82,8 +78,6 @@ pub(crate) const PUBLISHED_WITHOUT_A_DESCRIPTION: &[(&str, &str)] = &[
     ("gamelift", "L-CCBBB4DA"),
     ("gamelift", "L-FDDD1260"),
     ("glue", "L-4071B0E3"),
-    ("imagebuilder", "L-31E5726E"),
-    ("imagebuilder", "L-D9E1BB3C"),
 ];
 
 /// Whether the row `service_code` publishes under `quota_code` is one whose own published

@@ -94,7 +94,10 @@ const ROWS: &[Row] = &[
         3_000.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum rate to call DiscoverInstancesRevision operation from a single \
+             account.",
+        ),
     ),
     row(
         "AWSCloudMap",
@@ -103,7 +106,7 @@ const ROWS: &[Row] = &[
         50.0,
         "None",
         true,
-        None,
+        Some("The maximum number of namespaces that you can create per Region."),
     ),
     // The instance planes of the same service: counted per SERVICE and per NAMESPACE,
     // each with its own published limit, beside the attribute plane of ONE instance. AWS
@@ -115,7 +118,10 @@ const ROWS: &[Row] = &[
         1_000.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum number of instances that you can register in a Region using the same \
+             service.",
+        ),
     ),
     row(
         "AWSCloudMap",
@@ -124,7 +130,10 @@ const ROWS: &[Row] = &[
         30.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum number of custom attributes that you can specify when you register an \
+             instance.",
+        ),
     ),
     row(
         "AWSCloudMap",
@@ -142,7 +151,10 @@ const ROWS: &[Row] = &[
         1_000.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum steady rate to call DiscoverInstances operation from a single \
+             account.",
+        ),
     ),
     row(
         "AWSCloudMap",
@@ -151,7 +163,10 @@ const ROWS: &[Row] = &[
         2_000.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum burst rate to call DiscoverInstances operation from a single \
+             account.",
+        ),
     ),
     // The serverless Airflow plane: the XCom size this suite's issue never cited, with
     // its own published sentence, beside a second kilobyte-measured size, a timeout, a
@@ -300,7 +315,7 @@ const ROWS: &[Row] = &[
         1.0,
         "Gigabytes",
         false,
-        None,
+        Some("The maximum size of your shell's home directory."),
     ),
     row(
         "cloudshell",
@@ -309,7 +324,10 @@ const ROWS: &[Row] = &[
         200.0,
         "None",
         true,
-        None,
+        Some(
+            "The maximum number of hours that you can use AWS CloudShell per month in this \
+             account in the current Region.",
+        ),
     ),
     row(
         "cloudshell",
@@ -423,7 +441,9 @@ const ROWS: &[Row] = &[
         24.0,
         "None",
         false,
-        None,
+        Some(
+            "The maximum wait time for a bulk publish after a successful request in hours.",
+        ),
     ),
     row(
         "cognito-sync",
