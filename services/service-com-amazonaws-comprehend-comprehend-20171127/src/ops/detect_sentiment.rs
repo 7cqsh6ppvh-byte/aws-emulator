@@ -1496,14 +1496,14 @@ const SENTIMENT_CONTRAST_EXPONENT: i32 = 6;
 /// document and destroys any ordering between them — and the residual members of one
 /// document are ordered by what that document itself says.
 ///
-/// `MIXED` is open the way the two signed readings are open TOGETHER: it is the
-/// confidence that the document carries BOTH polarities at once, so it needs a word
-/// the lexicon missed of EACH polarity, and the room it keeps is the room the two
-/// signed readings keep multiplied — strictly below either of them, strictly above
-/// zero for any document that leaves both open, and falling away faster than either as
-/// the document rules them out. A confidence is never a flat impossibility, which is
-/// what an exact zero would report, and what destroys a client's log-scale comparison
-/// between two documents.
+/// `MIXED` keeps no such room, because it is not a reading a missed word opens: it is
+/// the confidence that the text expresses a positive AND a negative sentiment at once,
+/// so it is supported only by material of BOTH polarities standing in the text. Where
+/// the engine placed material of at most one polarity, the text itself rules the
+/// reading out, and a reading the text rules out is reported as the zero it is rather
+/// than as a residual the two signed readings leave multiplied — which would report
+/// every one-sided text as faintly mixed and order two of them by nothing the texts
+/// say.
 ///
 /// The room is conceded by the reading the document's own material supports, which is
 /// the only one with anything to concede, so the four still sum to 1. A class the
@@ -1562,14 +1562,15 @@ fn open_reading_words(text: &str, share: f64) -> f64 {
 ///    predominantly supports while keeping the four ordered exactly as the engine's
 ///    shares ordered them.
 ///
-/// Each OPEN class then keeps the room the DOCUMENT leaves it
-/// ([`MISSED_READING_WEIGHT`]), conceded by the reading the document supports, so no
-/// open reading is reported as a flat impossibility, the residual members of two
+/// Each class a missed word leaves OPEN then keeps the room the DOCUMENT leaves it
+/// ([`MISSED_READING_WEIGHT`]), conceded by the reading the document supports, so such
+/// a reading is not reported as a flat impossibility, the residual members of two
 /// documents are not one shared literal, and the residual members of ONE document are
-/// four distinct magnitudes ordered by what that document itself leaves open —
-/// `MIXED`, which needs a missed word of each polarity, keeping the product of what
-/// the two signed readings keep. The verdict is the arg-max of the four the response
-/// carries.
+/// ordered by what that document itself leaves open. `MIXED` is not one of them: it
+/// says both polarities stand in the text at once, which the text either carries
+/// material for or rules out, so it keeps that room only where the engine placed
+/// material of BOTH polarities and is reported as 0 otherwise. The verdict is the
+/// arg-max of the four the response carries.
 ///
 /// Visible to the crate because `DetectTargetedSentiment` scores the clause each
 /// mention sits in through exactly this function, and `BatchDetectSentiment` scores
@@ -1634,18 +1635,25 @@ pub(crate) fn score_sentiment(text: &str, language_code: &str) -> (String, Senti
     // four still sum to 1. A signed reading is open over the words the engine placed no
     // polarity on, as far as the net polarity it measured admits that direction;
     // `NEUTRAL` is open over the words it read as polar, which it could have over-read;
-    // `MIXED` is open only where BOTH signed readings are, so it keeps the room the two
-    // of them keep multiplied, which is strictly below either.
+    // `MIXED` is open over NEITHER, since it is the reading that both polarities stand
+    // in the text at once: a text the engine read as carrying at most one of them rules
+    // it out, and it keeps the room the two signed readings leave together only where
+    // the text does carry both.
     let lean = ((reading.compound + 1.0) / 2.0).clamp(0.0, 1.0);
     let unread = open_reading_words(text, (1.0 - signed).clamp(0.0, 1.0));
     let mut confidences = [positive, negative, neutral, mixed];
     let open_positive = MISSED_READING_WEIGHT * unread * lean;
     let open_negative = MISSED_READING_WEIGHT * unread * (1.0 - lean);
+    let carries_both = positive_share > 0.0 && negative_share > 0.0;
     let floors = [
         open_positive,
         open_negative,
         MISSED_READING_WEIGHT * open_reading_words(text, signed.clamp(0.0, 1.0)),
-        open_positive * open_negative,
+        if carries_both {
+            open_positive * open_negative
+        } else {
+            0.0
+        },
     ];
     // The supported reading is the arg-max, taken as the LAST of equal readings
     // because `ranked_labels` resolves a tie to the FIRST of them: the concession

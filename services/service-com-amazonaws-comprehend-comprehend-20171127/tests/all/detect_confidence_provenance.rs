@@ -375,11 +375,14 @@ async fn the_sentiment_distribution_is_the_documents_own_with_distinct_residuals
              1, got {total} from {output}"
         );
 
-        // A confidence is never a flat impossibility: a client comparing two documents
-        // on the log scale of a residual member divides by it.
+        // A confidence a missed WORD could open is never a flat impossibility: a client
+        // comparing two documents on the log scale of a residual member divides by it.
+        // `MIXED` is not one of those readings — it says both polarities stand in the
+        // document at once, which a one-sided document rules out — so it is reported as
+        // the zero it is there.
         for (name, score) in &members {
             assert!(
-                *score > 0.0 && *score < 1.0,
+                (*score > 0.0 || *name == "Mixed") && *score < 1.0,
                 "case {case:?}: expected SentimentScore.{name} strictly inside \
                  (0, 1), got {score} in {output}"
             );

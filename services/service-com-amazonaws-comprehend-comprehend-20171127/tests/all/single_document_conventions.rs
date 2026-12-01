@@ -239,11 +239,10 @@ async fn sentiment_follows_how_much_of_the_document_carries_sentiment() {
             "case {case:?}: the four confidences are a distribution, so they sum to 1, \
              got {total} from {output}"
         );
-        // No reading the lexicon could have MISSED is impossible: every member of the
-        // distribution stays strictly positive where the engine found no word for it.
-        // MIXED is open only where BOTH signed readings are — it is the confidence the
-        // document carries both polarities at once — so it keeps the room the two of
-        // them leave together rather than a flat zero.
+        // No reading a missed WORD could have opened is impossible: the two signed
+        // readings and NEUTRAL stay strictly positive where the engine found no word
+        // for them. MIXED is not such a reading — it says both polarities stand in the
+        // document at once — so a one-sided document rules it out and reports it as 0.
         for (label, score) in &by_label {
             assert!(
                 *score >= 0.0 && *score < 1.0,
@@ -251,7 +250,7 @@ async fn sentiment_follows_how_much_of_the_document_carries_sentiment() {
                  got {score}"
             );
             assert!(
-                *score > 0.0,
+                *score > 0.0 || *label == "Mixed",
                 "case {case:?}: expected SentimentScore.{label}, a reading the \
                  document leaves open, above 0, got {score}"
             );
@@ -279,19 +278,14 @@ async fn sentiment_follows_how_much_of_the_document_carries_sentiment() {
             .find(|(label, _)| *label == "Mixed")
             .map_or(f64::NAN, |(_, score)| *score);
         if *expected != "MIXED" {
-            // Every row but the balanced one carries at most one polarity, and MIXED
-            // needs a missed word of EACH, so it keeps the two signed rooms
-            // multiplied: above zero, and below either of them.
-            let signed = by_label
-                .iter()
-                .filter(|(label, _)| *label == "Positive" || *label == "Negative")
-                .map(|(_, score)| *score)
-                .fold(f64::INFINITY, f64::min);
-            assert!(
-                mixed > 0.0 && mixed < signed,
-                "case {case:?}: the document carries at most one polarity, so MIXED \
-                 keeps the room the two signed readings leave together — above 0 and \
-                 below both — got {mixed} against {signed} in {output}"
+            // Every row but the balanced one is written one-sidedly, and MIXED says
+            // BOTH polarities stand in the document at once, so the document itself
+            // rules the reading out and it is reported as the zero it is rather than
+            // as a residual a missed word leaves.
+            assert_eq!(
+                mixed, 0.0,
+                "case {case:?}: the document carries at most one polarity, so MIXED is \
+                 ruled out by the document and reported as 0, got {mixed} in {output}"
             );
         } else {
             assert!(

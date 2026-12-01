@@ -362,11 +362,11 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
             "case {case:?}: the four confidences are a distribution, so they sum to 1, \
              got {total} from {entry}"
         );
-        // No reading the lexicon could have MISSED is impossible: a client
-        // thresholding on any member must read a small confidence where the engine
-        // found no word for it, not a flat zero. MIXED is open only where BOTH signed
-        // readings are — it is the confidence the document carries both polarities at
-        // once — so it keeps the room the two of them leave together.
+        // No reading a missed WORD could have opened is impossible: a client
+        // thresholding on one of those members must read a small confidence where the
+        // engine found no word for it, not a flat zero. MIXED is not such a reading —
+        // it says both polarities stand in the document at once, which a one-sided
+        // document rules out — so it is reported as the zero it is there.
         for (member, score) in &scores {
             assert!(
                 *score >= 0.0 && *score < 1.0,
@@ -374,7 +374,7 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
                  [0, 1), got {score} in {entry}"
             );
             assert!(
-                *score > 0.0,
+                *score > 0.0 || *member == "Mixed",
                 "case {case:?}: expected SentimentScore.{member}, a reading the \
                  document leaves open, above 0, got {score} in {entry}"
             );
@@ -478,11 +478,10 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
             confidence(case, opposite)
         );
     }
-    // MIXED is the confidence the document carries BOTH polarities, so it is open only
-    // where both signed readings are: a document the engine read as carrying at most
-    // one polarity keeps the room the two of them leave TOGETHER — the two signed rooms
-    // multiplied, which is above zero and below either — rather than a flat zero no
-    // log-scale comparison between documents survives.
+    // MIXED is the confidence the document carries BOTH polarities at once, so a
+    // document the engine read as carrying at most one of them rules the reading out
+    // and it is reported as the zero it is, rather than as a residual a missed word
+    // leaves the two signed readings together.
     for case in [
         "one positive word",
         "several positive words",
@@ -491,12 +490,10 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
         "plain fact",
     ] {
         let mixed = confidence(case, "Mixed");
-        let signed = confidence(case, "Positive").min(confidence(case, "Negative"));
-        assert!(
-            mixed > 0.0 && mixed < signed,
-            "case {case:?}: the document carries at most one polarity, so MIXED keeps \
-             the room the two signed readings leave together — above 0 and below both — \
-             got {mixed} against {signed}"
+        assert_eq!(
+            mixed, 0.0,
+            "case {case:?}: the document carries at most one polarity, so MIXED is \
+             ruled out by the document and reported as 0, got {mixed}"
         );
     }
 }

@@ -147,6 +147,19 @@ const CUE_INFLECTION: f64 = 0.45;
 /// proper-noun evidence.
 const CUE_CAPITALISATION: f64 = 0.4;
 
+/// A capitalised word a NAME lexicon of this service carries: the entity recogniser's
+/// own company, place and given-name lists
+/// (`crate::ops::detect_entities::names_an_entity`).
+///
+/// What this says that the capital does not: a capital is evidence about the USE of a
+/// word and says nothing where the orthography demands one anyway — at the start of a
+/// sentence — while a lexicon naming the word says the word NAMES something wherever
+/// it stands, which is the Universal Dependencies definition of `PROPN`. So it weighs
+/// above the capital alone and below a word class the closed-class lexicon claims the
+/// word for, which keeps a word English's own classes hold (`Mark the box`, `prices
+/// rose`) read as that class even where a name list also carries it.
+const CUE_NAME_LEXICON: f64 = 0.5;
+
 /// A derivational suffix marking a class (`-ness`, `-able`, `-ly`).
 const CUE_MORPHOLOGY: f64 = 0.3;
 
@@ -282,6 +295,24 @@ const RELATIVIZERS: &[&str] = &["that", "which"];
 /// The tags a clause's own predicate carries: a finite verb (`that uses`, `Amazon
 /// Comprehend is`) or an auxiliary heading a verb group (`that is used`).
 const PREDICATE_TAGS: &[&str] = &["VERB", "AUX"];
+
+/// The tags a clause's SUBJECT is headed by: a noun, a name or a pronoun.
+const SUBJECT_HEAD_TAGS: &[&str] = &["NOUN", "PROPN", "PRON"];
+
+/// The tags the material of a clause's SUBJECT carries: the noun phrase's own
+/// determiner, modifiers and heads, and the pronoun a subject can be. Only such a word
+/// may stand between the subject's head and its clause's predicate, so the predicate is
+/// looked for no further than the subject noun phrase reaches
+/// ([`resolve_clause_predicates`]).
+const SUBJECT_RUN_TAGS: &[&str] = &["DET", "ADJ", "NUM", "NOUN", "PROPN", "PRON"];
+
+/// The inflections an English FINITE verb form carries: the third-person `-s`, the
+/// past and participle `-ed`, and the progressive `-ing`.
+///
+/// Read by [`resolve_clause_predicates`] on a word no word class claims, to tell the
+/// predicate of a predicate-less clause from a further noun standing in it: the
+/// predicate is the word carrying the inflection a predicate carries.
+const FINITE_VERB_ENDINGS: &[&str] = &["s", "ed", GERUND_ENDING];
 
 /// The ending an English gerund carries: the form that names a thing rather than an
 /// action, which is what lets it stand inside a noun phrase.
@@ -569,6 +600,13 @@ struct Readings {
     /// it, so it is read as a common noun. The contextual rules read this, because
     /// such a word is the one a context can say the most about.
     open_class_default: bool,
+    /// Whether a word CLASS claims the token: the closed-class lexicon, the stem of a
+    /// clitic it carries, an inflection of a lexicon verb, or the Unicode categories
+    /// of its own characters (punctuation, a symbol, a figure, a word written
+    /// unbroken). A token no class claims is read from its morphology and from the
+    /// position it stands in alone, which is what [`resolve_clause_predicates`] reads:
+    /// such a word is the one a clause can say the most about.
+    claimed: bool,
 }
 
 impl Readings {
@@ -727,17 +765,20 @@ impl Tagger {
         if !letters && !digits {
             // Punctuation, or a symbol when any character is a Unicode Symbol.
             readings.support(if symbols { "SYM" } else { "PUNCT" }, CUE_CATEGORY);
+            readings.claimed = true;
             return readings;
         }
         // A word carrying an address, URL, path or identifier marker is non-linguistic.
         if letters && marker {
             readings.support("O", CUE_CATEGORY);
+            readings.claimed = true;
             return readings;
         }
         if digits && (!letters || token.starts_with(|c: char| c.is_numeric())) {
             // All digits (and the separators inside a figure): a numeral. Digits
             // followed by letters: an ordinal or a measurement, still a numeral.
             readings.support("NUM", CUE_CATEGORY);
+            readings.claimed = true;
             return readings;
         }
 
@@ -754,6 +795,7 @@ impl Tagger {
                 };
                 readings.support(tag, weight);
             }
+            readings.claimed = true;
         }
         // A clitic UAX#29 kept attached: the stem before it carries the readings.
         if let Some(stem) = strip_clitic(&lower) {
@@ -761,16 +803,27 @@ impl Tagger {
                 for tag in claimed {
                     readings.support(tag, CUE_CLITIC_STEM);
                 }
+                readings.claimed = true;
             }
         }
         // A regular inflection of a lexicon verb (`barks`, `stopped`, `making`).
         if self.is_inflected_verb(&lower) {
             readings.support("VERB", CUE_INFLECTION);
+            readings.claimed = true;
         }
         // Capitalisation away from the start of a sentence, and all-capital acronyms,
         // are evidence of a proper noun.
         if is_acronym(token) || (!sentence_initial && starts_uppercase(token)) {
             readings.support("PROPN", CUE_CAPITALISATION);
+        }
+        // A capitalised word a NAME lexicon carries NAMES something, which is what
+        // `PROPN` is for, wherever in the sentence it stands: at the start of one the
+        // capital is the orthography's and says nothing, but the lexicon still does
+        // (`Seattle is north of Portland`, `Amazon reported a loss`).
+        if (starts_uppercase(token) || is_acronym(token))
+            && crate::ops::detect_entities::names_an_entity(&lower)
+        {
+            readings.support("PROPN", CUE_NAME_LEXICON);
         }
         // Derivational morphology: the first suffix that matches, longest first.
         let length = lower.chars().count();
@@ -1062,6 +1115,12 @@ impl AnalysedToken<'_> {
 ///    (`was very disappointed`), a modification only an adjective takes, which reads
 ///    it as the predicate's adjective and leaves the form of `be` the clause's own
 ///    verb.
+/// 2b. The predicate of a clause that has none. A clause the document punctuates as a
+///    sentence has a predicate, so where no word in it reads as a verb or an
+///    auxiliary, the word standing after the subject's head and carrying the
+///    inflection a predicate carries is that predicate, whatever the lexicon holds
+///    for it (`the service monitors the queue`, `prices climbed sharply`) — a word
+///    English's own classes claim is read as that class and needs no such rule.
 /// 3. An auxiliary. An auxiliary or modal is AUX when it ACCOMPANIES a main verb, as
 ///    the modelled tag's own documentation says — which a participle in the predicate
 ///    of a form of `be` is, so the copula of a passive or a progressive is read as its
@@ -1071,7 +1130,7 @@ impl AnalysedToken<'_> {
 ///    group behind it, an auxiliary IS the clause's main verb and its verb reading is
 ///    the supported one (`the staff were rude`, `I have a car`).
 ///
-/// Rules 1, 1b and 2 run before rule 3, because whether an auxiliary accompanies a
+/// Rules 1, 1b, 2 and 2b run before rule 3, because whether an auxiliary accompanies a
 /// main verb depends on what the word behind it was resolved to.
 pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
     let tagger = tagger();
@@ -1118,6 +1177,7 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
             // be assigned to at all. A name of a thing is never one of those.
             let mut readings = Readings::default();
             readings.support("NOUN", CUE_CATEGORY);
+            readings.claimed = true;
             readings
         } else {
             tagger.readings(piece, sentence_initial)
@@ -1140,6 +1200,7 @@ pub(crate) fn analyse(text: &str) -> Vec<AnalysedToken<'_>> {
     resolve_relative_pronouns(&mut tokens);
     resolve_determiner_phrases(&mut tokens);
     resolve_noun_phrases(&mut tokens);
+    resolve_clause_predicates(&mut tokens);
     resolve_auxiliaries(&mut tokens);
     tokens
 }
@@ -1505,6 +1566,89 @@ fn resolve_noun_phrases(tokens: &mut [AnalysedToken<'_>]) {
             tokens[position].readings.prefer("ADJ", CUE_CONTEXT);
         }
     }
+}
+
+/// Rule 2b of [`analyse`]: the predicate of a clause that carries none.
+///
+/// A span the document punctuates as a SENTENCE is a clause, and an English clause has
+/// a predicate. So where no word of it reads as a verb or an auxiliary, one word of it
+/// is the predicate the reading missed — the clause says so — and which word that is
+/// follows from the evidence rather than from a position: the predicate stands where
+/// the subject's noun phrase ends, so it is the first word from the subject's head
+/// forward that NO word class claims — neither the closed-class lexicon, nor an
+/// inflection of a lexicon verb, nor the Unicode categories of its own characters — and
+/// that carries the inflection a PREDICATE carries ([`FINITE_VERB_ENDINGS`]), looked for
+/// no further than that noun phrase's own material reaches ([`SUBJECT_RUN_TAGS`]). So a
+/// verb the lexicon does not hold is still read as the verb it is (`the service monitors
+/// the queue`, `prices climbed sharply`, `customer feedback matters`, `Globex announced
+/// results`), while a word English's own classes claim and an inflection of a lexicon
+/// verb keep the reading their own evidence gives them, and a clause whose subject
+/// phrase is followed by something else — a preposition, a conjunction — is left as its
+/// words read.
+///
+/// A run the document does NOT punctuate as a sentence is a fragment rather than a
+/// clause — a heading, a list entry, a label — and a fragment need not predicate
+/// anything, so nothing in it is read as a predicate.
+fn resolve_clause_predicates(tokens: &mut [AnalysedToken<'_>]) {
+    let mut opens = 0usize;
+    for position in 0..tokens.len() {
+        // The token that closes a sentence: the mark the document ends it with.
+        if !tokens[position]
+            .text
+            .chars()
+            .all(|character| SENTENCE_FINAL.contains(&character))
+        {
+            continue;
+        }
+        resolve_clause_predicate(tokens, opens, position);
+        opens = position + 1;
+    }
+}
+
+/// Read the predicate of the clause `tokens[from..to]`, when it carries none. See
+/// [`resolve_clause_predicates`].
+fn resolve_clause_predicate(tokens: &mut [AnalysedToken<'_>], from: usize, to: usize) {
+    let clause = &tokens[from..to];
+    if clause
+        .iter()
+        .any(|token| PREDICATE_TAGS.contains(&token.tag()))
+    {
+        return;
+    }
+    // The head of the clause's subject: the first noun, name or pronoun in it. A
+    // clause with no subject in front of the candidate predicates nothing.
+    let Some(subject) = clause
+        .iter()
+        .position(|token| SUBJECT_HEAD_TAGS.contains(&token.tag()))
+    else {
+        return;
+    };
+    // The predicate stands where the subject's noun phrase ends, so it is looked for
+    // from the subject's head forward, past that phrase's own material alone: the
+    // first word no class claims and that carries the inflection a predicate carries.
+    let mut position = from + subject + 1;
+    while position < to {
+        let token = &tokens[position];
+        if !token.readings.claimed && carries_finite_inflection(&token.lowercase) {
+            // The position admits the predicate reading and excludes the nominal one:
+            // the clause has a predicate and this is the word standing in it.
+            tokens[position].readings.settle("VERB", CUE_CONTEXT);
+            return;
+        }
+        if !SUBJECT_RUN_TAGS.contains(&token.tag()) {
+            return;
+        }
+        position += 1;
+    }
+}
+
+/// Whether `word` carries one of the inflections an English finite verb form does,
+/// counted in characters and longer than the ending itself, which is the same bound
+/// the derivational suffix rules apply.
+fn carries_finite_inflection(word: &str) -> bool {
+    FINITE_VERB_ENDINGS.iter().any(|ending| {
+        word.chars().count() > ending.chars().count() + 1 && word.ends_with(ending)
+    })
 }
 
 /// Rule 3 of [`analyse`]: an auxiliary accompanies the verb of its verb group, or it

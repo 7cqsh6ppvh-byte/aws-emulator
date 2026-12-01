@@ -713,10 +713,11 @@ async fn a_mention_carries_one_distribution_concentrated_on_its_label() {
                 let residual = sentiment["SentimentScore"][other]
                     .as_f64()
                     .unwrap_or(f64::NAN);
-                // Every member is a reading the clause leaves open — `MIXED` only
-                // where both signed readings are open, so it keeps the room they
-                // leave together — and the three it does not support stay strictly
-                // positive: the lexicon could have missed the word that shows one.
+                // Every member is a reading the clause leaves open except `MIXED`,
+                // which says both signed readings stand in the clause at once and is
+                // reported as 0 where at most one of them does; the others stay
+                // strictly positive: the lexicon could have missed the word that shows
+                // one.
                 assert!(
                     (0.0..1.0 - MENTION_CONCENTRATION).contains(&residual),
                     "case {case:?}: expected {other} on {mention:?} inside \
@@ -724,7 +725,7 @@ async fn a_mention_carries_one_distribution_concentrated_on_its_label() {
                     1.0 - MENTION_CONCENTRATION
                 );
                 assert!(
-                    residual > 0.0,
+                    residual > 0.0 || other == "Mixed",
                     "case {case:?}: expected {other} on {mention:?}, a reading the \
                      clause leaves open, above 0, got {residual} in {sentiment}"
                 );
@@ -1373,18 +1374,16 @@ async fn mention_sentiment_reports_mixed_as_measured() {
                  supported, got {mixed} in {scores}"
             );
         } else {
-            // MIXED needs a missed word of EACH polarity, so the room it keeps is the
-            // two signed rooms multiplied: above zero, below either of them.
-            let positive = scores["Positive"].as_f64().unwrap_or(f64::NAN);
-            let negative = scores["Negative"].as_f64().unwrap_or(f64::NAN);
-            assert!(
-                mixed > 0.0 && mixed < positive.min(negative),
-                "case {case:?}: the clause carries at most one polarity, so MIXED keeps \
-                 the room the two signed readings leave together — above 0 and below \
-                 both — got {mixed} against {positive} and {negative} in {scores}"
+            // MIXED says a positive AND a negative sentiment stand in the clause at
+            // once, so a clause carrying at most one of them rules the reading out and
+            // it is reported as the zero it is.
+            assert_eq!(
+                mixed, 0.0,
+                "case {case:?}: the clause carries at most one polarity, so MIXED is \
+                 ruled out by the clause and reported as 0, got {mixed} in {scores}"
             );
         }
-        for open in ["Positive", "Negative", "Neutral", "Mixed"] {
+        for open in ["Positive", "Negative", "Neutral"] {
             let reported = scores[open].as_f64().unwrap_or(f64::NAN);
             assert!(
                 reported > 0.0 && reported < 1.0,

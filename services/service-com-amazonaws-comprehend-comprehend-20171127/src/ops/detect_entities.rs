@@ -606,6 +606,50 @@ const ORGANIZATION_DESIGNATORS: &[&str] = &[
     "pharmacy", "salon", "gym", "club", "team", "news", "times", "post", "herald", "journal",
 ];
 
+/// The words that name WORK or a ROLE, which an affiliation phrase behind one of them
+/// says is done at a body: the name the phrase names is an organization.
+///
+/// English marks that relation with a preposition ([`AFFILIATION_MARKERS`]) and the
+/// word in front of it is what says the complement is the body the work belongs to
+/// (`works at …`, `an engineer at …`, `a spokesperson for …`, `the director of …`). A
+/// person is never the complement of such a phrase — one works at a body, not at a
+/// person — so the cue types the name an ORGANIZATION where no more precise rule has
+/// placed it, which is what reserves the catch-all `OTHER` for the names nothing
+/// applies to.
+///
+/// Source: the English nouns and verbs of employment and office — the verbs of working
+/// and being employed, the words that name a post, and the occupational role nouns —
+/// written out in the inflections running text uses.
+const AFFILIATION_CUES: &[&str] = &[
+    "work", "works", "worked", "working", "employ", "employs", "employed", "employment",
+    "employee", "employees", "employer", "staff", "intern", "interns", "interned", "internship",
+    "job", "jobs", "career", "role", "post", "position", "trainee", "apprentice", "volunteer",
+    "contractor", "recruiter", "colleague", "colleagues", "team", "teams", "division",
+    "department", "office", "offices", "headquarters", "branch", "based", "hq",
+    "engineer", "engineers", "developer", "developers", "programmer", "architect", "designer",
+    "manager", "managers", "director", "directors", "executive", "executives", "supervisor",
+    "president", "chairman", "chairwoman", "chair", "founder", "cofounder", "co-founder",
+    "spokesperson", "spokesman", "spokeswoman", "analyst", "analysts", "consultant",
+    "consultants", "researcher", "researchers", "scientist", "scientists", "technician",
+    "professor", "lecturer", "student", "students", "lawyer", "accountant", "auditor",
+    "nurse", "doctor", "clerk", "cashier", "driver", "operator", "administrator",
+    "ceo", "cfo", "cto", "coo", "vp", "head", "lead", "partner", "associate", "specialist",
+];
+
+/// The prepositions an affiliation phrase is marked with: the body the work or the
+/// role named in front of them belongs to.
+///
+/// `in` is deliberately not one of them — it marks WHERE the work is done, which is a
+/// place and not the body (`works in Seattle`) — and neither is `by`, which marks the
+/// agent of a passive and is read by the person rules.
+const AFFILIATION_MARKERS: &[&str] = &["at", "for", "of"];
+
+/// How far in front of an affiliation preposition the word of work or of office it
+/// belongs to is looked for: past the determiner and the one modifier English puts
+/// between them (`an engineer at`, `the regional director of`). Bounded, so a cue
+/// standing in another phrase of the same sentence says nothing about this span.
+const AFFILIATION_LOOKBACK_TOKENS: usize = 3;
+
 /// Geographic nouns: a capitalized phrase carrying one of these names a place.
 ///
 /// Source: the generic geographic feature terms of the US Board on Geographic Names
@@ -1126,6 +1170,16 @@ fn person_role_markers() -> &'static HashSet<&'static str> {
     SET.get_or_init(|| lexicon(PERSON_ROLE_MARKERS))
 }
 
+fn affiliation_cues() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| lexicon(AFFILIATION_CUES))
+}
+
+fn affiliation_markers() -> &'static HashSet<&'static str> {
+    static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    SET.get_or_init(|| lexicon(AFFILIATION_MARKERS))
+}
+
 fn name_connectors() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
     SET.get_or_init(|| {
@@ -1222,6 +1276,22 @@ fn places() -> &'static HashSet<String> {
 fn given_names() -> &'static HashSet<&'static str> {
     static SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
     SET.get_or_init(|| lexicon(GIVEN_NAMES))
+}
+
+/// Whether one of this recogniser's NAME lexicons carries `word` — a company, a
+/// place or a given name.
+///
+/// The ONE place a caller asks whether a word names something rather than describing
+/// it. `crate::ops::detect_syntax` reads it as the proper-noun evidence a capital
+/// alone does not carry, so the tagger and the recogniser cannot disagree about which
+/// words of a document are names: a word this answers for is a name wherever in a
+/// sentence it stands, including at the start of one, where English's orthography puts
+/// a capital on whatever word opens it.
+pub(crate) fn names_an_entity(word: &str) -> bool {
+    let normalised = normalise(word);
+    organizations().contains(normalised.as_str())
+        || places().contains(normalised.as_str())
+        || given_names().contains(normalised.as_str())
 }
 
 /// A word, a number or an abbreviation: a maximal run of letters and digits, with
@@ -1841,10 +1911,50 @@ fn person_bearing_position(text: &str, tokens: &[Token], phrase: Range<usize>) -
             })
 }
 
+/// Whether the span stands where English puts a BODY rather than anything else: as
+/// the complement of the affiliation phrase a word of work or of office opens
+/// ([`AFFILIATION_CUES`], [`AFFILIATION_MARKERS`]) — `works at …`, `an engineer at …`,
+/// `a spokesperson for …`, `the director of …`.
+///
+/// Only a token the span is adjacent to inside one sentence counts — the characters
+/// between the span, the preposition and the cue in front of it must be whitespace —
+/// so a word across a clause or sentence boundary is no evidence about this span.
+fn organization_bearing_position(text: &str, tokens: &[Token], phrase: Range<usize>) -> bool {
+    let adjacent = |left: usize, right: usize| {
+        text[tokens[left].end..tokens[right].start]
+            .chars()
+            .all(char::is_whitespace)
+    };
+    let Some(marker) = phrase.start.checked_sub(1) else {
+        return false;
+    };
+    if !adjacent(marker, phrase.start)
+        || !affiliation_markers().contains(tokens[marker].lower.as_str())
+    {
+        return false;
+    }
+    // The word of work or of office the preposition belongs to, found past the
+    // determiner or the modifier that may stand between them (`an engineer at`, `the
+    // regional director of`). The look-back is bounded, so a cue standing in another
+    // phrase of the same sentence is no evidence about this span.
+    let mut cue = marker;
+    for _ in 0..AFFILIATION_LOOKBACK_TOKENS {
+        let Some(previous) = cue.checked_sub(1) else {
+            return false;
+        };
+        if !adjacent(previous, cue) {
+            return false;
+        }
+        cue = previous;
+        if affiliation_cues().contains(tokens[cue].lower.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Type one capitalized phrase from the evidence around and inside it, in order of
 /// the evidence's precision. A phrase no rule places is reported as `OTHER` — unless
-/// it is a lone word opening a sentence, where the capital is orthography rather than
-/// evidence of a name, and then nothing is reported.
 fn classify_phrase(text: &str, tokens: &[Token], phrase: Range<usize>) -> Option<Recognised> {
     // The phrase as the document writes it, before an honorific or an article in
     // front of the name is trimmed off.
@@ -1988,6 +2098,17 @@ fn classify_phrase(text: &str, tokens: &[Token], phrase: Range<usize>) -> Option
     if company_in_front(text, tokens, phrase.clone()) {
         return typed(TYPE_COMMERCIAL_ITEM, EVIDENCE_PER_CUE_CHAR, head_chars);
     }
+    // A name standing as the complement of an affiliation phrase names the BODY that
+    // work or that office belongs to, which is the modelled `ORGANIZATION`: one works
+    // at a company, holds a post at an institution and speaks for a body, never at or
+    // for a person. The cue is the word of work or of office in front of the
+    // preposition — the same shape of evidence as the honorific that announces a
+    // person — so it weighs over the head of the span it announces, and it is read
+    // only where no rule above placed the span, which is what keeps `OTHER` for the
+    // names no member applies to.
+    if organization_bearing_position(text, tokens, phrase.clone()) {
+        return typed(TYPE_ORGANIZATION, EVIDENCE_PER_CUE_CHAR, head_chars);
+    }
     if normalised.len() >= 2 || !tokens[phrase.start].sentence_initial {
         // The span is a name — that is what its orthography says — but no rule
         // places it in a category, so the modelled `OTHER` is the reading reported
@@ -2045,6 +2166,42 @@ fn resolve_overlaps(mut found: Vec<Recognised>) -> Vec<Recognised> {
         }
     }
     kept
+}
+
+/// One reading per NAME the document writes: a name the document types as a member of
+/// the modelled enum somewhere takes that reading everywhere it writes it.
+///
+/// `OTHER` is the catch-all the enum keeps for a name no member applies to, so a name
+/// the document itself places — the same characters standing in another sentence with
+/// the cue that types them (`works at Globex` … `in Globex`, `Globex Inc` … `Globex`) —
+/// is not that catch-all: what the document says about a name in one place it says
+/// about the name. The rule reads what the OTHER occurrences were typed as rather than
+/// any new evidence, so it can only move a mention OFF the catch-all and never between
+/// two members, and the reading it takes is the best-evidenced one of them.
+fn align_repeated_readings(text: &str, found: &mut [Recognised]) {
+    // One pass to collect the reading each written name is typed as, so the alignment
+    // stays linear in the number of detections.
+    let mut typed: HashMap<&str, (&'static str, f64)> = HashMap::new();
+    for entity in found.iter() {
+        if entity.entity_type == TYPE_OTHER {
+            continue;
+        }
+        let written = &text[entity.start..entity.end];
+        let reading = typed
+            .entry(written)
+            .or_insert((entity.entity_type, entity.evidence.support));
+        if entity.evidence.support > reading.1 {
+            *reading = (entity.entity_type, entity.evidence.support);
+        }
+    }
+    for entity in found.iter_mut() {
+        if entity.entity_type != TYPE_OTHER {
+            continue;
+        }
+        if let Some((entity_type, _)) = typed.get(&text[entity.start..entity.end]) {
+            entity.entity_type = entity_type;
+        }
+    }
 }
 
 /// Weigh in what the REST of the document says about each mention: a name the
@@ -2278,6 +2435,7 @@ pub(crate) fn recognised_spans(text: &str) -> Vec<Recognition> {
     let mut found = pattern_entities(text);
     found.extend(phrase_entities(text));
     let mut recognised = resolve_overlaps(found);
+    align_repeated_readings(text, &mut recognised);
     weigh_document_framing(text, &mut recognised);
     corroborate_repeated_mentions(text, &mut recognised);
     recognised
