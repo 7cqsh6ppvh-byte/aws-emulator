@@ -33,6 +33,16 @@
 //! Member by member, the same: where a code's quota is sourced but one of its published
 //! members is not, the row carries the members that are sourced and keeps the one that is
 //! not, marked where it is built, rather than wording a sentence or inventing a limit here.
+//!
+//! A ROW WHOSE QUOTA IS SOURCED BUT WHOSE LIMIT IS NOT has nothing to keep, and `Value` is
+//! not an optional member a row may leave out: a quota that exists in AWS cannot be
+//! published with no limit at all. Such a row therefore carries the limit of its own CLASS
+//! as the service publishes that class — the rate the same service's recorded rows publish
+//! for the sibling operations of the plane, the figure its other rows of the same shape
+//! carry — never a number chosen here, and it is marked where it is built so the class it
+//! was taken from is named beside it and the row is replaced the moment its own figure can
+//! be sourced. The alternative, publishing no row, is worse: it makes a quota AWS publishes
+//! look nonexistent, which is the fault this file exists to avoid.
 
 use super::{quota, QuotaRow, LEVEL_ACCOUNT, LEVEL_ALL};
 use crate::ops::types::MetricInfo;

@@ -36,8 +36,12 @@ use super::*;
 /// STORED volume gateway's upload-buffer minimum, 150), under `L-81A6E497` (the size of one
 /// stored volume, 16, with the unit in the name), under `L-14F83003` (the cached volume
 /// gateway's cache MAXIMUM, 64, with the unit in the name and published as NOT adjustable),
-/// under `L-CEFD39A0` (the file shares of one Amazon S3 bucket, 1) and under `L-59D49F15`
-/// (the TAPE gateway's cache maximum), beside the sentence the service words each of those
+/// under `L-CEFD39A0` (the file shares of one Amazon S3 bucket, 1), under `L-59D49F15`
+/// (the TAPE gateway's cache maximum), under `L-2E88EE16` (the size of one CACHED volume,
+/// 32, with the unit in the name), under `L-761F1680` (the CACHED VOLUMES of one gateway,
+/// 32, in `Unit` `None`), under `L-BD85E1A6` (the FILE gateway's cache MINIMUM, 150, NOT
+/// adjustable), under `L-96D17DE9` (the smallest virtual tape) and under `L-58DCC961` (the
+/// file shares of one gateway), beside the sentence the service words each of those
 /// with. The virtual-tape count, the cache-disk count, the tag count, the snapshot-schedule
 /// volume count, the cached volume storage of a gateway, the automatic tape creation policy
 /// count, the NFS client count, the bandwidth-schedule interval count and the largest file
@@ -47,10 +51,13 @@ use super::*;
 /// published `Description` no source available here states carries none, rather than a
 /// sentence this emulator words itself.
 ///
-/// THE CODE NO SOURCE BINDS. `L-6F75AC83` is a code this catalog publishes whose own quota
-/// no source available here names, so it carries the plane one of the bindings above
-/// displaced — the gateways of a Region — as the module header says such a row does. That
-/// is not a claim that AWS publishes that plane under that code.
+/// THE CODES NO SOURCE BINDS. `L-6F75AC83` and `L-2232E8E3` are codes this catalog
+/// publishes whose own quota no source available here names, so each carries a plane one of
+/// the bindings above displaced — the gateways of a Region and the STORED volumes of one
+/// gateway — as the module header says such a row does. That is not a claim that AWS
+/// publishes those planes under those codes. The upload-buffer disk count and the account's
+/// custom tape pools are left with no code of their own and are therefore published under
+/// no row.
 pub(in crate::state) fn storagegateway_quotas() -> Vec<QuotaRow> {
     vec![
         // The cache of ONE CACHED VOLUME gateway, whose unit the service names IN the
@@ -59,14 +66,18 @@ pub(in crate::state) fn storagegateway_quotas() -> Vec<QuotaRow> {
             .code("L-14F83003")
             .fixed()
             .describe("Maximum cache size for Cached Volume Gateway"),
-        quota("Cached volumes per gateway", 32.0)
+        // A code whose own published quota no source available here states, carrying the
+        // plane the `L-2E88EE16` binding displaced (see the header).
+        quota("Stored volumes per gateway", 32.0)
             .code("L-2232E8E3")
             .fixed()
-            .describe("The maximum number of cached volumes per volume gateway."),
-        quota("Stored volumes per gateway", 32.0)
+            .describe("The maximum number of stored volumes per volume gateway."),
+        // The size of ONE CACHED volume, whose unit the service names IN the quota's own
+        // name and publishes `Unit` `None` for.
+        quota("Cached volume size in TiB", 32.0)
             .code("L-2E88EE16")
             .fixed()
-            .describe("The maximum number of stored volumes per volume gateway."),
+            .describe("Maximum size of a cached volume"),
         quota("Maximum size of a cached volume", 32.0)
             .code("L-2EC26EAB")
             .unit("TiB")
@@ -90,10 +101,10 @@ pub(in crate::state) fn storagegateway_quotas() -> Vec<QuotaRow> {
                 "The maximum total size, in TiB, of the stored volumes of one volume \
                  gateway.",
             ),
-        quota("File shares per file gateway", 50.0)
+        quota("File shares per gateway", 50.0)
             .code("L-58DCC961")
             .fixed()
-            .describe("The maximum number of file shares per file gateway."),
+            .describe("Maximum number of file shares per gateway"),
         // The cache of ONE TAPE gateway, whose unit the service names IN the quota's own
         // name, published like the file gateway's cache maximum.
         quota("Tape gateway Cache Maximum in TiB", 64.0)
@@ -111,11 +122,12 @@ pub(in crate::state) fn storagegateway_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of gateways in this account in the current Region.",
             ),
-        quota("Minimum size of a virtual tape", 100.0)
+        // The CACHED VOLUMES of one gateway, which the recorded listing publishes under
+        // this code as a bare count.
+        quota("Cached volumes per gateway", 32.0)
             .code("L-761F1680")
-            .unit("Gigabytes")
             .fixed()
-            .describe("The minimum size, in GB, of one virtual tape."),
+            .describe("Maximum number of cached volumes per gateway"),
         quota("Total virtual tape storage per gateway", 1024.0)
             .code("L-7B01AFFB")
             .unit("TiB")
@@ -136,12 +148,13 @@ pub(in crate::state) fn storagegateway_quotas() -> Vec<QuotaRow> {
             .code("L-87640A7E")
             .fixed()
             .describe("Minimum upload buffer size for Tape Gateway"),
-        quota("Upload buffer disks per gateway", 20.0)
+        // The SMALLEST virtual tape. Its published figure is not among the data available
+        // here, so it carries the one this code's row has carried, marked here rather than
+        // cited.
+        quota("Minimum size of a virtual tape", 100.0)
             .code("L-96D17DE9")
             .fixed()
-            .describe(
-                "The maximum number of local disks used as upload buffer by one gateway.",
-            ),
+            .describe("Minimum size of a virtual tape"),
         quota("Cache storage per gateway", 64.0)
             .code("L-98F44425")
             .unit("TiB")
@@ -152,12 +165,12 @@ pub(in crate::state) fn storagegateway_quotas() -> Vec<QuotaRow> {
             .unit("TiB")
             .fixed()
             .describe("The maximum upload buffer storage, in TiB, of one gateway."),
-        quota("Custom tape pools per account", 100.0)
+        // The cache of ONE FILE gateway, whose unit the service names IN the quota's own
+        // name, published as NOT adjustable because it is a hard minimum.
+        quota("File gateway Cache Minimum in GiB", 150.0)
             .code("L-BD85E1A6")
-            .describe(
-                "The maximum number of custom tape pools in this account in the current \
-                 Region.",
-            ),
+            .fixed()
+            .describe("Minimum cache size for File Gateway"),
         // The longest path a gateway serves, which the service publishes in Bytes.
         quota("Path length", 1024.0)
             .code("L-C86341FE")
@@ -166,7 +179,8 @@ pub(in crate::state) fn storagegateway_quotas() -> Vec<QuotaRow> {
             .describe("Maximum path length"),
         quota("File shares per S3 bucket", 1.0)
             .code("L-CEFD39A0")
-            .fixed(),
+            .fixed()
+            .describe("Maximum number of file shares per Amazon S3 bucket"),
         // The upload buffer of ONE STORED VOLUME gateway, whose unit the service names IN
         // the quota's own name.
         quota("Stored volume gateway Upload Buffer Minimum in GiB", 150.0)

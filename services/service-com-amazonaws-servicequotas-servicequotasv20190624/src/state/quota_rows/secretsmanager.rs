@@ -59,7 +59,7 @@ fn secrets_manager_combined_rate(apis: &str, requests_per_second: f64) -> QuotaR
 /// and the recorded default-quota listing of that code for which `QuotaCode` names
 /// which quota, for the sentence published under each and for the adjustability of
 /// each: this service publishes its request rates, and the secret and secret-value
-/// planes beside them, as NOT adjustable, which is why every row below is fixed. Two of
+/// planes beside them, as NOT adjustable, which is why every row below is fixed. Three of
 /// the rates are published as a COMBINED rate over several operations at once, so no
 /// single operation's call count meters them. The rest of the
 /// service's published catalog names no quota this catalog can cite under the remaining
@@ -73,27 +73,36 @@ pub(in crate::state) fn secretsmanager_quotas() -> Vec<QuotaRow> {
             .fixed(),
         // The secret-VALUE plane: a size in bytes rather than a rate, which the recorded
         // listing publishes under this code as NOT adjustable, so no increase can be
-        // asked for it. Its sentence is not among the data available here, so it is
-        // written in the voice this service words a measured plane with rather than
-        // cited, as is the secret plane's below.
+        // asked for it, with the sentence that listing states for it — which names what
+        // the figure counts when the value is a STRING rather than binary.
         quota("Secret value size", 65_536.0)
             .code("L-2F24C883")
             .unit("Bytes")
             .fixed()
-            .describe("The maximum size of a secret value."),
+            .describe(
+                "The maximum size of an encrypted secret value. If the secret value is a \
+                 string, then this is the number of characters permitted in the secret \
+                 value.",
+            ),
         // The SECRET plane of the account, which the recorded listing publishes under
-        // this code as not adjustable at its published default.
+        // this code as not adjustable at its published default, with the sentence it
+        // states for it — which names the plane as per-Region of the account.
         quota("Secrets", 500_000.0)
             .code("L-2F66C23C")
             .fixed()
             .describe(
-                "The maximum number of secrets in this account in the current Region.",
+                "The maximum number of secrets in each AWS Region of this AWS account.",
             ),
         secrets_manager_request_rate("DescribeSecret", 40_000.0)
             .code("L-385CE7B7")
             .fixed(),
         secrets_manager_request_rate("GetRandomPassword", 50.0)
             .code("L-6A9CA93A")
+            .fixed(),
+        // The ROTATION plane's combined rate, which the recorded listing publishes under
+        // this code over the two operations that start and stop a rotation.
+        secrets_manager_combined_rate("RotateSecret and CancelRotateSecret", 50.0)
+            .code("L-8679C9D9")
             .fixed(),
         secrets_manager_combined_rate(
             "DeleteResourcePolicy, GetResourcePolicy, PutResourcePolicy, and \
@@ -114,6 +123,15 @@ pub(in crate::state) fn secretsmanager_quotas() -> Vec<QuotaRow> {
             .fixed(),
         secrets_manager_request_rate("BatchGetSecretValue", 100.0)
             .code("L-F452D4B5")
+            .fixed(),
+        // The DELETE rate. Its published figure is not among the data available here, so
+        // it carries the rate this service publishes for its other write operations,
+        // marked here rather than cited.
+        secrets_manager_request_rate("DeleteSecret", 50.0)
+            .code("L-BF57D437")
+            .fixed(),
+        secrets_manager_request_rate("ListSecrets", 100.0)
+            .code("L-FC17872E")
             .fixed(),
     ]
 }

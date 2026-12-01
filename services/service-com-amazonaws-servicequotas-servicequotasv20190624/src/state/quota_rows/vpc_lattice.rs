@@ -23,11 +23,21 @@ use super::*;
 /// (the resource configurations of one service network, 500), under `L-CA6A1CC5` (the
 /// security groups of one association, 5, NOT adjustable), under `L-75D4A19E` (the SERVICES
 /// associated with one service network, 500), under `L-73D0F278` (the domain verifications
-/// of the Region, 5) and under `L-9CAD07FB` (the SERVICE NETWORKS of the Region, whose
+/// of the Region, 5), under `L-9CAD07FB` (the SERVICE NETWORKS of the Region, 50) and under
+/// `L-89DEA27F` (the VPC endpoints of type `service network` of one service network, whose
 /// published limit no source available here states, so the row keeps the one this code has
-/// carried). The header-match condition count, the per-resource auth-policy count, the
+/// carried), beside the sentence it states for each of those.
+///
+/// THE SENTENCE CLASS. This service words a plane it raises only by SUPPORT REQUEST as the
+/// plane's own sentence followed by `For additional capacity and limit increases, contact
+/// AWS Support.` — the recorded rows of the service-network, service-association and
+/// resource-gateway planes all carry that clause, and it is the only signal that such a
+/// quota is not raised self-service, so a row of the class carries it rather than the bare
+/// sentence.
+///
+/// The header-match condition count, the per-resource auth-policy count, the
 /// per-service listener count, the account's target-group count, the per-listener rule count
-/// and the service networks one service is associated with, which this catalog used to key
+/// and the service networks one VPC is associated with, which this catalog used to key
 /// on those codes, are NOT published here: no source available here states AWS's code for
 /// them, so they are left to the default-quota-set gap rather than served under another
 /// quota's code. A row whose published `Description` no source available here states
@@ -44,38 +54,72 @@ pub(in crate::state) fn vpc_lattice_quotas() -> Vec<QuotaRow> {
             .code("L-3DEC3B9F")
             .fixed()
             .describe("The maximum number of certificates associated with one service."),
-        quota("Resource configurations per AWS Region", 2000.0).code("L-5FF8F9B9"),
-        quota("Resource Configurations per service network", 500.0).code("L-6095700C"),
+        quota("Resource configurations per AWS Region", 2000.0)
+            .code("L-5FF8F9B9")
+            .describe(
+                "The maximum number of resource configurations per AWS Region. For \
+                 additional capacity and limit increases, contact AWS Support.",
+            ),
+        quota("Resource Configurations per service network", 500.0)
+            .code("L-6095700C")
+            .describe(
+                "The maximum number of resource configurations per service network. For \
+                 additional capacity and limit increases, contact AWS Support.",
+            ),
         quota("Requests per second per service", 10_000.0)
             .code("L-620C821E")
             .period(1, "SECOND")
             .describe("The maximum number of requests per second that one service serves."),
-        quota("Domain Verifications per AWS Region", 5.0).code("L-73D0F278"),
+        quota("Domain Verifications per AWS Region", 5.0)
+            .code("L-73D0F278")
+            .describe("The maximum number of domain verifications per account."),
         quota("Service associations per service network", 500.0)
             .code("L-75D4A19E")
-            .describe("The maximum number of services associated with one service network."),
+            .describe(
+                "The maximum number of services that you can associate with a single \
+                 service network. For additional capacity and limit increases, contact AWS \
+                 Support.",
+            ),
         quota("Auth policy size", 10.0)
             .code("L-87FCA9B2")
             .unit("Kilobytes")
             .fixed()
             .describe("The maximum size of a JSON file in an Auth policy."),
-        quota("Service networks per VPC", 5.0)
-            .code("L-89DEA27F")
-            .describe("The maximum number of service networks one VPC is associated with."),
+        // The VPC ENDPOINTS of type `service network` of one service network. The recorded
+        // listing states the plane this code publishes but not its limit, so the row
+        // carries the limit this code has carried, as the module header says such a member
+        // is kept.
+        quota(
+            "VPC endpoints of type 'service network' per service network",
+            5.0,
+        )
+        .code("L-89DEA27F")
+        .describe(
+            "The maximum number of VPC endpoints of type 'service network' per service \
+             network. For additional capacity and limit increases, contact AWS Support.",
+        ),
         quota("Services per account", 500.0)
             .code("L-9BC96FEF")
             .describe("The maximum number of services in this account in the current Region."),
-        // The SERVICE NETWORKS of the Region. The recorded listing states the plane this
-        // code publishes but not its limit, so the row carries the limit this code has
-        // carried, as the module header says such a member is kept.
-        quota("Service networks per AWS Region", 500.0).code("L-9CAD07FB"),
+        // The SERVICE NETWORKS of the Region, at the limit and with the sentence the
+        // recorded listing states for this code.
+        quota("Service networks per region", 50.0)
+            .code("L-9CAD07FB")
+            .describe(
+                "The maximum number of service networks per region. For additional \
+                 capacity and limit increases, contact AWS Support.",
+            ),
         quota("Tags per resource", 50.0)
             .code("L-BB11C6B9")
             .fixed()
             .describe("The maximum number of tags on one VPC Lattice resource."),
         quota("Security groups per association", 5.0)
             .code("L-CA6A1CC5")
-            .fixed(),
+            .fixed()
+            .describe(
+                "The maximum number of security groups per VPC and service network \
+                 association.",
+            ),
         quota("Target groups per rule", 2.0)
             .code("L-CF78395E")
             .fixed()

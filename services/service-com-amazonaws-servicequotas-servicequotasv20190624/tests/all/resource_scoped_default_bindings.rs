@@ -76,7 +76,10 @@ const ROWS: &[Row] = &[
         value: 50.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of custom response bodies per web ACL or rule group for \
+             regional.",
+        ),
         resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_ALL)),
     },
     // The two association planes of one regional web ACL, published the same way: the
@@ -89,7 +92,10 @@ const ROWS: &[Row] = &[
         value: 100.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of AWS AppSync GraphQL API associations per web ACL for \
+             regional.",
+        ),
         resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_ALL)),
     },
     Row {
@@ -100,7 +106,10 @@ const ROWS: &[Row] = &[
         value: 100.0,
         unit: "None",
         adjustable: true,
-        description: None,
+        description: Some(
+            "The maximum number of Amazon API Gateway REST API associations per web ACL for \
+             regional.",
+        ),
         resource_plane: Some(("AWS::WAFv2::WebACL", LEVEL_ALL)),
     },
     // The plane the `L-71C2E81B` binding displaced, under the code it is carried by: a
@@ -153,6 +162,18 @@ const ROWS: &[Row] = &[
         unit: "Kilobytes",
         adjustable: false,
         description: Some("The maximum size for segment documents."),
+        resource_plane: None,
+    },
+    // A row of a third service measured in a unit other than `None`, published for the
+    // account: the rules below hold for a measured, context-free row too.
+    Row {
+        service_code: "xray",
+        quota_code: "L-998BFF16",
+        quota_name: "Trace and service graph retention in days",
+        value: 30.0,
+        unit: "None",
+        adjustable: false,
+        description: Some("The number of days to retain trace and service map data."),
         resource_plane: None,
     },
 ];
@@ -239,15 +260,21 @@ fn the_table_spans_the_published_row_classes() {
         ROWS.iter().any(|row| row.resource_plane.is_none()),
         ROWS.iter().any(|row| row.adjustable),
         ROWS.iter().any(|row| !row.adjustable),
-        ROWS.iter().any(|row| row.description.is_none()),
         ROWS.iter().any(|row| row.unit != "None"),
     );
     assert_eq!(
         actual,
-        (3, 3, 2, true, true, true, true, true),
+        (3, 3, 2, true, true, true, true),
         "case table: expected three services {services:?}, three resource types \
-         {scope_types:?}, both adjustable levels {levels:?}, and account-managed, fixed, \
-         sentenceless and measured rows among them, got {actual:?}"
+         {scope_types:?}, both adjustable levels {levels:?}, and account-managed, fixed and \
+         measured rows among them, got {actual:?}"
+    );
+    // Every row of these catalogs publishes the sentence its own recorded row states, so no
+    // row of this table is sentenceless: the projection still compares `Description`
+    // exactly, and a row that quietly loses its sentence fails here first.
+    assert!(
+        ROWS.iter().all(|row| row.description.is_some()),
+        "case table: every row of this table pins the sentence its code publishes"
     );
 }
 

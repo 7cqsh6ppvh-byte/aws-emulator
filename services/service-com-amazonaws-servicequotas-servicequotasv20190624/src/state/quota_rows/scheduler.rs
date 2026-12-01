@@ -47,25 +47,54 @@ fn scheduler_adjustable_request_rate(api_name: &str, requests_per_second: f64) -
     scheduler_request_rate(api_name, requests_per_second).describe(&described)
 }
 
+/// The `Description` Amazon EventBridge Scheduler publishes for the TAG-LISTING rate,
+/// which is the one rate row this service words as what the operation DOES rather than
+/// with the class's throttle sentence.
+///
+/// SOURCE: the recorded default-quota listing of `scheduler`, which carries exactly this
+/// sentence under the code that rate is published on. It is therefore an EXCEPTION to the
+/// rate class's wording ([`interval_rate_description`]) rather than a drift from it: this
+/// one row is published as the recording words it, and every other rate row of the service
+/// is built by the class's constructor.
+const SCHEDULER_TAG_LISTING_DESCRIPTION: &str =
+    "Lists the tags associated with the Scheduler resource.";
+
+/// The `Description` Amazon EventBridge Scheduler publishes for its INVOCATION throttle:
+/// what an invocation is, what the service does with the invocations over the limit, and
+/// how far the limit can be raised.
+///
+/// SOURCE: the recorded default-quota listing of `scheduler`, which carries exactly this
+/// sentence under the code that throttle is published on. The statement that the
+/// invocations over the limit are DELAYED rather than dropped is part of it: it is what
+/// tells a caller the payloads still arrive.
+const SCHEDULER_INVOCATION_DESCRIPTION: &str =
+    "An invocation is a schedule payload being delivered to the defined target. After the \
+     limit is reached, the invocations are throttled; that is, they still happen but they \
+     are delayed. This is adjustable to tens of thousands of transactions per second.";
+
 /// Amazon EventBridge Scheduler's published default-quota catalog.
 ///
 /// SOURCE: AWS's published Service Quotas data for the `scheduler` service code (the
 /// "Quotas for EventBridge Scheduler" page of the Amazon EventBridge Scheduler User
 /// Guide), and the recorded default-quota listing of that code for which `QuotaCode`
 /// names which quota, for the rate each is published at and for the sentence published
-/// under each: the account's schedule plane and the service's invocation rate beside a
-/// per-API request rate for each
+/// under each: the account's schedule and schedule-group planes and the service's
+/// invocation rate beside a per-API request rate for each
 /// throttled operation. The rest of the service's published catalog names no quota this
 /// catalog can cite under the remaining codes that listing reports, so those rows are
 /// left to the default-quota-set gap rather than published under a guessed binding (see
 /// [`super::descriptive_quota_code`]).
 pub(in crate::state) fn scheduler_quotas() -> Vec<QuotaRow> {
     vec![
+        // The SCHEDULE-GROUP rate of the account's groups, published at the rate the
+        // recorded listing states for it.
+        scheduler_request_rate("ListScheduleGroups", 10.0).code("L-03C881B9"),
         // The TAG-listing rate, which the service publishes far below every other rate
-        // beside it. Which of the class's two sentences it publishes is not among the
-        // data available here, so it carries the class's own, as the schedule listing
-        // below does, rather than the adjustment guidance the write rates carry.
-        scheduler_request_rate("ListTagsForResource", 10.0).code("L-1DC60392"),
+        // beside it and words as what the operation does rather than with the class's
+        // throttle sentence.
+        scheduler_request_rate("ListTagsForResource", 10.0)
+            .code("L-1DC60392")
+            .describe(SCHEDULER_TAG_LISTING_DESCRIPTION),
         // The DeleteSchedule rate, published at the write rate of the Create and Update
         // rows and with the adjustment guidance they carry.
         scheduler_adjustable_request_rate("DeleteSchedule", 1000.0).code("L-53944E21"),
@@ -76,6 +105,15 @@ pub(in crate::state) fn scheduler_quotas() -> Vec<QuotaRow> {
         // The UpdateSchedule rate, published under the name, the sentence and the rate
         // the recorded listing carries for it: the class's `<api> request rate` name,
         // and the guidance sentence the service's write rates carry.
+        // The SCHEDULE-GROUP read rate. Its published figure is not among the data
+        // available here, so it carries the rate the recorded listing states for the other
+        // schedule-group operation of this service, marked here rather than cited.
+        scheduler_request_rate("GetScheduleGroup", 10.0).code("L-754C8BBA"),
+        // The SCHEDULE-GROUP plane of the account, a count rather than a rate, published
+        // at the figure and with the sentence the recorded listing states for it.
+        quota("Number of schedule groups", 500.0)
+            .code("L-A632CD40")
+            .describe("Maximum number of schedule groups per region."),
         scheduler_adjustable_request_rate("UpdateSchedule", 1000.0).code("L-B7845AAE"),
         // The account's schedule plane: a count rather than a rate, so its sentence
         // carries the service's guidance about the one-time schedules that stay counted
@@ -91,12 +129,11 @@ pub(in crate::state) fn scheduler_quotas() -> Vec<QuotaRow> {
         scheduler_adjustable_request_rate("GetSchedule", 1000.0).code("L-FB03E819"),
         // The INVOCATION rate of the service: a throttle on the schedules it runs rather
         // than on an API operation, so no API's call count meters it, and the service
-        // names it for the transactions per second it states in its own name. Its
-        // sentence is not among the data available here, so it is written in the counting
-        // voice this service words its own schedule plane with rather than cited.
+        // names it for the transactions per second it states in its own name. The
+        // recorded listing states the sentence it publishes under this code.
         quota("Invocations throttle limit in transactions per second", 1000.0)
             .code("L-F6D2596E")
             .period(1, "SECOND")
-            .describe("The maximum number of schedule invocations per second per region."),
+            .describe(SCHEDULER_INVOCATION_DESCRIPTION),
     ]
 }

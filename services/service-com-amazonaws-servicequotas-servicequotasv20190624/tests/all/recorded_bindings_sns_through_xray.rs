@@ -273,7 +273,7 @@ const BOUND: &[Bound] = &[
         value: 500.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The default number of permission sets allowed per AWS account.",
         period: None,
         metric: Metric::None,
         resource_plane: None,
@@ -515,7 +515,8 @@ const BOUND: &[Bound] = &[
         value: 500.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of resource configurations per service network. For \
+                      additional capacity and limit increases, contact AWS Support.",
         period: None,
         metric: Metric::None,
         resource_plane: None,
@@ -527,7 +528,8 @@ const BOUND: &[Bound] = &[
         value: 5.0,
         unit: "None",
         adjustable: false,
-        description: "",
+        description: "The maximum number of security groups per VPC and service network \
+                      association.",
         period: None,
         metric: Metric::None,
         resource_plane: None,
@@ -555,7 +557,8 @@ const BOUND: &[Bound] = &[
         value: 100.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of AWS AppSync GraphQL API associations per web ACL \
+                      for regional.",
         period: None,
         metric: Metric::None,
         resource_plane: Some(("AWS::WAFv2::WebACL", "ALL")),
@@ -569,7 +572,9 @@ const BOUND: &[Bound] = &[
         value: 64.0,
         unit: "None",
         adjustable: false,
-        description: "",
+        description: "The maximum size in kilobytes of a web request body that can be \
+                      inspected for CloudFront, API Gateway, Amazon Cognito, App Runner, and \
+                      Verified Access protections.",
         period: None,
         metric: Metric::None,
         resource_plane: None,
@@ -774,13 +779,19 @@ fn the_table_spans_the_classes_a_binding_can_get_wrong() {
             BOUND.iter().any(|bound| bound.adjustable),
             BOUND.iter().any(|bound| !bound.adjustable),
             BOUND.iter().any(|bound| bound.resource_plane.is_some()),
-            BOUND.iter().any(|bound| bound.description.is_empty()),
             BOUND.iter().any(|bound| bound.value == 0.0),
         ),
-        (10, true, 3, 4, true, true, true, true, true),
+        (10, true, 3, 4, true, true, true, true),
         "case table: expected ten services, five units {units:?}, three windows {windows:?}, \
-         every metric shape {metric_shapes:?}, both adjustabilities, a resource plane, a \
-         withheld sentence and a limit of zero"
+         every metric shape {metric_shapes:?}, both adjustabilities, a resource plane and a \
+         limit of zero"
+    );
+    // Every code these catalogs publish now carries the sentence its own recorded row
+    // states, so no row of this table withholds one: the projection still compares
+    // `Description` exactly, and a row that quietly loses its sentence fails here first.
+    assert!(
+        BOUND.iter().all(|bound| !bound.description.is_empty()),
+        "case table: every row of this table pins the sentence its code publishes"
     );
 }
 

@@ -72,7 +72,10 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// per second), under `L-154ECCA7` (`SetSMSAttributes`, ONE per second and published as
 /// not adjustable), under `L-93308085` (`Unsubscribe`, 100 per second and published as not
 /// adjustable), under `L-4EE37BC0` (`SetEndpointAttributes`, 900 per second), under
-/// `L-B98ECD3E` (`DeleteTopic`), under `L-F8E2BA85` (the account's published-MESSAGE rate,
+/// `L-B98ECD3E` (`DeleteTopic`, 900 per second), under `L-B3509C67`
+/// (`VerifySMSSandboxPhoneNumber`, ONE per second and published as not adjustable), under
+/// `L-E1E48E53` (`CreatePlatformEndpoint`, 900 per second), under `L-856966E8`
+/// (`OptInPhoneNumber`), under `L-F8E2BA85` (the account's published-MESSAGE rate,
 /// which SNS names and describes as a count of messages per second rather than as a count
 /// of `Publish` calls, at 9000 messages per second and metered by the account's
 /// `NumberOfMessagesPublishedPerAccount` series) and under `L-1A43D3DB` (the account's
@@ -89,10 +92,12 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// `L-6635B4C9`, `L-93CEC191`, `L-A4340BCD`, `L-BCD4AAF3` and `L-BF824DE9` carry the
 /// `CreateSMSSandboxPhoneNumber`, `DeleteSMSSandboxPhoneNumber`, `GetEndpointAttributes`,
 /// `ListSMSSandboxPhoneNumbers`, `PutDataProtectionPolicy`, `UntagResource` and
-/// `VerifySMSSandboxPhoneNumber` rates, each a published SNS action whose own code no
+/// `PublishBatch` rates, each a published SNS action whose own code no
 /// source states; `L-4126E74A` and `L-F6A3071A` carry the `ListSubscriptions` and
-/// `GetPlatformApplicationAttributes` rates, the planes the `L-93308085` and `L-4EE37BC0`
-/// bindings displaced). Such a row is not a claim that AWS publishes that quota under that
+/// `GetPlatformApplicationAttributes` rates, `L-A30AD1BE` the `ListPlatformApplications`
+/// rate and `L-19F66BE5` the per-topic SUBSCRIPTION plane, the
+/// planes the `L-93308085`, `L-4EE37BC0`, `L-856966E8` and `L-E1E48E53` bindings
+/// displaced). Such a row is not a claim that AWS publishes that quota under that
 /// code, and it is replaced the moment the quota the code publishes can be sourced.
 ///
 /// What IS each of those codes' own published fact is its ADJUSTABILITY, which the
@@ -109,7 +114,13 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         // The SMS attributes of the account are set at ONE call per second, which the
         // recorded listing publishes under this code as a fixed quota.
         sns_transaction_rate("L-154ECCA7", "SetSMSAttributes", 1.0).fixed(),
-        sns_transaction_rate("L-19F66BE5", "CreatePlatformEndpoint", 15.0).fixed(),
+        // A code whose own published quota no source available here states, carrying the
+        // plane the `L-E1E48E53` binding displaced, at this code's own recorded
+        // adjustability (see the header).
+        quota("Subscriptions per Topic", 12_500_000.0)
+            .code("L-19F66BE5")
+            .fixed()
+            .describe("The maximum number of subscriptions on one topic."),
         // The account's PENDING SUBSCRIPTION plane: a counted plane rather than a rate,
         // so CloudWatch publishes its usage as the service's `AWS/Usage` RESOURCE count,
         // under the series the recorded listing names for it.
@@ -152,7 +163,7 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         sns_transaction_rate("L-7B7E3FB8", "ListEndpointsByPlatformApplication", 30.0).fixed(),
         sns_transaction_rate("L-7E62C088", "ListOriginationNumbers", 30.0).fixed(),
         sns_transaction_rate("L-820458B0", "ListPhoneNumbersOptedOut", 30.0),
-        sns_transaction_rate("L-856966E8", "ListPlatformApplications", 15.0).fixed(),
+        sns_transaction_rate("L-856966E8", "OptInPhoneNumber", 30.0).fixed(),
         sns_transaction_rate("L-876E1222", "GetSubscriptionAttributes", 900.0),
         sns_transaction_rate("L-93308085", "Unsubscribe", 100.0).fixed(),
         sns_transaction_rate("L-93CEC191", "ListSMSSandboxPhoneNumbers", 30.0).fixed(),
@@ -168,21 +179,27 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
             .unit("Bytes")
             .fixed()
             .describe("The size, in bytes, of a published message."),
-        sns_transaction_rate("L-A30AD1BE", "OptInPhoneNumber", 30.0).fixed(),
+        // A code whose own published quota no source available here states, carrying the
+        // plane the `L-856966E8` binding displaced, at this code's own recorded
+        // adjustability (see the header).
+        sns_transaction_rate("L-A30AD1BE", "ListPlatformApplications", 15.0).fixed(),
         sns_transaction_rate("L-A4340BCD", "PutDataProtectionPolicy", 30.0).fixed(),
         sns_transaction_rate("L-AB928142", "CreateTopic", 900.0),
-        sns_transaction_rate("L-B3509C67", "PublishBatch", 30_000.0).fixed(),
+        // The SMS-SANDBOX VERIFICATION rate, which the recorded listing publishes under
+        // this code at ONE call per second as a fixed quota.
+        sns_transaction_rate("L-B3509C67", "VerifySMSSandboxPhoneNumber", 1.0).fixed(),
         sns_transaction_rate("L-B6107771", "SetSubscriptionAttributes", 900.0),
         sns_transaction_rate("L-B96EDA7D", "RemovePermission", 30.0),
-        sns_transaction_rate("L-B98ECD3E", "DeleteTopic", 30.0),
+        sns_transaction_rate("L-B98ECD3E", "DeleteTopic", 900.0),
         sns_transaction_rate("L-BBD4D2FF", "SetPlatformApplicationAttributes", 15.0).fixed(),
         sns_transaction_rate("L-BCD4AAF3", "UntagResource", 100.0),
-        sns_transaction_rate("L-BF824DE9", "VerifySMSSandboxPhoneNumber", 30.0).fixed(),
+        // A code whose own published quota no source available here states, carrying the
+        // plane the `L-B3509C67` binding displaced, at this code's own recorded
+        // adjustability (see the header).
+        sns_transaction_rate("L-BF824DE9", "PublishBatch", 30_000.0).fixed(),
         sns_transaction_rate("L-C1E19420", "SetTopicAttributes", 30.0).fixed(),
         sns_transaction_rate("L-CC5551AD", "Subscribe", 100.0).fixed(),
-        quota("Subscriptions per Topic", 12_500_000.0)
-            .code("L-E1E48E53")
-            .describe("The maximum number of subscriptions on one topic."),
+        sns_transaction_rate("L-E1E48E53", "CreatePlatformEndpoint", 900.0),
         sns_transaction_rate("L-F35E8445", "TagResource", 100.0),
         quota("Topics per Account", 100_000.0)
             .code("L-F514C636")

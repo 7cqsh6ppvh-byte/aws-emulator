@@ -526,6 +526,9 @@ async fn no_row_answers_to_a_code_aws_never_minted() {
 /// sentence the OWNING SERVICE publishes for the class with the operation named in it —
 /// optionally followed by that service's adjustment guidance, which is fixed text of the
 /// class too.
+///
+/// A row the owning service's recorded listing words its OWN way instead is named in
+/// [`RATE_ROWS_WORDED_THEIR_OWN_WAY`] with the sentence it carries.
 #[tokio::test]
 async fn a_request_rate_row_names_the_operation_it_throttles() {
     let engine = emulator();
@@ -562,6 +565,20 @@ async fn a_request_rate_row_names_the_operation_it_throttles() {
             let (sentence, guidance) = rate_class_wording(service_code, &api);
             let described = quota["Description"].as_str().unwrap_or_default();
             let with_guidance = format!("{sentence} {guidance}");
+            if let Some((_, _, published)) = RATE_ROWS_WORDED_THEIR_OWN_WAY
+                .iter()
+                .find(|(service, quota_code, _)| {
+                    *service == *service_code && *quota_code == code
+                })
+            {
+                assert_eq!(
+                    described, *published,
+                    "case {case}: expected the sentence {service_code} publishes under this \
+                     code, got {described:?}"
+                );
+                rate_rows += 1;
+                continue;
+            }
             if described == sentence {
                 rows_without_guidance += 1;
             } else if !guidance.is_empty() && described == with_guidance {
@@ -583,6 +600,19 @@ async fn a_request_rate_row_names_the_operation_it_throttles() {
          with the adjustment guidance and {rows_without_guidance} without"
     );
 }
+
+/// The per-API rate rows whose owning service publishes a sentence of its OWN rather than
+/// the class's, each with the sentence it carries.
+///
+/// SOURCE: the recorded `ListAWSDefaultServiceQuotas` response of the owning
+/// `ServiceCode`, which carries this sentence under that code. The class's wording is the
+/// rule for the rest of the class; a row the recording words otherwise is published as the
+/// recording words it rather than normalised to the class.
+const RATE_ROWS_WORDED_THEIR_OWN_WAY: &[(&str, &str, &str)] = &[(
+    "scheduler",
+    "L-1DC60392",
+    "Lists the tags associated with the Scheduler resource.",
+)];
 
 /// The `Description` a service of this table publishes for the rate of one API, and the
 /// guidance sentence it appends to a row it will raise (empty for a service that

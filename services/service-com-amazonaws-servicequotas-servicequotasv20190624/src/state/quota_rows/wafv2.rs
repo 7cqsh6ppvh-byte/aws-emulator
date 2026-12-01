@@ -28,10 +28,20 @@ use super::*;
 /// one regional web ACL or rule group, published as ADJUSTABLE and as a quota of the web
 /// ACL, adjustable at the `ALL` level, under the name it states for it), under `L-D95DED7E`
 /// (the inspectable request-body size, in kilobytes, of the protections it names, 64, NOT
-/// adjustable) and under `L-BF0029B0` (the account's regional REGEX PATTERN SETS, published
+/// adjustable), under `L-BF0029B0` (the account's regional REGEX PATTERN SETS, published
 /// as adjustable and metered by the `AWS/Usage` `ResourceCount` of that plane's own series
-/// over the window those counts are published over). The rule-group capacity, the
-/// `GetSampledRequests` rate, the web ACL's capacity units and the retained
+/// over the window those counts are published over), under `L-D9F31E8A` (the WEB ACL
+/// CAPACITY UNITS of one regional web ACL, 5000, NOT adjustable, scoped to the web ACL) and
+/// under `L-C5E4D334` (the Application Load Balancer associations of one regional web ACL,
+/// ADJUSTABLE and scoped to the web ACL), beside the sentence it states for each of those.
+///
+/// THE SENTENCE CLASS. AWS WAF words a regional quota as the plane the quota's own name
+/// states followed by `for regional` — the recorded capacity-unit row reads `The maximum
+/// number of web ACL capacity units allowed in a web ACL for regional.` — so a row of that
+/// class carries that sentence with its own plane in it rather than one worded here.
+///
+/// The rule-group capacity, the
+/// `GetSampledRequests` rate and the retained
 /// managed-rule-group versions this catalog used to key on those codes are NOT published
 /// here: no source available here states AWS's code for them, so they are left to the
 /// default-quota-set gap rather than served under another quota's code. A row whose
@@ -43,7 +53,10 @@ use super::*;
 /// own published quota no source available here states. The per-web-ACL IP set references,
 /// which this catalog used to key on `L-BF0029B0`, are carried by `L-08788A4E` the same way.
 /// Neither is a claim that AWS publishes that plane under that code, and each is replaced
-/// the moment the quota that code publishes can be sourced.
+/// the moment the quota that code publishes can be sourced. The rules of one rule group and
+/// the tags of one resource, which this catalog used to key on `L-D9F31E8A` and
+/// `L-C5E4D334`, are left with no code of their own and are therefore published under no
+/// row.
 pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
     vec![
         // A code whose own published quota no source available here states, carrying the
@@ -109,7 +122,11 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         )
         .code("L-5B2F9B11")
         .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
-        .counted_per_resource(),
+        .counted_per_resource()
+        .describe(
+            "The maximum number of AWS AppSync GraphQL API associations per web ACL for \
+             regional.",
+        ),
         quota("Managed rule groups per web ACL", 10.0)
             .code("L-5E8DF1EF")
             .fixed()
@@ -121,8 +138,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         // The custom response bodies of one regional web ACL or rule group, which the
         // recorded listing publishes under this code as ADJUSTABLE and as a quota OF the
         // web ACL — so the row carries that level and that resource type — under the name
-        // it states for it. Its limit is the plane's published default and the sentence AWS
-        // publishes for it no source available here states, so the row carries none.
+        // and the sentence it states for it.
         quota(
             "Maximum number of custom response bodies per web ACL or rule group for \
              regional",
@@ -130,7 +146,11 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         )
         .code("L-71C2E81B")
         .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
-        .counted_per_resource(),
+        .counted_per_resource()
+        .describe(
+            "The maximum number of custom response bodies per web ACL or rule group for \
+             regional.",
+        ),
         quota("Token domains per web ACL", 10.0)
             .code("L-74EBD1DD")
             .fixed()
@@ -186,7 +206,11 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         )
         .code("L-B32E8672")
         .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
-        .counted_per_resource(),
+        .counted_per_resource()
+        .describe(
+            "The maximum number of Amazon API Gateway REST API associations per web ACL for \
+             regional.",
+        ),
         // The account's regional REGEX PATTERN SETS, metered by the `AWS/Usage`
         // `ResourceCount` of that plane: naming the metric also carries the window those
         // counts are published over.
@@ -199,7 +223,10 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
                     ("Resource", "RegexPatternSetsPerAccountRegional"),
                     ("Type", "Resource"),
                 ],
-            )),
+            ))
+            .describe(
+                "The maximum number of regex pattern sets per account for regional.",
+            ),
         quota("Scope-down statements per managed rule group", 1.0)
             .code("L-C5BCD850")
             .fixed()
@@ -207,10 +234,23 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
                 "The maximum number of scope-down statements on one managed rule group \
                  reference.",
             ),
-        quota("Tags per resource", 50.0)
-            .code("L-C5E4D334")
-            .fixed()
-            .describe("The maximum number of tags on one AWS WAF resource."),
+        // The Application Load Balancer associations of ONE regional web ACL, which the
+        // recorded listing publishes under this code as adjustable and as a quota of the
+        // web ACL, like the other association planes of the class. Its published limit is
+        // not among the data available here, so it carries the one the class's other
+        // association planes are published at, marked here rather than cited.
+        quota(
+            "Maximum number of Application Load Balancer associations per web ACL in WAF \
+             for regional",
+            100.0,
+        )
+        .code("L-C5E4D334")
+        .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of Application Load Balancer associations per web ACL for \
+             regional.",
+        ),
         quota("Excluded rules per managed rule group", 50.0)
             .code("L-C928281E")
             .fixed()
@@ -235,7 +275,8 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
                     ("Resource", "IpSetsPerAccountRegional"),
                     ("Type", "Resource"),
                 ],
-            )),
+            ))
+            .describe("The maximum number of IP sets per account for regional."),
         // The request body AWS WAF inspects for the protections the quota's own name
         // lists, which the service publishes in kilobytes with the unit in that name.
         quota(
@@ -245,11 +286,26 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             64.0,
         )
         .code("L-D95DED7E")
-        .fixed(),
-        quota("Rules per rule group", 100.0)
-            .code("L-D9F31E8A")
-            .fixed()
-            .describe("The maximum number of rules in one rule group."),
+        .fixed()
+        .describe(
+            "The maximum size in kilobytes of a web request body that can be inspected for \
+             CloudFront, API Gateway, Amazon Cognito, App Runner, and Verified Access \
+             protections.",
+        ),
+        // The WEB ACL CAPACITY UNITS of ONE regional web ACL, which the recorded listing
+        // publishes under this code as a quota of the web ACL and as NOT adjustable.
+        quota(
+            "Maximum number of web ACL capacity units in a web ACL in WAF for regional",
+            5000.0,
+        )
+        .code("L-D9F31E8A")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of web ACL capacity units allowed in a web ACL for \
+             regional.",
+        ),
         quota("Web ACLs per CloudFront distribution", 1.0)
             .code("L-E4E414A8")
             .fixed()

@@ -327,7 +327,7 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "scheduler",
         quota_code: "L-1DC60392",
         quota_name: "ListTagsForResource request rate",
-        description: scheduler_rate_sentence!("ListTagsForResource"),
+        description: "Lists the tags associated with the Scheduler resource.",
         value: 10.0,
         unit: "None",
         adjustable: true,
@@ -366,7 +366,10 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "scheduler",
         quota_code: "L-F6D2596E",
         quota_name: "Invocations throttle limit in transactions per second",
-        description: "The maximum number of schedule invocations per second per region.",
+        description: "An invocation is a schedule payload being delivered to the defined \
+                      target. After the limit is reached, the invocations are throttled; \
+                      that is, they still happen but they are delayed. This is adjustable \
+                      to tens of thousands of transactions per second.",
         value: 1000.0,
         unit: "None",
         adjustable: true,
@@ -379,7 +382,9 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "secretsmanager",
         quota_code: "L-2F24C883",
         quota_name: "Secret value size",
-        description: "The maximum size of a secret value.",
+        description: "The maximum size of an encrypted secret value. If the secret value is \
+                      a string, then this is the number of characters permitted in the \
+                      secret value.",
         value: 65_536.0,
         unit: "Bytes",
         adjustable: false,
@@ -390,7 +395,7 @@ const PUBLISHED_ROWS: &[Row] = &[
         service_code: "secretsmanager",
         quota_code: "L-2F66C23C",
         quota_name: "Secrets",
-        description: "The maximum number of secrets in this account in the current Region.",
+        description: "The maximum number of secrets in each AWS Region of this AWS account.",
         value: 500_000.0,
         unit: "None",
         adjustable: false,

@@ -100,7 +100,7 @@ const BOUND: &[Bound] = &[
         service_code: "sns",
         quota_code: "L-B98ECD3E",
         quota_name: "DeleteTopic Transactions per Second",
-        value: 30.0,
+        value: 900.0,
         unit: "None",
         adjustable: true,
         description: "The maximum number of times the DeleteTopic action can be called per \
@@ -147,7 +147,7 @@ const BOUND: &[Bound] = &[
         value: 10.0,
         unit: "None",
         adjustable: false,
-        description: "",
+        description: "The number of messages in a message batch.",
         period: None,
         metric: Metric::None,
     },
@@ -158,7 +158,7 @@ const BOUND: &[Bound] = &[
         value: 120_000.0,
         unit: "None",
         adjustable: false,
-        description: "",
+        description: "The number of in-flight messages in a standard queue.",
         period: None,
         metric: Metric::None,
     },
@@ -169,18 +169,19 @@ const BOUND: &[Bound] = &[
         value: 80.0,
         unit: "None",
         adjustable: false,
-        description: "The number of characters in a queue name.",
+        description: "The queue name length.",
         period: None,
         metric: Metric::None,
     },
     Bound {
         service_code: "sqs",
         quota_code: "L-A7816957",
-        quota_name: "Delay Queue Delay",
+        quota_name: "Queue Delivery Delay",
         value: 15.0,
-        unit: "Minutes",
+        unit: "None",
         adjustable: false,
-        description: "",
+        description: "The length of time, in minutes, by which to delay the initial delivery \
+                      of messages to a queue.",
         period: None,
         metric: Metric::None,
     },
@@ -205,7 +206,10 @@ const BOUND: &[Bound] = &[
         value: 7000.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The default number of AWS accounts or applications that can be \
+                      configured. This quota applies separately to AWS accounts and to \
+                      applications. You can configure up to 7000 accounts and up to 7000 \
+                      applications.",
         period: None,
         metric: Metric::None,
     },
@@ -216,7 +220,7 @@ const BOUND: &[Bound] = &[
         value: 3500.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The default number of permission sets in IAM Identity Center.",
         period: None,
         metric: Metric::None,
     },
@@ -227,7 +231,7 @@ const BOUND: &[Bound] = &[
         value: 100_000.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of groups supported in IAM Identity Center.",
         period: None,
         metric: Metric::None,
     },
@@ -284,7 +288,20 @@ const BOUND: &[Bound] = &[
         value: 1.0,
         unit: "None",
         adjustable: false,
-        description: "",
+        description: "Maximum number of file shares per Amazon S3 bucket",
+        period: None,
+        metric: Metric::None,
+    },
+    // The one row of these catalogs measured in BYTES: the unit a row publishes is the
+    // code's too, so the table spans more than the bare count and the kilobyte.
+    Bound {
+        service_code: "storagegateway",
+        quota_code: "L-C86341FE",
+        quota_name: "Path length",
+        value: 1024.0,
+        unit: "Bytes",
+        adjustable: false,
+        description: "Maximum path length",
         period: None,
         metric: Metric::None,
     },
@@ -325,8 +342,8 @@ const BOUND: &[Bound] = &[
         quota_name: "Tables per account",
         value: 50_000.0,
         unit: "None",
-        adjustable: true,
-        description: "",
+        adjustable: false,
+        description: "The maximum number of tables you can create per AWS account.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "Timestream",
@@ -342,7 +359,7 @@ const BOUND: &[Bound] = &[
         value: 100.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of VPC associations per security group.",
         period: None,
         metric: Metric::None,
     },
@@ -353,7 +370,7 @@ const BOUND: &[Bound] = &[
         value: 8.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of private IP addresses per private NAT gateway.",
         period: None,
         metric: Metric::None,
     },
@@ -378,7 +395,9 @@ const BOUND: &[Bound] = &[
         value: 500.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of services associated with one service network.",
+        description: "The maximum number of services that you can associate with a single \
+                      service network. For additional capacity and limit increases, contact \
+                      AWS Support.",
         period: None,
         metric: Metric::None,
     },
@@ -389,7 +408,7 @@ const BOUND: &[Bound] = &[
         value: 5.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of domain verifications per account.",
         period: None,
         metric: Metric::None,
     },
@@ -402,7 +421,7 @@ const BOUND: &[Bound] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: "",
+        description: "The maximum number of regex pattern sets per account for regional.",
         period: Some((5, "MINUTE")),
         metric: Metric::Resources {
             usage_service: "AWS WAF",
@@ -576,17 +595,22 @@ fn the_table_spans_the_classes_a_misbinding_can_get_wrong() {
         metric_shapes.len(),
         BOUND.iter().any(|bound| bound.adjustable),
         BOUND.iter().any(|bound| !bound.adjustable),
-        BOUND.iter().any(|bound| bound.description.is_empty()),
         BOUND.iter().any(|bound| bound.value == 0.0),
         BOUND.iter().any(|bound| bound.value >= 100_000.0),
     );
     assert_eq!(
         actual,
-        (10, 3, 3, 4, true, true, true, true, true),
+        (10, 3, 3, 4, true, true, true, true),
         "case table: expected the ten services {services:?}, three units {units:?}, three \
          windows {windows:?}, every metric shape {metric_shapes:?}, both adjustabilities, a \
-         withheld sentence, a limit of zero and a limit in the hundreds of thousands, got \
-         {actual:?}"
+         limit of zero and a limit in the hundreds of thousands, got {actual:?}"
+    );
+    // Every code these catalogs publish now carries the sentence its own recorded row
+    // states, so no row of this table withholds one: the projection still compares
+    // `Description` exactly, and a row that quietly loses its sentence fails here first.
+    assert!(
+        BOUND.iter().all(|bound| !bound.description.is_empty()),
+        "case table: every row of this table pins the sentence its code publishes"
     );
 }
 
