@@ -12,11 +12,14 @@
 //! The put VALIDATES the wiring it configures the way the service does — by assuming the
 //! `roleArn` it names and test-delivering a message to the target
 //! ([`crate::state::delivery_role`],
+//! [`crate::state::subscription_delivery::write_withheld_under_role`],
 //! [`crate::state::subscription_delivery::undeliverable_target_message`]) — so a role IAM
-//! reports CloudWatch Logs cannot assume, and a target whose own service refuses the test
-//! message, are both refused with `InvalidParameterException` and no destination is stored. A
-//! `roleArn` of ANOTHER account is refused before that: a role is passed to this service by
-//! the account that holds it ([`crate::state::cross_account_role_refusal`]). So is a
+//! holds nothing under, a role IAM reports CloudWatch Logs cannot assume for this
+//! destination, a role the target's own write is withheld from, and a target whose own
+//! service refuses the test message are all refused with `InvalidParameterException` and no
+//! destination is stored. A `roleArn` of ANOTHER account is refused before that: a role is
+//! passed to this service by the account that holds it
+//! ([`crate::state::cross_account_role_refusal`]). So is a
 //! `targetArn` of a vendor a logical destination cannot deliver to
 //! ([`crate::state::DESTINATION_TARGET_VENDORS`]).
 //!
@@ -222,20 +225,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the role is for is the delivery CloudWatch Logs makes to the target under it
         // ("grants CloudWatch Logs permissions to call the Amazon Kinesis PutRecord operation
         // on the destination stream"), and the service validates that wiring while it
-        // configures it: it assumes the role and test-delivers a message to the target. A role
-        // IAM reports this service cannot assume is refused as the invalid parameter it is,
-        // and no destination is stored ([`crate::state::delivery_role`]). Asked before the
-        // store's guard is taken, because a lock guard must not be held across an in-process
-        // call into another service.
-        if let Some(message) = crate::state::delivery_role::unassumable_role_message(
+        // configures it: it assumes the role and test-delivers a message to the target under
+        // it. Each half of that is asked of the service that answers it, and a half nothing
+        // answers refuses nothing; every failure of the test delivery is reported with this
+        // operation's own sentence for a destination it could not deliver to
+        // ([`crate::state::subscription_delivery::TEST_MESSAGE_UNDELIVERABLE`]), whichever half
+        // failed, and no destination is stored. Both are asked before the store's guard is
+        // taken, because a lock guard must not be held across an in-process call into another
+        // service.
+        //
+        // The ASSUME first: a role IAM holds nothing under, and one whose trust document does
+        // not let this service assume it for the destination being configured, are both roles
+        // under which no test message could be delivered ([`crate::state::delivery_role`]).
+        // The resource the assume is made for is the logical destination itself, which is what
+        // this call configures and what the delivery under the role is for; a destination is
+        // named by that one ARN, so that is the only spelling a trust document narrowed to it
+        // can carry.
+        if crate::state::delivery_role::destination_label(&input.target_arn).is_some()
+            && crate::state::delivery_role::unassumable(
+                ctx,
+                &region,
+                &input.role_arn,
+                &[crate::state::destination_arn(&region, &input.destination_name)],
+            )
+            .await
+        {
+            return Err(invalid(
+                crate::state::subscription_delivery::TEST_MESSAGE_UNDELIVERABLE,
+            ));
+        }
+
+        // Then what the role is ALLOWED to do with the target: the test message is written to
+        // it UNDER the role, like every later delivery through a filter that names this
+        // destination, so the write is the role's to make and a role whose permissions — or
+        // the target's own resource policy — do not allow the destination service's record
+        // write on that target delivers nothing
+        // ([`crate::state::subscription_delivery::write_withheld_under_role`]).
+        if crate::state::subscription_delivery::write_withheld_under_role(
             ctx,
             &region,
-            &input.role_arn,
             &input.target_arn,
+            &input.role_arn,
         )
         .await
         {
-            return Err(invalid(&message));
+            return Err(invalid(
+                crate::state::subscription_delivery::TEST_MESSAGE_UNDELIVERABLE,
+            ));
         }
 
         // The wiring is validated by DELIVERING that test message: a target whose own service

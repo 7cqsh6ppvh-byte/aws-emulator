@@ -571,6 +571,43 @@ pub async fn undeliverable_under_role_message(
     destination_arn: &str,
     role_arn: &str,
 ) -> Option<String> {
+    let label = destination_type(destination_arn)?;
+    write_withheld(ctx, region, destination_arn, role_arn)
+        .await
+        .unwrap_or(false)
+        .then(|| not_active_sentence(label))
+}
+
+/// Whether that test delivery could not be made under `role_arn`, for a caller whose refusal
+/// SENTENCE is its own operation's rather than the stream one above: `PutDestination` validates
+/// the target it is handed by delivering a test message to it under the `roleArn` it is handed,
+/// and words every failure of that delivery as a destination it could not be delivered to
+/// ([`TEST_MESSAGE_UNDELIVERABLE`]).
+///
+/// The question, what grounds a refusal and what refuses nothing are
+/// [`undeliverable_under_role_message`]'s: one reading of whether the write is the role's to
+/// make, so the two puts that configure a delivery to a stream cannot come to decide it
+/// differently.
+pub async fn write_withheld_under_role(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    destination_arn: &str,
+    role_arn: &str,
+) -> bool {
+    write_withheld(ctx, region, destination_arn, role_arn)
+        .await
+        .unwrap_or(false)
+}
+
+/// Whether the write of one test record to `destination_arn` is withheld from `role_arn` —
+/// `None` when nothing was learned about it, which is every case the two readings above refuse
+/// nothing for.
+async fn write_withheld(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    destination_arn: &str,
+    role_arn: &str,
+) -> Option<bool> {
     let destination_type = destination_type(destination_arn)?;
     // Only a destination a test message is WRITTEN to is validated by one.
     CONTROL_MESSAGE_DESTINATIONS
@@ -606,10 +643,7 @@ pub async fn undeliverable_under_role_message(
             }
         }
     };
-    if !refused {
-        return None;
-    }
-    Some(not_active_sentence(destination_type))
+    Some(refused)
 }
 
 /// What the policy the destination resource ITSELF carries says about `action` on it, made under

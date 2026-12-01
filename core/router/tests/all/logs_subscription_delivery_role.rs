@@ -419,16 +419,10 @@ fn rows() -> Vec<Row> {
             attached: None,
             delivers: false,
         },
-        // Nothing is known about a role this store holds nothing under, so nothing is withheld
-        // on its account.
-        Row {
-            case: "a role IAM holds nothing under",
-            name: "absent-from-iam",
-            held: false,
-            inline: None,
-            attached: None,
-            delivers: true,
-        },
+        // A role IAM holds NOTHING under cannot configure a filter in the first place — the put
+        // validates the delivery by assuming the role, and there is no role to assume — so no
+        // delivery is ever made under one and this suite has no such row; that refusal is
+        // `logs_delivery_role_resolution_and_scope.rs`.
     ]
 }
 

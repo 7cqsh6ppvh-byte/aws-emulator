@@ -9,9 +9,13 @@
 //! message to the stream. A role whose trust policy does not let this service's own principal
 //! assume it cannot be assumed, so the put is refused with `InvalidParameterException` — the
 //! test message could not be delivered to that kind of stream — and no filter is stored. A role
-//! the trust document DOES admit is configured, and so is one this account's IAM holds nothing
-//! under, a delivery role being routinely provisioned out of band: a refusal has to be grounded
-//! in what IAM answered.
+//! the trust document DOES admit is configured; a role this account's IAM holds NOTHING under is
+//! refused too, there being no role to take on and no trust document to read, which is the
+//! neighbouring `logs_delivery_role_resolution_and_scope.rs` suite's own rule.
+//!
+//! Each put words that refusal as its own API does: `PutSubscriptionFilter` names the kind of
+//! stream its test message could not be put on, `PutDestination` the destination it could not
+//! deliver to.
 //!
 //! This suite needs CloudWatch Logs, IAM and Kinesis on one engine — CloudWatch Logs reaches
 //! IAM and the destination through the in-process callback, so a single-service router has
@@ -391,7 +395,7 @@ fn rows() -> Vec<Row> {
             name: "absent-from-iam",
             document: None,
             kind: Kind::Kinesis,
-            configured: true,
+            configured: false,
         },
         // The same two outcomes over the OTHER destination kind a filter's role governs, which
         // is what the refusal names the undeliverable test message for.
@@ -569,14 +573,13 @@ async fn a_subscription_filter_is_configured_only_under_a_role_this_service_can_
                 "case {case:?}: expected {INVALID_PARAMETER} from the destination put, got \
                  {code} {answered}"
             );
-            let label = row.kind.label();
-            let expected = format!(
-                "Could not deliver test message to specified {label} stream. Check if the given \
-                 {label} stream is in ACTIVE state."
-            );
+            // `PutDestination`'s own sentence for a destination it could not deliver its test
+            // message to, which names neither the target nor its vendor.
+            let expected = "Could not deliver test message to specified destination. Check if \
+                            the destination is valid.";
             assert_eq!(
                 answered["message"].as_str(),
-                Some(expected.as_str()),
+                Some(expected),
                 "case {case:?}: expected {expected:?} from the destination put, got {answered}"
             );
         }

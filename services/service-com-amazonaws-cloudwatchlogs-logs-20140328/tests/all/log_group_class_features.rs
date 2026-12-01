@@ -31,7 +31,8 @@ const FULL_FEATURE_CLASS: &str = "STANDARD";
 
 /// The error code a call asking for a feature the class does not support is refused with:
 /// `ValidationException`, the service's refusal of a request it cannot perform, as the
-/// recorded refusal of a metric filter put on an Infrequent Access log group carries it.
+/// recorded refusal of a metric filter put and of a subscription filter put on an Infrequent
+/// Access log group both carry it.
 const CLASS_REFUSAL_CODE: &str = "ValidationException";
 
 /// The whole sentence that refusal carries: fixed text for the class, carrying nothing of the

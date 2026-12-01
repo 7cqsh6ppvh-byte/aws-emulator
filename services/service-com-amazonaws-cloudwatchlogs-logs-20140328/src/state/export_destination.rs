@@ -298,11 +298,12 @@ fn export_principals(region: &str) -> [String; 2] {
 
 /// The condition keys a call this service makes as its own service principal carries: the
 /// account the export is made in, and the ARN of the log group it is made for — the two keys
-/// a destination bucket's policy scopes its grant by. IAM compares a condition key's name
-/// case-insensitively, so one spelling of each serves a policy written in any of them.
-const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
+/// a destination bucket's policy scopes its grant by, spelled where this crate spells them
+/// ([`crate::state::SOURCE_ACCOUNT_CONDITION_KEY`],
+/// [`crate::state::SOURCE_ARN_CONDITION_KEY`]).
+const SOURCE_ACCOUNT_KEY: &str = crate::state::SOURCE_ACCOUNT_CONDITION_KEY;
 /// See [`SOURCE_ACCOUNT_KEY`].
-const SOURCE_ARN_KEY: &str = "aws:SourceArn";
+const SOURCE_ARN_KEY: &str = crate::state::SOURCE_ARN_CONDITION_KEY;
 
 /// The canned ACL the export writes each of its objects with, so the objects it puts in the
 /// destination belong to that bucket's owner, and the condition key a destination policy

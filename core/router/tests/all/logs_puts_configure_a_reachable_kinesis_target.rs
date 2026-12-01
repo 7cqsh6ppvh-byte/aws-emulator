@@ -45,11 +45,11 @@ const INVALID_PARAMETER: &str = "InvalidParameterException";
 /// The error code Kinesis reports a stream it no longer holds with.
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The sentence CloudWatch Logs refuses a configuration whose test delivery to a Kinesis data
-/// stream could not be made with. Fixed text for that error class; its only variable part is
-/// the KIND of stream the configuration names.
-const UNDELIVERABLE: &str = "Could not deliver test message to specified Kinesis stream. Check \
-                             if the given Kinesis stream is in ACTIVE state.";
+/// The sentence `PutDestination` refuses a configuration whose test delivery to its target
+/// could not be made with: fixed text for that error class, naming neither the target nor the
+/// role.
+const UNDELIVERABLE: &str =
+    "Could not deliver test message to specified destination. Check if the destination is valid.";
 
 /// The sentence `PutDestination` refuses a `targetArn` or `roleArn` that is not an ARN with:
 /// the two are parsed together, so the refusal names neither member.

@@ -69,6 +69,11 @@ const FIREHOSE_PUT_RECORD: &str = "firehose:PutRecord";
 const FILTER: &str = "to-stream";
 const PATTERN: &str = "";
 
+/// The inline policy a logical destination's role carries only while that destination is being
+/// created: `PutDestination` validates the target under the role it is handed, so the grant is in
+/// force for the create and withdrawn before the row's own documents decide the filter put.
+const CONFIGURING_POLICY: &str = "configuring";
+
 /// How long a wait for a stream to reach a status of its own is given. Generous on purpose: what
 /// is under test is the status the stream settles in, never how fast the host gets there.
 const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
@@ -537,19 +542,10 @@ fn rows() -> Vec<Row> {
             governs: Governs::TheFiltersOwnRole,
             served: false,
         },
-        // Nothing is known about a role this account's IAM holds nothing under, so nothing
-        // grounds a refusal on its account.
-        Row {
-            case: "a role IAM holds nothing under",
-            name: "absent-from-iam",
-            vendor: Vendor::Kinesis,
-            held: false,
-            inline: None,
-            attached: None,
-            stream_grants: false,
-            governs: Governs::TheFiltersOwnRole,
-            served: true,
-        },
+        // A role this account's IAM holds NOTHING under is refused before its permissions are
+        // asked about at all — there is no role to assume and no document to read — so it is no
+        // row of this suite; that refusal is
+        // `logs_delivery_role_resolution_and_scope.rs`.
         // The OTHER streaming vendor: its own write action is what its role needs, and its own
         // kind is what the refusal names.
         Row {
@@ -707,6 +703,24 @@ async fn a_subscription_filter_is_configured_only_where_its_test_delivery_is_aut
         let (destination, filter_role) = match row.governs {
             Governs::TheFiltersOwnRole => (target.clone(), Some(role_arn(&role))),
             Governs::TheLogicalDestinationsRole => {
+                // `PutDestination` validates the target it is handed by test-delivering to it
+                // UNDER this very role, so the destination is created with a CONFIGURING grant
+                // in force and that grant is withdrawn immediately afterwards: what the filter
+                // put below is decided by is the row's own documents. A role the write is not
+                // allowed under cannot create a destination at all, which is the neighbouring
+                // `logs_delivery_role_resolution_and_scope.rs` suite's rule.
+                let configuring =
+                    resolved(&[("Allow", PUT_RECORD, Resource::OwnStream)], row.vendor, row.name);
+                aws.iam_ok(
+                    case,
+                    "PutRolePolicy",
+                    &[
+                        ("RoleName", role.clone()),
+                        ("PolicyName", CONFIGURING_POLICY.to_string()),
+                        ("PolicyDocument", configuring),
+                    ],
+                )
+                .await;
                 let created = aws
                     .logs_ok(
                         case,
@@ -731,6 +745,15 @@ async fn a_subscription_filter_is_configured_only_where_its_test_delivery_is_aut
                         "destinationName": row.name,
                         "accessPolicy": access_policy(&destination_arn),
                     }),
+                )
+                .await;
+                aws.iam_ok(
+                    case,
+                    "DeleteRolePolicy",
+                    &[
+                        ("RoleName", role.clone()),
+                        ("PolicyName", CONFIGURING_POLICY.to_string()),
+                    ],
                 )
                 .await;
                 (destination_arn, None)

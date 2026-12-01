@@ -5,11 +5,16 @@
 //! document read is the one IAM itself stored.
 //!
 //! RULE: a put that configures a delivery to a streaming destination is refused for its
-//! `roleArn` only when IAM reports a role of this account whose trust policy admits NEITHER
+//! `roleArn` when IAM reports a role of this account whose trust policy admits NEITHER
 //! spelling of this service's principal — the global `logs.amazonaws.com` and the Regional
 //! `logs.<region>.amazonaws.com`, both of which name this service, so a trust policy written
-//! in either admits it. Everything else is served: a document naming either spelling, a grant
-//! narrowed by a condition, and a role this account's IAM holds nothing under.
+//! in either admits it — and when IAM reports that it holds no such role at all, there being
+//! no role to take on and no trust document to read. Everything else is served: a document
+//! naming either spelling, and a grant narrowed by a condition the configuration satisfies.
+//!
+//! Each put words that refusal as its own API does: `PutSubscriptionFilter` names the kind of
+//! stream its test message could not be put on, `PutDestination` the destination it could not
+//! deliver to.
 //!
 //! The rows differ along what the rule generalises over: which spelling the document names,
 //! whether it names one or several, whether the grant carries a condition, which effect the
@@ -237,14 +242,21 @@ fn rows() -> Vec<Row> {
         Row {
             case: "a role IAM holds nothing under",
             trust: None,
-            served: true,
+            served: false,
         },
     ]
 }
 
-/// The refusal both puts answer for a role they cannot assume, for a Kinesis target.
+/// The refusal `PutSubscriptionFilter` answers for a role it cannot assume, for a Kinesis
+/// target.
 const UNASSUMABLE: &str = "Could not deliver test message to specified Kinesis stream. Check if \
                            the given Kinesis stream is in ACTIVE state.";
+
+/// The refusal `PutDestination` answers for the same thing: this operation's own sentence for a
+/// destination its test message could not be delivered to, naming neither the target nor the
+/// role.
+const UNDELIVERABLE_DESTINATION: &str =
+    "Could not deliver test message to specified destination. Check if the destination is valid.";
 
 /// The role ARN of this account's role `name`.
 fn role_arn(name: &str) -> String {
@@ -309,8 +321,9 @@ async fn either_spelling_of_this_service_s_principal_admits_a_delivery_role() {
             );
             assert_eq!(
                 (error_code(&body).as_str(), body["message"].as_str()),
-                (INVALID_PARAMETER, Some(UNASSUMABLE)),
-                "case {case:?}: expected {INVALID_PARAMETER} {UNASSUMABLE:?}, got {body}"
+                (INVALID_PARAMETER, Some(UNDELIVERABLE_DESTINATION)),
+                "case {case:?}: expected {INVALID_PARAMETER} {UNDELIVERABLE_DESTINATION:?}, got \
+                 {body}"
             );
         }
 

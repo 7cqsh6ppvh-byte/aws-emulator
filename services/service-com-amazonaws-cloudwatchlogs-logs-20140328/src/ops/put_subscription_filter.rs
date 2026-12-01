@@ -9,8 +9,12 @@
 //! `AccessDeniedException` when it grants this caller nothing.
 //! A put also VALIDATES the delivery it configures the way the service does — by assuming the
 //! `roleArn` it names and test-delivering a message to the destination
-//! ([`crate::state::delivery_role`]) — so a role IAM reports CloudWatch Logs cannot assume is
-//! refused with `InvalidParameterException` and no filter is stored.
+//! ([`crate::state::delivery_role`]) — so a role IAM holds nothing under, and one whose trust
+//! document does not let CloudWatch Logs assume it for THIS log group, are both refused with
+//! `InvalidParameterException` and no filter is stored.
+//! A put against a log group whose CLASS does not support subscription filters is refused as a
+//! request the service cannot perform
+//! ([`crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE`]).
 //! A LAMBDA destination carries no role, so it is validated against its own resource policy
 //! instead ([`crate::state::lambda_destination`]): a function that does not let CloudWatch Logs
 //! invoke it for this log group is refused the same way.
@@ -258,6 +262,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &region,
                     role_arn,
                     &input.destination_arn,
+                    // The resource the assume is made FOR is the log group whose events the
+                    // filter delivers, which a trust document narrowing the assume to it names
+                    // by either of the two ARN forms one log group carries
+                    // ([`crate::state::log_group_source_arn_forms`]).
+                    &crate::state::log_group_source_arn_forms(&crate::state::log_group_arn(
+                        &region,
+                        &input.log_group_name,
+                        false,
+                    )),
                 )
                 .await
             }
@@ -513,7 +526,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutSubscriptionFi
         // real-time delivery of ingested events is outside. A group in such a class cannot
         // carry a subscription filter at all: the request names a log group this operation
         // cannot be performed on, answered through the same validation channel the metric
-        // filter put answers that class refusal with ([`crate::scaffolded`]).
+        // filter put answers that class refusal with ([`crate::scaffolded`]), which is the
+        // channel the recorded refusal of such a put carries.
         if group.log_group_class != crate::state::SUBSCRIPTION_FILTER_LOG_GROUP_CLASS {
             return Err(PutSubscriptionFilterError::validation(
                 crate::state::LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE,

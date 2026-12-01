@@ -294,6 +294,22 @@ pub const EVENT_SEARCH_LOG_GROUP_CLASS: &str = "STANDARD";
 pub const LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE: &str =
     "This operation is only supported on the Standard log class.";
 
+/// The condition key naming the RESOURCE a call this service makes for one of its own resources
+/// is made for — the log group whose events are forwarded, the destination being configured —
+/// which is what scopes another service's grant, or a role's trust, to that one resource
+/// (`PutResourcePolicy`: "CloudWatch Logs also supports aws:SourceArn and aws:SourceAccount
+/// condition context keys").
+///
+/// The ONE place this service spells that key, so the gates that publish it as the value of a
+/// condition — [`crate::state::delivery_role`], [`crate::state::export_destination`],
+/// [`crate::state::lambda_destination`] — cannot drift apart. IAM compares a condition key's
+/// name case-insensitively, so one spelling serves a document written in any of them.
+pub const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
+
+/// The condition key naming the ACCOUNT that resource belongs to. See
+/// [`SOURCE_ARN_CONDITION_KEY`].
+pub const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
+
 /// The one log group class a log-group-level field index policy can be put on, from
 /// `PutIndexPolicy`: "Only log groups in the Standard log class support field index
 /// policies." Spelled as the model's `LogGroupClass` spells it

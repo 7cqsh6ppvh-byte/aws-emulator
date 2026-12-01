@@ -49,11 +49,13 @@ fn service_principals(region: &str) -> [String; 2] {
 }
 
 /// The condition key naming the resource a cross-service invocation comes FROM — the log group
-/// whose events the filter forwards — which is what scopes a permission to one log group.
-const SOURCE_ARN_CONDITION_KEY: &str = "aws:SourceArn";
+/// whose events the filter forwards — which is what scopes a permission to one log group, and
+/// the ACCOUNT that log group belongs to: the two keys this crate spells in one place
+/// ([`super::SOURCE_ARN_CONDITION_KEY`], [`super::SOURCE_ACCOUNT_CONDITION_KEY`]).
+const SOURCE_ARN_CONDITION_KEY: &str = super::SOURCE_ARN_CONDITION_KEY;
 
-/// The condition key naming the ACCOUNT that log group belongs to.
-const SOURCE_ACCOUNT_CONDITION_KEY: &str = "aws:SourceAccount";
+/// See [`SOURCE_ARN_CONDITION_KEY`].
+const SOURCE_ACCOUNT_CONDITION_KEY: &str = super::SOURCE_ACCOUNT_CONDITION_KEY;
 
 /// The error code AWS Lambda's `GetPolicy` answers when there is no policy to report: the same
 /// answer a name no function resolves to earns, and for a subscription those are the same thing
