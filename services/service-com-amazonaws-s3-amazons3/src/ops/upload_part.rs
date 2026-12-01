@@ -460,6 +460,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         let (encryption, initiated_algorithm, reserved_version) = recorded_upload.unwrap_or_default();
+
+        // And the KMS half: this part's bytes are sealed under the data key of the upload's
+        // own SSE-KMS key, so storing them performs that envelope call on that key and the
+        // part lands only if KMS performs it NOW. The key was resolved at the initiation, but
+        // what KMS answers about a key is a fact of the moment it is asked — a key disabled,
+        // scheduled for deletion or deleted since the upload was initiated mints no data key —
+        // so the upload's recorded key is resolved again for THIS part and KMS's own failure is
+        // relayed (HTTP 400 under the exception the key's state raises, with KMS's sentence),
+        // through the one seam every write of this service asks it through
+        // ([`crate::state::sse_kms::write_key_relay`]). Asked with the store guard released and
+        // before the part is recorded, so a refused part leaves the slot its number addresses
+        // exactly as it was and a later `ListParts` does not list it.
+        if let Some(relay) = crate::state::sse_kms::write_key_relay(
+            &*self.engine,
+            &crate::state::request_region(ctx.parts()),
+            &encryption,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                relay.code,
+                relay.status,
+                relay.message,
+            ));
+        }
         // The algorithm this part's digest is computed under: the one an individual
         // `Checksum*` member named — "if you provide an individual checksum, Amazon S3
         // ignores any provided ChecksumAlgorithm parameter"

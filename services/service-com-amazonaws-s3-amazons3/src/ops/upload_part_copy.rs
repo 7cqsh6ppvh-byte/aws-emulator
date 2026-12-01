@@ -384,6 +384,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // IAM stores the calling principal and its policies are read from are never reached
         // while this service's guard is held — the same order `CopyObject` resolves it in.
         let caller = crate::service::request_authorization::request_caller(&*self.engine, ctx);
+
+        // And the KEY this part's bytes are sealed under, resolved in the same order and for
+        // the same reason: the part is stored into the upload, so writing it performs the
+        // SSE-KMS envelope call on the key the initiation settled, and the part lands only if
+        // KMS performs it NOW. What KMS answers about a key is a fact of the moment it is
+        // asked — a key disabled, scheduled for deletion or deleted since the upload was
+        // initiated mints no data key — so the upload's recorded key is resolved again for THIS
+        // part and KMS's own failure is relayed (HTTP 400 under the exception the key's state
+        // raises, with KMS's sentence), through the one seam every write of this service asks
+        // it through ([`crate::state::sse_kms::write_key_relay`]), exactly as `UploadPart`
+        // asks it for a part of the same upload. Refused before the part is recorded, so the
+        // slot its number addresses is left as it was. An upload this bucket holds none of is
+        // answered below, where it is addressed.
+        let upload_encryption = {
+            let store = state.lock();
+            store
+                .bucket(&input.bucket)
+                .and_then(|bucket| bucket.multipart_upload(&input.upload_id))
+                .filter(|upload| upload.key == input.key)
+                .map(|upload| upload.encryption.clone())
+        };
+        if let Some(relay) = upload_encryption.as_ref().and_then(|encryption| {
+            crate::state::sse_kms::write_key_relay(
+                &*self.engine,
+                &crate::state::request_region(ctx.parts()),
+                encryption,
+            )
+        }) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                relay.code,
+                relay.status,
+                relay.message,
+            ));
+        }
+
         let mut store = state.lock();
 
         // The DESTINATION of the copy: the upload this part belongs to, addressed by its id

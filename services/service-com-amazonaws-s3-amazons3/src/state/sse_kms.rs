@@ -63,8 +63,17 @@
 //! is refused the write, with nothing stored ([`data_key_refusal`] — the same decision as the
 //! read's, asked of the write's action); and the key itself is resolved against KMS before
 //! anything is stored ([`write_key`]), which settles the ARN the object records and refuses
-//! the write when KMS holds no key for the reference, or will not mint a data key under the
-//! one it holds, for want of a key rather than of permission.
+//! the write when KMS holds no key for the reference, when the key it holds is in a state
+//! that mints no data key, or when that key is the wrong KIND of key to seal one — a want of
+//! a usable key rather than of permission.
+//!
+//! EVERY write that stores bytes asks, and each asks for itself. A multipart upload settles
+//! its key at the initiation, but the parts and the completion are writes of their own and
+//! KMS is asked again for each of them ([`write_key_relay`]), because what KMS answers about
+//! a key is a fact of the moment it is asked: a key disabled, scheduled for deletion or
+//! deleted after an upload was initiated mints no data key for the next part, so that part is
+//! refused and does not land, while a key restored to a state that runs cryptographic
+//! operations serves the very next one.
 //!
 //! Which ACTION is asked of the key is the call's own: a write that stores new bytes mints a
 //! data key, a read opens one, and a call that re-encrypts an object S3 ALREADY holds does
@@ -372,6 +381,26 @@ pub const KMS_DISABLED_CODE: &str = "KMS.DisabledException";
 /// the one [`KMS_NOT_FOUND_STATUS`] carries.
 pub const KMS_DISABLED_STATUS: u16 = KMS_NOT_FOUND_STATUS;
 
+/// The wire error code S3 answers a WRITE whose SSE-KMS key is of a KIND KMS mints no data
+/// key under.
+///
+/// A data key is sealed under a symmetric encryption KMS key: "you must use a symmetric
+/// encryption KMS key to encrypt data keys. You cannot use an asymmetric KMS key or a KMS key
+/// in a custom key store" (`GenerateDataKey`'s own documentation), and "for encrypting,
+/// decrypting, re-encrypting, and generating data keys, the KeyUsage must be ENCRYPT_DECRYPT"
+/// (`smithy_query(query="doc",shape="InvalidKeyUsageException",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
+/// A key failing either is refused inside KMS by `InvalidKeyUsageException` whatever its key
+/// state and whoever asks, so the envelope call behind the write never happens and S3 relays
+/// that exception under its name qualified by the service that raised it — exactly as it
+/// relays an absent key ([`KMS_NOT_FOUND_CODE`]) or an unusable key state
+/// ([`KMS_DISABLED_CODE`]). What a client branches on is that no retry and no state change
+/// recovers it: the key named is the wrong KIND of key for server-side encryption.
+pub const KMS_INVALID_KEY_USAGE_CODE: &str = "KMS.InvalidKeyUsageException";
+
+/// The HTTP status [`KMS_INVALID_KEY_USAGE_CODE`] is answered with — the status of this relay
+/// family, the one [`KMS_NOT_FOUND_STATUS`] carries.
+pub const KMS_INVALID_KEY_USAGE_STATUS: u16 = KMS_NOT_FOUND_STATUS;
+
 /// The Amazon Web Services managed key for Amazon S3, named by the predefined Amazon Web
 /// Services alias AWS publishes for it.
 ///
@@ -429,6 +458,10 @@ pub enum WriteKey {
 /// * a key whose key state refuses cryptographic operations — one awaiting deletion, or
 ///   disabled — mints no data key either, so the write is refused under the exception that
 ///   state raises inside KMS, with the sentence KMS words for it ([`unusable`]);
+/// * a key of the wrong KIND for the envelope call mints no data key under any state and for
+///   any caller — a data key is sealed under a symmetric encryption KMS key, so a key for
+///   signing, for MACs or for key agreement, and an asymmetric key pair, are refused by the
+///   exception KMS raises for them ([`wrong_kind_of_key`]);
 /// * a reference KMS DOES resolve names ONE key whatever form the reference took, so what the
 ///   object records is that key's ARN: "you can specify the key ID, key alias, or the Amazon
 ///   Resource Name (ARN) of the KMS key" (`PutObjectRequest$SSEKMSKeyId`) are three spellings
@@ -479,11 +512,40 @@ pub fn write_key<Eng: Send + Sync + 'static>(
     }
     match store.resolve(region, reference) {
         kms_store::KeyRef::Found(key) if !key.is_usable() => WriteKey::Refused(unusable(key)),
-        kms_store::KeyRef::Found(key) => WriteKey::Resolved(key.arn.clone()),
+        kms_store::KeyRef::Found(key) => match wrong_kind_of_key(key) {
+            Some(relay) => WriteKey::Refused(relay),
+            None => WriteKey::Resolved(key.arn.clone()),
+        },
         kms_store::KeyRef::NotFound => WriteKey::Refused(not_found(region, reference)),
         kms_store::KeyRef::MalformedArn | kms_store::KeyRef::UnauthorizedAccount => {
             WriteKey::Unasked
         }
+    }
+}
+
+/// The refusal a write whose SSE-KMS key is ALREADY SETTLED meets, or `None` when KMS still
+/// mints a data key under it.
+///
+/// A write into a multipart upload — a part, a copied part, the completion that assembles
+/// them — is stored under the encryption the INITIATION settled, key reference and all, so
+/// what such a write resolves is not which key protects the object but whether KMS performs
+/// the envelope call under that key NOW: the key may have been disabled, scheduled for
+/// deletion or deleted outright since the upload was initiated, and each of those fails the
+/// call inside KMS. So every one of those writes asks the same question [`write_key`] answers
+/// for a fresh one and relays the same KMS failure, under the same codes and with KMS's own
+/// sentences; a key KMS does resolve and will mint under changes nothing, the ARN already
+/// being the one the upload recorded.
+///
+/// LOCKING: [`write_key`]'s own — this takes the KMS store's lock and no other, and a caller
+/// holds NONE of this service's while it asks.
+pub fn write_key_relay<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    encryption: &super::ObjectEncryption,
+) -> Option<Relay> {
+    match write_key(engine, region, encryption) {
+        WriteKey::Refused(relay) => Some(relay),
+        WriteKey::Resolved(_) | WriteKey::Unasked => None,
     }
 }
 
@@ -550,6 +612,41 @@ fn not_found(region: &str, reference: &str) -> Relay {
         status: KMS_NOT_FOUND_STATUS,
         message: kms_store::key_not_found_message(region, reference),
     }
+}
+
+/// Why KMS mints no data key under `key` whatever its key state and whoever asks — it is the
+/// wrong KIND of key for the envelope call — or `None` for a key data keys are sealed under.
+///
+/// The envelope behind server-side encryption is a data key KMS generates and seals under the
+/// key the write names, which is a cryptographic operation only a SYMMETRIC ENCRYPTION KMS key
+/// performs: "for encrypting, decrypting, re-encrypting, and generating data keys, the
+/// KeyUsage must be ENCRYPT_DECRYPT"
+/// (`smithy_query(query="doc",shape="InvalidKeyUsageException",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`)
+/// and "you must use a symmetric encryption KMS key to encrypt data keys. You cannot use an
+/// asymmetric KMS key or a KMS key in a custom key store" (`GenerateDataKey`'s own
+/// documentation). So a key whose `KeyUsage` is some other operation's — one for signing, one
+/// for MACs, one for key agreement — and an ENCRYPT_DECRYPT key whose material is a key PAIR
+/// rather than a symmetric one both fail the call inside KMS, under the same exception and in
+/// the two sentences KMS words for them: the first names the key, its usage and the operation
+/// that refused it, the second is the fixed text for the kind of key named.
+///
+/// The split, the predicate and both sentences are KMS's own
+/// ([`kms_store::Cmk::is_symmetric_encryption`], [`kms_store::wrong_key_usage_message`],
+/// [`kms_store::NOT_SYMMETRIC_ENCRYPTION_MESSAGE`]) — the very ones its data-key handler
+/// refuses such a key with — so S3 and KMS cannot disagree about which keys seal a data key.
+fn wrong_kind_of_key(key: &kms_store::Cmk) -> Option<Relay> {
+    let message = if key.key_usage != kms_store::KEY_USAGE_ENCRYPT_DECRYPT {
+        kms_store::wrong_key_usage_message(key, GENERATE_DATA_KEY_OPERATION)
+    } else if !key.is_symmetric_encryption() {
+        kms_store::NOT_SYMMETRIC_ENCRYPTION_MESSAGE.to_string()
+    } else {
+        return None;
+    };
+    Some(Relay {
+        code: KMS_INVALID_KEY_USAGE_CODE,
+        status: KMS_INVALID_KEY_USAGE_STATUS,
+        message,
+    })
 }
 
 /// Whose read this is, as the key policy decides it.

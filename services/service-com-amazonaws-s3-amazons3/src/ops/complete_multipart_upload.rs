@@ -476,6 +476,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // called, so that in-process hop is never made while this service's own guard is
         // held — the copies this completion owes are made by S3 assuming it.
 
+        // And so is the KEY the assembled object is sealed under: the completion writes the
+        // object this upload's parts compose, so it performs the SSE-KMS envelope call on the
+        // key the initiation settled, and the object is assembled only if KMS performs it NOW.
+        // What KMS answers about a key is a fact of the moment it is asked — a key disabled,
+        // scheduled for deletion or deleted since the upload was initiated mints no data key —
+        // so the upload's recorded key is resolved again here and KMS's own failure is relayed
+        // (HTTP 400 under the exception the key's state raises, with KMS's sentence), through
+        // the one seam every write of this service asks it through
+        // ([`crate::state::sse_kms::write_key_relay`]). The encryption is read under a guard
+        // taken and released before KMS is asked, and the refusal comes before anything is
+        // stored: a refused completion assembles no object and takes the upload away no more
+        // than a second completion of it would. An upload this bucket holds none of is
+        // answered below, where it is addressed.
+        let upload_encryption = {
+            let store = state.lock();
+            store
+                .bucket(&input.bucket)
+                .and_then(|bucket| bucket.multipart_upload(&input.upload_id))
+                .filter(|upload| upload.key == input.key)
+                .map(|upload| upload.encryption.clone())
+        };
+        if let Some(relay) = upload_encryption.as_ref().and_then(|encryption| {
+            crate::state::sse_kms::write_key_relay(
+                &*self.engine,
+                &crate::state::request_region(ctx.parts()),
+                encryption,
+            )
+        }) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                relay.code,
+                relay.status,
+                relay.message,
+            ));
+        }
+
         let mut store = state.lock();
         let Some(bucket_record) = store.bucket(&input.bucket) else {
             return Err(CompleteMultipartUploadErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
