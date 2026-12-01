@@ -4,15 +4,15 @@
 //! exception reports its explanatory text in, and how the layer in FRONT of those operations
 //! names (or does not name) an error shape.
 //!
-//! Amazon Connect's surface is fronted by more than one stack, and the operations in
-//! [`LOWERCASE_DETAIL_OPERATIONS`] are served through the newer one. Three facts of that stack's
-//! wire cannot be expressed by the model, so they are stated here, once, and applied to the
-//! responses of those operations alone:
+//! Amazon Connect's surface is fronted by more than one stack, and the operations this module
+//! names are served through the newer one. Three facts of that stack's wire cannot be expressed
+//! by the model, so they are stated here, once; each names the operations it is applied to, and no
+//! response of any other operation of this service is touched:
 //!
-//! * THE MEMBER. Every error document one of those operations answers with reports the text of
-//!   the failure under the lowercase wire key `message`, whatever member name the model declares
-//!   that text under. Each error shape of this model declares exactly one text member and spells
-//!   it `Message`
+//! * THE MEMBER — the operations in [`LOWERCASE_DETAIL_OPERATIONS`]. Every error document one of
+//!   those operations answers with reports the text of the failure under the lowercase wire key
+//!   `message`, whatever member name the model declares that text under. Each error shape of this
+//!   model declares exactly one text member and spells it `Message`
 //!   (`smithy_query(query="shape",shape="ResourceNotFoundException,InvalidParameterException",model_path="services/service-com-amazonaws-connect-amazonconnectservice/smithy-model/com-amazonaws-connect-amazonconnectservice.json")`
 //!   reports `{"Message": {"target": "Message"}}` for each), and the JSON codecs key a member by
 //!   its `@jsonName` or else by its member name — neither of which this model makes lowercase.
@@ -25,13 +25,18 @@
 //!   own form: the shape name, a `:`, and the locator of the namespace that declares it. A
 //!   modelled error one of this service's HANDLERS answers names its shape bare, so only the
 //!   validation shape is qualified.
-//! * THE BODY REJECTION. A request that does not carry a member the model requires never
-//!   reaches the service: the gateway in front of it refuses the body it could not read, under
-//!   its OWN error shape ([`BODY_REJECTION_SHAPE`]) and with its own fixed sentence, in a
+//! * THE BODY REJECTION — the operations named by [`GATEWAY_READ_BODY_MEMBERS`], whose request
+//!   body that gateway reads. A violation naming a member the model binds to the request BODY is
+//!   the body the gateway in front of the operation could not read against the model, whatever the
+//!   value broke — a member the model requires that the request did not carry, a value outside the
+//!   set its member's enum admits — so the request never reaches the service: the gateway refuses
+//!   it under its OWN error shape ([`BODY_REJECTION_SHAPE`]) and with its own fixed sentence, in a
 //!   document that carries that sentence alone — no body discriminator, because the shape is the
-//!   gateway's rather than one of this model's. The service's refusal seam states the shape and
-//!   the sentence (`crate::service::EmulatedService::override_refusal`) and notes the class for
-//!   this module, which is the only place that can see the rendered response.
+//!   gateway's rather than one of this model's. A violation naming a member the URI binds (a
+//!   label, a query parameter) is no body at all and keeps the validation envelope above, which
+//!   names the member path. The service's refusal seam states the shape and the sentence
+//!   (`crate::service::EmulatedService::override_refusal`) and notes the class for this module,
+//!   which is the only place that can see the rendered response.
 //!
 //! None of the three is this service's alone, so none is written here:
 //! [`service_common::error_detail_member::with_renamed_detail_member`] moves the member,
@@ -50,7 +55,8 @@ use service_common::error_type_locator::{
 use service_common::restated_refusal::RestatedRefusalOperation;
 use smithy_server_runtime::{ErasedOperation, Service};
 
-/// The operations served through the newer stack, whose wire facts this module states.
+/// The operations served through the newer stack whose failure TEXT travels in the lowercase wire
+/// key, whose wire facts this module states.
 ///
 /// Read off the recorded refusals of this service: each of these answers `$.message`, while the
 /// contact and metric operations beside them answer `$.Message`. An operation not named here
@@ -59,6 +65,58 @@ use smithy_server_runtime::{ErasedOperation, Service};
 /// recordings say it belongs here.
 pub const LOWERCASE_DETAIL_OPERATIONS: &[&str] =
     &["EvaluateDataTableValues", "ListTestCaseExecutions"];
+
+/// The operations whose request BODY the gateway in FRONT of them reads, each with the input
+/// schema this service's model generated for it.
+///
+/// WHICH of an operation's members that gateway read is not written here: it is read off those
+/// bindings ([`carried_in_the_body`]) — a member the model binds to a label, a query parameter, a
+/// header or the query-parameter map travels in the URI, and every other member is the body — so
+/// no list of member names is kept beside the model, and none can drift from it.
+///
+/// An operation not named here is not served through that gateway as far as its own recordings
+/// say, so its refusals keep the framework's.
+/// The operations whose request BODY the gateway in FRONT of them reads, each with the input
+/// schema this service's model generated for it.
+///
+/// WHICH of an operation's members that gateway read is not written here: it is read off those
+/// bindings ([`service_common::front_door::binds_to_body`]) — a member the model binds to a
+/// label, a query parameter, a header or the query-parameter map travels in the URI, and every
+/// other member is the body — so no list of member names is kept beside the model, and none can
+/// drift from it.
+///
+/// An operation is listed once its own recordings show that gateway's refusal in front of it, and
+/// both contact media-processing operations are, because they are the one plane: the start's
+/// recorded refusal of a body it could not read carries that shape and that sentence, and the
+/// stop beside it words a body rejection identically rather than in a second voice (no violation
+/// can reach it today — both of its members carry `skip_validation` in `crate::ops::types` — so
+/// listing it states the wording rather than changing an answer). An operation NOT listed is one
+/// no recording puts behind that gateway, so its refusals keep the framework's.
+///
+/// The list is what this service's own seam needs and what
+/// [`service_common::front_door::FrontDoor`] would otherwise remove: that wrapper answers a
+/// refused body with the shared document, which NAMES the shape in the body, while the document
+/// this service's gateway is recorded answering carries the sentence alone (see
+/// `service_common::front_door::rejection` against `restate` below). So the split is the
+/// shared module's and only the document is this service's.
+pub const GATEWAY_READ_BODY_MEMBERS: &[(&str, &::aws_smithy_schema::Schema)] = &[
+    (
+        "EvaluateDataTableValues",
+        crate::ops::types::EVALUATE_DATA_TABLE_VALUES_INPUT_SCHEMA,
+    ),
+    (
+        "ListTestCaseExecutions",
+        crate::ops::types::LIST_TEST_CASE_EXECUTIONS_INPUT_SCHEMA,
+    ),
+    (
+        "StartContactMediaProcessing",
+        crate::ops::types::START_CONTACT_MEDIA_PROCESSING_INPUT_SCHEMA,
+    ),
+    (
+        "StopContactMediaProcessing",
+        crate::ops::types::STOP_CONTACT_MEDIA_PROCESSING_INPUT_SCHEMA,
+    ),
+];
 
 /// The member name this model declares the text of a failure under, in every one of its error
 /// shapes.
@@ -94,14 +152,16 @@ pub const VALIDATION_SHAPE: &str = "ValidationException";
 /// client that reads the whole header value sees where the refusal came from.
 const VALIDATION_NAMESPACE: &str = "com.amazon.coral.validate";
 
-/// The error shape the gateway in front of these operations names when it refuses a request
-/// body it could not read against the model: its own, which this service's model declares
+/// The error shape the gateway in front of these operations names when it refuses a request body
+/// it could not read against the model: the shape every REST front door names
+/// ([`service_common::front_door::BAD_REQUEST_EXCEPTION`]), which this service's model declares
 /// nowhere.
 ///
-/// The gateway answers that refusal as `400` with the document `{"message": "Invalid request
-/// body"}` and this shape in `x-amzn-errortype`, before the request reaches the service at all,
-/// which is why neither the shape nor the sentence is one of the service's own.
-pub const BODY_REJECTION_SHAPE: &str = "BadRequestException";
+/// The gateway answers that refusal as `400` with the sentence
+/// [`service_common::front_door::INVALID_REQUEST_BODY`] and this shape in `x-amzn-errortype`,
+/// before the request reaches the service at all, which is why neither the shape nor the sentence
+/// is one of the service's own — and neither is written here.
+pub use service_common::front_door::BAD_REQUEST_EXCEPTION as BODY_REJECTION_SHAPE;
 
 /// The words the gateway in front of these operations refuses a request body it could not read
 /// with, noted by this service's refusal seam so the restatement below recognises that one
@@ -120,12 +180,18 @@ fn restate(req: &RtRequest, resp: RtResponse, noted: Option<String>) -> RtRespon
     // The request decides nothing here: which operation was served is what the layer was chosen
     // for, and the rest is read off the response.
     let _ = req;
-    let reported = with_renamed_detail_member(
-        resp,
-        MODELLED_ERROR_SHAPES,
-        MODELLED_MESSAGE_MEMBER,
-        WIRE_MESSAGE_KEY,
-    );
+    let reported = if serving_a_lowercase_detail_operation() {
+        with_renamed_detail_member(
+            resp,
+            MODELLED_ERROR_SHAPES,
+            MODELLED_MESSAGE_MEMBER,
+            WIRE_MESSAGE_KEY,
+        )
+    } else {
+        // An operation whose recorded failures carry the member its model declares keeps it:
+        // only the body-rejection shape below is this gateway's rather than the service's.
+        resp
+    };
     if noted.as_deref() == Some(BODY_REJECTION_NOTE) {
         // The gateway's own refusal document carries the sentence alone: the shape it names is
         // the gateway's, in the header, and the body names none. The status, that sentence and
@@ -157,8 +223,17 @@ fn with_located_validation_shape(resp: RtResponse) -> RtResponse {
 /// with the generated routing table.
 #[must_use]
 pub fn claims(svc: &dyn Service, req: &RtRequest) -> bool {
-    routing_key(svc, req).is_some_and(|key| LOWERCASE_DETAIL_OPERATIONS.contains(&key))
+    routing_key(svc, req).is_some_and(served_through_this_layer)
         && service_common::restated_refusal::routes(svc.definition(), req)
+}
+
+/// Whether `operation` is one whose wire this module states anything about: the member its
+/// failure text travels in, or the shape the gateway in front of it names.
+fn served_through_this_layer(operation: &str) -> bool {
+    LOWERCASE_DETAIL_OPERATIONS.contains(&operation)
+        || GATEWAY_READ_BODY_MEMBERS
+            .iter()
+            .any(|(named, _)| *named == operation)
 }
 
 /// The routing key the protocol this service declares resolves for `req`, or `None` for a
@@ -168,15 +243,43 @@ fn routing_key<'a>(svc: &dyn Service, req: &'a RtRequest) -> Option<&'a str> {
     svc.definition().protocol().routing_key(req).ok()
 }
 
-/// Whether the operation the request being served was routed to is one of the operations above.
+/// Whether the operation being served is one whose failure text travels in the lowercase wire
+/// key.
 ///
-/// For the refusal seam, which the framework hands no request: it reads the operation out of the
-/// scope [`LAYER`] opens ([`service_common::restated_refusal::served_operation`]), so a wire fact
-/// that belongs to these operations is not stated for the rest of the service.
-#[must_use]
-pub fn serving_one_of_these_operations() -> bool {
+/// For the restatement, which is handed no operation either: it reads the operation out of the
+/// scope [`LAYER`] opens, so a wire fact that belongs to those operations is not stated for the
+/// rest of the service.
+fn serving_a_lowercase_detail_operation() -> bool {
     service_common::restated_refusal::served_operation()
         .is_some_and(|operation| LOWERCASE_DETAIL_OPERATIONS.contains(&operation.as_str()))
+}
+
+/// Whether every one of `violation_paths` names a member the gateway in front of the operation
+/// being served READ — that is, whether this refusal is that gateway's: the body it could not
+/// read against the model, rather than a value the service's own validation judged.
+///
+/// For the refusal seam, which the framework hands no request: the operation comes from the scope
+/// [`LAYER`] opens ([`service_common::restated_refusal::served_operation`]), so no wording is
+/// stated for an operation this module says nothing about. The split itself is the shared one
+/// ([`service_common::front_door::binds_to_body`]), read off that operation's own input schema, so
+/// a member nested inside a body member is placed with the member it hangs off and this module
+/// states no rule of its own about a violation path.
+#[must_use]
+pub fn gateway_read_every_member<'paths>(
+    violation_paths: impl IntoIterator<Item = &'paths str>,
+) -> bool {
+    let Some(operation) = service_common::restated_refusal::served_operation() else {
+        return false;
+    };
+    let Some((_, input)) = GATEWAY_READ_BODY_MEMBERS
+        .iter()
+        .find(|(named, _)| *named == operation)
+    else {
+        return false;
+    };
+    violation_paths
+        .into_iter()
+        .all(|path| service_common::front_door::binds_to_body(input, path))
 }
 
 /// Erase [`LAYER`] for the seam that hands it back.

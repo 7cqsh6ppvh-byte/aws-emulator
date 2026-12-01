@@ -165,28 +165,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // Neither member is modelled `@required`, and the service requires both: a request that
-        // carries no value for one of them cannot be acted on, and the refusal names the
-        // parameter that was missing, in the input's own member order. Only the EMPTINESS test
-        // ignores surrounding whitespace; the value a resource is resolved by is the one the
-        // request sent, since an identifier is not trimmed before it is looked up.
-        let instance_id = input
-            .instance_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| {
-                StopContactMediaProcessingErrorModeled::InvalidRequestException(
-                    crate::state::missing_mandatory_parameter(INSTANCE_ID_MEMBER_TYPE),
-                )
-            })?;
-        let contact_id = input
-            .contact_id
-            .as_deref()
-            .filter(|id| !id.trim().is_empty())
-            .ok_or_else(|| {
-                StopContactMediaProcessingErrorModeled::InvalidRequestException(
-                    crate::state::missing_mandatory_parameter(CONTACT_ID_MEMBER_TYPE),
-                )
-            })?;
+        // carries no value for one of them cannot be acted on, and the refusal NAMES the first
+        // of them the request did not carry, in the order the service judges them in — which is
+        // NOT the order the input shape declares them: a request that carries neither is
+        // refused for `ContactId`. Only the EMPTINESS test ignores surrounding whitespace; the
+        // value a resource is resolved by is the one the request sent, since an identifier is
+        // not trimmed before it is looked up.
+        let [contact_id, instance_id] = crate::state::mandatory_parameter_values([
+            (CONTACT_ID_MEMBER_TYPE, input.contact_id.as_deref()),
+            (INSTANCE_ID_MEMBER_TYPE, input.instance_id.as_deref()),
+        ])
+        .map_err(StopContactMediaProcessingErrorModeled::InvalidRequestException)?;
 
         // A value outside the bound its member admits (`InstanceId`, `@length` 1..100) is not a
         // value this operation can read at all, and the whole body is reported as the thing it

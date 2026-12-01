@@ -18,6 +18,10 @@
 //! Neither identifier's bound is enforced at the request boundary (`skip_validation` in
 //! `super::types`), for the reason stated there.
 //!
+//! A parameter this operation cannot act without that the request did not carry is refused by
+//! NAME, and that name is read off the request: the first parameter found absent, in the order
+//! this plane judges them, which is not the order the input shape declares them.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -174,20 +178,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // None of the four members is modelled `@required`, and the service requires every
         // one of them: processing cannot be started for a contact that was not named, with a
         // processor that was not named, or in a failure mode that was not asked for. The
-        // refusal names the parameter that was missing, in the input's own member order. Only
-        // the EMPTINESS test ignores surrounding whitespace; the value a resource is resolved
-        // by is the one the request sent, since an identifier is not trimmed before it is
-        // looked up.
-        let instance_id = required(input.instance_id.as_deref(), INSTANCE_ID_MEMBER_TYPE)?;
-        let contact_id = required(input.contact_id.as_deref(), CONTACT_ID_MEMBER_TYPE)?;
-        let processor_arn = required(
-            input.processor_arn.as_deref(),
-            crate::state::PROCESSOR_ARN_PARAMETER,
-        )?;
-        let failure_mode = required(
-            input.failure_mode.as_deref(),
-            crate::state::FAILURE_MODE_PARAMETER,
-        )?;
+        // refusal NAMES the first of them the request did not carry, in the order the service
+        // judges them in — which is NOT the order the input shape declares them: a request
+        // that carries none of the four is refused for the processor, and one that carries the
+        // processor alone for the failure mode (spelled as `crate::state::FAILURE_MODE_PARAMETER`
+        // states), with the two identifiers after them, the contact before the instance that
+        // holds it. Only the EMPTINESS test ignores surrounding whitespace; the value a resource
+        // is resolved by is the one the request sent, since an identifier is not trimmed before
+        // it is looked up.
+        let [processor_arn, failure_mode, contact_id, instance_id] =
+            crate::state::mandatory_parameter_values([
+                (
+                    crate::state::PROCESSOR_ARN_PARAMETER,
+                    input.processor_arn.as_deref(),
+                ),
+                (
+                    crate::state::FAILURE_MODE_PARAMETER,
+                    input.failure_mode.as_deref(),
+                ),
+                (CONTACT_ID_MEMBER_TYPE, input.contact_id.as_deref()),
+                (INSTANCE_ID_MEMBER_TYPE, input.instance_id.as_deref()),
+            ])
+            .map_err(StartContactMediaProcessingErrorModeled::InvalidRequestException)?;
 
         // A value outside the bound its member admits (`InstanceId`, `@length` 1..100) is not
         // a value this operation can read at all, and the whole body is reported as the thing
@@ -268,22 +280,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(StartContactMediaProcessingOutput {})
     }
-}
-
-/// The value of a member this operation cannot act without, or its own refusal for a request
-/// that carried none: the modelled `InvalidRequestException` naming that member.
-fn required<'value>(
-    value: Option<&'value str>,
-    member: &str,
-) -> Result<&'value str, StartContactMediaProcessingError> {
-    value
-        .filter(|held| !held.trim().is_empty())
-        .ok_or_else(|| {
-            StartContactMediaProcessingErrorModeled::InvalidRequestException(
-                crate::state::missing_mandatory_parameter(member),
-            )
-            .into()
-        })
 }
 
 /// This operation's modelled server error for a store the engine does not carry: answered

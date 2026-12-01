@@ -393,7 +393,7 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
             }),
             400,
             "InvalidRequestException",
-            "Missing mandatory parameter FailureMode".to_string(),
+            "Missing mandatory parameter ProcessorFailureMode".to_string(),
         ),
         (
             "a processor that is not an ARN at all",
@@ -500,8 +500,8 @@ async fn a_request_that_breaks_a_rule_starts_no_processing() {
                 "FailureMode": "DELIVER_EVERYTHING",
             }),
             400,
-            "ValidationException",
-            String::new(),
+            "BadRequestException",
+            "Invalid request body".to_string(),
         ),
     ];
     for (case, body, status, error_code, sentence) in rows {

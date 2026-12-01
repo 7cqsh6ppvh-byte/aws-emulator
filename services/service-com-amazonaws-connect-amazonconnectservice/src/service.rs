@@ -40,9 +40,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, ViolationKind,
-};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
 /// The wire form of the failures of this service's newer operations: which body member they
@@ -142,13 +140,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // RULE: a request that does not carry a member the model requires never reaches the
-        // handlers of the operations the newer stack serves (`wire`) at all — the gateway in
-        // front of them refuses the BODY it could not read, under its own error shape and with
-        // the fixed sentence `Invalid request body`, rather than with the framework's per-member
-        // constraint report, which names the member path and whether the value was null. The
-        // recorded refusals of those operations carry that shape and that sentence whichever
-        // member it was, so the rule is stated once here for all of them.
+        // RULE: a request BODY one of the operations the newer stack serves (`wire`) could not be
+        // read against the model never reaches that operation's handler at all — the gateway in
+        // front of it refuses the body, under its own error shape and with the fixed sentence
+        // `Invalid request body`, rather than with the framework's per-member constraint report,
+        // which names the member path and whether the value was null. What that gateway READ is
+        // the body, so the rule holds for a member the model binds there, whatever the value
+        // broke — an absent member the model requires, a value outside the set its member's enum
+        // admits — and NOT for a member the URI binds, whose refusal the recorded wire carries in
+        // the validation envelope instead.
         //
         // The DOCUMENT that refusal travels in is the gateway's too — it names no shape in the
         // body — which this seam cannot state (it is handed the violations alone, and returns a
@@ -159,18 +159,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // scope that layer opens, so no wording is stated for an operation it does not cover.
         match refusal {
             Refusal::Invalid(violations)
-                if wire::serving_one_of_these_operations()
-                    && !violations.is_empty()
-                    && violations
-                        .iter()
-                        .all(|violation| violation.kind == ViolationKind::MissingRequiredMember) =>
+                if !violations.is_empty()
+                    && wire::gateway_read_every_member(
+                        violations.iter().map(|violation| violation.path.as_str()),
+                    ) =>
             {
                 service_common::restated_refusal::note_refusal(wire::BODY_REJECTION_NOTE);
+                // The shape and the sentence are every REST front door's rather than this
+                // service's, so both are the shared module's
+                // (`service_common::front_door`); what is this service's own is the DOCUMENT
+                // they travel in, which `wire` states.
                 Some(Refused {
-                    code: wire::BODY_REJECTION_SHAPE.to_string(),
-                    message: crate::state::invalid_request_body()
-                        .message
-                        .unwrap_or_default(),
+                    code: service_common::front_door::BAD_REQUEST_EXCEPTION.to_string(),
+                    message: service_common::front_door::INVALID_REQUEST_BODY.to_string(),
                 })
             }
             _ => None,

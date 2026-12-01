@@ -194,8 +194,10 @@ pub fn invalid_request_body() -> InvalidRequestException {
     }
 }
 
-/// See [`invalid_request_body`].
-pub const INVALID_REQUEST_BODY_MESSAGE: &str = "Invalid request body";
+/// See [`invalid_request_body`]: the sentence itself is every REST front door's
+/// ([`service_common::front_door::INVALID_REQUEST_BODY`]), stated here under this service's own
+/// modelled error for the operations whose handler is what reads the value the body carried.
+pub const INVALID_REQUEST_BODY_MESSAGE: &str = service_common::front_door::INVALID_REQUEST_BODY;
 
 /// The sentence an operation states for an instance it could not resolve where the refusal
 /// names the KIND of resource and nothing else: `Instance not found.`
@@ -224,6 +226,30 @@ pub fn missing_mandatory_parameter(member: &str) -> InvalidRequestException {
         message: Some(format!("Missing mandatory parameter {member}")),
         reason: None,
     }
+}
+
+/// The values of the parameters an operation cannot act without, or its refusal for the FIRST of
+/// them the request did not carry: `Missing mandatory parameter <member>` naming that one.
+///
+/// `mandatory` is `(member name, the value the request carried)` in the order the operation JUDGES
+/// its parameters in, which is not always the order its input shape declares them; a member whose
+/// value holds nothing but whitespace was not carried either. The name is read off the pair that
+/// came back empty, so a refusal cannot name a member the request did supply — which is the whole
+/// point of the sentence: it tells the caller which parameter to add.
+///
+/// On success it hands back the values themselves, in the order they were given, so the caller
+/// cannot reach for one that was never checked. They are the values the request SENT: only the
+/// emptiness test above ignores surrounding whitespace, since an identifier is not trimmed before
+/// it is looked up.
+pub fn mandatory_parameter_values<'value, const COUNT: usize>(
+    mandatory: [(&str, Option<&'value str>); COUNT],
+) -> Result<[&'value str; COUNT], InvalidRequestException> {
+    for (member, value) in &mandatory {
+        if value.is_none_or(|held| held.trim().is_empty()) {
+            return Err(missing_mandatory_parameter(member));
+        }
+    }
+    Ok(mandatory.map(|(_, value)| value.unwrap_or_default()))
 }
 
 /// The `Message` Connect gives a request it cannot read as addressing anything at all —

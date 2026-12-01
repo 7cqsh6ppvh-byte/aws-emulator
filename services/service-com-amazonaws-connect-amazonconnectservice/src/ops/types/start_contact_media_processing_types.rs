@@ -20,7 +20,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectse
 //
 // `ProcessorArn` and `FailureMode` are left to the boundary: the first targets an
 // unconstrained `ARN` (its form is read in the handler, which resolves nothing by it), and the
-// second is an enum, whose members the boundary is what holds a value to.
+// second is an enum, whose members the boundary is what holds a value to. A value this
+// operation's plane cannot read into that enum is a BODY it could not read, which is the class
+// `crate::service::wire` states the wording of.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.connect#StartContactMediaProcessingRequest",
     skip_validation = ["ContactId", "InstanceId"]

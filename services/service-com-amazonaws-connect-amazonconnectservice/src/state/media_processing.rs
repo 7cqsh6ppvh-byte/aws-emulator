@@ -20,12 +20,18 @@ use ::service_com_amazonaws_connectparticipant_amazonconnectparticipantservicela
 use super::integration_target::LAMBDA_VENDOR;
 use super::ChatContactRecord;
 
-/// The member names a refusal of this operation spells, as the model spells them
-/// (`smithy_query(query="operation",operation="StartContactMediaProcessing")` ->
-/// `ProcessorArn`, `FailureMode`).
+/// The name a refusal of `StartContactMediaProcessing` spells the processor member by, as the
+/// model spells it (`smithy_query(query="operation",operation="StartContactMediaProcessing")` ->
+/// `ProcessorArn`).
 pub const PROCESSOR_ARN_PARAMETER: &str = "ProcessorArn";
-/// See [`PROCESSOR_ARN_PARAMETER`].
-pub const FAILURE_MODE_PARAMETER: &str = "FailureMode";
+
+/// The name a missing-parameter refusal spells the FAILURE MODE member by, which is NOT the name
+/// the model gives that member (`FailureMode`): the sentence names the service's own parameter —
+/// the failure mode OF the processor — rather than the input member, and the recorded refusal of a
+/// request that carries the processor and no mode carries `ProcessorFailureMode`. Recorded
+/// behaviour, since the model states no text for this refusal at all, so it is spelled once, here,
+/// beside the member it belongs to; the member's own name is what every other reader of it uses.
+pub const FAILURE_MODE_PARAMETER: &str = "ProcessorFailureMode";
 
 /// The in-flight message processing one chat contact was started with.
 ///
