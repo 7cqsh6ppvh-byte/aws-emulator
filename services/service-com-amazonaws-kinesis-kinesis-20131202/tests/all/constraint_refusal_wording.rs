@@ -29,13 +29,17 @@
 //! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the statuses,
 //! codes and messages asserted here are the ones a client sees.
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     shard_id, STREAM_MODE_ON_DEMAND, STREAM_MODE_PROVISIONED,
 };
 
 use crate::channel_lifecycle::{role_arn, stream_configuration};
-use crate::stream_tags::{error_code, error_message, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    error_code, error_message, poll_until_active, stream_arn, Emulator, REGION,
+};
 
 /// The error code every constraint refusal of this service answers with.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
@@ -673,6 +677,200 @@ async fn an_empty_collection_is_quoted_unless_its_member_withholds_its_value() {
         envelope(&[clause.as_str()]),
         "case {case:?}: expected the list quoted whole, got {message:?}"
     );
+}
+
+/// The value set of `MetricsName`, in the order the model declares it
+/// (`smithy_query(query="shape",shape="com.amazonaws.kinesis#MetricsName")`): the seven
+/// shard-level metrics a stream can enhance, then the catch-all standing for all of them.
+const METRICS_NAME_VALUES: [&str; 8] = [
+    "IncomingBytes",
+    "IncomingRecords",
+    "OutgoingBytes",
+    "OutgoingRecords",
+    "WriteProvisionedThroughputExceeded",
+    "ReadProvisionedThroughputExceeded",
+    "IteratorAgeMilliseconds",
+    "ALL",
+];
+
+/// The `@length` minimum `MetricsNameList` declares
+/// (`smithy_query(query="shape",shape="com.amazonaws.kinesis#MetricsNameList")` -> len 1..7).
+const METRICS_LIST_MIN: usize = 1;
+
+/// The `@length` maximum of that same list, which is one short of the value set above: a
+/// request may name every metric individually, or the catch-all, but not both.
+const METRICS_LIST_MAX: usize = 7;
+
+/// The metrics a response member carries, sorted, so two reports of one set compare whatever
+/// order each states it in. The list itself is read by the suite that owns that reading
+/// ([`crate::enhanced_monitoring::metric_list`]).
+fn sorted_metrics(case: &str, response: &Value, member: &str) -> Vec<String> {
+    let mut metrics = crate::enhanced_monitoring::metric_list(case, response, member);
+    metrics.sort();
+    metrics
+}
+
+/// The enhanced set a read of `stream` reports, sorted, through that same suite's reader.
+async fn stored_metrics(emulator: &Emulator, case: &str, stream: &str) -> Vec<String> {
+    let mut metrics = crate::enhanced_monitoring::summarised_metrics(emulator, case, stream).await;
+    metrics.sort();
+    metrics
+}
+
+/// A collection member's own `@length` decides between a SERVED call and a refusal at each of
+/// its published bounds, and a refusal states the collection the request CARRIED — its
+/// elements between brackets, `[]` for the one that carried no element — at the member's own
+/// wire path, beside the bound the model declares.
+///
+/// The rows walk the shard-level metric list over both published bounds of its `@length` and
+/// one size past each, on the operation that adds metrics and the one that drops them: a size
+/// inside the bounds is served and written — reported as the set it replaced beside the set it
+/// left behind, and read back through `DescribeStreamSummary` — and each size outside them is
+/// refused with the value-bearing clause, whichever bound it broke. The empty list is restated
+/// here, where the preceding rows have left a set behind, so the refusal is also shown to
+/// change nothing. Which HALF a clause states
+/// follows the member rather than the constraint class, the size or the kind of shape, and the
+/// members whose clause withholds the value are the contrast rows of
+/// [`an_empty_collection_is_quoted_unless_its_member_withholds_its_value`].
+#[tokio::test]
+async fn each_published_bound_of_the_metric_list_decides_and_a_refusal_quotes_the_list() {
+    let emulator = Emulator::new();
+
+    // One stream per operation, so the served rows of one do not read what the other wrote.
+    // Both creates are issued before either is waited on, so the two run their activation
+    // together.
+    const ADDS: &str = "metric-bounds-enable";
+    const DROPS: &str = "metric-bounds-disable";
+    let streams = [
+        ("EnableEnhancedMonitoring", ADDS),
+        ("DisableEnhancedMonitoring", DROPS),
+    ];
+    for (_, stream) in streams {
+        emulator
+            .ok(
+                stream,
+                "CreateStream",
+                &json!({ "StreamName": stream, "ShardCount": 1 }),
+            )
+            .await;
+    }
+    for (_, stream) in streams {
+        poll_until_active(&emulator, stream, stream).await;
+    }
+
+    let at_minimum = &METRICS_NAME_VALUES[..METRICS_LIST_MIN];
+    let at_maximum = &METRICS_NAME_VALUES[..METRICS_LIST_MAX];
+    let past_maximum = &METRICS_NAME_VALUES[..METRICS_LIST_MAX + 1];
+
+    for (operation, stream) in streams {
+        // What the stream carries as the rows are applied: the adding call stores the union of
+        // what it named with what was there, and the dropping call leaves what it did not
+        // name. A freshly created stream enhances no metric, so the dropping rows are given
+        // something to drop first — through the adding operation, over the wire — and each of
+        // them is then observed as a removal rather than as a no-op on an empty set.
+        let adds = operation == "EnableEnhancedMonitoring";
+        let mut enhanced: BTreeSet<String> = BTreeSet::new();
+        if !adds {
+            let case = format!("the set {operation} is given to drop");
+            emulator
+                .ok(
+                    &case,
+                    "EnableEnhancedMonitoring",
+                    &json!({ "StreamName": stream, "ShardLevelMetrics": at_maximum }),
+                )
+                .await;
+            enhanced.extend(at_maximum.iter().map(|metric| (*metric).to_string()));
+            assert_eq!(
+                stored_metrics(&emulator, &case, stream).await,
+                enhanced.iter().cloned().collect::<Vec<String>>(),
+                "case {case}: expected the seeded set to be stored"
+            );
+        }
+
+        // Each published bound is served: the list is inside the member's `@length`, so the
+        // call reaches the handler, reports the set it replaced beside the set it stored, and
+        // persists the latter.
+        for metrics in [at_minimum, at_maximum] {
+            let case = format!("{operation} naming {} metrics", metrics.len());
+            let replaced: Vec<String> = enhanced.iter().cloned().collect();
+            let served = emulator
+                .ok(
+                    &case,
+                    operation,
+                    &json!({ "StreamName": stream, "ShardLevelMetrics": metrics }),
+                )
+                .await;
+            assert_eq!(
+                sorted_metrics(&case, &served, "CurrentShardLevelMetrics"),
+                replaced,
+                "case {case}: expected the set the call replaced, got {served}"
+            );
+            for metric in metrics {
+                if adds {
+                    enhanced.insert((*metric).to_string());
+                } else {
+                    enhanced.remove(*metric);
+                }
+            }
+            let stored: Vec<String> = enhanced.iter().cloned().collect();
+            assert_eq!(
+                sorted_metrics(&case, &served, "DesiredShardLevelMetrics"),
+                stored,
+                "case {case}: expected the set the call left behind, got {served}"
+            );
+            // And that is what a read of the stream reports, after THIS row rather than only
+            // at the end of the walk: the row that drops one metric of a seeded set is
+            // observed on the six it leaves standing.
+            assert_eq!(
+                stored_metrics(&emulator, &case, stream).await,
+                stored,
+                "case {case}: expected the stream to report the set the call stored"
+            );
+        }
+
+        // One size past each bound is refused, quoting the list the request carried whole.
+        let outside: [(&[&str], String); 2] = [
+            (
+                &[],
+                format!(
+                    "Member must have length greater than or equal to {METRICS_LIST_MIN}"
+                ),
+            ),
+            (
+                past_maximum,
+                format!("Member must have length less than or equal to {METRICS_LIST_MAX}"),
+            ),
+        ];
+        for (metrics, requirement) in outside {
+            let case = format!("{operation} naming {} metrics", metrics.len());
+            let message = refusal(
+                &emulator,
+                &case,
+                operation,
+                &json!({ "StreamName": stream, "ShardLevelMetrics": metrics }),
+            )
+            .await;
+            let clause = format!(
+                "Value '[{}]' at 'shardLevelMetrics' failed to satisfy constraint: {requirement}",
+                metrics.join(", ")
+            );
+            assert_eq!(
+                message,
+                envelope(&[clause.as_str()]),
+                "case {case}: expected the clause {clause:?}, got {message:?}"
+            );
+        }
+
+        // And the refusals wrote nothing: the stream still reports what the served rows left
+        // behind, which is what every later read of it answers.
+        let case = format!("the enhanced set {operation} left behind");
+        let stored: Vec<String> = enhanced.iter().cloned().collect();
+        assert_eq!(
+            stored_metrics(&emulator, &case, stream).await,
+            stored,
+            "case {case}: expected the metrics the served calls stored"
+        );
+    }
 }
 
 /// A request every constraint admits is SERVED: the wrapper that words a refusal refuses

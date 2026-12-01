@@ -153,7 +153,7 @@ fn in_catalog_order(expected: &[&str]) -> Vec<String> {
 }
 
 /// The `ShardLevelMetrics` list a response member carries, as strings.
-fn metric_list(case: &str, response: &Value, member: &str) -> Vec<String> {
+pub(crate) fn metric_list(case: &str, response: &Value, member: &str) -> Vec<String> {
     let list = response
         .get(member)
         .and_then(Value::as_array)
@@ -169,7 +169,11 @@ fn metric_list(case: &str, response: &Value, member: &str) -> Vec<String> {
 }
 
 /// The enhanced set `DescribeStreamSummary` reports for `stream`.
-async fn summarised_metrics(emulator: &Emulator, case: &str, stream: &str) -> Vec<String> {
+pub(crate) async fn summarised_metrics(
+    emulator: &Emulator,
+    case: &str,
+    stream: &str,
+) -> Vec<String> {
     let described = emulator
         .ok(case, "DescribeStreamSummary", &json!({ "StreamName": stream }))
         .await;
