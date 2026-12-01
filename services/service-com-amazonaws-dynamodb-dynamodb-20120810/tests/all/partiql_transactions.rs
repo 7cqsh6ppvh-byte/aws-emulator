@@ -15,7 +15,8 @@
 //!    no item, a further predicate the stored item does not satisfy), which POSITION it
 //!    fails in, and which of the two tables it addresses.
 //! 2. A READ transaction reports the ONE item each `SELECT` addresses, in statement
-//!    order, projected as the statement asks, and the empty item for a key that holds none.
+//!    order, projected as the statement asks, and an entry with nothing in it for a key that
+//!    holds none.
 //! 3. A transaction is refused as a WHOLE — and applies nothing — when the request
 //!    itself is wrong: reads mixed with writes, a statement that does not address one
 //!    item, and one item addressed twice.

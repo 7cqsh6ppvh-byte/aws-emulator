@@ -5,14 +5,15 @@
 //!
 //! RULE under test: the `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` — one optional `Item` targeting
-//! `AttributeMap` and nothing else) holds what that read projected, and is there exactly
-//! where the key held an item: "If a requested item could not be retrieved, the
-//! corresponding ItemResponse object is Null, or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`). So a read that came to pairs reports exactly those pairs,
-//! a read whose item the projection named no location of reports the map with nothing in it,
-//! and a read whose key held no item reports no member at all: a client indexing `Responses`
-//! tells those two apart by whether the member is there.
+//! `AttributeMap` and nothing else) holds what that read projected, and — on
+//! `TransactGetItems` — is there only where the read came to at least one PAIR: "if the
+//! requested item has no projected attributes, the corresponding ItemResponse object is an
+//! empty Map" (`TransactGetItems$Responses`). So a get that came to pairs reports exactly those
+//! pairs, and a get that came to none — a key holding no item, or a projection naming no
+//! location of the item it found — reports no member at all. The PartiQL read transaction
+//! states the other rule for the same envelope: there the member is there wherever the key held
+//! an item, holding the map with nothing in it for a projection that named no location of it,
+//! so a client tells a sparse row from a missing one by the member itself.
 //!
 //! What is pinned here is the INVARIANT, over rows that differ along what the rule
 //! generalises over: why the read came to no pair (an attribute the item does not hold, a
@@ -20,7 +21,7 @@
 //! through a scalar, a key holding no item), how many gets the transaction carries and in
 //! which positions such a get sits (alone, two of them together, beside a get that does come
 //! to pairs), and both readers that answer in that envelope (`TransactGetItems` and the
-//! PartiQL read transaction).
+//! PartiQL read transaction), each on its own rule.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -129,7 +130,7 @@ fn assert_pair_backed(case: &str, responses: &Value, shapes: &[Slot]) {
 }
 
 #[tokio::test]
-async fn a_get_that_projected_no_pair_reports_the_empty_item() {
+async fn a_get_that_projected_no_pair_reports_no_item_member() {
     let router = seeded().await;
 
     // Why the get's projection came to nothing OF THE ITEM IT FOUND, each form on its own.
@@ -155,10 +156,10 @@ async fn a_get_that_projected_no_pair_reports_the_empty_item() {
         let responses = transacted(&router, vec![element]).await;
         assert_eq!(
             responses,
-            json!([{"Item": {}}]),
-            "case {case:?}: expected one ItemResponse carrying the empty Item, got {responses}"
+            json!([{}]),
+            "case {case:?}: expected one ItemResponse carrying no Item, got {responses}"
         );
-        assert_pair_backed(case, &responses, &[Slot::EmptyMap]);
+        assert_pair_backed(case, &responses, &[Slot::NoMember]);
     }
 }
 
@@ -233,20 +234,20 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
         (
             "two gets that both projected no pair",
             vec![get("seed", "absent"), get("other", "vanished")],
-            json!([{"Item": {}}, {"Item": {}}]),
-            &[Slot::EmptyMap, Slot::EmptyMap][..],
+            json!([{}, {}]),
+            &[Slot::NoMember, Slot::NoMember][..],
         ),
         (
             "a get without pairs before one with them",
             vec![get("seed", "absent"), get("other", "note")],
-            json!([{"Item": {}}, {"Item": matching.clone()}]),
-            &[Slot::EmptyMap, Slot::Pairs][..],
+            json!([{}, {"Item": matching.clone()}]),
+            &[Slot::NoMember, Slot::Pairs][..],
         ),
         (
             "a get without pairs after one with them",
             vec![get("other", "note"), get("seed", "parts[9]")],
-            json!([{"Item": matching.clone()}, {"Item": {}}]),
-            &[Slot::Pairs, Slot::EmptyMap][..],
+            json!([{"Item": matching.clone()}, {}]),
+            &[Slot::Pairs, Slot::NoMember][..],
         ),
         (
             "a missing key, a missed projection and a get with pairs",
@@ -255,8 +256,8 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
                 get("seed", "doc.gap"),
                 get("other", "note"),
             ],
-            json!([{}, {"Item": {}}, {"Item": matching.clone()}]),
-            &[Slot::NoMember, Slot::EmptyMap, Slot::Pairs][..],
+            json!([{}, {}, {"Item": matching.clone()}]),
+            &[Slot::NoMember, Slot::NoMember, Slot::Pairs][..],
         ),
     ] {
         let responses = transacted(&router, elements.clone()).await;
@@ -277,8 +278,10 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
 async fn the_partiql_read_transaction_decides_the_member_the_same_way() {
     let router = seeded().await;
 
-    // The rule is a fact of the `ItemResponse` shape, so the other reader that answers in it
-    // reports the same object for the same read.
+    // The rule is a fact of the READER: the PartiQL read transaction answers the same envelope
+    // on the single-item rule, so a statement whose projection named nothing of the item it
+    // found still carries the member, holding the map with nothing in it — where
+    // `TransactGetItems` carries none at all.
     for (case, projection, partition, expected, shapes) in [
         (
             "an attribute the item does not hold",

@@ -158,6 +158,11 @@ mod policy_length;
 /// read states beside the document; see the module's own header.
 pub mod public_access;
 
+/// WHICH expression a `@pattern` requirement quotes, where the expression the service
+/// publishes for a shape is not the one the model snapshot writes; see the module's own
+/// header.
+mod published_patterns;
+
 /// The size a request to one operation of this service may reach, and the `413` refusal for
 /// one that passes it; see the module's own header.
 mod request_quota;
@@ -630,9 +635,10 @@ fn stated_refusal<O: Operation>(
     Some((violations, stated))
 }
 
-/// How this service words a constraint refusal, from the violations alone: the code, the
-/// envelope and the `@pattern` rendering are `service-common`'s, and the ORDER an enum's
-/// value set is listed in is this service's ([`reported_enum_order`]).
+/// How this service words a constraint refusal, from the violations alone: the code and the
+/// envelope are `service-common`'s, the expression a `@pattern` requirement quotes is
+/// [`published_patterns`]'s, and the ORDER an enum's value set is listed in is this service's
+/// ([`reported_enum_order`]).
 ///
 /// The ONE renderer both refusal paths go through — [`StatedPerOperation`] for a request a
 /// wrapped operation refuses, and [`Service::override_refusal`] for one the centralized
@@ -666,22 +672,27 @@ fn stated_violations(
     let restated: Vec<Violation> = violations
         .iter()
         .enumerate()
-        .map(|(position, violation)| match &violation.kind {
-            ViolationKind::EnumValue(allowed) => Violation {
-                path: grouped_onto_its_collection(&violation.path, position),
-                kind: ViolationKind::EnumValue(reported_enum_order(allowed)),
-                value: violation.value.clone(),
-                sensitive: violation.sensitive,
-            },
-            _ => Violation {
-                path: grouped_onto_its_collection(&violation.path, position),
-                ..violation.clone()
-            },
+        .map(|(position, violation)| {
+            let stated = match &violation.kind {
+                ViolationKind::EnumValue(allowed) => Violation {
+                    path: grouped_onto_its_collection(&violation.path, position),
+                    kind: ViolationKind::EnumValue(reported_enum_order(allowed)),
+                    value: violation.value.clone(),
+                    sensitive: violation.sensitive,
+                },
+                _ => Violation {
+                    path: grouped_onto_its_collection(&violation.path, position),
+                    ..violation.clone()
+                },
+            };
+            // And WHICH published constraint a value broke, where the snapshot folded two of
+            // them into one (see [`published_patterns`]).
+            published_patterns::as_published_constraint(stated)
         })
         .collect();
     service_common::validation_message::aws_validation_refusal_over_elements_stating(
         &Refusal::Invalid(restated),
-        service_common::validation::unanchored,
+        published_patterns::quoted_pattern,
         |collection| collections.get(collection).cloned(),
         validation::element_set,
     )
@@ -1056,7 +1067,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // detected:` prefix, the member paths, the echoed value and every requirement
         // sentence — is the framework's, so the two refusal paths cannot drift.
         //
-        // TWO renderings are stated here, neither of which a model records:
+        // THREE renderings are stated here, none of which a model records:
         //
         // * the ORDER of an enum's value set (see [`reported_enum_order`]);
         // * how a `@pattern` requirement quotes its expression. AWS states it WITHOUT
@@ -1067,6 +1078,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //   protocol, so it lives in `service-common` and is delegated to rather than
         //   restated — the CHECK still uses the model's pattern as written, and only
         //   the rendering drops the pair.
+        // * WHICH expression that requirement quotes for a shape whose snapshot text is not
+        //   the one the service publishes (see [`published_patterns`]).
         //
         // Both live in [`stated_violations`], which is also what every wrapped operation
         // words its refusal through. What this path cannot do is quote the value as

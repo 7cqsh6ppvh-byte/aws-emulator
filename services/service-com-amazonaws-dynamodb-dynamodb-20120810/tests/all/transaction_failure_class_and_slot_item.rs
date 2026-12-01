@@ -18,12 +18,14 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, there exactly where the key held an item: "If a
-//! requested item could not be retrieved, the corresponding ItemResponse object is Null, or
-//! if the requested item has no projected attributes, the corresponding ItemResponse object
-//! is an empty Map" (`TransactGetItems$Responses`) — so a slot that came to pairs reports
-//! those pairs, a slot whose projection named no location of the item it found reports the
-//! map with nothing in it, and a slot whose key held no item reports no member at all.
+//! the MAP that slot's read projected to, and WHEN it is there is a fact of the reader:
+//! `TransactGetItems` carries it only where the read came to at least one PAIR — "if the
+//! requested item has no projected attributes, the corresponding ItemResponse object is an
+//! empty Map" (`TransactGetItems$Responses`) — while the PartiQL read transaction carries it
+//! wherever the key held an item, holding the map with nothing in it where the projection named
+//! no location of the item it found. So a slot that came to pairs reports those pairs on both
+//! readers, a key that held no item reports no member on either, and a found item whose
+//! projection named nothing of it is the one outcome the two word differently.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
@@ -251,9 +253,16 @@ struct Slot {
 impl Slot {
     /// The `Item` member the readers that answer in an `ItemResponse` report for this slot:
     /// the map the read projected to where the key held an item, and no member at all where
-    /// it held none — the single-item reader's own answer, member for member.
+    /// it held none — the single-item reader's own answer, member for member, which is what the
+    /// PartiQL read transaction reports.
     fn in_envelope(&self) -> Option<Value> {
         self.reported.clone()
+    }
+
+    /// The same member as `TransactGetItems` reports it: kept only where the read came to a
+    /// PAIR, so a found item whose projection named nothing of it carries no member either.
+    fn in_get_envelope(&self) -> Option<Value> {
+        self.in_envelope().filter(|map| map != &json!({}))
     }
 }
 
@@ -355,11 +364,10 @@ async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
             )}]}),
         )
         .await;
-        for (reader, answered) in [
-            ("TransactGetItems", &transacted),
-            ("ExecuteTransaction", &partiql),
+        for (reader, answered, envelope) in [
+            ("TransactGetItems", &transacted, slot.in_get_envelope()),
+            ("ExecuteTransaction", &partiql, slot.in_envelope()),
         ] {
-            let envelope = slot.in_envelope();
             assert_eq!(
                 answered["Responses"][0].get("Item"),
                 envelope.as_ref(),
@@ -367,7 +375,7 @@ async fn a_transactional_slot_reports_the_item_member_its_pairs_decide() {
                 slot.case
             );
             // An `ItemResponse` carries that one member and nothing else, and carries it
-            // only where the slot's key held an item.
+            // only where that reader's own rule calls for it.
             assert_eq!(
                 answered["Responses"][0]
                     .as_object()
@@ -421,9 +429,9 @@ async fn each_slot_of_a_transactional_read_reports_its_own_member() {
             );
             assert_eq!(
                 answered["Responses"][at].get("Item"),
-                slot.in_envelope().as_ref(),
+                slot.in_get_envelope().as_ref(),
                 "case {case:?}: expected Item {:?} at {at}, got {answered}",
-                slot.in_envelope()
+                slot.in_get_envelope()
             );
             assert_eq!(
                 answered["Responses"][other]["Item"],

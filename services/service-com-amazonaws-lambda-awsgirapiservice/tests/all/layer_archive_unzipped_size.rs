@@ -3,17 +3,22 @@
 //! End-to-end tests for the member set a layer version's `Content` carries.
 //!
 //! The rule under test is that every read of a layer version reports its archive through the
-//! same `LayerVersionContentOutput` member set the model declares (`smithy_query(query="shape",
-//! shape="LayerVersionContentOutput")`: the link to the archive, its digest, its stored size,
-//! the signature members and the resolved Amazon S3 object) — so a client can read any of them
-//! off the body without testing for the key, and a member the model does not declare is
-//! carried by no read, whatever the archive was published from.
+//! same `LayerVersionContentOutput` member set AWS answers with — the link to the archive, its
+//! digest, its stored size and the expanded-size member (`UncompressedCodeSize`, declared from
+//! this crate's overlay model because the snapshot lacks it), beside the signature members and
+//! the resolved Amazon S3 object — so a client can read any of them off the body without
+//! testing for the key, whatever the archive was published from. The expanded-size member is
+//! reported at its own default on this shape, including for an archive whose contents DO
+//! measure something: Lambda reports the measured expansion of a layer's archive on the layer
+//! as mounted into a function instead (pinned beside this file in
+//! `function_layer_unzipped_size`).
 //!
 //! Every suite drives real HTTP requests through the router, so the assertions are about
 //! the wire behaviour (status, body) rather than about any handler's internals, and every
 //! published version is read back through `GetLayerVersion` and `GetLayerVersionByArn`,
 //! so no assertion trusts the publish alone.
 
+use std::io::Write as _;
 use std::sync::Arc;
 
 use base64::Engine as _;
@@ -114,6 +119,25 @@ fn zip_file(bytes: &[u8]) -> Value {
     Value::String(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+/// The bytes of a real .zip archive holding `entries`, each entry's content a run of one
+/// byte: such an entry compresses to a fraction of itself, so the stored size and the size
+/// the contents expand to are far apart.
+fn zip_archive(entries: &[(&str, usize)]) -> Vec<u8> {
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        let options: zip::write::FileOptions<'_, '_, ()> = zip::write::FileOptions::default();
+        for (name, length) in entries {
+            writer.start_file(*name, options).expect("a new entry");
+            writer
+                .write_all(&vec![b'x'; *length])
+                .expect("the entry's bytes");
+        }
+        writer.finish().expect("a finished archive");
+    }
+    buffer.into_inner()
+}
+
 /// `PublishLayerVersion` on a layer name, with the given request body.
 async fn publish(router: &MultiServiceRouter, name: &str, body: &Value) -> Answer {
     let uri = format!("/2018-10-31/layers/{name}/versions");
@@ -140,14 +164,18 @@ fn content(case: &str, reader: &str, body: &Value) -> Value {
         .unwrap_or_else(|| panic!("case {case:?} ({reader}): expected a Content member, got {body:?}"))
 }
 
-/// Assert the `Content` the body carries declares no expanded-size member, which the model's
-/// `LayerVersionContentOutput` does not declare.
-fn without_expanded_size(case: &str, reader: &str, body: &Value) {
+/// Assert the `Content` the body carries reports the size its archive expands to.
+fn expanded_size(case: &str, reader: &str, body: &Value, expected: i64) {
     let content = content(case, reader, body);
-    assert!(
-        content.get("UncompressedCodeSize").is_none(),
-        "case {case:?} ({reader}): the model's LayerVersionContentOutput declares no \
-         expanded-size member, so a read must carry none, got {content:?}"
+    let reported = content
+        .get("UncompressedCodeSize")
+        .and_then(Value::as_i64)
+        .unwrap_or_else(|| {
+            panic!("case {case:?} ({reader}): expected an UncompressedCodeSize number, got {content:?}")
+        });
+    assert_eq!(
+        reported, expected,
+        "case {case:?} ({reader}): expected UncompressedCodeSize {expected}, got {reported}"
     );
 }
 
@@ -169,35 +197,63 @@ struct Case {
     /// The size of the stored archive, which is what `CodeSize` reports: the length of
     /// the inline bytes, and 0 for an archive this emulator holds no bytes for.
     code_size: i64,
+    /// What `UncompressedCodeSize` reports for this archive: the member's own default on
+    /// every row, because a layer version's own report does not carry a measured expansion
+    /// — not even for the rows whose archive is a readable .zip directory holding bytes.
+    uncompressed_code_size: i64,
 }
 
-/// Every read of a layer version reports the stored size of its archive and no member the
-/// model does not declare, whatever the archive was published from.
+/// Every read of a layer version reports its archive's stored size and the expanded-size
+/// member, whatever the archive was published from.
 #[tokio::test]
-async fn every_layer_version_read_carries_the_stored_size_of_its_archive() {
+async fn every_layer_version_read_carries_the_sizes_of_its_archive() {
     // One row per form the rule generalises over: how the archive was supplied (inline
-    // bytes or an Amazon S3 location, in both storage modes) and how large the stored
-    // archive is (empty, small, large).
+    // bytes or an Amazon S3 location, in both storage modes), how large the stored
+    // archive is (empty, small, large), and whether its bytes are a readable .zip
+    // directory holding entries — the case where a measured expansion WOULD differ from
+    // the stored size, and where this shape still reports the default.
+    let one_entry = zip_archive(&[("python/helper.py", 1_024)]);
+    let several_entries = zip_archive(&[
+        ("python/helper.py", 1_024),
+        ("python/vendor/dep.py", 2_048),
+        ("python/data.json", 16),
+    ]);
     let cases = vec![
+        Case {
+            name: "zip-one-entry",
+            content: json!({ "ZipFile": zip_file(&one_entry) }),
+            code_size: one_entry.len() as i64,
+            uncompressed_code_size: 0,
+        },
+        Case {
+            name: "zip-several-entries",
+            content: json!({ "ZipFile": zip_file(&several_entries) }),
+            code_size: several_entries.len() as i64,
+            uncompressed_code_size: 0,
+        },
         Case {
             name: "inline-empty",
             content: json!({ "ZipFile": zip_file(&[]) }),
             code_size: 0,
+            uncompressed_code_size: 0,
         },
         Case {
             name: "inline-small",
             content: json!({ "ZipFile": zip_file(&archive_bytes(64)) }),
             code_size: 64,
+            uncompressed_code_size: 0,
         },
         Case {
             name: "inline-large",
             content: json!({ "ZipFile": zip_file(&archive_bytes(4_096)) }),
             code_size: 4_096,
+            uncompressed_code_size: 0,
         },
         Case {
             name: "from-s3-copied",
             content: json!({ "S3Bucket": "layer-archives", "S3Key": "helpers.zip" }),
             code_size: 0,
+            uncompressed_code_size: 0,
         },
         Case {
             name: "from-s3-referenced",
@@ -208,6 +264,7 @@ async fn every_layer_version_read_carries_the_stored_size_of_its_archive() {
                 "S3ObjectStorageMode": "REFERENCE",
             }),
             code_size: 0,
+            uncompressed_code_size: 0,
         },
     ];
 
@@ -256,7 +313,7 @@ async fn every_layer_version_read_carries_the_stored_size_of_its_archive() {
                 "case {:?} ({reader}): expected CodeSize {}, got {stored}",
                 case.name, case.code_size
             );
-            without_expanded_size(case.name, reader, &body);
+            expanded_size(case.name, reader, &body, case.uncompressed_code_size);
         }
     }
 }
@@ -292,6 +349,6 @@ async fn every_version_of_one_layer_carries_the_member_set() {
             stored, expected,
             "case {case:?}: expected CodeSize {expected}, got {stored}"
         );
-        without_expanded_size(&case, "GetLayerVersion", &body);
+        expanded_size(&case, "GetLayerVersion", &body, 0);
     }
 }

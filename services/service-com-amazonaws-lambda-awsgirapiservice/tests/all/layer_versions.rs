@@ -760,29 +760,31 @@ async fn a_function_reports_the_layer_versions_it_was_created_with() {
     let cases: Vec<(&str, Value, Option<Value>)> = vec![
         ("no-layers", Value::Null, None),
         (
-            // A `Layers` entry carries the members the model's `Layer` declares and no
-            // others: its ARN, the STORED size of that version's archive, and the signature
-            // members a signed archive carries (`smithy_query(query="shape",
-            // shape="Layer")`).
+            // A `Layers` entry carries its ARN, the STORED size of that version's archive,
+            // the size that archive expands to (the member AWS answers with, declared from
+            // this crate's overlay model) and the signature members a signed archive
+            // carries. These archives are no readable .zip directory, so they expand to
+            // nothing measurable (the measured expansion is pinned in
+            // `function_layer_unzipped_size`).
             "one-layer",
             json!([first]),
             Some(json!([
-                { "Arn": first, "CodeSize": first_size },
+                { "Arn": first, "CodeSize": first_size, "UncompressedCodeSize": 0 },
             ])),
         ),
         (
             "two-layers-in-order",
             json!([second, first]),
             Some(json!([
-                { "Arn": second, "CodeSize": second_size },
-                { "Arn": first, "CodeSize": first_size },
+                { "Arn": second, "CodeSize": second_size, "UncompressedCodeSize": 0 },
+                { "Arn": first, "CodeSize": first_size, "UncompressedCodeSize": 0 },
             ])),
         ),
         (
             "aws-managed-layer",
             json!([managed]),
             Some(json!([
-                { "Arn": managed, "CodeSize": 0 },
+                { "Arn": managed, "CodeSize": 0, "UncompressedCodeSize": 0 },
             ])),
         ),
     ];
@@ -1359,10 +1361,11 @@ async fn deleting_a_layer_version_a_function_refers_to_leaves_that_function_alon
     let first = layer_version_arn("referenced", 1);
     let second = layer_version_arn("companion", 1);
     let expected_layers = json!([
-        // A `Layers` entry carries what the model's `Layer` declares: the version's ARN and
-        // the stored size of its archive (`smithy_query(query="shape", shape="Layer")`).
-        { "Arn": first, "CodeSize": archive_size(&archives, 1) },
-        { "Arn": second, "CodeSize": archive_size(&archives, 2) },
+        // A `Layers` entry carries the version's ARN, the stored size of its archive and
+        // the size that archive expands to — nothing measurable for these archives, which
+        // are no readable .zip directory.
+        { "Arn": first, "CodeSize": archive_size(&archives, 1), "UncompressedCodeSize": 0 },
+        { "Arn": second, "CodeSize": archive_size(&archives, 2), "UncompressedCodeSize": 0 },
     ]);
 
     let created = json_call(

@@ -990,6 +990,11 @@ impl FunctionRecord {
                     .map(|layer| Layer {
                         arn: Some(layer.arn.clone()),
                         code_size: layer.code_size,
+                        // What this layer version expands to, measured when the layer was
+                        // resolved: the function's own share of the unzipped ceiling is the
+                        // sum of these beside its package
+                        // ([`crate::state::combined_unzipped_refusal`]).
+                        uncompressed_code_size: layer.uncompressed_code_size,
                         ..Layer::default()
                     })
                     .collect()

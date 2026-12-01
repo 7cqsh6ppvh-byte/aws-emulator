@@ -1,25 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two readers that report an `ItemResponse` AGREE: a transactional get and a PartiQL
-//! read transaction answer the same element the same way, driven end to end over the wire.
+//! The two readers that report an `ItemResponse` are each pinned on their own rule: a
+//! transactional get and a PartiQL read transaction, driven end to end over the wire.
 //!
-//! RULE under test: what an `ItemResponse` states is a fact of that SHAPE — it carries one
-//! optional `Item` member and nothing else, holding the MAP the read projected to and there
-//! exactly where the key held an item: "If a requested item could not be retrieved, the
-//! corresponding ItemResponse object is Null, or if the requested item has no projected
-//! attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) — and NOT
-//! a fact of either operation that reports one. So for one stored item and one projection,
-//! `TransactGetItems` and `ExecuteTransaction` report the same `Responses` entry: the same
-//! `Item` map where the element came to a pair, the same map with nothing in it where its
-//! projection named no location of the item it found, and the same slot carrying no member at
-//! all where its key held no item.
+//! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
+//! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
+//! projected to — and WHEN the member is there is a fact of the READER: `TransactGetItems`
+//! carries it only where the read came to at least one pair ("if the requested item has no
+//! projected attributes, the corresponding ItemResponse object is an empty Map",
+//! `TransactGetItems$Responses`), while `ExecuteTransaction` carries it wherever the key held
+//! an item, holding the map with nothing in it where the projection named no location of the
+//! item it found. So the two agree for a read that came to pairs and for a key that held no
+//! item, and differ for exactly one slot outcome — a found item whose projection named nothing
+//! of it — which is what this suite pins, so neither reader's rule can be given to the other.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
 //! over every reason a GET comes to no pair and every position such a get can take, and
 //! `item_response_projected_pairs` over the PartiQL statements — which is what leaves this
-//! one assertion to make: that the two cannot drift apart. A rule stated once in the shape
-//! but implemented twice is exactly where one surface keeps answering the old way.
+//! one assertion to make: that each reader keeps its own rule, and that they part company on
+//! one slot outcome only.
 //!
 //! The rows differ along what the rule generalises over: what the element came to (an
 //! attribute the item does not hold, a key that holds no item), and the case where it does
@@ -90,14 +89,17 @@ async fn partiql_read(router: &MultiServiceRouter, key: &str, projection: &str) 
 }
 
 #[tokio::test]
-async fn both_readers_report_the_same_item_response_for_the_same_element() {
+async fn each_reader_reports_the_item_response_its_own_rule_calls_for() {
     let router = seeded().await;
 
-    for (case, key, projection, expected) in [
+    // (case, the key, the projection, what TransactGetItems reports, what the PartiQL read
+    // transaction reports)
+    for (case, key, projection, transactional_expected, partiql_expected) in [
         (
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
+            json!([{}]),
             json!([{"Item": {}}]),
         ),
         (
@@ -105,24 +107,27 @@ async fn both_readers_report_the_same_item_response_for_the_same_element() {
             "absent",
             "note",
             json!([{}]),
+            json!([{}]),
         ),
         (
             "a projection naming an attribute the item does hold",
             "seed",
             "note",
             json!([{"Item": {"note": {"S": "hello"}}}]),
+            json!([{"Item": {"note": {"S": "hello"}}}]),
         ),
     ] {
         let transactional = transactional_get(&router, key, projection).await;
         let partiql = partiql_read(&router, key, projection).await;
         assert_eq!(
-            transactional, expected,
-            "case {case:?}: TransactGetItems must report {expected:?}, got {transactional}"
+            transactional, transactional_expected,
+            "case {case:?}: TransactGetItems must report {transactional_expected:?}, got \
+             {transactional}"
         );
         assert_eq!(
-            partiql, transactional,
-            "case {case:?}: the PartiQL read transaction must report what the transactional \
-             get reports ({transactional}), got {partiql}"
+            partiql, partiql_expected,
+            "case {case:?}: the PartiQL read transaction must report {partiql_expected:?}, got \
+             {partiql}"
         );
     }
 

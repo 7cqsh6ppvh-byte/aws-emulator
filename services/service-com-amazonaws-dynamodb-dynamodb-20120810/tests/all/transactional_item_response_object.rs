@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the TWO readers which answer in the `ItemResponse` envelope answer one fact the SAME
-//! way, driven end to end over the wire.
+//! That the TWO readers which answer in the `ItemResponse` envelope each answer on their OWN
+//! rule, driven end to end over the wire.
 //!
-//! RULE under test: whether an `ItemResponse` carries an `Item` is a fact of that STRUCTURE —
-//! "If a requested item could not be retrieved, the corresponding ItemResponse object is
-//! Null, or if the requested item has no projected attributes, the corresponding ItemResponse
-//! object is an empty Map"
-//! (`TransactGetItems$Responses`;
-//! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` member and
-//! nothing else) — so it cannot depend on WHICH reader built it. `TransactGetItems` narrowing
-//! a get with a `ProjectionExpression` and `ExecuteTransaction` narrowing a `SELECT` with the
-//! same attribute list therefore report the same object for the same item: the pairs it
-//! projected to, the member holding the map with nothing in it where the projection named no
-//! location of the item it found, and no member at all where the key held no item.
+//! RULE under test: whether an `ItemResponse` carries an `Item` is decided by the READER —
+//! `TransactGetItems` carries the member only where the read came to at least one PAIR ("if the
+//! requested item has no projected attributes, the corresponding ItemResponse object is an
+//! empty Map", `TransactGetItems$Responses`), while `ExecuteTransaction` carries it wherever
+//! the key held an item, holding the map with nothing in it where the projection named no
+//! location of the item it found (`smithy_query(query="shape", shape="ItemResponse")` is one
+//! OPTIONAL `Item` member and nothing else, so the model permits either form and neither rule
+//! can be read off it). `TransactGetItems` narrowing a get with a `ProjectionExpression` and
+//! `ExecuteTransaction` narrowing a `SELECT` with the same attribute list therefore agree on
+//! the pairs a read came to and on a key that held no item, and part company on a found item
+//! whose projection named nothing of it.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
 //! `transactional_item_response_presence`, the PartiQL rows by `item_response_projected_pairs`
 //! — and what a reader whose answer IS the projected map does instead (`GetItem`,
-//! `BatchGetItem` and the list elements of `Query` and `Scan`, which carry the empty map) by
-//! `projected_item_member_absence`. What is pinned HERE is only that the two envelope readers
-//! agree, over rows that differ in how many of the named attributes the item holds (none, one
-//! of two, all) and in whether the key addressed holds an item at all.
+//! `BatchGetItem` and the list elements of `Query` and `Scan`) by
+//! `projected_item_member_absence`. What is pinned HERE is only which object each envelope
+//! reader answers with, over rows that differ in how many of the named attributes the item
+//! holds (none, one of two, all) and in whether the key addressed holds an item at all.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -53,12 +53,24 @@ async fn seeded() -> MultiServiceRouter {
 }
 
 /// One row: the case, the attributes both readers are asked for, the partition they address,
-/// and the whole `ItemResponse` object each must report.
+/// and the whole `ItemResponse` object each must report — the PartiQL read transaction's, from
+/// which `TransactGetItems`' is the same object with an EMPTY `Item` member dropped.
 struct Row {
     case: &'static str,
     attributes: &'static str,
     partition: &'static str,
     response: Value,
+}
+
+impl Row {
+    /// The object `TransactGetItems` answers for this row: the member is kept only where the
+    /// read came to a pair.
+    fn get_response(&self) -> Value {
+        match self.response.get("Item") {
+            Some(item) if item == &json!({}) => json!({}),
+            _ => self.response.clone(),
+        }
+    }
 }
 
 /// The rows, over how many of the named attributes the addressed item holds.
@@ -98,7 +110,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn both_readers_of_the_item_response_envelope_report_the_same_object() {
+async fn each_reader_of_the_item_response_envelope_reports_its_own_object() {
     let router = seeded().await;
 
     for row in rows() {
@@ -121,21 +133,17 @@ async fn both_readers_of_the_item_response_envelope_report_the_same_object() {
             )}]}),
         )
         .await;
-        for (reader, answered) in [("TransactGetItems", &got), ("ExecuteTransaction", &selected)] {
+        for (reader, answered, expected) in [
+            ("TransactGetItems", &got, row.get_response()),
+            ("ExecuteTransaction", &selected, row.response.clone()),
+        ] {
             assert_eq!(
                 answered["Responses"],
-                json!([row.response.clone()]),
-                "case {:?} ({reader}): expected the responses [{}], got {answered}",
+                json!([expected.clone()]),
+                "case {:?} ({reader}): expected the responses [{expected}], got {answered}",
                 row.case,
-                row.response
             );
         }
-        assert_eq!(
-            got["Responses"], selected["Responses"],
-            "case {:?}: the two envelope readers must report the same object, got {got} and \
-             {selected}",
-            row.case
-        );
     }
 
     // Neither reader narrows what the store holds, so the item the empty objects above were

@@ -650,7 +650,7 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         );
         *per_table.entry(name.clone()).or_default() += units;
         responses.push(ItemResponse {
-            // What a statement reports is the MAP its read projected to, which is how the
+            // What a statement reports is the pairs its read projected, which is how the
             // `ItemResponse` of a transactional read is decided everywhere: the `Item`
             // member is there exactly where the key held an item — "If a requested item
             // could not be retrieved, the corresponding ItemResponse object is Null, or if

@@ -633,14 +633,8 @@ pub struct TracingConfigResponse {
     pub mode: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lambda#Layer")]
-#[derive(Debug, Clone, Default)]
-pub struct Layer {
-    pub arn: Option<String>,
-    pub code_size: i64,
-    pub signing_profile_version_arn: Option<String>,
-    pub signing_job_arn: Option<String>,
-}
+// `Layer` is declared in `layer_archive_size_wire.rs` from the overlay model
+// `smithy-model/local-additions.json`, for the same reason as `LayerVersionContentOutput`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.lambda#ImageConfigResponse")]
 #[derive(Debug, Clone, Default)]
@@ -942,16 +936,9 @@ pub struct GetLayerVersionOutput {
     pub license_info: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.lambda#LayerVersionContentOutput")]
-#[derive(Debug, Clone, Default)]
-pub struct LayerVersionContentOutput {
-    pub location: Option<String>,
-    pub code_sha256: Option<String>,
-    pub code_size: i64,
-    pub signing_profile_version_arn: Option<String>,
-    pub signing_job_arn: Option<String>,
-    pub resolved_s3_object: Option<ResolvedS3Object>,
-}
+// `LayerVersionContentOutput` is declared in `layer_archive_size_wire.rs` from the overlay
+// model `smithy-model/local-additions.json`: AWS reports it with an expanded-size member
+// this snapshot does not declare.
 
 /// The values `ApplicationLogLevel` accepts on the wire.
 pub const APPLICATION_LOG_LEVEL_VALUES: &[&str] = &["DEBUG", "ERROR", "FATAL", "INFO", "TRACE", "WARN"];

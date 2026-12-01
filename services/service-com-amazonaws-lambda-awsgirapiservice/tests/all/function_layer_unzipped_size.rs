@@ -3,18 +3,23 @@
 //! End-to-end tests for the size a function's configuration reports for each layer it
 //! holds.
 //!
-//! The rule under test: every `FunctionConfiguration.Layers` entry carries exactly the
-//! members the model's `Layer` declares (`smithy_query(query="shape", shape="Layer")`: `Arn`,
-//! `CodeSize`, `SigningProfileVersionArn` and `SigningJobArn`) — so the size it reports is the
-//! STORED size of that layer version's archive, measured off the bytes this emulator holds,
-//! and no member reports a size of the archive's expanded contents, because the model declares
-//! none. An archive this emulator holds no bytes for, or holds bytes it cannot read as an
-//! archive, reports what its stored size is.
+//! The rule under test: every `FunctionConfiguration.Layers` entry reports BOTH sizes of
+//! that layer version's archive — the size it is stored at (`CodeSize`) and the size its
+//! contents expand to (`UncompressedCodeSize`, the member AWS answers with that the model
+//! snapshot does not declare, declared from this crate's overlay model) — each measured off
+//! the bytes this emulator holds, so a client can sum the layers of a function against the
+//! unzipped ceiling. An archive this emulator holds no bytes for, or holds bytes it cannot
+//! read as an archive, reports 0 for both.
 //!
 //! Every row publishes a real layer version, attaches it through `CreateFunction` and reads
 //! the function back through `GetFunctionConfiguration` and `GetFunction`, so no assertion
 //! trusts the create's own answer, and the published version of the function is read too —
 //! a published version freezes the configuration it was published from, layers included.
+//!
+//! The layer VERSION's own read is the other half of the rule and is pinned beside this file
+//! (`layer_archive_unzipped_size`): there the expanded-size member is reported at its default,
+//! because the measured expansion of a layer's archive is what a function's entry for it
+//! carries.
 
 use std::io::Write as _;
 use std::sync::Arc;
@@ -119,10 +124,9 @@ fn layers(case: &str, reader: &str, body: &Value) -> Vec<Value> {
         })
 }
 
-/// One `Layers` entry's `Arn` and `CodeSize`, each of which must be present rather than left
-/// for the client to default — and no member reporting the archive's expanded size, which the
-/// model's `Layer` does not declare.
-fn reported_layer(case: &str, reader: &str, entry: &Value) -> (String, i64) {
+/// One `Layers` entry's `Arn`, `CodeSize` and `UncompressedCodeSize`, each of which must be
+/// present rather than left for the client to default.
+fn reported_layer(case: &str, reader: &str, entry: &Value) -> (String, i64, i64) {
     let read = |member: &str| -> i64 {
         entry
             .get(member)
@@ -134,12 +138,7 @@ fn reported_layer(case: &str, reader: &str, entry: &Value) -> (String, i64) {
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?} ({reader}): expected an Arn, got {entry}"))
         .to_string();
-    assert!(
-        entry.get("UncompressedCodeSize").is_none(),
-        "case {case:?} ({reader}): the model's Layer declares no expanded-size member, so a \
-         read must carry none, got {entry}"
-    );
-    (arn, read("CodeSize"))
+    (arn, read("CodeSize"), read("UncompressedCodeSize"))
 }
 
 /// One row: how the layer version was published, and what the function's configuration
@@ -152,6 +151,10 @@ struct LayerCase {
     content: Option<Value>,
     /// The size of the stored archive, which is what `CodeSize` reports.
     code_size: i64,
+    /// The size the archive's contents expand to, which is what `UncompressedCodeSize`
+    /// reports: the sum of the content sizes its entries declare, and 0 where there is
+    /// nothing this emulator can measure.
+    uncompressed_code_size: i64,
 }
 
 /// The rows span what the rule generalises over: how many entries the archive holds, how
@@ -177,6 +180,7 @@ fn layer_cases() -> Vec<(LayerCase, Vec<u8>)> {
                 case: "one-entry",
                 content: Some(json!({ "ZipFile": zip_file(&one) })),
                 code_size: one.len() as i64,
+                uncompressed_code_size: 1_024,
             },
             one.clone(),
         ),
@@ -185,6 +189,7 @@ fn layer_cases() -> Vec<(LayerCase, Vec<u8>)> {
                 case: "several-entries",
                 content: Some(json!({ "ZipFile": zip_file(&several) })),
                 code_size: several.len() as i64,
+                uncompressed_code_size: 1_024 + 2_048 + 16,
             },
             several.clone(),
         ),
@@ -193,6 +198,7 @@ fn layer_cases() -> Vec<(LayerCase, Vec<u8>)> {
                 case: "highly-compressible",
                 content: Some(json!({ "ZipFile": zip_file(&compressible) })),
                 code_size: compressible.len() as i64,
+                uncompressed_code_size: 1_048_576,
             },
             compressible.clone(),
         ),
@@ -201,6 +207,7 @@ fn layer_cases() -> Vec<(LayerCase, Vec<u8>)> {
                 case: "no-entries",
                 content: Some(json!({ "ZipFile": zip_file(&empty) })),
                 code_size: empty.len() as i64,
+                uncompressed_code_size: 0,
             },
             empty.clone(),
         ),
@@ -209,6 +216,7 @@ fn layer_cases() -> Vec<(LayerCase, Vec<u8>)> {
                 case: "not-an-archive",
                 content: Some(json!({ "ZipFile": zip_file(&not_an_archive) })),
                 code_size: not_an_archive.len() as i64,
+                uncompressed_code_size: 0,
             },
             not_an_archive.clone(),
         ),
@@ -217,6 +225,7 @@ fn layer_cases() -> Vec<(LayerCase, Vec<u8>)> {
                 case: "from-s3",
                 content: Some(json!({ "S3Bucket": "layer-archives", "S3Key": "helpers.zip" })),
                 code_size: 0,
+                uncompressed_code_size: 0,
             },
             Vec::new(),
         ),
@@ -225,6 +234,7 @@ fn layer_cases() -> Vec<(LayerCase, Vec<u8>)> {
                 case: "aws-managed",
                 content: None,
                 code_size: 0,
+                uncompressed_code_size: 0,
             },
             Vec::new(),
         ),
@@ -232,7 +242,7 @@ fn layer_cases() -> Vec<(LayerCase, Vec<u8>)> {
 }
 
 #[tokio::test]
-async fn every_layer_a_function_holds_reports_the_stored_size_of_its_archive() {
+async fn every_layer_a_function_holds_reports_both_sizes_of_its_archive() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
 
@@ -296,7 +306,7 @@ async fn every_layer_a_function_holds_reports_the_stored_size_of_its_archive() {
                 "case {:?} ({reader}): expected exactly the one attached layer, got {entries:?}",
                 case.case
             );
-            let (arn, code_size) = reported_layer(case.case, reader, &entries[0]);
+            let (arn, code_size, uncompressed) = reported_layer(case.case, reader, &entries[0]);
             assert_eq!(
                 arn, layer_arn,
                 "case {:?} ({reader}): expected the attached layer version ARN, got {arn:?}",
@@ -306,6 +316,11 @@ async fn every_layer_a_function_holds_reports_the_stored_size_of_its_archive() {
                 code_size, case.code_size,
                 "case {:?} ({reader}): expected CodeSize {}, got {code_size}",
                 case.case, case.code_size
+            );
+            assert_eq!(
+                uncompressed, case.uncompressed_code_size,
+                "case {:?} ({reader}): expected UncompressedCodeSize {}, got {uncompressed}",
+                case.case, case.uncompressed_code_size
             );
         }
     }
@@ -320,8 +335,11 @@ async fn a_published_version_keeps_the_sizes_of_the_layers_it_froze() {
     // order the caller named them — and the function is published, which freezes them.
     let first = archive(&[("python/first.py", 4_096)]);
     let second = archive(&[("python/second.py", 8), ("python/more.py", 1_000)]);
-    let mut attached: Vec<(String, i64)> = Vec::new();
-    for (name, bytes) in [("frozen-first", &first), ("frozen-second", &second)] {
+    let mut attached: Vec<(String, i64, i64)> = Vec::new();
+    for (name, bytes, unzipped) in [
+        ("frozen-first", &first, 4_096_i64),
+        ("frozen-second", &second, 8 + 1_000),
+    ] {
         let published = publish_layer(&router, name, &json!({ "ZipFile": zip_file(bytes) })).await;
         assert_eq!(
             published.status,
@@ -338,7 +356,7 @@ async fn a_published_version_keeps_the_sizes_of_the_layers_it_froze() {
             format!("arn:aws:lambda:{REGION}:{ACCOUNT}:layer:{name}:1"),
             "case {name}: expected the minted layer version ARN, got {arn:?}"
         );
-        attached.push((arn, bytes.len() as i64));
+        attached.push((arn, bytes.len() as i64, unzipped));
     }
 
     let created = create_function(
@@ -349,7 +367,7 @@ async fn a_published_version_keeps_the_sizes_of_the_layers_it_froze() {
             "Runtime": "python3.12",
             "Handler": "index.handler",
             "Code": { "ZipFile": zip_file(&archive(&[("index.py", 32)])) },
-            "Layers": attached.iter().map(|(arn, _)| arn.clone()).collect::<Vec<_>>(),
+            "Layers": attached.iter().map(|(arn, _, _)| arn.clone()).collect::<Vec<_>>(),
         }),
     )
     .await;
@@ -392,13 +410,13 @@ async fn a_published_version_keeps_the_sizes_of_the_layers_it_froze() {
         ("GetFunctionConfiguration at the version", frozen.json()),
     ] {
         let entries = layers("frozen-layers", reader, &body);
-        let reported: Vec<(String, i64)> = entries
+        let reported: Vec<(String, i64, i64)> = entries
             .iter()
             .map(|entry| reported_layer("frozen-layers", reader, entry))
             .collect();
         assert_eq!(
             reported, attached,
-            "case {reader}: expected the frozen layers with their stored sizes, got {reported:?}"
+            "case {reader}: expected the frozen layers with both of their sizes, got {reported:?}"
         );
     }
 }

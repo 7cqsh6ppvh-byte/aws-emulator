@@ -9,13 +9,14 @@
 //! was applied to reports the map with nothing in it that it projected to, and only a key
 //! holding no item reports no member at all.
 //!
-//! A TRANSACTIONAL read hands its item back in the one optional `Item` member of an
-//! `ItemResponse`, where that member states the SAME two facts — "If a requested item could
-//! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item
-//! has no projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) — so a slot whose projection matched nothing of the item it
-//! found carries the map with nothing in it, and a slot whose key held no item carries no
-//! member at all, exactly as the single-item reader answers each of them.
+//! A TRANSACTIONAL GET hands its item back in the one optional `Item` member of an
+//! `ItemResponse`, where `TransactGetItems` carries that member only where the read came to a
+//! PAIR — "if the requested item has no projected attributes, the corresponding ItemResponse
+//! object is an empty Map" (`TransactGetItems$Responses`) — so there a projection that matched
+//! nothing of the item it found reports no member at all, exactly as a key that holds no item
+//! does, and the member this single-item reader reports empty is left out. (The PartiQL read
+//! transaction answers the same envelope on the single-item rule; see
+//! `item_response_projected_pairs`.)
 //!
 //! The rows span what the rule generalises over: the FORM of the projection that matched
 //! nothing (an attribute the item does not hold, that attribute reached through an alias, a
@@ -288,10 +289,11 @@ async fn an_element_of_a_transactional_read_reports_the_map_its_read_projected()
             row.case
         );
         let reported = read["Responses"][0].get("Item").cloned();
-        // The `Item` member of an `ItemResponse` is the map the element projected to, there
-        // exactly where the key held an item: the single-item reader's own answer, member
-        // for member.
-        let expected = row.reported.clone();
+        // The `Item` member of a `TransactGetItems` slot holds the pairs the element
+        // projected, and is reported only where it came to one: a projection that matched
+        // nothing of the item it found reports nothing at all, exactly as a key that held no
+        // item does — the one case the single-item reader also leaves the member out for.
+        let expected = row.reported.clone().filter(|map| map != &json!({}));
         assert_eq!(
             reported, expected,
             "case {:?} (TransactGetItems): expected {expected:?}, got {read}",
@@ -299,8 +301,8 @@ async fn an_element_of_a_transactional_read_reports_the_map_its_read_projected()
         );
         assert_eq!(
             read["Responses"][0].as_object().map(serde_json::Map::len),
-            Some(usize::from(row.reported.is_some())),
-            "case {:?} (TransactGetItems): an ItemResponse carries that one member and \
+            Some(usize::from(expected.is_some())),
+            "case {:?} (TransactGetItems): an ItemResponse carries the pairs it projected and \
              nothing else, got {read}",
             row.case
         );

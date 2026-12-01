@@ -3,16 +3,19 @@
 //! What each SLOT of a transactional read says about its own key, driven end to end over the
 //! wire for every composition of outcomes a three-slot transaction can have.
 //!
-//! RULE under test: the optional `Item` member of an `ItemResponse` is there exactly where
-//! that slot's read retrieved an item, holding the map it projected to — "If a requested item
-//! could not be retrieved, the corresponding ItemResponse object is Null, or if the requested
-//! item has no projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`; `smithy_query(query="shape", shape="ItemResponse")` is one
-//! OPTIONAL `Item` and nothing else). So the member answers exactly what the single-item
-//! reader answers for the same key and the same projection, which is the reference this
-//! suite holds every slot to: `GetItem` reports the map for an item it found, the map with
-//! nothing in it where the projection named no location of that item, and no member at all
-//! for a key that holds none.
+//! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
+//! read projected to, and WHEN it is there is decided by the reader — the PartiQL read
+//! transaction carries it exactly where the read retrieved an item, as the single-item reader
+//! does ("If a requested item could not be retrieved, the corresponding ItemResponse object is
+//! Null, or if the requested item has no projected attributes, the corresponding ItemResponse
+//! object is an empty Map", `TransactGetItems$Responses`;
+//! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
+//! else), while `TransactGetItems` carries it only where that read came to a PAIR. So every
+//! slot of a PartiQL read transaction answers exactly what the single-item reader answers for
+//! the same key and projection — `GetItem` reports the map for an item it found, the map with
+//! nothing in it where the projection named no location of that item, and no member at all for
+//! a key that holds none — and every slot of a `TransactGetItems` answers that same reference
+//! with an EMPTY map dropped to no member.
 //!
 //! What is pinned here is the INVARIANT per slot, over rows that span EVERY composition of
 //! the three outcomes across three slots (27 of them) — so no position, neighbour or count
@@ -181,9 +184,20 @@ async fn every_slot_reports_what_the_single_item_reader_reports_for_its_own_key(
             );
         }
 
-        for (reader, responses) in [
-            ("TransactGetItems", transacted(&router, &keys).await),
-            ("ExecuteTransaction", selected(&router, &keys).await),
+        for (reader, responses, reference) in [
+            (
+                "TransactGetItems",
+                transacted(&router, &keys).await,
+                expected
+                    .iter()
+                    .map(|member| member.clone().filter(|map| map != &json!({})))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                "ExecuteTransaction",
+                selected(&router, &keys).await,
+                expected.clone(),
+            ),
         ] {
             let slots = responses.as_array().cloned().unwrap_or_default();
             assert_eq!(
@@ -194,9 +208,9 @@ async fn every_slot_reports_what_the_single_item_reader_reports_for_its_own_key(
             for (position, slot) in slots.iter().enumerate() {
                 assert_eq!(
                     slot.get("Item").cloned(),
-                    expected[position],
+                    reference[position],
                     "case {case:?} ({reader}): slot {position} expected {:?}, got {responses}",
-                    expected[position]
+                    reference[position]
                 );
                 // The envelope carries that one member and nothing else.
                 assert!(

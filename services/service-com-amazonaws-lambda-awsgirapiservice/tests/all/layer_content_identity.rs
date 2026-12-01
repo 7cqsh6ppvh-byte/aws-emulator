@@ -211,15 +211,15 @@ async fn layer_content_carries_the_identity_of_the_archive_lambda_holds() {
             String::from_utf8_lossy(&published.body)
         );
 
-        // The members the content carries: the archive's own identity, plus the caller's
-        // object only where Lambda was asked to reference it. The set is the one the model's
-        // `LayerVersionContentOutput` declares, so a member the model does not declare is
-        // carried by no read (`smithy_query(query="shape",
-        // shape="LayerVersionContentOutput")`).
+        // The members the content carries: the archive's own identity and the expanded-size
+        // member AWS answers with (declared from this crate's overlay model, see
+        // `src/ops/types/layer_archive_size_wire.rs`), plus the caller's object only where
+        // Lambda was asked to reference it.
         let mut expected_members = vec![
             "CodeSha256".to_string(),
             "CodeSize".to_string(),
             "Location".to_string(),
+            "UncompressedCodeSize".to_string(),
         ];
         if referenced {
             expected_members.push("ResolvedS3Object".to_string());

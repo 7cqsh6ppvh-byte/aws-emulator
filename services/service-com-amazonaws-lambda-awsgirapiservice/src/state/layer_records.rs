@@ -139,6 +139,18 @@ impl LayerVersionRecord {
 
     /// The `LayerVersionContentOutput` a read reports for this version's archive,
     /// `location` being the link into the Lambda-held copy of it.
+    ///
+    /// The expanded-size member is left at the member's own default: Lambda does not
+    /// populate it on a layer VERSION's own report, and reports the measured size of the
+    /// archive on the layer as MOUNTED into a function instead
+    /// ([`crate::state::resolve_function_layers`], which is where
+    /// [`LayerVersionRecord::unzipped_code_size`] is read). Recorded behaviour, in one
+    /// recording of one version: corpus `simparity-wire-aws-v1`, fixture
+    /// `lambda-x2x-xlsx-layer-attach-mistakes-and-size-ceiling`, where the layer version
+    /// whose archive measures 157286422 bytes expanded is reported with that number on the
+    /// function's `Layers` entry (`task#8`, `task#9`) and with the default on its own
+    /// `Content` (the fixture's publish) — and in every other layer fixture of that corpus,
+    /// whatever the archive was published from.
     #[must_use]
     pub fn content(&self, location: String) -> LayerVersionContentOutput {
         LayerVersionContentOutput {

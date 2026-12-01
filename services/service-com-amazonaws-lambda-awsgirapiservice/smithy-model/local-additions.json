@@ -1,6 +1,148 @@
 {
   "smithy": "2.0",
   "shapes": {
+    "com.amazonaws.lambda#LayerVersionContentOutput": {
+      "type": "structure",
+      "members": {
+        "Location": {
+          "target": "com.amazonaws.lambda#SensitiveStringOnServerOnly",
+          "traits": {
+            "smithy.api#documentation": "<p>A link to the layer archive in Amazon S3 that is valid for 10 minutes.</p>"
+          }
+        },
+        "CodeSha256": {
+          "target": "com.amazonaws.lambda#String",
+          "traits": {
+            "smithy.api#documentation": "<p>The SHA-256 hash of the layer archive.</p>"
+          }
+        },
+        "CodeSize": {
+          "target": "com.amazonaws.lambda#Long",
+          "traits": {
+            "smithy.api#default": 0,
+            "smithy.api#documentation": "<p>The size of the layer archive in bytes.</p>"
+          }
+        },
+        "UncompressedCodeSize": {
+          "target": "com.amazonaws.lambda#Long",
+          "traits": {
+            "smithy.api#default": 0,
+            "smithy.api#documentation": "<p>The size of the layer archive once expanded, in bytes.</p>"
+          }
+        },
+        "SigningProfileVersionArn": {
+          "target": "com.amazonaws.lambda#Arn",
+          "traits": {
+            "smithy.api#documentation": "<p>The Amazon Resource Name (ARN) for a signing profile version.</p>"
+          }
+        },
+        "SigningJobArn": {
+          "target": "com.amazonaws.lambda#Arn",
+          "traits": {
+            "smithy.api#documentation": "<p>The Amazon Resource Name (ARN) of a signing job.</p>"
+          }
+        },
+        "ResolvedS3Object": {
+          "target": "com.amazonaws.lambda#ResolvedS3Object",
+          "traits": {
+            "smithy.api#documentation": "<p>The resolved Amazon S3 object that contains the layer archive.</p>"
+          }
+        }
+      }
+    },
+    "com.amazonaws.lambda#Layer": {
+      "type": "structure",
+      "members": {
+        "Arn": {
+          "target": "com.amazonaws.lambda#LayerVersionArn",
+          "traits": {
+            "smithy.api#documentation": "<p>The Amazon Resource Name (ARN) of the function layer.</p>"
+          }
+        },
+        "CodeSize": {
+          "target": "com.amazonaws.lambda#Long",
+          "traits": {
+            "smithy.api#default": 0,
+            "smithy.api#documentation": "<p>The size of the layer archive in bytes.</p>"
+          }
+        },
+        "UncompressedCodeSize": {
+          "target": "com.amazonaws.lambda#Long",
+          "traits": {
+            "smithy.api#default": 0,
+            "smithy.api#documentation": "<p>The size of the layer archive once expanded, in bytes.</p>"
+          }
+        },
+        "SigningProfileVersionArn": {
+          "target": "com.amazonaws.lambda#Arn",
+          "traits": {
+            "smithy.api#documentation": "<p>The Amazon Resource Name (ARN) for a signing profile version.</p>"
+          }
+        },
+        "SigningJobArn": {
+          "target": "com.amazonaws.lambda#Arn",
+          "traits": {
+            "smithy.api#documentation": "<p>The Amazon Resource Name (ARN) of a signing job.</p>"
+          }
+        }
+      }
+    },
+    "com.amazonaws.lambda#ResolvedS3Object": {
+      "type": "structure",
+      "members": {
+        "S3Bucket": { "target": "com.amazonaws.lambda#S3Bucket" },
+        "S3Key": { "target": "com.amazonaws.lambda#S3Key" },
+        "S3ObjectVersion": { "target": "com.amazonaws.lambda#S3ObjectVersion" }
+      }
+    },
+    "com.amazonaws.lambda#S3Bucket": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 3, "max": 63 },
+        "smithy.api#pattern": "^[0-9A-Za-z\\.\\-_]*(?<!\\.)$"
+      }
+    },
+    "com.amazonaws.lambda#S3Key": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 1024 },
+        "smithy.api#pattern": "^.*$"
+      }
+    },
+    "com.amazonaws.lambda#S3ObjectVersion": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 1024 },
+        "smithy.api#pattern": "^.*$"
+      }
+    },
+    "com.amazonaws.lambda#SensitiveStringOnServerOnly": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 10000 }
+      }
+    },
+    "com.amazonaws.lambda#LayerVersionArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 2048 },
+        "smithy.api#pattern": "^((arn:(aws[a-zA-Z-]*)?:lambda:(eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1}:\\d{12}:layer:[a-zA-Z0-9-_]+:[0-9]+)|(arn:[a-zA-Z0-9-]+:lambda:::awslayer:[a-zA-Z0-9-_]+))$"
+      }
+    },
+    "com.amazonaws.lambda#Arn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 10000 },
+        "smithy.api#pattern": "^arn:(aws[a-zA-Z0-9-]*):([a-zA-Z0-9\\-])+:((eusc-)?[a-z]{2}((-gov)|(-iso([a-z]?)))?-[a-z]+-\\d{1})?:(\\d{12})?:(.*)$"
+      }
+    },
+    "com.amazonaws.lambda#Long": {
+      "type": "long",
+      "traits": { "smithy.api#default": 0 }
+    },
+    "com.amazonaws.lambda#String": {
+      "type": "string"
+    },
     "com.amazonaws.lambda#TaggableResource": {
       "type": "string",
       "traits": {
