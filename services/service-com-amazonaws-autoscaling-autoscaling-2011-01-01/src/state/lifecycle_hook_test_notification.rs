@@ -21,9 +21,15 @@
 //!   the call fail — synchronously, with `ValidationError` and
 //!   [`unable_to_publish_message`] — and nothing is written: the hook is not created, and an
 //!   existing one keeps every member it carried;
-//! * a role that may publish makes the call succeed AND the target receive one
-//!   `autoscaling:TEST_NOTIFICATION` for the group, which is the only thing that proves the
-//!   pair is usable before an instance is ever held by the hook.
+//! * the publish is then MADE, before anything is written, and the target's own service is
+//!   what answers it: a target that cannot RECEIVE the message this service sends — a queue
+//!   whose ordering requires a message group this service names none of, a target that service
+//!   holds no record of — fails the call the same way and stores no hook
+//!   ([`undeliverable_target_error`]). A permission the role holds is not delivery: only the
+//!   publish landing is;
+//! * a role that may publish AND a target that took the message make the call succeed, the
+//!   target having received one `autoscaling:TEST_NOTIFICATION` for the group, which is the
+//!   only thing that proves the pair is usable before an instance is ever held by the hook.
 //!
 //! This module is about the targets that pair carries a role FOR. A target this service notifies
 //! by INVOKING it carries no role, so what admits its test message is the target's own resource
@@ -56,9 +62,13 @@
 //!
 //! The test message travels the way every message of a lifecycle hook does, by the one
 //! delivery to a hook's notification target ([`super::lifecycle_hook_notifications`]), so the
-//! message that proves the target and the ones its holds owe it reach the same address. A
-//! delivery the target's service refuses is logged there: the grounded decision above is what
-//! refuses the call, and a publish that fails afterwards does not unwrite a stored hook.
+//! message that proves the target and the ones its holds owe it reach the same address — and
+//! what that address refuses is refused for both. The difference is only WHEN: this one is
+//! made while the call is being handled, so its answer decides the call, while a message a
+//! hold owes its target is delivered after the hold is a fact and a failure there is logged
+//! rather than unwriting a stored hook. A delivery nothing answered at all
+//! ([`super::lifecycle_hook_notifications::Delivery::Unanswered`]) withholds nothing, exactly
+//! as an unanswered IAM question does.
 //!
 //! LOCK ORDER: nothing here takes a lock of this service's store, and the hop that decides
 //! the publish is made with none held — callers decide between their own critical sections,
@@ -121,6 +131,31 @@ pub fn unable_to_publish_message(target_arn: &str, role_arn: &str) -> String {
          {role_arn}. Please check your target and role configuration and try to put lifecycle \
          hook again."
     )
+}
+
+/// The refusal a request whose target did not RECEIVE the test message is answered with, or
+/// `None` when the target's own service took it — and for every delivery that answered nothing
+/// at all.
+///
+/// MAKES the publish: the message is handed to the target's own service over the one delivery
+/// to a hook's notification target, and what that service answered is what decides
+/// ([`super::lifecycle_hook_notifications::deliver_one`]). `role_arn` is the role the publish
+/// stands under, which the sentence names beside the target; it is not re-asked about here,
+/// the question about the role having been put to IAM above.
+///
+/// Called with NO store lock held, so nothing awaits while this service's state is locked.
+pub async fn undeliverable_target_error<E>(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    message: &PendingTargetMessage,
+    role_arn: &str,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    let delivery = super::lifecycle_hook_notifications::deliver_one(callback, message).await;
+    (delivery == super::lifecycle_hook_notifications::Delivery::Refused).then(|| {
+        crate::scaffolded::Scaffolded::validation_error(unable_to_publish_message(
+            &message.target_arn,
+            role_arn,
+        ))
+    })
 }
 
 /// The test message `target_arn` is owed for `group`, or `None` when the value names no

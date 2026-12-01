@@ -222,6 +222,24 @@ impl StoredGroup {
         put_lifecycle_hook(&mut self.lifecycle_hooks, name, put)
     }
 
+    /// Why the write `put` would be refused for the hook `name`, or `None` when it would be
+    /// carried out — the SAME upsert, rehearsed against a copy of this group's collection, so
+    /// there is no second statement of the rules to disagree with the write itself.
+    ///
+    /// What a caller that has to decide something BEFORE it writes asks: the call that puts a
+    /// hook publishes the test message that proves the hook's notification target as part of
+    /// the call ([`super::lifecycle_hook_test_notification`]), and a request this service is
+    /// going to refuse anyway tells that target nothing.
+    #[must_use]
+    pub fn lifecycle_hook_write_refusal(
+        &self,
+        name: &str,
+        put: &LifecycleHookPut,
+    ) -> Option<LifecycleHookRefusal> {
+        let mut rehearsed = self.lifecycle_hooks.clone();
+        put_lifecycle_hook(&mut rehearsed, name, put).err()
+    }
+
     /// Remove the hook `name` from this group, answering whether it held one.
     pub fn delete_lifecycle_hook(&mut self, name: &str) -> bool {
         self.lifecycle_hooks.remove(name).is_some()

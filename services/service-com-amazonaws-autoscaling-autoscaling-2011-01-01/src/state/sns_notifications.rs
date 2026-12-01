@@ -306,18 +306,49 @@ pub async fn publish(
         let Some((_, sns)) = client.as_ref() else {
             continue;
         };
-        let published = sns
-            .publish()
-            .topic_arn(&notification.topic_arn)
-            .message(&notification.message)
-            .send()
-            .await;
-        if let Err(error) = published {
+        let _ = publish_with(sns, notification).await;
+    }
+}
+
+/// Publish ONE notification onto the topic it names, answering what came of it.
+///
+/// What a caller that has to KNOW whether the topic took the message uses — the test message a
+/// lifecycle hook's notification target is proved by, which is published before the hook is
+/// written ([`super::lifecycle_hook_test_notification`]). A value naming no topic in a Region
+/// of this emulator is addressed to nothing, so it answers nothing either.
+pub async fn publish_one(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    notification: &PendingNotification,
+) -> super::lifecycle_hook_notifications::Delivery {
+    let Some(region) = ::service_common::arn::region_of(&notification.topic_arn, SNS_ARN_VENDOR)
+    else {
+        return super::lifecycle_hook_notifications::Delivery::Unanswered;
+    };
+    publish_with(&sns_client(callback, region), notification).await
+}
+
+/// THE publish itself, over a client already addressed in the topic's own Region: what both
+/// callers above make, so a notification of a configuration and the message that proves a
+/// hook's target reach a topic the same way.
+async fn publish_with(
+    sns: &::aws_sdk_sns::Client,
+    notification: &PendingNotification,
+) -> super::lifecycle_hook_notifications::Delivery {
+    let published = sns
+        .publish()
+        .topic_arn(&notification.topic_arn)
+        .message(&notification.message)
+        .send()
+        .await;
+    match published {
+        Ok(_) => super::lifecycle_hook_notifications::Delivery::Delivered,
+        Err(error) => {
             ::tracing::warn!(
                 topic = %notification.topic_arn,
                 error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                 "an Auto Scaling notification could not be published to the configured topic"
             );
+            super::lifecycle_hook_notifications::answered_delivery(&error)
         }
     }
 }

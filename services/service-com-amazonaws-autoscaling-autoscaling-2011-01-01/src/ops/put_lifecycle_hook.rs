@@ -29,10 +29,12 @@
 //! A request that names either half of a hook's notification pair is proved against it
 //! before anything is written: the call publishes an `autoscaling:TEST_NOTIFICATION` message
 //! to the target the hook would stand with, under the role it would stand with, so a role IAM
-//! answers may not publish there refuses the call with `ValidationError` and stores no hook
-//! ([`crate::state::lifecycle_hook_test_notification`]). A hook that would stand with such a
-//! target and NO role is refused for the pair itself, since there would be no role to publish
-//! under at all ([`crate::state::lifecycle_hooks`]).
+//! answers may not publish there refuses the call with `ValidationError` and stores no hook,
+//! and so does a target that cannot RECEIVE what this service publishes — the message is HANDED
+//! to the target's own service as part of the call, and a failure that service answers it with
+//! refuses the call the same way ([`crate::state::lifecycle_hook_test_notification`]). A hook
+//! that would stand with such a target and NO role is refused for the pair itself, since there
+//! would be no role to publish under at all ([`crate::state::lifecycle_hooks`]).
 //!
 //! The ONE target that stands with no role is the one this service notifies by INVOKING it: the
 //! message is delivered as the service-linked role the group is bound to, so what proves that
@@ -182,6 +184,29 @@ impl From<PutLifecycleHookErrorModeled> for PutLifecycleHookError {
     }
 }
 
+/// The error channel ONE refusal of the hook write is answered on, for both the rehearsal that
+/// precedes the test publish and the write itself — so a request refused before the publish and
+/// the same request refused at the write cannot be answered differently.
+///
+/// The group's own ceiling on hooks is the operation's modelled `LimitExceededFault`; every
+/// other refusal is about the values the request carries, which this service answers
+/// `ValidationError` for.
+fn hook_write_error(
+    refusal: &crate::state::LifecycleHookRefusal,
+    hook_name: &str,
+) -> PutLifecycleHookError {
+    let message = refusal.message(hook_name);
+    match refusal {
+        crate::state::LifecycleHookRefusal::LimitExceeded => {
+            PutLifecycleHookErrorModeled::LimitExceededFault(LimitExceededFault {
+                message: Some(message),
+            })
+            .into()
+        }
+        _ => crate::scaffolded::Scaffolded::validation_error(message),
+    }
+}
+
 /// The `PutLifecycleHook` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -254,14 +279,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries, and an empty notification target leaves the hook with none. The group's own
         // service-linked role and ARN are read with them, because a target this service notifies
         // by INVOKING it is reached as that role and a grant on it may be scoped by that ARN.
-        // Read in a critical section that ENDS here, because the decision that follows asks
-        // another service over the in-process hop — so this service's lock is not held across an
-        // await.
+        // The test message the proved target is PROVED by is rendered here too, against the
+        // group as it stands, because the publish of it is part of the call and happens before
+        // anything is written. Read in a critical section that ENDS here, because the decision
+        // that follows asks another service over the in-process hop — so this service's lock is
+        // not held across an await.
+        //
+        // The target this call PROVES, if any: a call that names either member of the pair
+        // proves the target the hook would stand with — specifying a target sends the message to
+        // it, and pointing an existing target at another role sends it under that role. A call
+        // that names neither changes nothing about the pair, and one that CLEARS the target
+        // leaves none to prove.
         //
         // A hook belongs to a group, so a name no group answers to is refused in the
         // detail form this operation serves: the detail states that no such group
         // exists, naming the one the request asked for.
-        let (standing_target, standing_role, service_linked_role_arn, group_arn) = {
+        let (proved_target, standing_role, service_linked_role_arn, group_arn, test_message) = {
             let mut state = state.lock();
             state.materialize_due(&*self.engine, now);
             let Some(group) = state.groups.get(&group_name) else {
@@ -269,31 +302,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::absent_group_message_as_no_such_group(&group_name),
                 ));
             };
+            // The write itself is REHEARSED here, so a request the hook's own rules refuse —
+            // for the pair it would leave standing, or for the group's ceiling on hooks — is
+            // refused before the test message below is published: a call this service does not
+            // carry out tells the notification target nothing.
+            if let Some(refusal) = group.lifecycle_hook_write_refusal(&hook_name, &put) {
+                return Err(hook_write_error(&refusal, &hook_name));
+            }
             let stored = group.lifecycle_hook(&hook_name);
+            let proved_target = (put.notification_target_arn.is_some() || put.role_arn.is_some())
+                .then(|| crate::state::standing_notification_target(stored, &put))
+                .flatten();
+            let test_message = proved_target.as_deref().and_then(|target| {
+                crate::state::lifecycle_hook_test_notification::owed_test_message(
+                    group,
+                    target,
+                    &::service_common::query_error_envelope::new_request_id(),
+                    now,
+                )
+            });
             (
-                crate::state::standing_notification_target(stored, &put),
+                proved_target,
                 crate::state::standing_role_arn(stored, &put),
                 group.service_linked_role_arn.clone(),
                 group.arn.clone(),
+                test_message,
             )
         };
 
-        // The target this call PROVES, if any: a call that names either member of the pair
-        // proves the target the hook would stand with — specifying a target sends the message to
-        // it, and pointing an existing target at another role sends it under that role. A call
-        // that names neither changes nothing about the pair, and one that CLEARS the target
-        // leaves none to prove.
-        let proved_target = (put.notification_target_arn.is_some() || put.role_arn.is_some())
-            .then(|| standing_target.clone())
-            .flatten();
         // Proved before the hook is written, so a target this service cannot carry the message to
         // refuses the call and leaves the group's hooks exactly as they were. WHICH question is
         // asked follows from how the target is notified: a target published to under the hook's
         // role is asked of IAM about that role
-        // ([`crate::state::lifecycle_hook_test_notification`]), and a target notified by being
-        // invoked is asked of the target's own resource policy
-        // ([`crate::state::lifecycle_hook_invoked_target`]). Asked with no lock of this service's
+        // ([`crate::state::lifecycle_hook_test_notification`]) and then handed the message
+        // itself, so a target that cannot RECEIVE what this service sends refuses the call just
+        // as a withheld permission does; a target notified by being invoked is asked of the
+        // target's own resource policy
+        // ([`crate::state::lifecycle_hook_invoked_target`]), its invocation being asynchronous
+        // and so answered before the function is ever run. Asked with no lock of this service's
         // store held.
+        let mut delivered_test_message = false;
         if let Some(target) = proved_target.as_deref() {
             if crate::state::lifecycle_hook_invoked_target::notified_by_invocation(target) {
                 if let Some(refusal) =
@@ -319,6 +367,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 {
                     return Err(refusal);
                 }
+                if let Some(message) = test_message.as_ref() {
+                    if let Some(refusal) =
+                        crate::state::lifecycle_hook_test_notification::undeliverable_target_error(
+                            ctx.callback(),
+                            message,
+                            role,
+                        )
+                        .await
+                    {
+                        return Err(refusal);
+                    }
+                    delivered_test_message = true;
+                }
             }
         }
 
@@ -339,21 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             group
                 .put_lifecycle_hook(&hook_name, &put)
-                .map_err(|refusal| {
-                    let message = refusal.message(&hook_name);
-                    match refusal {
-                        // The group's own ceiling on hooks is the operation's modelled
-                        // `LimitExceededFault`; every other refusal is about the values the
-                        // request carries, which this service answers `ValidationError` for.
-                        crate::state::LifecycleHookRefusal::LimitExceeded => {
-                            PutLifecycleHookErrorModeled::LimitExceededFault(LimitExceededFault {
-                                message: Some(message),
-                            })
-                            .into()
-                        }
-                        _ => crate::scaffolded::Scaffolded::validation_error(message),
-                    }
-                })?;
+                .map_err(|refusal| hook_write_error(&refusal, &hook_name))?;
 
             crate::state::audit(
                 ctx.parts(),
@@ -378,22 +425,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 });
             let held =
                 holds_launches && state.hold_launches_in_flight(&*self.engine, &group_name, now);
-            // The test message the proved target is PROVED by, rendered against the group as
-            // it now stands and delivered once the store's lock is released: the target has
-            // to receive it for the configuration to be usable, and whatever admits the delivery
-            // was already answered for above.
-            let test_messages: Vec<crate::state::PendingTargetMessage> = proved_target
-                .as_deref()
-                .and_then(|target| {
-                    state.groups.get(&group_name).and_then(|group| {
-                        crate::state::lifecycle_hook_test_notification::owed_test_message(
-                            group,
-                            target,
-                            &::service_common::query_error_envelope::new_request_id(),
-                            now,
-                        )
-                    })
-                })
+            // The test message the proved target is still owed, delivered once the store's lock
+            // is released: a target PUBLISHED to has already received it — the publish is what
+            // proved it above — so what is left here is the one kind of target this service
+            // notifies by INVOKING it, whose invocation is asynchronous and therefore not the
+            // delivery its answer would have to be.
+            let test_messages: Vec<crate::state::PendingTargetMessage> = test_message
+                .filter(|_| !delivered_test_message)
                 .into_iter()
                 .collect();
             (held, test_messages)

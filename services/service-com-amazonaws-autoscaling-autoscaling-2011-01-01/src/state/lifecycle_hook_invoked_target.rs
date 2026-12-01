@@ -188,21 +188,25 @@ async fn function_policy(
     None
 }
 
-/// Invoke the function `target_arn` names with `message` as its event.
+/// Invoke the function `target_arn` names with `message` as its event, answering what came of
+/// the invocation.
 ///
 /// ASYNCHRONOUS ("Event – Invoke the function asynchronously", `Invoke$InvocationType`): a
 /// notification of this service is not part of any operation's answer, so nothing waits for what
 /// the function returns, exactly as nothing waits for a publish to a topic or a queue. A
 /// delivery the function's own service refuses — most often a function that does not exist, or
 /// one no such service is mounted to hold — is logged and changes nothing else: the hook stands,
-/// and the call that produced the message has already been answered.
+/// and the call that produced the message has already been answered. What admits the invocation
+/// is decided before the hook is written ([`uninvocable_target`]) rather than by the answer
+/// here, because an asynchronous invocation is QUEUED by that service rather than performed by
+/// it: its answer is not the delivery.
 pub async fn invoke(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     target_arn: &str,
     message: &str,
-) {
+) -> super::lifecycle_hook_notifications::Delivery {
     let Some(region) = ::service_common::arn::region_of(target_arn, LAMBDA_INVOKE.0) else {
-        return;
+        return super::lifecycle_hook_notifications::Delivery::Unanswered;
     };
     let invoked = client(callback, region)
         .invoke()
@@ -211,13 +215,17 @@ pub async fn invoke(
         .payload(::aws_smithy_types::Blob::new(message.as_bytes().to_vec()))
         .send()
         .await;
-    if let Err(error) = invoked {
-        ::tracing::warn!(
-            target = %target_arn,
-            error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
-            "a message for a lifecycle hook's notification target could not be delivered by \
-             invoking it"
-        );
+    match invoked {
+        Ok(_) => super::lifecycle_hook_notifications::Delivery::Delivered,
+        Err(error) => {
+            ::tracing::warn!(
+                target = %target_arn,
+                error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                "a message for a lifecycle hook's notification target could not be delivered by \
+                 invoking it"
+            );
+            super::lifecycle_hook_notifications::answered_delivery(&error)
+        }
     }
 }
 
