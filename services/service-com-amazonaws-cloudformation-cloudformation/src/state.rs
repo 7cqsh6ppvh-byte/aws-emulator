@@ -1880,9 +1880,9 @@ pub struct StoredOutput {
 /// opened it handed back, the `OperationType` it carries, the span it ran for and how it
 /// ended.
 ///
-/// `Stack$LastOperations` reports the id and the type of the operation that last acted on
-/// the stack ([`StoredStack::last_operation`]); the span and the status are what an
-/// operation's own events are reported against, since every event one operation causes
+/// `Stack$LastOperations` reports the id and the type of each operation of the stack's most
+/// recent change attempt ([`StoredStack::last_operations`]); the span and the status are what
+/// an operation's own events are reported against, since every event one operation causes
 /// carries its id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredOperation {
@@ -1891,6 +1891,13 @@ pub struct StoredOperation {
     /// The change set this operation belongs to, for an operation a change set caused;
     /// `None` for one a call made directly against the stack.
     pub change_set_id: Option<String>,
+    /// The operation this one REVERTS, for a rollback: the operation whose failure the
+    /// rollback was opened to undo. `None` for every operation that reverts none.
+    ///
+    /// A rollback and the operation it reverts are the same change attempt on the stack, so
+    /// this link is what `Stack$LastOperations` reports the two together through
+    /// ([`StoredStack::last_operations`]).
+    pub reverted_operation_id: Option<String>,
     /// The instant the call that opened the operation was served.
     pub started_at: SystemTime,
     /// The instant its last transition settled, or `None` while it is still in flight.
@@ -1911,6 +1918,7 @@ impl StoredOperation {
             operation_id: operation_id.to_string(),
             operation_type: operation_type.to_string(),
             change_set_id,
+            reverted_operation_id: None,
             started_at: at,
             ended_at: None,
             status: operation_status::IN_PROGRESS.to_string(),
@@ -4591,19 +4599,21 @@ pub fn tag_views(tags: &[StoredTag]) -> Option<Vec<crate::ops::types::Tag>> {
     )
 }
 
-/// The stack's recorded operation as the modelled `LastOperations` member, always
-/// present: "Information about the most recent operations performed on this stack", which
-/// for this emulator is the one operation it last opened on the stack.
+/// The stack's most recent operations as the modelled `LastOperations` members, newest
+/// first and always present: "Information about the most recent operations performed on this
+/// stack", which are the operations of the change attempt the stack last lived through —
+/// the operation that last acted on it and, where that one is a rollback, the operation
+/// whose failure it was opened to undo ([`StoredStack::last_operations`]).
 pub fn last_operation_views(
-    last_operation: Option<&StoredOperation>,
+    last_operations: &[&StoredOperation],
 ) -> Option<Vec<crate::ops::types::OperationEntry>> {
     Some(
-        last_operation
+        last_operations
+            .iter()
             .map(|operation| crate::ops::types::OperationEntry {
                 operation_type: Some(operation.operation_type.clone()),
                 operation_id: Some(operation.operation_id.clone()),
             })
-            .into_iter()
             .collect(),
     )
 }

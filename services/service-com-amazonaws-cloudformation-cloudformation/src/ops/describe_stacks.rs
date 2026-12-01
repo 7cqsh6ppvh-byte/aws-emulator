@@ -91,8 +91,9 @@ use crate::state::StoredStack;
 ///
 /// `ChangeSetId` is the change set that last acted on the stack: the one that created it in
 /// `REVIEW_IN_PROGRESS`, or the one `ExecuteChangeSet` applied. `LastOperations` is the
-/// operation that last acted on the stack — the create, update or delete it ran, or the
-/// change-set creation that brought the stack into existence.
+/// change attempt the stack last lived through — the create, update or delete it ran, or the
+/// change-set creation that brought the stack into existence, with the rollback that undid
+/// one of them reported ahead of it ([`crate::state::StoredStack::last_operations`]).
 ///
 /// The members this emulator has nothing to report for are absent rather than invented:
 ///
@@ -154,7 +155,7 @@ fn stack_view(nesting: &crate::state::Nesting, stored: &StoredStack) -> Stack {
         retain_except_on_create: stored.retain_except_on_create,
         deletion_mode: stored.deletion_mode.clone(),
         detailed_status: None,
-        last_operations: crate::state::last_operation_views(stored.last_operation()),
+        last_operations: crate::state::last_operation_views(&stored.last_operations()),
         // "The alias assigned to the stack, if one has been set": the alternative name
         // `SetAlias` put on this stack, absent for a stack no alias was set on
         // ([`crate::state::aliases`]). It is the same value a caller may address the stack

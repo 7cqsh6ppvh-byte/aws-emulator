@@ -74,8 +74,8 @@ use crate::state::StoredStack;
 /// once the stack's deletion has completed, and `ParentId`/`RootId` are the stack this one is
 /// NESTED IN and the top of that chain, derived from the resource record that created it
 /// ([`crate::state::stack_nesting`]) — both absent for a top-level stack, which is nested in
-/// nothing. `LastOperations` is the operation the stack last
-/// opened, which `StackSummary` reports alongside `Stack`; `DriftInformation` is the
+/// nothing. `LastOperations` is the change attempt the stack last lived through, which
+/// `StackSummary` reports alongside `Stack`; `DriftInformation` is the
 /// result of the last drift detection that ran against the stack — the same stored result
 /// `DescribeStacks` reports, in the SUMMARY spelling of the same two members, so the two
 /// reads of one stack cannot disagree about it.
@@ -95,7 +95,7 @@ fn stack_summary(
         parent_id: nesting.parent_id_of(stored),
         root_id: nesting.root_id_of(stored),
         drift_information: crate::state::stack_drift_information_summary(stored),
-        last_operations: crate::state::last_operation_views(stored.last_operation()),
+        last_operations: crate::state::last_operation_views(&stored.last_operations()),
     }
 }
 

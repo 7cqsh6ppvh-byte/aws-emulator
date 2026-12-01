@@ -424,16 +424,17 @@ impl StoredStack {
     /// here — the caller said what it wanted left behind.
     ///
     /// Called AFTER [`Self::fail_transition`] recorded the create's own failure, so the
-    /// event log carries the failure and then the rollback, in that order. The operation
-    /// this rollback belongs to is the create's, which is what the stack already reports as
-    /// its last operation, and REMOVING the resources is the caller's to drive
-    /// ([`provisioning::delete`]) before the terminal status falls due.
+    /// event log carries the failure and then the rollback, in that order. The rollback is
+    /// the stack's OWN operation — "automatic rollbacks triggered by failures" are
+    /// operations of their own, each with its own id (`DescribeEvents`) — so it is recorded
+    /// as one reverting the create it undoes ([`Self::record_rollback_operation`]), which is
+    /// what the events below carry and what the stack reports ahead of that create; REMOVING
+    /// the resources is the caller's to drive ([`provisioning::delete`]) before the terminal
+    /// status falls due.
     pub fn begin_rollback(&mut self, now: SystemTime, reason: String) {
         self.status = status::ROLLBACK_IN_PROGRESS.to_string();
         self.status_reason = Some(reason.clone());
-        let operation_id = self
-            .last_operation()
-            .map(|operation| operation.operation_id.clone());
+        let operation_id = Some(self.record_rollback_operation(None, now));
         let client_request_token = self.client_request_token.clone();
         self.record_event(
             now,
@@ -477,7 +478,9 @@ impl StoredStack {
     /// `ContinueUpdateRollback` resumes from.
     ///
     /// Called AFTER [`Self::fail_transition`] recorded the update's own failure, so the
-    /// event log carries the failure and then the rollback, in that order.
+    /// event log carries the failure and then the rollback, in that order. The rollback is
+    /// the stack's own operation, recorded as one reverting that update, for the reason
+    /// [`Self::begin_rollback`] records.
     pub fn begin_update_rollback(&mut self, now: SystemTime, reason: String) {
         // A failed update deploys nothing: its pending deployment is what the stack would
         // have reported had it completed, and the rollback is the decision not to.
@@ -489,9 +492,7 @@ impl StoredStack {
         self.roll_configuration_back();
         self.status = status::UPDATE_ROLLBACK_IN_PROGRESS.to_string();
         self.status_reason = Some(reason.clone());
-        let operation_id = self
-            .last_operation()
-            .map(|operation| operation.operation_id.clone());
+        let operation_id = Some(self.record_rollback_operation(None, now));
         let client_request_token = self.client_request_token.clone();
         self.record_event(
             now,
@@ -640,8 +641,10 @@ impl StoredStack {
         // "A unique identifier for this rollback operation that can be used to track the
         // operation's progress and events": the rollback is the stack's own operation, of
         // the type the model names for it, so that is what the stack reports as its last and
-        // what the events of this rollback carry.
-        self.record_operation(operation_type::ROLLBACK, &operation_id, now);
+        // what the events of this rollback carry — ahead of the operation whose failure it
+        // is reverting, which the two being one change attempt is what reports together
+        // ([`Self::record_rollback_operation`]).
+        self.record_rollback_operation(Some(operation_id.clone()), now);
         // What the operation that failed worked out it would have to put back, read BEFORE
         // the transition below retires it.
         let held = self

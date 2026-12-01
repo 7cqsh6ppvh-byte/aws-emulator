@@ -600,6 +600,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "S3Files",
         SdkDiagnostic::Attempts,
     ),
+    // Amazon S3 Tables' SDK names it by that model's own `sdkId` (`S3Tables`,
+    // `smithy_query(query="service_info")` on that service's model), which is also the
+    // namespace segment its resource types are spelled with, so the name is not its signing
+    // name (`s3tables`, which is what the arms below call with). The shape is the
+    // ATTEMPT-counting one, as it is for the two sibling bucket families whose handlers are the
+    // same generation — Amazon S3's own above and S3 Files' just before — and the recorded
+    // `ResourceStatusReason` of a stack whose declared table bucket name that service refuses
+    // carries the diagnostic inside the quoted handler message rather than the service's
+    // sentence alone. The five resource types this emulator provisions over this signing name
+    // are all that service's ([`crate::state::provisioner::s3_table_buckets`]).
+    ("s3tables", "S3Tables", SdkDiagnostic::Attempts),
+    // Amazon S3 Vectors' SDK names it by that model's own `sdkId` (`S3Vectors`,
+    // `smithy_query(query="service_info")` on that service's model), the third bucket family
+    // beside the two above, and words the same ATTEMPT-counting shape for the same reason: the
+    // recorded `ResourceStatusReason` of a stack whose declared vector bucket name that service
+    // refuses carries the diagnostic inside the quoted handler message. The two resource types
+    // this emulator provisions over this signing name are all that service's
+    // ([`crate::state::provisioner::network_and_delivery`]).
+    ("s3vectors", "S3Vectors", SdkDiagnostic::Attempts),
     // AWS Secrets Manager's SDK names it `SecretsManager` — that model's own `sdkId` (`Secrets
     // Manager`, `smithy_query(query="service_info")` on that service's model) written as one
     // word, which is also the `cloudFormationName` the type names of its resources carry. The

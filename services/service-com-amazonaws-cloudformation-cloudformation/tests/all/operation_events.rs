@@ -25,10 +25,10 @@
 //! you to focus on individual stack operations during deployment").
 //!
 //! The rows differ along what the rule generalises over: how many operations one stack has
-//! lived through and of which types (create, update, delete, change-set creation and its
-//! execution), how many resources an operation walks, whether the operation succeeded or
-//! failed, and which criterion the read selects by. The recorded trace this suite was
-//! written for is ONE row of the first table.
+//! lived through and of which types (create, update, delete, change-set creation, its
+//! execution and the automatic rollback a failure owes), how many resources an operation
+//! walks, whether the operation succeeded or failed, and which criterion the read selects by.
+//! The recorded trace this suite was written for is ONE row of the first table.
 
 use serde_json::json;
 
@@ -730,18 +730,32 @@ async fn a_failed_operation_reports_its_failure_and_the_filter_selects_it() {
     let events = parsed_events(CASE, &body);
     assert_events_belong_to_their_operation(CASE, &events, &stack_id);
     assert_newest_first_and_grouped(CASE, &events);
-    // The attempt FAILED, and it stays failed through the rollback its failure owed.
+    // The attempt FAILED and it STAYS failed — and the ROLLBACK its failure owed is an
+    // operation of its own: "an operation is any action performed on a stack, including …
+    // automatic rollbacks triggered by failures. Each operation has a unique identifier
+    // (Operation ID)", so the events of the two are reported against the two, and the
+    // rollback that was carried out reports an attempt that went through.
+    let mut seen: Vec<&str> = events
+        .iter()
+        .map(|event| event.operation_type.as_str())
+        .collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        vec![operation_type::CREATE_STACK, operation_type::ROLLBACK],
+        "case {CASE:?}: expected the failed create and the rollback it owed, got {events:?}"
+    );
     for event in &events {
+        let expected = if event.operation_type == operation_type::ROLLBACK {
+            operation_status::SUCCEEDED
+        } else {
+            operation_status::FAILED
+        };
         assert_eq!(
-            event.operation_status,
-            operation_status::FAILED,
-            "case {CASE:?}: the create failed, so its events report a failed operation, \
-             got {event:?}"
-        );
-        assert_eq!(
-            event.operation_type,
-            operation_type::CREATE_STACK,
-            "case {CASE:?}: the rollback belongs to the create that owed it, got {event:?}"
+            event.operation_status, expected,
+            "case {CASE:?}: expected the {} attempt to report {expected}, got {event:?}",
+            event.operation_type
         );
     }
     // The resource the owning service refused is reported as a provisioning error.

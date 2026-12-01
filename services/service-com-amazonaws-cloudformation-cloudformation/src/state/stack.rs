@@ -1575,6 +1575,23 @@ impl StoredStack {
                 .saturating_sub(event_properties_bytes(&evicted));
         }
         self.retained_event_properties_bytes += properties_bytes;
+        // An operation ENDED when its last transition settled, and this event is one of that
+        // operation's transitions: an event the ordering above had to stamp a step past the
+        // instant the operation was concluded at ([`Self::ordered_event_instant`]) carries the
+        // operation's own span forward with it, so no event of an operation is ever reported
+        // as having happened after the operation that caused it ended.
+        if let Some(operation_id) = event.operation_id.clone() {
+            let recorded_at = event.timestamp;
+            if let Some(recorded) = self
+                .operations
+                .iter_mut()
+                .find(|recorded| recorded.operation_id == operation_id)
+            {
+                if recorded.ended_at.is_some_and(|ended| ended < recorded_at) {
+                    recorded.ended_at = Some(recorded_at);
+                }
+            }
+        }
         self.events.push_back(event);
     }
 
@@ -1963,6 +1980,63 @@ impl StoredStack {
         self.record_change_set_operation(operation_type, operation_id, None, at);
     }
 
+    /// Record the ROLLBACK of the operation in flight as the stack's own operation, and
+    /// answer the id it was recorded under.
+    ///
+    /// "An operation is any action performed on a stack, including stack lifecycle actions
+    /// (Create, Update, Delete, Rollback), change set creation, nested stack creation, and
+    /// automatic rollbacks triggered by failures. Each operation has a unique identifier
+    /// (Operation ID) and represents a discrete change attempt on the stack"
+    /// (`DescribeEvents`): a rollback is an operation of its own WHOEVER opened it — the
+    /// caller that asked for one (`RollbackStack`) and the failure that owed one alike — so
+    /// it carries its own id, its own events are reported against it, and the operation it
+    /// reverts is recorded with it ([`StoredOperation::reverted_operation_id`]).
+    ///
+    /// `operation_id` is the id a CALLER was handed back for the rollback it asked for, and
+    /// `None` mints one for a rollback nobody called: the rollback a failure owes is opened
+    /// with the store locked, so its id is this service's to mint like every other
+    /// identifier it hands out.
+    pub fn record_rollback_operation(
+        &mut self,
+        operation_id: Option<String>,
+        at: SystemTime,
+    ) -> String {
+        let operation_id = operation_id.unwrap_or_else(new_operation_id);
+        let reverted = self
+            .reverted_operation()
+            .map(|operation| operation.operation_id.clone());
+        self.record_operation(operation_type::ROLLBACK, &operation_id, at);
+        if let Some(recorded) = self
+            .operations
+            .iter_mut()
+            .find(|recorded| recorded.operation_id == operation_id)
+        {
+            recorded.reverted_operation_id = reverted;
+        }
+        operation_id
+    }
+
+    /// The operation a ROLLBACK undoes: the most recent attempt to CREATE, UPDATE or DELETE
+    /// this stack that FAILED.
+    ///
+    /// A rollback undoes a DEPLOYMENT that did not go through — the one the stack's failed
+    /// status is of, which is the status `RollbackStack` is accepted for and the one an
+    /// automatic rollback is opened at the instant of. So it is read off the status of the
+    /// attempt rather than off the tail of the log: an operation recorded after that failure
+    /// which deployed nothing (a change set's creation, which PLANS a deployment) is not what
+    /// a rollback reverts, and neither is an operation that succeeded.
+    fn reverted_operation(&self) -> Option<&StoredOperation> {
+        self.operations.iter().rev().find(|recorded| {
+            recorded.status == operation_status::FAILED
+                && matches!(
+                    recorded.operation_type.as_str(),
+                    operation_type::CREATE_STACK
+                        | operation_type::UPDATE_STACK
+                        | operation_type::DELETE_STACK
+                )
+        })
+    }
+
     /// [`Self::record_operation`] for an operation a CHANGE SET caused, which is reported
     /// against that change set as well as against the stack.
     pub fn record_change_set_operation(
@@ -1996,6 +2070,36 @@ impl StoredStack {
         self.operations.back()
     }
 
+    /// The operations of the change attempt this stack last lived through, newest first,
+    /// which is what `Stack$LastOperations` reports: "Information about the most recent
+    /// operations performed on this stack".
+    ///
+    /// The operation that last acted on the stack, and then the chain of operations it
+    /// REVERTS ([`StoredOperation::reverted_operation_id`]): a rollback and the operation
+    /// whose failure owed it are one attempt on the stack, so a stack that rolled an update
+    /// back reports the rollback ahead of that update, while one whose last operation
+    /// reverts nothing reports that operation alone.
+    pub fn last_operations(&self) -> Vec<&StoredOperation> {
+        let mut reported: Vec<&StoredOperation> = Vec::new();
+        let mut next = self.last_operation();
+        while let Some(operation) = next {
+            // A link that points at an operation already reported — or at one the bounded
+            // log has evicted — ends the chain rather than walking it twice.
+            if reported
+                .iter()
+                .any(|reported| reported.operation_id == operation.operation_id)
+            {
+                break;
+            }
+            reported.push(operation);
+            next = operation
+                .reverted_operation_id
+                .as_deref()
+                .and_then(|reverted| self.operation(reverted));
+        }
+        reported
+    }
+
     /// The operation this stack recorded under `operation_id`, or `None` for an id it holds
     /// no operation for (one of another stack, and one this log has evicted).
     pub fn operation(&self, operation_id: &str) -> Option<&StoredOperation> {
@@ -2008,10 +2112,13 @@ impl StoredStack {
     /// that just settled names.
     ///
     /// A transition that did not go through ([`FAILED_SUFFIX`]) is the attempt FAILING, and
-    /// it stays failed: the rollback its failure owed runs under the same id and settling
-    /// that rollback does not turn the attempt into one that succeeded. `ended_at` is the
-    /// instant its LAST transition settled, so an operation still unwinding has the one it
-    /// has reached.
+    /// it stays failed: the ROLLBACK its failure owes is an operation of its own
+    /// ([`Self::record_rollback_operation`]) and settling that rollback does not turn the
+    /// attempt into one that succeeded. `ended_at` is the instant its LAST transition settled,
+    /// so an operation still unwinding has the one it has reached — and never an instant
+    /// before an event this operation has already recorded, since an event of an operation
+    /// cannot have happened after the operation that caused it ended
+    /// ([`Self::ordered_event_instant`] can stamp the last of them a step past `at`).
     pub(super) fn conclude_operation(
         &mut self,
         operation_id: Option<&str>,
@@ -2021,6 +2128,13 @@ impl StoredStack {
         let Some(operation_id) = operation_id else {
             return;
         };
+        // The last event this operation has already recorded, which its span has to cover.
+        let last_recorded = self
+            .events
+            .iter()
+            .rev()
+            .find(|event| event.operation_id.as_deref() == Some(operation_id))
+            .map(|event| event.timestamp);
         let Some(recorded) = self
             .operations
             .iter_mut()
@@ -2028,7 +2142,7 @@ impl StoredStack {
         else {
             return;
         };
-        recorded.ended_at = Some(at);
+        recorded.ended_at = Some(last_recorded.map_or(at, |last| at.max(last)));
         if settled_status.ends_with(FAILED_SUFFIX) {
             recorded.status = operation_status::FAILED.to_string();
         } else if recorded.status != operation_status::FAILED {
@@ -2246,9 +2360,12 @@ impl StoredStack {
         // nothing for one that completed.
         self.status_reason = pending.status_reason.clone();
         if completing_deletion || self.status == status::ROLLBACK_COMPLETE {
-            if completing_deletion {
-                self.deletion_time = Some(due_at);
-            }
+            // "The time the stack was deleted" (`Stack$DeletionTime`): the instant
+            // CloudFormation finished disposing of the stack's resources, which a deletion
+            // that completed and the rollback of a create that never completed BOTH reach —
+            // the rollback removes everything the create had made, so the stack it leaves
+            // behind holds nothing and is no live stack either.
+            self.deletion_time = Some(due_at);
             // The operation DISPOSED of the stack's resources — a deletion that completed,
             // and the rollback of a create that removed again what the create was
             // deploying. Each resource it disposed of keeps its RECORD, at its terminal
