@@ -2560,6 +2560,32 @@ pub(crate) fn is_elision_of(stored: &str, submitted: &str) -> bool {
         .is_some_and(|prefix| prefix.len() < submitted.len() && submitted.starts_with(prefix))
 }
 
+/// [`submitted_leaves`] read off the REQUEST, for the operation `O`: the built input's own
+/// leaves, paired with the member path the validating walk reports a violation on each at.
+///
+/// What this is for: a service whose own sentence for one violation is built from ANOTHER
+/// member of the request — the KEY of the filter whose values broke a bound, a sibling of the
+/// member the violation names — which no violation carries and no collection renders. The
+/// refusal seam is handed violations alone, so the member comes from here.
+///
+/// The same deserializer the violations came from, so the input read here is the input they
+/// were found in; the bounds [`submitted_leaves`] states apply, so this is never a second
+/// full copy of a request's strings. A body the codec cannot read at all yields nothing:
+/// there is no input to read a member off.
+#[must_use]
+pub fn submitted_request_leaves<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+) -> Vec<(String, String)> {
+    let Ok(mut deserializer) = protocol.deserialize_input(req, O::INPUT_SCHEMA) else {
+        return Vec::new();
+    };
+    let read = <O::Input as DeserializableStruct>::deserialize(&mut *deserializer);
+    drop(deserializer);
+    read.map(|input| submitted_leaves(&input, O::INPUT_SCHEMA))
+        .unwrap_or_default()
+}
+
 /// Every list of SCALAR elements `input` carried, keyed by the member path the validating
 /// walk reports that list at, and rendered as the value AWS states AT that member: the
 /// elements in position order, comma-separated, in brackets ([`rendered_list`]).

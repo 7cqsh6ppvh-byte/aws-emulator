@@ -166,6 +166,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "The ARN or name of the secret whose versions you want to list"
+        // (`ListSecretVersionIdsRequest$SecretId`, this service's Smithy model) is the whole of
+        // what that member may carry, so an identifier outside it names nothing this service
+        // could hold: it is refused for WHAT IT IS before the secret is resolved, through the
+        // one reading every operation addressed to a secret shares
+        // ([`crate::state::unusable_secret_id_refusal`]).
+        if let Some(refusal) =
+            crate::state::unusable_secret_id_refusal(&input.secret_id, |message| {
+                ListSecretVersionIdsErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into()
+            })
+        {
+            return Err(refusal);
+        }
         // IAM authorizes every call to this service against the policies in force —
         // the caller's identity-based ones and the secret's own resource-based policy —
         // BEFORE the operation reads or writes anything, so a caller no policy allows

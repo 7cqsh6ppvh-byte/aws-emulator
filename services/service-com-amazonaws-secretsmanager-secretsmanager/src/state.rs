@@ -1191,6 +1191,33 @@ pub fn unusable_secret_id(secret_id: &str) -> Option<UnusableSecretId> {
     (!names_a_secret(secret_id)).then_some(UnusableSecretId::NotAName)
 }
 
+/// How an operation addressed to ONE secret refuses a `SecretId` it cannot use, or `None` for
+/// an identifier it can look up — the tree's one reading of that refusal, so every operation
+/// that carries the member answers the two unusable forms alike.
+///
+/// The refusal is decided from the identifier ALONE ([`unusable_secret_id`]), so it is taken
+/// before the secret is resolved and before anything is read, written or minted: a caller that
+/// sent an identifier a `SecretId` could never be has a permanent fault in its request, which a
+/// missing-resource answer would send to retry or to provision instead of to correct.
+///
+/// `invalid_parameter` is the calling operation's own parameter refusal, since the class is one
+/// of this service's common errors and so modelled by every operation
+/// ([`SECRET_ID_TOO_LONG_MESSAGE`]); an identifier within that size which is neither an ARN nor
+/// a usable name carries the one sentence stating what a name may be built from
+/// ([`INVALID_SECRET_NAME_MESSAGE`]), the sentence the boundary and the create answer such a
+/// name with too.
+pub fn unusable_secret_id_refusal<E>(
+    secret_id: &str,
+    invalid_parameter: impl FnOnce(&'static str) -> crate::scaffolded::Scaffolded<E>,
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    match unusable_secret_id(secret_id)? {
+        UnusableSecretId::PastSizeLimit => Some(invalid_parameter(SECRET_ID_TOO_LONG_MESSAGE)),
+        UnusableSecretId::NotAName => Some(crate::scaffolded::Scaffolded::validation(
+            INVALID_SECRET_NAME_MESSAGE,
+        )),
+    }
+}
+
 /// Whether `secret_id` is a form that can name a secret at all: a secret's ARN (the full
 /// one, or the partial ARN a caller builds without the six random characters), or a name
 /// within [`SECRET_NAME_CHARS`] built from the documented character set
@@ -1243,6 +1270,47 @@ pub fn too_many_filter_values_message() -> String {
 #[must_use]
 pub fn invalid_filter_value_message(value: &str) -> String {
     format!("Invalid filter values format: {value}")
+}
+
+/// The `InvalidParameterException` message a `Filter` naming a key outside the enumerated set
+/// is refused with: fixed text plus the key the request carried, which is what tells a caller
+/// which of its filters is at fault.
+///
+/// The set is `FilterNameStringType`'s own
+/// (`smithy_query(query="shape",shape="FilterNameStringType")`;
+/// [`crate::ops::types::FILTER_NAME_STRING_TYPE_VALUES`] is that set as the model declares it):
+/// a key outside it names no attribute this service can select on, so it is a parameter the
+/// service cannot use rather than a shape constraint it reports a clause for.
+#[must_use]
+pub fn invalid_filter_key_message(key: &str) -> String {
+    format!("Invalid filter Key: {key}")
+}
+
+/// The `InvalidParameterException` message a `Filter` carrying no values at all is refused
+/// with: fixed text plus the key that filter selects on, copied from the request.
+///
+/// `Filter$Values` targets `FilterValuesStringList`, modelled `@length` 1..10 (this service's
+/// Smithy model), so a filter the request left with an empty list selects nothing for the
+/// attribute its `Key` names: the sentence names that key, which is what tells a caller which
+/// of its filters carries no value.
+#[must_use]
+pub fn invalid_filter_values_for_key_message(key: &str) -> String {
+    format!("Invalid filter values for key: {key}")
+}
+
+/// The longest one filter VALUE may be: `FilterValueStringType`'s own maximum (`@length`
+/// 0..512, this service's Smithy model), which is the length a search value is held to.
+pub const FILTER_VALUE_CHARS: usize = 512;
+
+/// The `InvalidParameterException` message a filter value longer than
+/// [`FILTER_VALUE_CHARS`] is refused with.
+///
+/// Secrets Manager measures a search value itself and answers with its own parameter refusal
+/// naming that length, rather than with the shared constraint clause: the sentence states the
+/// limit and carries no part of the value the caller sent.
+#[must_use]
+pub fn filter_value_too_long_message() -> String {
+    format!("Filter value length cannot exceed {FILTER_VALUE_CHARS}.")
 }
 
 /// Whether a secret satisfies one `Filter`.

@@ -289,6 +289,10 @@ fn stated_refusal<O: Operation>(
         Some(O::NAME),
         &Refusal::Invalid(violations.clone()),
         || lists,
+        // The values the request carried, read for the one sentence this service builds from
+        // a member the violation is not about; a second read of the request, made only where
+        // a refusal has such a violation.
+        || ::service_common::validation::submitted_request_leaves::<O>(protocol, req),
     )?;
     Some((violations, stated))
 }
@@ -309,11 +313,16 @@ where
             // below would make this future non-`Send`.
             let refused = stated_refusal::<O>(svc.definition().protocol(), req);
             if let Some((violations, stated)) = refused {
-                return svc.definition().refusal_response(
+                // The rendered body is this service's answer, so the member its sentence
+                // travels in is this service's too: a refusal worded as one of this model's
+                // own error shapes states it under the member that shape declares, where the
+                // framework's pre-handler renderer writes every refusal's sentence into its
+                // synthetic shape's lowercase one ([`validation::with_stated_message_member`]).
+                return validation::with_stated_message_member(svc.definition().refusal_response(
                     ProtocolError::Invalid(violations),
                     Some(stated),
                     req,
-                );
+                ));
             }
             self.operation.run(svc, req, ctx).await
         })

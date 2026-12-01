@@ -51,6 +51,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+use ::aws_smithy_runtime_api::http::Response as RtResponse;
 use ::aws_smithy_schema::Schema;
 use service_common::sensitive_members::WithheldMembers;
 use service_common::validation::{list_of_element, unanchored_unless_published_as_declared};
@@ -213,6 +214,16 @@ const STATED_MAXIMUMS: &[StatedMaximum] = &[
         code: PARAMETER_CODE,
         message: crate::state::too_many_filter_values_message,
     },
+    // How long ONE filter value may be (`crate::state::FILTER_VALUE_CHARS`), at the batched
+    // read alone: the length is measured where that read states its own refusals for this
+    // member, and the sentence names the limit instead of quoting the value back. The listing
+    // keeps the shared clause for it, exactly as it does for the value's character set.
+    StatedMaximum {
+        operation: "BatchGetSecretValue",
+        path: "filters.member.values.member",
+        code: PARAMETER_CODE,
+        message: crate::state::filter_value_too_long_message,
+    },
     // A pagination token is deliberately absent from this table: the length `NextTokenType`
     // declares is a rule the MODEL states about the member, so a token past it keeps the
     // shared constraint clause, which states the member and the bound it broke. This
@@ -227,15 +238,17 @@ fn resource_policy_too_long_message() -> String {
     crate::state::RESOURCE_POLICY_TOO_LONG_MESSAGE.to_string()
 }
 
-/// One GRAMMAR this service refuses in its OWN words rather than with the shared constraint
-/// clause: the operation whose parameter it is, the member path the value is reported at
-/// ([`positionless`]), the modelled error code the refusal travels under, and the sentence
-/// built from the rejected value.
+/// One DOMAIN of admitted values this service refuses outside of in its OWN words rather
+/// than with the shared constraint clause: the operation whose parameter it is, the member
+/// path the value is reported at ([`positionless`]), which domain that is ([`Domain`]), the
+/// modelled error code the refusal travels under, and the sentence built from the rejected
+/// value.
 ///
-/// The counterpart of [`STATED_MAXIMUMS`] for a `@pattern`: a value outside the character
-/// set a parameter admits is a parameter the service cannot use, so it is answered with that
-/// operation's own modelled error and a sentence naming the value — never with the clause
-/// nesting the whole declared set, which travels under a code the operation does not model.
+/// The counterpart of [`STATED_MAXIMUMS`] for the values a member admits: a value outside
+/// the character set or the enumerated set a parameter admits is a parameter the service
+/// cannot use, so it is answered with that operation's own modelled error and a sentence
+/// naming the value — never with the clause stating the whole declared set, which travels
+/// under a code the operation does not model.
 ///
 /// Keyed by the OPERATION as well as the member, exactly as [`STATED_MAXIMUMS`] is: a
 /// sentence of this service's own is a property of one operation's parameter, and the same
@@ -244,23 +257,65 @@ struct StatedGrammar {
     operation: &'static str,
     path: &'static str,
     code: &'static str,
+    /// Which DOMAIN the value fell outside, since a member's admitted values are stated
+    /// either as a character set or as an enumerated set.
+    domain: Domain,
     /// The sentence, built from the value the request carried.
     message: fn(&str) -> String,
 }
 
-/// Every grammar of this service stated that way: the values of a `Filter` of the BATCHED
-/// READ, whose `@pattern` (`FilterValueStringType`, this service's Smithy model) is the
-/// character set a search value may be built from.
+/// The kind of domain a [`StatedGrammar`] row answers for: the characters a `@pattern`
+/// admits, or the values an enumerated type admits. Both are "this value is not one the
+/// member may carry", which is why one table states them.
+#[derive(PartialEq, Eq)]
+enum Domain {
+    /// A `@pattern` the value falls outside.
+    CharacterSet,
+    /// An enumerated type's admitted values the value is not one of.
+    EnumeratedSet,
+}
+
+impl Domain {
+    /// Whether `kind` is a value outside this domain.
+    fn broken_by(&self, kind: &ViolationKind) -> bool {
+        match self {
+            Self::CharacterSet => matches!(kind, ViolationKind::Pattern(_)),
+            Self::EnumeratedSet => matches!(kind, ViolationKind::EnumValue(_)),
+        }
+    }
+}
+
+/// Every domain of this service stated that way: the two members of a `Filter` of the
+/// BATCHED READ — the values, whose `@pattern` (`FilterValueStringType`, this service's
+/// Smithy model) is the character set a search value may be built from, and the key, whose
+/// enumerated type (`FilterNameStringType`) is the attributes a selection may be made on.
 ///
-/// The batched read only: the listing reports the same member's grammar with the shared
-/// constraint clause nesting the element shape's whole declared set, which is what its own
-/// recordings show, so its row is deliberately absent rather than forgotten.
-const STATED_GRAMMARS: &[StatedGrammar] = &[StatedGrammar {
-    operation: "BatchGetSecretValue",
-    path: "filters.member.values.member",
-    code: PARAMETER_CODE,
-    message: crate::state::invalid_filter_value_message,
-}];
+/// The batched read only: the listing reports both of those members with the shared
+/// constraint clause — nesting the element shape's whole declared set for the values, and
+/// stating the whole admitted set for the key — which is what its own recordings show, so
+/// its rows are deliberately absent rather than forgotten.
+const STATED_GRAMMARS: &[StatedGrammar] = &[
+    StatedGrammar {
+        operation: "BatchGetSecretValue",
+        path: "filters.member.values.member",
+        code: PARAMETER_CODE,
+        domain: Domain::CharacterSet,
+        message: crate::state::invalid_filter_value_message,
+    },
+    // The KEY of a `Filter` of the same read, whose enumerated set
+    // (`FilterNameStringType`, this service's Smithy model) is the attributes a selection
+    // may be made on: a key outside it names no attribute, so the batched read states its
+    // own parameter refusal naming that key. The listing is deliberately absent here for
+    // the same reason as above — its own recordings state the shared clause nesting the
+    // whole admitted set for this member.
+    StatedGrammar {
+        operation: "BatchGetSecretValue",
+        path: "filters.member.key",
+        code: PARAMETER_CODE,
+        domain: Domain::EnumeratedSet,
+        message: crate::state::invalid_filter_key_message,
+    },
+];
 
 /// `path` with every list POSITION dropped: `filters.1.member.values` reads
 /// `filters.member.values`, and a top-level member is unchanged.
@@ -323,7 +378,7 @@ fn stated_grammar(operation: Option<&str>, violations: &[Violation]) -> Option<R
         .find_map(|grammar| {
             let broken = violations.iter().find(|violation| {
                 positionless(&violation.path) == grammar.path
-                    && matches!(violation.kind, ViolationKind::Pattern(_))
+                    && grammar.domain.broken_by(&violation.kind)
             })?;
             Some((grammar, broken))
         })?;
@@ -334,10 +389,89 @@ fn stated_grammar(operation: Option<&str>, violations: &[Violation]) -> Option<R
     })
 }
 
+/// One list member whose EMPTY value this service refuses in its OWN words, with a sentence
+/// naming a SIBLING member of the same structure: the operation whose parameter it is, the
+/// list's member path ([`positionless`]), the sibling member whose value the sentence states,
+/// the modelled error code the refusal travels under, and the sentence.
+///
+/// The third counterpart of [`STATED_MAXIMUMS`], for the MINIMUM end of a collection: a list
+/// the request left empty carries no value for what it was supposed to select, so the service
+/// states it as a parameter it cannot use and names the member that says what the empty list
+/// was FOR — which no violation carries, since the violation is about the list.
+struct StatedEmptyList {
+    operation: &'static str,
+    path: &'static str,
+    /// The sibling member the sentence names, as the walk spells a member of the same
+    /// structure — the last step of its own path.
+    names: &'static str,
+    code: &'static str,
+    /// The sentence, built from that sibling's value.
+    message: fn(&str) -> String,
+}
+
+/// Every empty collection of this service stated that way: the `Values` of a `Filter` of the
+/// BATCHED READ, modelled `@length` 1..10 (`FilterValuesStringList`, this service's Smithy
+/// model), so an empty list is below the count the member requires.
+///
+/// A filter with no values selects nothing for the attribute its `Key` names, so the read is
+/// refused as a parameter naming that key. The batched read only, exactly as the two tables
+/// above: the listing states the shared clause for this member.
+const STATED_EMPTY_LISTS: &[StatedEmptyList] = &[StatedEmptyList {
+    operation: "BatchGetSecretValue",
+    path: "filters.member.values",
+    names: "key",
+    code: PARAMETER_CODE,
+    message: crate::state::invalid_filter_values_for_key_message,
+}];
+
+/// `path` with its last step replaced by `member`: the path of the SIBLING member `member` of
+/// the structure the member at `path` belongs to, with the positions the request carried left
+/// as they are — `filters.1.member.values` reads `filters.1.member.key`.
+fn sibling_path(path: &str, member: &str) -> Option<String> {
+    let (enclosing, _) = path.rsplit_once('.')?;
+    Some(format!("{enclosing}.{member}"))
+}
+
+/// How this service states an EMPTY list one of `violations` reports
+/// ([`STATED_EMPTY_LISTS`]), or `None` when it states none — which leaves the shared
+/// constraint clause to answer.
+///
+/// `leaves` yields the values the REQUEST carried, keyed by the path the walk reports each at:
+/// the sentence names a SIBLING of the member the violation is about, which the violation
+/// itself cannot carry. A request that carried no value at that sibling — or a body no leaf
+/// could be read from — keeps the shared clause, since the sentence is nothing but its fixed
+/// text and that value.
+fn stated_empty_list(
+    operation: Option<&str>,
+    violations: &[Violation],
+    leaves: impl FnOnce() -> Vec<(String, String)>,
+) -> Option<Refused> {
+    let operation = operation?;
+    let (stated, violation) = STATED_EMPTY_LISTS
+        .iter()
+        .filter(|empty| empty.operation == operation)
+        .find_map(|empty| {
+            let broken = violations.iter().find(|violation| {
+                positionless(&violation.path) == empty.path
+                    && matches!(violation.kind, ViolationKind::MinLength(_))
+            })?;
+            Some((empty, broken))
+        })?;
+    let sibling = sibling_path(&violation.path, stated.names)?;
+    let named = leaves()
+        .into_iter()
+        .find(|(path, value)| *path == sibling && !value.is_empty())?
+        .1;
+    Some(Refused {
+        code: stated.code.to_string(),
+        message: (stated.message)(&named),
+    })
+}
+
 /// How this service words `refusal`, or `None` to keep the framework's own wording — for the
 /// seam that is handed the violations ALONE, with no request to read a list out of.
 pub(super) fn reword(refusal: &Refusal) -> Option<Refused> {
-    reword_quoting(None, refusal, HashMap::new)
+    reword_quoting(None, refusal, HashMap::new, Vec::new)
 }
 
 /// How this service words `refusal`, or `None` to keep the framework's own wording.
@@ -352,10 +486,16 @@ pub(super) fn reword(refusal: &Refusal) -> Option<Refused> {
 /// member needs and no violation carries. It is a closure because it is only read for a
 /// violation found on a list ELEMENT, so a refusal that has none never walks the request
 /// again, and the request-less seam passes one that yields nothing.
+///
+/// `leaves` yields the values the request carried keyed by the path each is reported at
+/// (`service_common::validation::submitted_request_leaves`), for the one sentence of this
+/// service built from a member the violation is NOT about ([`STATED_EMPTY_LISTS`]); a closure
+/// for the same reason, and the request-less seam passes one that yields nothing there too.
 pub(super) fn reword_quoting(
     operation: Option<&str>,
     refusal: &Refusal,
     lists: impl FnOnce() -> HashMap<String, String>,
+    leaves: impl FnOnce() -> Vec<(String, String)>,
 ) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
@@ -370,6 +510,11 @@ pub(super) fn reword_quoting(
     // A value outside the character set a parameter admits is answered the same way, with
     // the sentence naming that value ([`STATED_GRAMMARS`]).
     if let Some(stated) = stated_grammar(operation, violations) {
+        return Some(stated);
+    }
+    // A collection the request left EMPTY is answered the same way, with the sentence naming
+    // the member that says what it was for ([`STATED_EMPTY_LISTS`]).
+    if let Some(stated) = stated_empty_list(operation, violations, leaves) {
         return Some(stated);
     }
     // A `SecretId` past the size a `SecretId` may be is refused for its SIZE, with the
@@ -520,6 +665,42 @@ fn echoed(value: &str) -> String {
     service_common::validation::echo_elided_with(value, MAX_ECHOED_VALUE, ELISION).into_owned()
 }
 
+/// The error shapes a refusal this service words ITSELF can name: the modelled classes the
+/// tables above and the `SecretId` size reading answer with. Both are shapes of this model,
+/// which is what makes the member rule below theirs.
+const MODELLED_REFUSAL_SHAPES: &[&str] = &[PARAMETER_CODE, REQUEST_CODE];
+
+/// The member the framework's pre-handler renderer states a refusal's sentence in: its own
+/// synthetic shape's, which every boundary refusal travels under whatever code the service
+/// chose for it.
+const RENDERED_MESSAGE_MEMBER: &str = "message";
+
+/// The member a shape of THIS model states its sentence in: every error shape this model
+/// declares names it `Message` (`InvalidParameterException$Message`,
+/// `InvalidRequestException$Message`, … — this service's Smithy model), and the envelope
+/// writes a member under the name its shape gives it.
+const MODELLED_MESSAGE_MEMBER: &str = "Message";
+
+/// `resp` as this service answers a refusal it worded itself: a body naming one of this
+/// model's OWN error shapes ([`MODELLED_REFUSAL_SHAPES`]) states its sentence in the member
+/// that shape declares, which is where every answer this service's handlers serialize states
+/// one — so a client reading that member finds the sentence whichever layer refused the
+/// request.
+///
+/// The synthetic `ValidationException` a constraint clause travels under is not a shape of
+/// this model, so its body keeps the lowercase member the renderer wrote; and the status, the
+/// `__type`, every other member and the whole success path stay with the renderer that owns
+/// them (the rewrite itself is the tree's shared one,
+/// [`::service_common::error_detail_member`]).
+pub(super) fn with_stated_message_member(resp: RtResponse) -> RtResponse {
+    ::service_common::error_detail_member::with_renamed_detail_member(
+        resp,
+        MODELLED_REFUSAL_SHAPES,
+        RENDERED_MESSAGE_MEMBER,
+        MODELLED_MESSAGE_MEMBER,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -541,12 +722,32 @@ mod tests {
             .message
     }
 
+    /// [`crate::state::FILTER_VALUE_CHARS`] as a violation states a declared bound.
+    fn filter_value_chars() -> i64 {
+        i64::try_from(crate::state::FILTER_VALUE_CHARS).expect("a declared bound is small")
+    }
+
     /// What `operation` answers one violation with.
     fn answered(operation: &str, violation: Violation) -> Refused {
+        answered_carrying(operation, violation, &[])
+    }
+
+    /// What `operation` answers one violation with, for a request that carried `leaves` —
+    /// the values a sentence built from another member of the request is read from.
+    fn answered_carrying(
+        operation: &str,
+        violation: Violation,
+        leaves: &[(&str, &str)],
+    ) -> Refused {
+        let carried: Vec<(String, String)> = leaves
+            .iter()
+            .map(|(path, value)| ((*path).to_string(), (*value).to_string()))
+            .collect();
         reword_quoting(
             Some(operation),
             &Refusal::Invalid(vec![violation]),
             HashMap::new,
+            || carried,
         )
         .expect("this service words every constraint class it is handed")
     }
@@ -874,20 +1075,39 @@ mod tests {
             "case \"a filter value no clause could quote\": expected the shared clause, got \
              {unquotable:?}"
         );
-        // The contrast: a filter value past its LENGTH is not outside the grammar, so it
-        // keeps the clause nesting the element shape's whole set.
+        // A filter value past its LENGTH is the same class of refusal, stating the limit it
+        // passed rather than the value: the batched read measures that member itself.
         let long_value = answered(
             "BatchGetSecretValue",
             violation(
                 "filters.1.member.values.1.member",
-                ViolationKind::MaxLength(512),
+                ViolationKind::MaxLength(filter_value_chars()),
                 Some("x"),
             ),
         );
         assert_eq!(
-            long_value.code, CONSTRAINT_CODE,
-            "case \"a filter value past its maximum\": expected the shared clause, got \
+            (long_value.code.as_str(), long_value.message.as_str()),
+            (
+                PARAMETER_CODE,
+                crate::state::filter_value_too_long_message().as_str()
+            ),
+            "case \"a filter value past its maximum\": expected the parameter refusal, got \
              {long_value:?}"
+        );
+        // The contrast: the LISTING measures neither, so the same value past the same bound
+        // keeps the shared clause there.
+        let listed_long = answered(
+            "ListSecrets",
+            violation(
+                "filters.1.member.values.1.member",
+                ViolationKind::MaxLength(filter_value_chars()),
+                Some("x"),
+            ),
+        );
+        assert_eq!(
+            listed_long.code, CONSTRAINT_CODE,
+            "case \"a long filter value of the listing\": expected the shared clause, got \
+             {listed_long:?}"
         );
         // The contrast: the LISTING states no sentence of its own for this member, so the
         // same value outside the same grammar keeps the shared clause there.
@@ -898,6 +1118,142 @@ mod tests {
         assert_eq!(
             listed.code, CONSTRAINT_CODE,
             "case \"a filter value of the listing\": expected the shared clause, got {listed:?}"
+        );
+    }
+
+    /// RULE: a filter KEY outside the enumerated set the member admits is the BATCHED READ's
+    /// own parameter refusal naming the key the request sent, not a constraint clause — and
+    /// the same member of the listing keeps the clause, because a sentence of this service's
+    /// own belongs to one operation's parameter.
+    ///
+    /// The rows run over the position of the offending filter in the list and over the form
+    /// the rejected key takes; the contrasts run over the other operation carrying the member,
+    /// another constraint class on the same member, and a key no clause could quote.
+    #[test]
+    fn a_filter_key_outside_its_enumerated_set_names_that_key() {
+        // `FilterNameStringType`'s admitted values, as the model declares them
+        // (`smithy_query(query="shape",shape="FilterNameStringType")`).
+        let domain = || {
+            ViolationKind::EnumValue(
+                crate::ops::types::FILTER_NAME_STRING_TYPE_VALUES
+                    .iter()
+                    .map(|value| (*value).to_string())
+                    .collect(),
+            )
+        };
+        for (case, broken, key) in [
+            (
+                "a key spelled with another separator",
+                violation("filters.1.member.key", domain(), Some("tag_value")),
+                "tag_value",
+            ),
+            (
+                "a key of another case, at a later filter",
+                violation("filters.3.member.key", domain(), Some("Name")),
+                "Name",
+            ),
+        ] {
+            let stated = answered("BatchGetSecretValue", broken);
+            assert_eq!(
+                (stated.code.as_str(), stated.message.as_str()),
+                (
+                    PARAMETER_CODE,
+                    crate::state::invalid_filter_key_message(key).as_str()
+                ),
+                "case {case:?}: expected the parameter refusal, got {stated:?}"
+            );
+        }
+        // The contrast: the LISTING states no sentence of its own for this member either, so
+        // the same key outside the same set keeps the shared clause there.
+        let listed = answered(
+            "ListSecrets",
+            violation("filters.1.member.key", domain(), Some("tag_value")),
+        );
+        assert_eq!(
+            listed.code, CONSTRAINT_CODE,
+            "case \"a filter key of the listing\": expected the shared clause, got {listed:?}"
+        );
+        // The contrast: a key past its LENGTH is not outside the enumerated set, so it keeps
+        // the shared clause stating the bound it broke.
+        let long_key = answered(
+            "BatchGetSecretValue",
+            violation(
+                "filters.1.member.key",
+                ViolationKind::MaxLength(10),
+                Some("tag_value"),
+            ),
+        );
+        assert_eq!(
+            long_key.code, CONSTRAINT_CODE,
+            "case \"a filter key past a length bound\": expected the shared clause, got \
+             {long_key:?}"
+        );
+        // The contrast: a key no walk could quote keeps the shared CLAUSE, which names the
+        // member and the whole admitted set, since this sentence is nothing but its fixed
+        // text and that key.
+        let unquotable = answered(
+            "BatchGetSecretValue",
+            violation("filters.1.member.key", domain(), None),
+        );
+        assert_eq!(
+            unquotable.code, CONSTRAINT_CODE,
+            "case \"a filter key no clause could quote\": expected the shared clause, got \
+             {unquotable:?}"
+        );
+    }
+
+    /// RULE: a filter the request left with NO values selects nothing for the attribute its
+    /// key names, so the batched read refuses it as a parameter naming that key — while the
+    /// listing keeps the shared clause, and a filter whose key the request did not carry
+    /// keeps it too, since the sentence is nothing but its fixed text and that key.
+    #[test]
+    fn a_filter_carrying_no_values_names_the_key_it_selects_on() {
+        let empty = || ViolationKind::MinLength(1);
+        for (case, path, key) in [
+            (
+                "the first filter of the list",
+                "filters.1.member.values",
+                "name",
+            ),
+            (
+                "a later filter of the list",
+                "filters.3.member.values",
+                "tag-key",
+            ),
+        ] {
+            let sibling = path.replace("values", "key");
+            let stated = answered_carrying(
+                "BatchGetSecretValue",
+                violation(path, empty(), Some("[]")),
+                &[(sibling.as_str(), key)],
+            );
+            assert_eq!(
+                (stated.code.as_str(), stated.message.as_str()),
+                (
+                    PARAMETER_CODE,
+                    crate::state::invalid_filter_values_for_key_message(key).as_str()
+                ),
+                "case {case:?}: expected the parameter refusal, got {stated:?}"
+            );
+        }
+        // The contrast: the LISTING states no sentence of its own for this member.
+        let listed = answered_carrying(
+            "ListSecrets",
+            violation("filters.1.member.values", empty(), Some("[]")),
+            &[("filters.1.member.key", "name")],
+        );
+        assert_eq!(
+            listed.code, CONSTRAINT_CODE,
+            "case \"an empty filter of the listing\": expected the shared clause, got {listed:?}"
+        );
+        // The contrast: a request that carried no key for that filter keeps the clause.
+        let keyless = answered(
+            "BatchGetSecretValue",
+            violation("filters.1.member.values", empty(), Some("[]")),
+        );
+        assert_eq!(
+            keyless.code, CONSTRAINT_CODE,
+            "case \"an empty filter with no key\": expected the shared clause, got {keyless:?}"
         );
     }
 

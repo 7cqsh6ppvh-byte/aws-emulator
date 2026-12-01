@@ -47,7 +47,8 @@ use service_com_amazonaws_secretsmanager_secretsmanager::ops::types::{
     FILTER_NAME_STRING_TYPE_VALUES, SORT_BY_TYPE_VALUES, SORT_ORDER_TYPE_VALUES,
 };
 use service_com_amazonaws_secretsmanager_secretsmanager::state::{
-    invalid_filter_value_message, system_tag_message, too_many_filter_values_message,
+    filter_value_too_long_message, invalid_filter_key_message, invalid_filter_value_message,
+    invalid_filter_values_for_key_message, system_tag_message, too_many_filter_values_message,
     value_version_not_found_message, BOTH_SECRET_VALUES_MESSAGE, DUPLICATE_TAG_KEYS_MESSAGE,
     DURATION_WITHOUT_SCHEDULE, FILTER_VALUES_PER_FILTER, INVALID_NEXT_TOKEN_MESSAGE,
     INVALID_ROTATION_TOKEN_MESSAGE, INVALID_SECRET_NAME_MESSAGE,
@@ -289,22 +290,16 @@ async fn a_name_the_service_cannot_use_is_one_constraint_refusal_with_one_senten
         )
         .await;
         refused(case, answered, CONSTRAINT, INVALID_SECRET_NAME_MESSAGE);
-        // A refused name stored nothing to find. The empty name is not asked for: a
-        // `SecretId` is itself bounded below by one character, so the read would be
-        // refused for its own member rather than for finding nothing.
-        if name.is_empty() {
-            continue;
-        }
-        let (code, _) = err(
-            &router,
-            "DescribeSecret",
-            json!({"SecretId": name}),
-            case,
-        )
-        .await;
-        assert_eq!(
-            code, NOT_FOUND,
-            "case {case:?}: a refused name must store nothing, got {code}"
+        // A refused name stored nothing. The check is made through the LISTING rather than
+        // by reading that name back: a name the service cannot use is also an identifier no
+        // `SecretId` may carry, so a read addressed to it is refused for what it is before
+        // any lookup (see
+        // [`a_secret_id_the_service_cannot_use_is_refused_at_every_addressed_operation`]).
+        let listed = ok(&router, "ListSecrets", json!({}), case).await;
+        let held = listed_names(&listed);
+        assert!(
+            !held.contains(name),
+            "case {case:?}: a refused name must store nothing, got {held:?}"
         );
     }
 }
@@ -998,16 +993,6 @@ async fn a_constraint_one_of_a_lists_elements_broke_is_stated_at_that_list() {
             ),
         ),
         (
-            "a filter value of the batched read".to_string(),
-            "BatchGetSecretValue",
-            json!({"Filters": [{"Key": "name", "Values": [over_long_value.clone()]}]}),
-            element_clause(
-                "filters.1.member.values",
-                &[over_long_value.as_str()],
-                FILTER_VALUE_SET,
-            ),
-        ),
-        (
             "an id below the element minimum, in a list of its own".to_string(),
             "BatchGetSecretValue",
             json!({"SecretIdList": ["clauses/elements", ""]}),
@@ -1648,13 +1633,13 @@ async fn a_collection_past_its_length_quotes_the_collection_the_request_carried(
 /// THE RULE: a sentence this service states in its OWN words belongs to ONE operation's
 /// parameter — a filter carrying more values than one filter admits is refused with Secrets
 /// Manager's own parameter error naming that count, and a filter value outside the character
-/// set a search value may be built from with the batched read's own parameter error naming
-/// the value, while the same member on the listing keeps the shared constraint clause at the
-/// list member.
+/// set a search value may be built from, or longer than one may be, with the batched read's
+/// own parameter error naming the value and the limit, while the same member on the listing
+/// keeps the shared constraint clause at the list member.
 ///
 /// The rows run over both operations that take `Filters`, over the position in the filter
-/// list, over which character outside the set the value carries, and over the values the
-/// grammar admits (which are served).
+/// list, over which character outside the set the value carries, over both sides of the
+/// published length bound, and over the values the grammar admits (which are served).
 #[tokio::test]
 async fn a_filters_values_are_refused_as_the_service_states_them() {
     let router = emulator();
@@ -1781,6 +1766,85 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
                     FILTER_VALUE_SET,
                 )),
             ),
+        }
+
+        // The LENGTH half of the same member, on both sides of the published bound: a value
+        // at the maximum is served, and one character past it is refused — the batched read
+        // with its own sentence naming the limit, the listing with the shared clause nesting
+        // the element shape's whole set, which is the pair Secrets Manager's own recordings
+        // show for these two operations.
+        let at_the_length_bound = run("x", FILTER_VALUE_MAX);
+        let case = format!("{operation} with a filter value of {FILTER_VALUE_MAX} characters");
+        ok(
+            &router,
+            operation,
+            json!({"Filters": [{"Key": "name", "Values": [at_the_length_bound.clone()]}]}),
+            &case,
+        )
+        .await;
+        let past_the_length_bound = run("x", FILTER_VALUE_MAX + 1);
+        let case = format!(
+            "{operation} with a filter value of {} characters",
+            FILTER_VALUE_MAX + 1
+        );
+        let answered = err(
+            &router,
+            operation,
+            json!({"Filters": [{"Key": "name", "Values": [past_the_length_bound.clone()]}]}),
+            &case,
+        )
+        .await;
+        match operation {
+            "BatchGetSecretValue" => {
+                assert!(
+                    !answered.1.contains("xxxx"),
+                    "case {case:?}: expected the sentence to carry no part of the value, got \
+                     {:?}",
+                    answered.1
+                );
+                refused(&case, answered, PARAMETER, &filter_value_too_long_message());
+            }
+            _ => refused(
+                &case,
+                answered,
+                CONSTRAINT,
+                &one_violation(&element_clause(
+                    "filters.1.member.values",
+                    &[past_the_length_bound.as_str()],
+                    FILTER_VALUE_SET,
+                )),
+            ),
+        }
+
+        // A filter carrying NO values at all is below the count the member requires, and it
+        // selects nothing for the attribute its key names: the batched read refuses it naming
+        // that key, the listing states the shared clause about the list member.
+        for key in ["name", "tag-key"] {
+            let case = format!("{operation} with no values on the {key:?} filter");
+            let answered = err(
+                &router,
+                operation,
+                json!({"Filters": [{"Key": key, "Values": []}]}),
+                &case,
+            )
+            .await;
+            match operation {
+                "BatchGetSecretValue" => refused(
+                    &case,
+                    answered,
+                    PARAMETER,
+                    &invalid_filter_values_for_key_message(key),
+                ),
+                _ => refused(
+                    &case,
+                    answered,
+                    CONSTRAINT,
+                    &one_violation(
+                        "Value '[]' at 'filters.1.member.values' failed to satisfy constraint: \
+                         Member must have length greater than or equal to 1",
+                    ),
+                ),
+            }
         }
 
         // Every character the grammar admits is served, the leading negation mark
@@ -2199,6 +2263,379 @@ async fn a_secret_id_the_service_cannot_use_is_refused_before_any_lookup() {
         answered.get("Name").and_then(Value::as_str),
         Some("policies"),
         "case {case:?}: expected the addressed secret back, got {answered}"
+    );
+}
+
+/// Every operation of this service whose request ADDRESSES one secret by `SecretId`, with the
+/// other members that operation requires: `(operation, the rest of the body)`.
+///
+/// All of them, because the rule below is about the MEMBER and not about one operation: the
+/// identifier is read before the secret is resolved wherever it is carried. `BatchGetSecretValue`
+/// carries a LIST of them instead and reports each entry's own failure
+/// ([`a_batched_read_reports_an_unusable_id_as_an_invalid_name`]), and
+/// `ValidateResourcePolicy` resolves no secret at all — its `SecretId` is attribution for a
+/// check made on the DOCUMENT — so neither is addressed here.
+fn secret_addressed_operations() -> Vec<(&'static str, Value)> {
+    let replica_arn = format!(
+        "arn:aws:secretsmanager:us-east-1:{}:secret:a-replica-AbCdEf",
+        ::engine::emulator_account_id()
+    );
+    vec![
+        ("GetSecretValue", json!({})),
+        ("DescribeSecret", json!({})),
+        ("ListSecretVersionIds", json!({})),
+        ("GetResourcePolicy", json!({})),
+        ("ListResourcePolicies", json!({})),
+        ("DeleteResourcePolicy", json!({})),
+        (
+            "PutResourcePolicy",
+            json!({"ResourcePolicy": policy_of_length(220)}),
+        ),
+        (
+            "PutSecretValue",
+            json!({"SecretString": "v", "ClientRequestToken": token("unusable-id")}),
+        ),
+        ("UpdateSecret", json!({"Description": "changed"})),
+        (
+            "UpdateSecretVersionStage",
+            json!({"VersionStage": "AWSCURRENT"}),
+        ),
+        (
+            "TagResource",
+            json!({"Tags": [{"Key": "env", "Value": "test"}]}),
+        ),
+        ("UntagResource", json!({"TagKeys": ["env"]})),
+        ("RotateSecret", json!({})),
+        ("CancelRotateSecret", json!({})),
+        (
+            "ReplicateSecretToRegions",
+            json!({"AddReplicaRegions": [{"Region": "us-east-1"}]}),
+        ),
+        (
+            "RemoveRegionsFromReplication",
+            json!({"RemoveReplicaRegions": ["us-east-1"]}),
+        ),
+        ("StopReplicationToReplica", json!({})),
+        (
+            "AssociateCrossAccountReplica",
+            json!({"CrossAccountReplicaARN": replica_arn.clone()}),
+        ),
+        (
+            "DisassociateCrossAccountReplica",
+            json!({"CrossAccountReplicaARN": replica_arn}),
+        ),
+        ("DeleteSecret", json!({})),
+        ("RestoreSecret", json!({})),
+    ]
+}
+
+/// `members` with `SecretId` set to `secret_id`, as a row's request body.
+fn addressed_to(members: &Value, secret_id: &str) -> Value {
+    let mut body = members.as_object().cloned().unwrap_or_default();
+    body.insert("SecretId".to_string(), json!(secret_id));
+    Value::Object(body)
+}
+
+/// THE RULE at every operation that carries the member: a `SecretId` outside what one may be
+/// is refused for WHAT IT IS before the secret is resolved — at or past the size limit the
+/// service states for one it is an invalid parameter, and a shorter one that is neither a
+/// secret's ARN nor a name a secret can be created under carries the one sentence stating what
+/// a name may be built from — so no operation reports it as a secret the account does not
+/// hold, and none of them reads, writes or mints anything for it.
+///
+/// The rows run over the OPERATION (every one addressed to a secret: the value read, the
+/// metadata read, the version list, the policy reads and writes, the tag writes, the value
+/// writes, the staging move, the rotation calls, the replication calls and the delete/restore
+/// pair), over both halves of the rule, and over the form the unusable identifier takes.
+#[tokio::test]
+async fn a_secret_id_the_service_cannot_use_is_refused_at_every_addressed_operation() {
+    let router = emulator();
+    let held = create(&router, "held-by-the-account", "setup").await;
+    // `(case, the id, the code, the sentence)` — the two halves of the rule over the forms
+    // each one bites on.
+    let unusable: Vec<(String, String, &str, String)> = vec![
+        (
+            format!("an id of {SECRET_ID_SIZE_LIMIT} characters"),
+            run("a", SECRET_ID_SIZE_LIMIT),
+            PARAMETER,
+            SECRET_ID_TOO_LONG_MESSAGE.to_string(),
+        ),
+        (
+            format!("an id of {} characters", SECRET_ID_SIZE_LIMIT * 2),
+            run("a", SECRET_ID_SIZE_LIMIT * 2),
+            PARAMETER,
+            SECRET_ID_TOO_LONG_MESSAGE.to_string(),
+        ),
+        (
+            format!("an id of {} characters", SECRET_NAME_CHARS + 1),
+            run("a", SECRET_NAME_CHARS + 1),
+            CONSTRAINT,
+            INVALID_SECRET_NAME_MESSAGE.to_string(),
+        ),
+        (
+            "an id carrying a space".to_string(),
+            "not a name".to_string(),
+            CONSTRAINT,
+            INVALID_SECRET_NAME_MESSAGE.to_string(),
+        ),
+        (
+            "an id carrying a hash".to_string(),
+            "held#1".to_string(),
+            CONSTRAINT,
+            INVALID_SECRET_NAME_MESSAGE.to_string(),
+        ),
+        (
+            "an id carrying a non-ascii letter".to_string(),
+            "Ünusable".to_string(),
+            CONSTRAINT,
+            INVALID_SECRET_NAME_MESSAGE.to_string(),
+        ),
+        (
+            "an ARN of another service's resource".to_string(),
+            format!(
+                "arn:aws:iam::{}:role/not-a-secret",
+                ::engine::emulator_account_id()
+            ),
+            CONSTRAINT,
+            INVALID_SECRET_NAME_MESSAGE.to_string(),
+        ),
+    ];
+
+    for (operation, members) in secret_addressed_operations() {
+        for (what, secret_id, code, message) in &unusable {
+            let case = format!("{operation} addressed by {what}");
+            let answered = err(
+                &router,
+                operation,
+                addressed_to(&members, secret_id),
+                &case,
+            )
+            .await;
+            assert!(
+                !answered.1.contains("aaaa"),
+                "case {case:?}: expected the sentence to carry no part of the id, got {:?}",
+                answered.1
+            );
+            refused(&case, answered, code, message);
+        }
+    }
+
+    // Nothing any of those refusals addressed was read, written or minted: the account holds
+    // exactly the secret it started with, under the one version the create staked, and the
+    // listing reports no secret under any of the identifiers that were refused.
+    let case = "the store after every refusal";
+    let described = ok(
+        &router,
+        "DescribeSecret",
+        json!({"SecretId": "held-by-the-account"}),
+        case,
+    )
+    .await;
+    assert_eq!(
+        staging_map(&router, "held-by-the-account", case)
+            .await
+            .get(&held),
+        Some(&json!(["AWSCURRENT"])),
+        "case {case:?}: expected the one staked version to be untouched, got {described}"
+    );
+    let listed = ok(&router, "ListSecrets", json!({}), case).await;
+    assert_eq!(
+        listed_names(&listed),
+        vec!["held-by-the-account".to_string()],
+        "case {case:?}: expected the account to hold only the secret the setup created"
+    );
+
+    // WHICH member each sentence travels in is this service's rule: a refusal naming one of
+    // this model's own error shapes states it under the `Message` that shape declares
+    // (`InvalidParameterException$Message`, this service's Smithy model, and
+    // `tests/all/secret_refusal_message_member.rs` owns the rule), while the constraint
+    // refusal travels in the framework's synthetic `ValidationException`, whose member is the
+    // lowercase one. The rows run over both classes and over both LAYERS that measure an
+    // identifier — the handler for one at the size limit this service states, and the request
+    // boundary for one past the ceiling the member declares.
+    let stated: Vec<(&str, String, &str, &str, &str)> = vec![
+        (
+            "an id at the size limit the service states",
+            run("a", SECRET_ID_SIZE_LIMIT),
+            PARAMETER,
+            "Message",
+            SECRET_ID_TOO_LONG_MESSAGE,
+        ),
+        (
+            "an id past the ceiling the member declares",
+            run("a", SECRET_ID_LIST_ENTRY_MAX + 1),
+            PARAMETER,
+            "Message",
+            SECRET_ID_TOO_LONG_MESSAGE,
+        ),
+        (
+            "an id that is no name at all",
+            "not a name".to_string(),
+            CONSTRAINT,
+            "message",
+            INVALID_SECRET_NAME_MESSAGE,
+        ),
+    ];
+    for (case, secret_id, code, member, message) in stated {
+        let (status, parsed) = call(
+            &router,
+            "DescribeSecret",
+            &json!({"SecretId": secret_id}),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {parsed}"
+        );
+        let raw = parsed
+            .get("__type")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: no __type in {parsed}"));
+        assert_eq!(
+            raw.split('#').next_back().unwrap_or(raw),
+            code,
+            "case {case:?}: expected {code}, got {parsed}"
+        );
+        assert_eq!(
+            parsed.get(member).and_then(Value::as_str),
+            Some(message),
+            "case {case:?}: expected the sentence under {member:?}, got {parsed}"
+        );
+        let other = if member == "Message" { "message" } else { "Message" };
+        assert!(
+            parsed.get(other).is_none(),
+            "case {case:?}: expected the sentence under {member:?} alone, got {parsed}"
+        );
+    }
+}
+
+/// THE RULE for a `Filter`'s KEY on the batched read: a key outside the enumerated set the
+/// member admits names no attribute a selection can be made on, so the whole call is refused
+/// as an invalid parameter naming that key — never with a clause under a code the operation
+/// does not model, and never with the sentence under a member name a client reading this
+/// model's error shapes does not look in.
+///
+/// The rows run over the form the rejected key takes (the separator a caller is likely to
+/// guess, a key of another case, one from the neighbouring sort-key set, a prefix of an
+/// admitted key and the empty key), over the filter's POSITION in the list, and over every
+/// key the set DOES admit — which is served, whichever of them it is.
+#[tokio::test]
+async fn a_filter_key_outside_the_enumerated_set_is_refused_as_a_parameter() {
+    let router = emulator();
+    create(&router, "filtered-secret", "setup").await;
+    // Each is outside `FilterNameStringType`'s admitted values
+    // (`smithy_query(query="shape",shape="FilterNameStringType")`, which
+    // `FILTER_NAME_STRING_TYPE_VALUES` holds), and none is cited by the report this rule
+    // came from except the underscore form.
+    let outside: &[(&str, &str)] = &[
+        ("an underscore for the separator", "tag_value"),
+        ("another underscore form", "primary_region"),
+        ("a capitalised key", "Name"),
+        ("a key of the sort set", "created-date"),
+        ("a prefix of an admitted key", "tag"),
+        ("a plural of an admitted key", "names"),
+    ];
+    for (what, key) in outside {
+        let case = format!("the batched read filtering on {what}");
+        let answered = err(
+            &router,
+            "BatchGetSecretValue",
+            json!({"Filters": [{"Key": key, "Values": ["filtered-secret"]}]}),
+            &case,
+        )
+        .await;
+        refused(
+            &case,
+            answered,
+            PARAMETER,
+            &invalid_filter_key_message(key),
+        );
+
+        // The position of the offending filter in the list does not change the refusal: the
+        // sentence names the KEY the request carried and nothing of where it sat.
+        let case = format!("the batched read filtering on {what} at the second filter");
+        let answered = err(
+            &router,
+            "BatchGetSecretValue",
+            json!({
+                "Filters": [
+                    {"Key": "name", "Values": ["filtered-secret"]},
+                    {"Key": key, "Values": ["filtered-secret"]},
+                ],
+            }),
+            &case,
+        )
+        .await;
+        refused(
+            &case,
+            answered,
+            PARAMETER,
+            &invalid_filter_key_message(key),
+        );
+    }
+
+    // The contrast: the EMPTY key is a value no sentence of this service could state, since
+    // that sentence is nothing but its fixed text and the key the request carried, so it keeps
+    // the shared constraint clause naming the member and the whole admitted set.
+    let case = "the batched read filtering on the empty key";
+    let answered = err(
+        &router,
+        "BatchGetSecretValue",
+        json!({"Filters": [{"Key": "", "Values": ["filtered-secret"]}]}),
+        case,
+    )
+    .await;
+    refused(
+        case,
+        answered,
+        CONSTRAINT,
+        &one_violation(&format!(
+            "Value '' at 'filters.1.member.key' failed to satisfy constraint: Member must \
+             satisfy enum value set: [{}]",
+            STATED_FILTER_NAME_VALUE_SET.join(", ")
+        )),
+    );
+
+    // Every key the set admits is served, so the refusal above is the key being outside the
+    // set and not the filter being present.
+    for key in FILTER_NAME_STRING_TYPE_VALUES {
+        let case = format!("the batched read filtering on the admitted key {key:?}");
+        let read = ok(
+            &router,
+            "BatchGetSecretValue",
+            json!({"Filters": [{"Key": key, "Values": ["filtered-secret"]}]}),
+            &case,
+        )
+        .await;
+        assert!(
+            read.get("SecretValues").and_then(Value::as_array).is_some(),
+            "case {case:?}: expected the selection to be served, got {read}"
+        );
+    }
+
+    // The member the sentence travels in is this model's own: `InvalidParameterException`
+    // declares `Message` (this service's Smithy model), which is where every other refusal of
+    // this service states one — so a client reading that member finds the sentence, and a
+    // client branching on the modelled code matches.
+    let case = "the member the parameter refusal states its sentence in";
+    let (status, parsed) = call(
+        &router,
+        "BatchGetSecretValue",
+        &json!({"Filters": [{"Key": "tag_value", "Values": ["filtered-secret"]}]}),
+    )
+    .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with body {parsed}"
+    );
+    assert_eq!(
+        parsed.get("Message").and_then(Value::as_str),
+        Some(invalid_filter_key_message("tag_value").as_str()),
+        "case {case:?}: expected the sentence under Message, got {parsed}"
+    );
+    assert!(
+        parsed.get("message").is_none(),
+        "case {case:?}: expected the sentence under Message alone, got {parsed}"
     );
 }
 

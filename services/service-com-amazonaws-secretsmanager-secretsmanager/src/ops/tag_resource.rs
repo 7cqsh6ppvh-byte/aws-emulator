@@ -176,6 +176,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "The identifier for the secret to attach tags to" (`TagResourceRequest$SecretId`,
+        // this service's Smithy model: "You can specify either the Amazon Resource Name (ARN)
+        // or the friendly name of the secret") is the whole of what that member may carry, so
+        // an identifier outside it names nothing this service could hold: it is refused for
+        // WHAT IT IS before the secret is resolved and before any tag is written, through the
+        // one reading every operation addressed to a secret shares
+        // ([`crate::state::unusable_secret_id_refusal`]).
+        if let Some(refusal) =
+            crate::state::unusable_secret_id_refusal(&input.secret_id, |message| {
+                TagResourceErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message.to_string()),
+                })
+                .into()
+            })
+        {
+            return Err(refusal);
+        }
         // IAM authorizes every call to this service against the policies in force —
         // the caller's identity-based ones and the secret's own resource-based policy —
         // BEFORE the operation reads or writes anything, so a caller no policy allows

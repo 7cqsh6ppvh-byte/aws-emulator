@@ -1529,16 +1529,22 @@ async fn a_secret_name_is_accepted_only_over_the_documented_charset() {
                 code, "ValidationException",
                 "case {case:?}: expected ValidationException for name {name:?}, got {code}"
             );
-            let missing = err(
-                &router,
-                "DescribeSecret",
-                json!({"SecretId": name}),
-                case,
-            )
-            .await;
-            assert_eq!(
-                missing, "ResourceNotFoundException",
-                "case {case:?}: a refused name must store nothing, got {missing}"
+            // A refused name stored nothing. The check is made through the LISTING rather
+            // than by reading that name back: an identifier no secret could be created
+            // under is refused for what it is before any lookup, so a read addressed to it
+            // never reaches the store (`secret_refusal_classes_and_sentences.rs` owns that
+            // rule).
+            let listed = ok(&router, "ListSecrets", json!({}), case).await;
+            let held: Vec<&str> = listed
+                .get("SecretList")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("case {case:?}: no SecretList in {listed}"))
+                .iter()
+                .filter_map(|secret| secret.get("Name").and_then(Value::as_str))
+                .collect();
+            assert!(
+                !held.contains(&name),
+                "case {case:?}: a refused name must store nothing, got {held:?}"
             );
         }
     }
