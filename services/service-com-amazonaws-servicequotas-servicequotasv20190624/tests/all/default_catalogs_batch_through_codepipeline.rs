@@ -315,9 +315,9 @@ const ROWS: &[Row] = &[
     Row {
         service_code: "codepipeline",
         quota_code: "L-8DF1BAAD",
-        quota_name: "Maximum timeout for a manual approval action",
-        value: 7.0,
-        unit: "Days",
+        quota_name: "Total sequential actions per stage",
+        value: 100.0,
+        unit: "None",
         adjustable: false,
         period: None,
         metric: Metric::None,

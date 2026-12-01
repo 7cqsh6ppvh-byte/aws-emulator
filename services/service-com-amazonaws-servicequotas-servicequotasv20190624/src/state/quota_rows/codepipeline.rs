@@ -47,6 +47,15 @@ fn the_minimum_number_of(counted: &str) -> String {
 /// for the `Total …` / `Minimum …` / `Maximum …` wording its rows carry and for each row's
 /// unit and adjustability. CodePipeline publishes LOWER bounds beside its upper ones — the
 /// fewest stages and actions a pipeline may have — so a row names which bound it is.
+///
+/// The account's pipeline plane (`L-78D200AD`) is the one row of this catalog the recorded
+/// listing publishes as RAISABLE; the rest are published as ceilings that cannot be lifted.
+///
+/// The recorded listing names the code of the per-stage action ceiling (`L-570F1605`) and of
+/// the per-stage SEQUENTIAL action ceiling (`L-8DF1BAAD`), so those two rows are published
+/// under those codes; the triggers plane the first displaced is published under the code the
+/// second vacated, and the manual-approval timeout the second displaced is left with no code
+/// of its own and is published under no row.
 pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
     vec![
         // The ceiling on executions in flight at once, which applies to a pipeline whose
@@ -77,10 +86,14 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .code("L-2B3011E2")
             .fixed()
             .describe(&allowed_in("parallel actions", "stage")),
-        quota("Total sequential actions per stage", 100.0)
+        // UNSOURCED BINDING: no source names the quota CodePipeline publishes under
+        // `L-31A751EC` — the sequential-actions ceiling it had carried is published under
+        // `L-8DF1BAAD` — so the code carries the plane the sourced `L-570F1605` binding
+        // displaced rather than resolving to nothing.
+        quota("Total triggers per pipeline", 50.0)
             .code("L-31A751EC")
             .fixed()
-            .describe(&allowed_in("sequential actions", "stage")),
+            .describe(&allowed_in("triggers", "pipeline")),
         quota("Maximum actions per stage", 50.0)
             .code("L-3ECA8567")
             .fixed()
@@ -93,10 +106,10 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .describe(&the_maximum_number_of(
                 "custom actions per region in an AWS account",
             )),
-        quota("Total triggers per pipeline", 50.0)
+        quota("Total actions per stage", 100.0)
             .code("L-570F1605")
             .fixed()
-            .describe(&allowed_in("triggers", "pipeline")),
+            .describe(&allowed_in("actions", "stage")),
         quota("Total rules per condition", 5.0)
             .code("L-5AA45A27")
             .describe(&allowed_in("rules", "condition")),
@@ -106,7 +119,6 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .describe(&allowed_in("conditions", "stage")),
         quota("Total pipelines", 1000.0)
             .code("L-78D200AD")
-            .fixed()
             .describe(&the_maximum_number_of(
                 "pipelines per region in an AWS account",
             )),
@@ -114,11 +126,10 @@ pub(in crate::state) fn codepipeline_quotas() -> Vec<QuotaRow> {
             .code("L-87C878A5")
             .unit("Megabytes")
             .describe("The maximum size, in megabytes, of a source revision."),
-        quota("Maximum timeout for a manual approval action", 7.0)
+        quota("Total sequential actions per stage", 100.0)
             .code("L-8DF1BAAD")
-            .unit("Days")
             .fixed()
-            .describe("The maximum timeout, in days, for a manual approval action."),
+            .describe(&allowed_in("sequential actions", "stage")),
         quota("Maximum timeout for custom actions", 24.0)
             .code("L-912817AD")
             .unit("Hours")

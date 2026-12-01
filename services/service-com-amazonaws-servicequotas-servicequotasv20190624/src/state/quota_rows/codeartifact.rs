@@ -33,6 +33,11 @@ fn requests_per_second(code: &str, api_name: &str, per_second: f64) -> QuotaRow 
 /// the recorded default-quota listing of that code for which `QuotaCode` names which quota,
 /// for the `<Api> requests per second` wording of its rate rows and for each row's
 /// adjustability. Every row carries the `L-` code AWS publishes the quota under.
+///
+/// The recorded listing names the code of the `CopyPackageVersions` rate (`L-308A4050`) and
+/// of the account's READ rate (`L-F39CF68A`), so those two rows are published under those
+/// codes; the `DeletePackageVersions` rate and the versions-per-package plane a hand-keyed
+/// table had given them are left with no code of their own and are published under no row.
 pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
     vec![
         // UNSOURCED BINDING: no source names the quota CodeArtifact publishes under
@@ -42,9 +47,7 @@ pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
         // UNSOURCED BINDING: as above for `L-3072382D`, which answers the rate row the
         // assets-per-package-version binding displaced.
         requests_per_second("L-3072382D", "GetPackageVersionAsset", 100.0),
-        // UNSOURCED BINDING: as above for `L-308A4050`, which answers the rate row the
-        // asset-file-size binding displaced.
-        requests_per_second("L-308A4050", "DeletePackageVersions", 10.0),
+        requests_per_second("L-308A4050", "CopyPackageVersions", 5.0),
         // Two rate rows the recorded listing publishes as NOT raisable: the token and
         // asset-download rates are properties of the service rather than ceilings an
         // account can have lifted.
@@ -93,12 +96,18 @@ pub(in crate::state) fn codeartifact_quotas() -> Vec<QuotaRow> {
         requests_per_second("L-CBBCDF5C", "ListPackageVersions", 200.0),
         quota("Direct upstreams per repository", 10.0)
             .code("L-D42B1EF2")
+            .fixed()
             .describe("The maximum number of direct upstream repositories of a repository."),
         quota("Domains per AWS account", 10.0)
             .code("L-DD7208D3")
             .describe("The maximum number of domains that can be created per AWS account."),
-        quota("Versions per package", 1000.0)
+        // The ACCOUNT's read-request rate, published beside its write one (`L-A649E766`) in
+        // the same voice and over the same one-second window.
+        quota("Read requests per second from a single AWS account", 800.0)
             .code("L-F39CF68A")
-            .describe("The maximum number of versions of a package."),
+            .period(1, "SECOND")
+            .describe(
+                "The maximum number of read requests per second from a single AWS account.",
+            ),
     ]
 }

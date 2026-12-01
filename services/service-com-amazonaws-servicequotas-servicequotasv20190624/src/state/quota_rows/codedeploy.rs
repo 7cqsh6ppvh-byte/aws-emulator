@@ -59,24 +59,28 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
         .describe(&maximum_number_of(
             "instances used by concurrent deployments that are in progress per account",
         )),
+        // UNSOURCED BINDING: no source names the quota CodeDeploy publishes under
+        // `L-5AD34096`, so the code goes on answering the row it has answered rather than
+        // resolving to nothing. The per-deployment instance ceiling a source DOES name is
+        // the one published under `L-6BCCFC85` below, so this row is not a second claim
+        // about that plane: it is replaced the moment this code's own quota can be sourced.
         quota("Instances in a single deployment", 1000.0)
             .code("L-5AD34096")
             .fixed()
             .describe(&maximum_number_of("instances in a single deployment")),
         // The traffic an AWS Lambda deployment may shift at once, which CodeDeploy
-        // publishes as a PERCENTAGE of the function's traffic rather than as a count.
-        // UNSOURCED MEMBER: the percentage it allows is stated by no source, so the row
-        // carries the whole of the traffic it may shift in one increment until that number
-        // can be sourced.
+        // publishes as a PERCENTAGE of the function's traffic rather than as a count: the
+        // whole of it cannot be shifted in one increment, so the limit is 99 percent.
+        // UNSOURCED MEMBER: the sentence this row is published with is stated by no source,
+        // so it carries the counted phrase of its own published name in the service's voice.
         quota(
-            "Maximum percentage of traffic that can be shifted in one increment of an AWS \
-             Lambda deployment",
-            100.0,
+            "Traffic that can be shifted in one increment during an AWS Lambda deployment",
+            99.0,
         )
         .code("L-5FB5F09F")
         .fixed()
         .describe(&maximum_number_of(
-            "percentage points of traffic that can be shifted in one increment of an AWS \
+            "percentage points of traffic that can be shifted in one increment during an AWS \
              Lambda deployment",
         )),
         quota("On-premises instances registered in an AWS account", 1000.0)
@@ -95,11 +99,15 @@ pub(in crate::state) fn codedeploy_quotas() -> Vec<QuotaRow> {
             .describe(&maximum_number_of(
                 "Amazon EC2 tag filters in a deployment group",
             )),
-        quota("Auto Scaling groups in a deployment group", 10.0)
+        // The instances ONE deployment may take in, which CodeDeploy publishes per
+        // deployment rather than per deployment group, and publishes as raisable. The
+        // Auto-Scaling-groups plane a hand-keyed table had given this code is left with no
+        // code of its own and is published under no row.
+        // UNSOURCED MEMBER: the sentence this row is published with is stated by no source,
+        // so it carries the counted phrase of its own published name in the service's voice.
+        quota("Instances count per deployment", 2000.0)
             .code("L-6BCCFC85")
-            .describe(&maximum_number_of(
-                "Auto Scaling groups in a deployment group",
-            )),
+            .describe(&maximum_number_of("instances per deployment")),
         quota("Amazon ECS services in a deployment group", 1.0)
             .code("L-6DACB4EE")
             .describe(&maximum_number_of(

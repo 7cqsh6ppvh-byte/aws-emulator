@@ -47,6 +47,11 @@ fn transactions_per_second(code: &str, api_name: &str, per_second: f64) -> Quota
 /// compute-environment, share-identifier, service-environment and service-job-payload
 /// quotas are published under codes a hand-keyed table had given to throttles of other
 /// operations, and a plane left with no code of its own is published under no row at all.
+///
+/// The two SERVICE JOB payload ceilings are published under their own codes — the total job
+/// payload under `L-B15D0E72` and the `serviceRequestPayload` within the call under
+/// `L-A2F30F35` — so the account's scheduling-policy plane, which a hand-keyed table had
+/// given `L-A2F30F35`, is left with no code of its own and is published under no row.
 pub(in crate::state) fn batch_quotas() -> Vec<QuotaRow> {
     vec![
         // The newer service-job plane's submission throttle, which AWS publishes without
@@ -86,25 +91,28 @@ pub(in crate::state) fn batch_quotas() -> Vec<QuotaRow> {
             .code("L-80D92D24")
             .fixed()
             .describe("Maximum number of service environments per job queue."),
-        // UNSOURCED BINDING: no source names the quota Batch publishes under
-        // `L-A2F30F35`, so the code goes on answering the row it has answered rather than
-        // resolving to nothing. It is replaced the moment that quota can be sourced.
-        quota("Scheduling policy limit", 100.0)
+        // The service-job plane's ceiling on the `serviceRequestPayload` a single
+        // SubmitServiceJob call may carry, which Batch publishes beside the total-payload
+        // one (`L-B15D0E72`) in the same measured-size voice.
+        quota("Service Job serviceRequestPayload size", 10.0)
             .code("L-A2F30F35")
             .fixed()
-            .describe("Maximum number of scheduling policies per account, per region."),
+            .describe(
+                "Maximum serviceRequestpayload size (within SubmitServiceJob API \
+                 operations), measured in KiB.",
+            ),
         quota("Job dependencies limit", 20.0)
             .code("L-AD075A76")
             .fixed()
             .describe("Maximum number of job dependencies per job."),
         // The service-job plane's payload ceiling, which Batch publishes beside the
         // SubmitJob one (`L-6B86CF1E`) in the same measured-size voice and at the same KiB.
-        quota("SubmitServiceJob total payload size limit", 30.0)
+        quota("Service Job total payload size", 30.0)
             .code("L-B15D0E72")
             .fixed()
             .describe(
-                "Maximum total payload size (for SubmitServiceJob API operations), measured \
-                 in KiB.",
+                "Maximum total job payload size (for SubmitServiceJob API operations), \
+                 measured in KiB.",
             ),
         quota("Share identifiers per job queue limit.", 500.0)
             .code("L-C997A649")

@@ -17,17 +17,28 @@ fn with_quotas_reference(limit: &str) -> String {
     format!("{limit} For more information, see {KEYSPACES_QUOTAS_PAGE}")
 }
 
-/// One Amazon Keyspaces THROUGHPUT quota: the throughput one plane may have provisioned.
+/// One Amazon Keyspaces THROUGHPUT quota: the throughput one plane may have allocated to
+/// it.
 ///
 /// Keyspaces states a throughput limit PER SECOND and in both of the units a table is
 /// measured in — the capacity units of a provisioned table and the request units of an
-/// on-demand one (`RCUs`/`RRUs` for reads, `WCUs`/`WRUs` for writes) — and then refers the
-/// reader to its quotas page, so one constructor fills the whole class and two throughput
-/// rows cannot drift apart.
+/// on-demand one (`RCUs`/`RRUs` for reads, `WCUs`/`WRUs` for writes) — names the plane the
+/// throughput can be ALLOCATED to, and then refers the reader to its quotas page, so one
+/// constructor fills the whole class and two throughput rows cannot drift apart.
 ///
-/// `provisioned` is the plane the throughput is provisioned on, as the quota's own text
-/// names it.
-fn throughput(code: &str, quota_name: &str, value: f64, read: bool, provisioned: &str) -> QuotaRow {
+/// SOURCE: the recorded default-quota listing of `cassandra`, which publishes the
+/// table-level read row (`L-17766544`) with exactly this sentence for the plane `a table in
+/// the region`.
+///
+/// `allocated_to` is the plane the throughput is allocated to, as the quota's own text names
+/// it.
+fn throughput(
+    code: &str,
+    quota_name: &str,
+    value: f64,
+    read: bool,
+    allocated_to: &str,
+) -> QuotaRow {
     let (direction, capacity_units, request_units) = if read {
         ("read", "RCUs", "RRUs")
     } else {
@@ -36,8 +47,8 @@ fn throughput(code: &str, quota_name: &str, value: f64, read: bool, provisioned:
     quota(quota_name, value)
         .code(code)
         .describe(&with_quotas_reference(&format!(
-            "The maximum {direction} throughput, in {capacity_units} and {request_units} per \
-             second, provisioned {provisioned}."
+            "The maximum {direction} throughput ({capacity_units} & {request_units} per \
+             second) that can be allocated to {allocated_to}."
         )))
 }
 
@@ -66,34 +77,40 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
                  of additional storage are added to the raw size of each clustering column \
                  for metadata.",
             )),
+        // UNSOURCED MEMBER: the plane phrase of this ACCOUNT-level row is stated by no
+        // source — only the table-level row's whole sentence (`L-17766544`) is — so it
+        // carries the class's sentence with the plane its own name states.
         throughput(
             "L-089904FB",
             "Account-level read throughput quota",
             80_000.0,
             true,
-            "across all tables in this account in the current Region",
+            "all tables in this account in the region",
         ),
         throughput(
             "L-17766544",
             "Table-level read throughput quota",
             40_000.0,
             true,
-            "for a single table",
+            "a table in the region",
         ),
+        // UNSOURCED MEMBER: as above for the account's write throughput.
         throughput(
             "L-29E90199",
             "Account-level write throughput quota",
             80_000.0,
             false,
-            "across all tables in this account in the current Region",
+            "all tables in this account in the region",
         )
         .fixed(),
+        // UNSOURCED MEMBER: as above for the table-level write throughput, whose plane the
+        // sourced read row states for READS only.
         throughput(
             "L-2C5B14BD",
             "Table-level write throughput quota",
             40_000.0,
             false,
-            "for a single table",
+            "a table in the region",
         ),
         quota("Max number of keyspaces per AWS Region", 256.0)
             .code("L-2FC1B9A1")
@@ -132,16 +149,21 @@ pub(in crate::state) fn cassandra_quotas() -> Vec<QuotaRow> {
             .describe("The maximum number of columns that a table can have."),
         // The change-data-capture plane's write ceiling, which Keyspaces publishes beside
         // the table-level one (`L-2C5B14BD`) in the same throughput voice.
+        // UNSOURCED MEMBER: the plane phrase of this row is stated by no source, so it
+        // carries the one its own published name states.
         throughput(
             "L-6632AD49",
             "Max write capacity for a table using change-data-capture (CDC)",
             40_000.0,
             false,
-            "for a table using change-data-capture (CDC)",
+            "a table using change-data-capture (CDC)",
         ),
+        // The row-size ceiling, which the recorded listing publishes as one that CANNOT be
+        // raised, unlike the sizes and depths of the data model around it.
         quota("Max row size", 1.0)
             .code("L-66AD5703")
             .unit("Megabytes")
+            .fixed()
             .describe("The maximum size of a row, excluding static column data."),
         quota("Max number of tags per resource", 50.0)
             .code("L-66D0104D")

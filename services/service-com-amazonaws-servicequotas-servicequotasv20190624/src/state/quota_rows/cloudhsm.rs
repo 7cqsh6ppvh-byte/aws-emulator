@@ -72,15 +72,17 @@ fn created_plane(
 /// console or a client matches a quota by, so a row whose name was lower-cased would not be
 /// found by it.
 ///
-/// Beside the planes, CloudHSM publishes BOUNDS — the length a password may have and the
-/// clients one HSM serves at once — which state the bound itself, since nothing is created
-/// by reaching them.
+/// Beside the planes, CloudHSM publishes BOUNDS — the length a password or a username may
+/// have and the clients a Region serves at once — which state the bound itself, since
+/// nothing is created by reaching them.
 pub(in crate::state) fn cloudhsm_quotas() -> Vec<QuotaRow> {
     vec![
+        // The concurrent-client bound, which CloudHSM counts over a REGION rather than per
+        // HSM: the clients that may exist in it at once.
         quota("Number of concurrent clients", 900.0)
             .code("L-0B35A0E6")
             .fixed()
-            .describe("The maximum number of concurrent clients per HSM."),
+            .describe("The maximum number of concurrent clients that can exist in a Region."),
         created_plane("L-0D8B0541", "HSMs", "HSMs", CLUSTER_PLANE, 28.0).fixed(),
         quota("Minimum length of a password", 7.0)
             .code("L-194EB2B8")
@@ -97,13 +99,14 @@ pub(in crate::state) fn cloudhsm_quotas() -> Vec<QuotaRow> {
                 ],
             ),
         ),
-        // UNSOURCED BINDING: no source names the quota CloudHSM publishes under
-        // `L-772318AE`, so the code goes on answering the row it has answered rather than
-        // resolving to nothing.
-        quota("Backups per CloudHSM cluster", 20.0)
+        // The username LENGTH bound, published beside the password ones in the same voice:
+        // nothing is created by reaching it, so it states the bound itself. The
+        // backups-per-cluster plane a hand-keyed table had given this code is left with no
+        // code of its own and is published under no row.
+        quota("Length of a Username", 31.0)
             .code("L-772318AE")
             .fixed()
-            .describe("The maximum number of backups retained for a CloudHSM cluster."),
+            .describe("The maximum number of characters for a username."),
         // The HSM plane is metered the way the cluster plane is, but the recorded listing
         // publishes it with NO window of its own, so the row carries the metric alone.
         created_plane("L-95BA35D1", "HSMs", "HSMs", REGION_PLANE, 6.0).metric_without_period(

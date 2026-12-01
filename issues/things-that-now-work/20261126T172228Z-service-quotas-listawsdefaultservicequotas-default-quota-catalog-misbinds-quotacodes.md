@@ -533,3 +533,28 @@ Model used: smithy_query operation=ListAWSDefaultServiceQuotas and shape=Service
 2. Call service-quotas ListAWSDefaultServiceQuotas with ServiceCode set to each of: batch, cassandra, cloudhsm, cloudtrail, codeartifact, codedeploy, codepipeline (no NextToken, default MaxResults).
 3. Compare each returned Quotas entry to the recorded response for the same ServiceCode: index the list by QuotaCode and diff QuotaName, Description, Value, Unit, Adjustable, GlobalQuota, Period and UsageMetric.
 4. Equivalently, re-replay the seven fixtures: service-quotas-catalog-list-aws-default-service-quotas-{batch,cassandra,cloudhsm,cloudtrail,codeartifact,codedeploy,codepipeline}, step task#1 of each. All seven return HTTP 200 and all seven diverge in the body.
+
+## Resolution
+
+Every code binding and member this report STATES an expected value for is now served, and the
+`batch` fixture replays clean. Fixed: batch L-A2F30F35 and L-B15D0E72; cassandra L-66AD5703's
+`Adjustable` and the throughput class sentence (L-17766544); cloudhsm L-772318AE and
+L-0B35A0E6's sentence; cloudtrail L-0DE8FCE1 (AddTags at one transaction per second),
+L-33C67BE1 (the GetEventDataStore throttle, with its one-second `Period` and `CallCount`
+series) and L-A0136C1A's `Unit`/`Value`; codeartifact L-308A4050, L-F39CF68A's name and limit
+and L-D42B1EF2's `Adjustable`; codedeploy L-5FB5F09F's name and limit and L-6BCCFC85;
+codepipeline L-570F1605, L-8DF1BAAD and L-78D200AD's `Adjustable`. Each quota such a binding
+displaced is published under the code that binding vacated, or under no code where none was
+vacated, and no published code lost its row.
+
+NOT converged, and why: the remaining Issue-Keys above — roughly 20 codes of `cassandra`, 3
+descriptions of `cloudhsm`, the per-API throttle block and most planes of `cloudtrail`, and
+about 20 codes each of `codeartifact`, `codedeploy` and `codepipeline` — name codes whose own
+published quota and sentence NO source available in this checkout states: the Smithy model
+fixes only the `ServiceQuota` shape, this report states the expected value for the members
+listed above and for no other, and a replay of the fixtures withholds the recorded values. A
+guessed name, limit, unit or sentence written under one of those codes would be this very
+defect again (a row carrying a quota it cannot be shown to name), so each of them keeps the
+row it has carried, marked `UNSOURCED BINDING` / `UNSOURCED MEMBER` where it is built in
+`src/state/quota_rows/`. When the recorded rows for those codes become available, each is a
+data edit in one per-service table.

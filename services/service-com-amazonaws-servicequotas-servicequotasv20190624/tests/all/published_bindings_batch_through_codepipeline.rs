@@ -12,12 +12,16 @@
 //! take it), so a row that carries a neighbouring quota's name, ceiling or unit makes every
 //! client that resolves a limit by code read the wrong limit.
 //!
-//! The suite drives the rule over a TABLE whose rows differ in what the rule generalises
-//! over rather than in which quota they name: eight services; counted planes, measured
-//! sizes (`Bytes`, `Megabytes`, `Gigabytes`), per-second rates that carry a `Period` and an
-//! `AWS/Usage` `CallCount` series, a rate that carries a window and no series, lower bounds
-//! beside upper ones, adjustable rows beside fixed ones, and values from 1 to 1,000,000.
-//! Twelve of its rows name a quota the report that prompted this suite did not cite.
+//! The suite drives the rule over a TABLE whose rows differ in what it generalises over
+//! rather than in the quota each names:
+//! eight services; counted planes, measured sizes (`Bytes`, `Megabytes`, `Gigabytes`) and
+//! sizes measured in a unit the row's own words name (KiB); per-second rates that carry a
+//! `Period` and an `AWS/Usage` `CallCount` series, one of that class published at a tenth of
+//! the class's rate, rates that carry a window and no series, lower bounds beside upper
+//! ones, adjustable rows beside fixed ones, and values from 1 to 1,000,000. Beside the rows
+//! a report named, the table carries a NEIGHBOUR of each rebound code — the row published
+//! next to it that no rebinding touches — so a binding that moves cannot take its
+//! neighbour's row with it.
 //!
 //! Each row is checked through all three readers of a quota — the listing, the single
 //! default read and the APPLIED read — because they are three views of one catalog, and a
@@ -132,8 +136,9 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: None,
         metric: None,
-        description: "The maximum write throughput, in WCUs and WRUs per second, provisioned \
-                      for a table using change-data-capture (CDC). For more information, see \
+        description: "The maximum write throughput (WCUs & WRUs per second) that can be \
+                      allocated to a table using change-data-capture (CDC). For more \
+                      information, see \
                       https://docs.aws.amazon.com/keyspaces/latest/devguide/quotas.html",
     },
     Published {
@@ -142,7 +147,7 @@ const PUBLISHED: &[Published] = &[
         quota_name: "Max row size",
         value: 1.0,
         unit: "Megabytes",
-        adjustable: true,
+        adjustable: false,
         period: None,
         metric: None,
         description: "The maximum size of a row, excluding static column data.",
@@ -170,8 +175,8 @@ const PUBLISHED: &[Published] = &[
         adjustable: true,
         period: None,
         metric: None,
-        description: "The maximum read throughput, in RCUs and RRUs per second, provisioned \
-                      for a single table. For more information, see \
+        description: "The maximum read throughput (RCUs & RRUs per second) that can be \
+                      allocated to a table in the region. For more information, see \
                       https://docs.aws.amazon.com/keyspaces/latest/devguide/quotas.html",
     },
     // AWS Cloud9: the two planes its environments are counted on, which are described in
@@ -223,7 +228,7 @@ const PUBLISHED: &[Published] = &[
         adjustable: false,
         period: None,
         metric: None,
-        description: "The maximum number of concurrent clients per HSM.",
+        description: "The maximum number of concurrent clients that can exist in a Region.",
     },
     Published {
         service_code: "cloudhsm",
@@ -323,7 +328,7 @@ const PUBLISHED: &[Published] = &[
         quota_name: "Direct upstreams per repository",
         value: 10.0,
         unit: "None",
-        adjustable: true,
+        adjustable: false,
         period: None,
         metric: None,
         description: "The maximum number of direct upstream repositories of a repository.",
@@ -423,7 +428,7 @@ const PUBLISHED: &[Published] = &[
         quota_name: "Total pipelines",
         value: 1000.0,
         unit: "None",
-        adjustable: false,
+        adjustable: true,
         period: None,
         metric: None,
         description: "The maximum number of pipelines per region in an AWS account",
@@ -473,6 +478,183 @@ const PUBLISHED: &[Published] = &[
         period: None,
         metric: None,
         description: "The minimum number of stages allowed in a pipeline.",
+    },
+    // AWS Batch publishes the two SERVICE JOB payload ceilings under their own codes: the
+    // total job payload and the `serviceRequestPayload` carried within the call, both
+    // measured in KiB by the row's own words while the `Unit` states none — beside the
+    // SubmitJob payload ceiling they are published next to.
+    Published {
+        service_code: "batch",
+        quota_code: "L-B15D0E72",
+        quota_name: "Service Job total payload size",
+        value: 30.0,
+        unit: "None",
+        adjustable: false,
+        period: None,
+        metric: None,
+        description: "Maximum total job payload size (for SubmitServiceJob API operations), \
+                      measured in KiB.",
+    },
+    Published {
+        service_code: "batch",
+        quota_code: "L-A2F30F35",
+        quota_name: "Service Job serviceRequestPayload size",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        period: None,
+        metric: None,
+        description: "Maximum serviceRequestpayload size (within SubmitServiceJob API \
+                      operations), measured in KiB.",
+    },
+    Published {
+        service_code: "batch",
+        quota_code: "L-6B86CF1E",
+        quota_name: "Job payload size limit",
+        value: 30.0,
+        unit: "None",
+        adjustable: false,
+        period: None,
+        metric: None,
+        description: "Maximum job payload size (for SubmitJob API operations), measured in \
+                      KiB.",
+    },
+    // AWS CloudHSM publishes the length a USERNAME may have beside the password bounds, in
+    // the same voice: nothing is created by reaching it.
+    Published {
+        service_code: "cloudhsm",
+        quota_code: "L-772318AE",
+        quota_name: "Length of a Username",
+        value: 31.0,
+        unit: "None",
+        adjustable: false,
+        period: None,
+        metric: None,
+        description: "The maximum number of characters for a username.",
+    },
+    // AWS CloudTrail's per-API throttles: a one-second window, the API's own `AWS/Usage`
+    // call count and the one sentence of the class. `AddTags` is published at a TENTH of
+    // the rate the rest of the class allows.
+    Published {
+        service_code: "cloudtrail",
+        quota_code: "L-33C67BE1",
+        quota_name: "Transactions per second (TPS) for the GetEventDataStore API",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        period: Some((1, "SECOND")),
+        metric: Some(call_count("CloudTrail", "GetEventDataStore")),
+        description: CLOUDTRAIL_THROTTLE_DESCRIPTION,
+    },
+    Published {
+        service_code: "cloudtrail",
+        quota_code: "L-0DE8FCE1",
+        quota_name: "Transactions per second (TPS) for the AddTags API",
+        value: 1.0,
+        unit: "None",
+        adjustable: false,
+        period: Some((1, "SECOND")),
+        metric: Some(call_count("CloudTrail", "AddTags")),
+        description: CLOUDTRAIL_THROTTLE_DESCRIPTION,
+    },
+    Published {
+        service_code: "cloudtrail",
+        quota_code: "L-102075A9",
+        quota_name: "Transactions per second (TPS) for the GetImport API",
+        value: 10.0,
+        unit: "None",
+        adjustable: false,
+        period: Some((1, "SECOND")),
+        metric: Some(call_count("CloudTrail", "GetImport")),
+        description: CLOUDTRAIL_THROTTLE_DESCRIPTION,
+    },
+    // The file CloudTrail delivers to Amazon S3, measured in MEGABYTES.
+    Published {
+        service_code: "cloudtrail",
+        quota_code: "L-A0136C1A",
+        quota_name: "CloudTrail file size sent to Amazon S3",
+        value: 50.0,
+        unit: "Megabytes",
+        adjustable: false,
+        period: None,
+        metric: None,
+        description: "The maximum size of a CloudTrail file sent to Amazon S3.",
+    },
+    // AWS CodeArtifact: one operation's request rate, and the ACCOUNT's own read rate —
+    // both published over a one-second window, neither metered by a series.
+    Published {
+        service_code: "codeartifact",
+        quota_code: "L-308A4050",
+        quota_name: "CopyPackageVersions requests per second",
+        value: 5.0,
+        unit: "None",
+        adjustable: true,
+        period: Some((1, "SECOND")),
+        metric: None,
+        description: "The maximum number of calls that can be made to CopyPackageVersions \
+                      per second.",
+    },
+    Published {
+        service_code: "codeartifact",
+        quota_code: "L-F39CF68A",
+        quota_name: "Read requests per second from a single AWS account",
+        value: 800.0,
+        unit: "None",
+        adjustable: true,
+        period: Some((1, "SECOND")),
+        metric: None,
+        description: "The maximum number of read requests per second from a single AWS \
+                      account.",
+    },
+    // AWS CodeDeploy: the instances ONE deployment may take in, and the traffic a Lambda
+    // deployment may shift at once — a PERCENTAGE, and never the whole of it.
+    Published {
+        service_code: "codedeploy",
+        quota_code: "L-6BCCFC85",
+        quota_name: "Instances count per deployment",
+        value: 2000.0,
+        unit: "None",
+        adjustable: true,
+        period: None,
+        metric: None,
+        description: "Maximum number of instances per deployment",
+    },
+    Published {
+        service_code: "codedeploy",
+        quota_code: "L-5FB5F09F",
+        quota_name: "Traffic that can be shifted in one increment during an AWS Lambda \
+                     deployment",
+        value: 99.0,
+        unit: "None",
+        adjustable: false,
+        period: None,
+        metric: None,
+        description: "Maximum number of percentage points of traffic that can be shifted in \
+                      one increment during an AWS Lambda deployment",
+    },
+    // AWS CodePipeline's two per-stage action ceilings, which the service publishes under
+    // their own codes and in the voice of what a stage ALLOWS.
+    Published {
+        service_code: "codepipeline",
+        quota_code: "L-570F1605",
+        quota_name: "Total actions per stage",
+        value: 100.0,
+        unit: "None",
+        adjustable: false,
+        period: None,
+        metric: None,
+        description: "The maximum number of actions allowed in a stage.",
+    },
+    Published {
+        service_code: "codepipeline",
+        quota_code: "L-8DF1BAAD",
+        quota_name: "Total sequential actions per stage",
+        value: 100.0,
+        unit: "None",
+        adjustable: false,
+        period: None,
+        metric: None,
+        description: "The maximum number of sequential actions allowed in a stage.",
     },
 ];
 
@@ -670,8 +852,8 @@ async fn every_row_carries_its_service_published_voice() {
         }
         assert!(
             described.ends_with(KEYSPACES_QUOTAS_PAGE)
-                && (described.contains("RCUs and RRUs per second")
-                    || described.contains("WCUs and WRUs per second")),
+                && (described.contains("RCUs & RRUs per second")
+                    || described.contains("WCUs & WRUs per second")),
             "case {case}: a throughput row states both units per second and refers to the \
              service's quotas page, got {described:?}"
         );

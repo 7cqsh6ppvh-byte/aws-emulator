@@ -302,6 +302,23 @@ pub(crate) async fn default_quotas_by_code(
     by_code
 }
 
+/// The `QuotaCode`s of a catalog keyed by [`default_quotas_by_code`] that publish
+/// `quota_name`, in code order.
+///
+/// `pub(crate)` so the suites that assert a quota is published under ONE code — or, for a
+/// quota whose own code no source states, under none — share this lookup rather than each
+/// keeping a copy of it.
+pub(crate) fn codes_publishing<'a>(
+    catalog: &'a std::collections::BTreeMap<String, Value>,
+    quota_name: &str,
+) -> Vec<&'a String> {
+    catalog
+        .iter()
+        .filter(|(_, quota)| quota["QuotaName"] == json!(quota_name))
+        .map(|(code, _)| code)
+        .collect()
+}
+
 /// The whole catalog, as `ServiceCode -> its default quotas`.
 pub(crate) async fn whole_default_catalog(
     client: &Client,

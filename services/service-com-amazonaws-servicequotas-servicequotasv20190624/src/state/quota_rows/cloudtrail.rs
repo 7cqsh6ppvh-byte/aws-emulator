@@ -48,9 +48,17 @@ fn api_throttle(code: &str, api_name: &str, per_second: f64) -> QuotaRow {
 /// default-quota listing of that code for which `QuotaCode` names which API's throttle and
 /// for the rate each allows. `LookupEvents` and the trail-logging APIs are the ones AWS
 /// publishes a lower rate for.
+///
+/// The recorded listing names the code of the `AddTags` throttle (`L-0DE8FCE1`, at ONE
+/// transaction per second) and of the `GetEventDataStore` one (`L-33C67BE1`), so those two
+/// rows are published under those codes; the throttles a hand-keyed table had given them are
+/// published under the codes those bindings vacated and are marked where they are built.
 const API_THROTTLES: &[(&str, &str, f64)] = &[
-    ("L-08F66A51", "AddTags", 10.0),
-    ("L-0DE8FCE1", "CancelQuery", 10.0),
+    // UNSOURCED BINDING: no source names the API `L-08F66A51` throttles — the `AddTags`
+    // throttle it had carried is published under `L-0DE8FCE1` — so it carries the throttle
+    // that binding displaced rather than resolving to nothing.
+    ("L-08F66A51", "CancelQuery", 10.0),
+    ("L-0DE8FCE1", "AddTags", 1.0),
     ("L-102075A9", "GetImport", 10.0),
     ("L-1433C85D", "CreateChannel", 10.0),
     ("L-203ED99D", "CreateDashboard", 10.0),
@@ -59,6 +67,7 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-2AAD1FD3", "DeleteChannel", 10.0),
     ("L-3044E773", "DeleteDashboard", 10.0),
     ("L-33958DE7", "DeleteEventDataStore", 10.0),
+    ("L-33C67BE1", "GetEventDataStore", 10.0),
     ("L-3AD9B964", "DeleteResourcePolicy", 10.0),
     ("L-400AA82D", "DeleteTrail", 10.0),
     ("L-422D51DD", "DeregisterOrganizationDelegatedAdmin", 10.0),
@@ -70,7 +79,6 @@ const API_THROTTLES: &[(&str, &str, f64)] = &[
     ("L-5E4FC5D2", "GetChannel", 10.0),
     ("L-631CF1F1", "GetDashboard", 10.0),
     ("L-66AE0662", "GetEventConfiguration", 10.0),
-    ("L-6826A2E9", "GetEventDataStore", 10.0),
     ("L-694E6530", "GetEventSelectors", 10.0),
     ("L-71DEA5C6", "GetInsightSelectors", 10.0),
     ("L-72996F38", "GetQueryResults", 10.0),
@@ -150,13 +158,6 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of dashboards in this account in the current Region.",
             ),
-        quota("Concurrent queries", 10.0)
-            .code("L-33C67BE1")
-            .fixed()
-            .describe(
-                "The maximum number of queries running at once in this account in the \
-                 current Region.",
-            ),
         // SOURCE: the recorded default-quota listing of `cloudtrail`, which states this
         // limit over one MONTH rather than over a single query.
         quota("Summarized query results size", 3.0)
@@ -172,6 +173,17 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
             .code("L-62E172F7")
             .fixed()
             .describe("The maximum number of data resources on one trail's event selectors."),
+        // UNSOURCED BINDING: no source names the quota CloudTrail publishes under
+        // `L-6826A2E9` — the `GetEventDataStore` throttle it had carried is published under
+        // `L-33C67BE1` — so the code carries the plane that binding displaced rather than
+        // resolving to nothing.
+        quota("Concurrent queries", 10.0)
+            .code("L-6826A2E9")
+            .fixed()
+            .describe(
+                "The maximum number of queries running at once in this account in the \
+                 current Region.",
+            ),
         quota("Advanced event selectors per trail", 500.0)
             .code("L-7AC9FF3E")
             .fixed()
@@ -190,12 +202,13 @@ pub(in crate::state) fn cloudtrail_quotas() -> Vec<QuotaRow> {
             .code("L-EA524270")
             .fixed()
             .describe("The maximum number of trails in this account in the current Region."),
-        // UNSOURCED MEMBERS: the size this file quota allows, and the unit it is measured
-        // in, are stated by no source, so the row carries the measured size the code
-        // carried before and only its published name and subject are sourced.
-        quota("CloudTrail file size sent to Amazon S3", 256.0)
+        // UNSOURCED MEMBER: the sentence this file quota is published with is stated by no
+        // source, so the row carries the one it has carried; its published name, size and
+        // unit are the ones the recorded listing states — the file CloudTrail delivers is
+        // measured in MEGABYTES.
+        quota("CloudTrail file size sent to Amazon S3", 50.0)
             .code("L-A0136C1A")
-            .unit("Kilobytes")
+            .unit("Megabytes")
             .fixed()
             .describe("The maximum size of a CloudTrail file sent to Amazon S3."),
         quota("Query results retention period", 7.0)
