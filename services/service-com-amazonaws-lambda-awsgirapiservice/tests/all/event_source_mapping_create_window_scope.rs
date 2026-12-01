@@ -8,12 +8,11 @@
 //! then settles it into the state its `Enabled` setting asks for ("When true, the event
 //! source mapping is active. When false, Lambda pauses polling and invocation. Default:
 //! True", `smithy_query(query="doc", shape="CreateEventSourceMappingRequest",
-//! member="Enabled")`). The CONSEQUENCE pinned here is the availability of the mapping inside
-//! that window: it is the model's own example of `ResourceInUseException` ("you tried to
-//! update an event source mapping in the CREATING state",
-//! `smithy_query(query="shape", shape="ResourceInUseException")`), so an update that arrives
-//! before the mapping has settled is refused — for a mapping asked to be PAUSED exactly as
-//! for one asked to POLL — and is taken once it reports the state it asked for.
+//! member="Enabled")`). The CONSEQUENCE pinned here is what that window does and does not
+//! decide: it decides what the mapping REPORTS, and not whether the mapping takes a change —
+//! an update arriving inside it, for a mapping asked to be PAUSED exactly as for one asked to
+//! POLL, is applied and answered 202, and so is the one that follows once the mapping reports
+//! the state it asked for.
 //!
 //! The rows differ along what the rule generalises over: how `Enabled` is stated (omitted,
 //! `true`, `false`) crossed with the event source the mapping polls (a queue and both shard
@@ -31,12 +30,9 @@ use serde_json::{json, Value};
 
 use crate::event_source_mappings::{
     await_mapping_state, call, create_function, create_mapping, create_request, created_state,
-    get_mapping, refusal_message, router_on, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI,
-    QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
+    get_mapping, router_on, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE,
+    STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
 };
-
-/// The modelled error a mapping that is not available to take a change answers with.
-const RESOURCE_IN_USE: &str = "ResourceInUseException";
 
 /// One row: the mapping to create, and the terminal state its polling setting asks for.
 struct Row {
@@ -125,29 +121,40 @@ async fn every_create_opens_the_same_window_whatever_polling_it_asked_for() {
             )
         });
 
-        // Inside the window the create opened, the mapping is not available to be changed.
-        let too_early = call(
+        // Inside the window the create opened, the mapping is already there to be changed:
+        // the move out of `Creating` is owed by the clock and withholds nothing from the
+        // caller that created it.
+        let straight_away = call(
             &router,
             "PUT",
             &format!("{MAPPINGS_URI}/{uuid}"),
-            &json!({ "BatchSize": 4 }),
+            &json!({ "BatchSize": 7 }),
         )
         .await;
         assert_eq!(
-            (too_early.status, too_early.error_code().as_str()),
-            (400, RESOURCE_IN_USE),
-            "case {case:?}: an update inside the create's own window is refused, got {} {}",
-            too_early.status,
-            too_early.text()
+            straight_away.status,
+            202,
+            "case {case:?}: an update inside the create's own window is accepted, got {} {}",
+            straight_away.status,
+            straight_away.text()
         );
-        assert!(
-            refusal_message(&too_early).is_some_and(|stated| !stated.is_empty()),
-            "case {case:?}: the refusal states why, got {}",
-            too_early.text()
+        assert_eq!(
+            straight_away.json().get("BatchSize").cloned(),
+            Some(json!(7)),
+            "case {case:?}: that update must answer the value it stated, got {}",
+            straight_away.text()
+        );
+        let inside = get_mapping(&router, &uuid).await;
+        assert_eq!(
+            (inside.status, inside.json().get("BatchSize").cloned()),
+            (200, Some(json!(7))),
+            "case {case:?}: the change made inside the window came out of the store, got {} {}",
+            inside.status,
+            inside.text()
         );
 
         // And once the clock has settled the mapping into the state its own setting asked
-        // for, the same update is taken.
+        // for, a further update is taken just the same.
         await_mapping_state(&router, case, &uuid, row.settles_into).await;
         let accepted = call(
             &router,

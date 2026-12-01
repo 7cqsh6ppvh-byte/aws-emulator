@@ -4,15 +4,12 @@
 //! `UpdateEventSourceMapping` "updates an event source mapping. You can change the function
 //! that Lambda invokes, or pause invocation and resume later from the same location."
 //!
-//! RULE: a mapping is unavailable to an update only while it is still being STOOD UP — the
-//! `Creating` window, which is the model's own example of `ResourceInUseException` ("The
-//! operation conflicts with the resource's availability. For example, you tried to update an
-//! event source mapping in the CREATING state, or you tried to delete an event source
-//! mapping currently UPDATING", `smithy_query(query="shape",
-//! shape="ResourceInUseException")`) — so in EVERY other state it reaches the mapping applies
-//! the members the request states, persists them and answers 202; a mapping created with
-//! polling paused leaves that window for the paused state its setting asks for and takes an
-//! update from then on.
+//! RULE: a mapping this account holds and whose deletion has not been accepted takes an
+//! update in EVERY state it reaches — the transitional ones its own create and its own
+//! earlier updates leave it in as much as the two terminal ones — applying the members the
+//! request states, persisting them and answering 202, with the last change accepted the one
+//! that stands. A state a move the clock owes has not yet come due in is what the mapping
+//! REPORTS, not a window its own caller is withheld from.
 //!
 //! The scaling configuration is the member these rows state, because its own documentation
 //! gives both a value and the ABSENCE of one a meaning: `ScalingConfig$MaximumConcurrency`
@@ -34,12 +31,13 @@
 //! due instant, which is what the clock itself would do.
 //!
 //! What the neighbouring suites already cover, so the overlap here is deliberate:
-//! [`crate::event_source_mapping_update`] refuses one update inside the create's own window
-//! and [`crate::event_source_mapping_created_polling_window`] takes one after waiting that
-//! window out, while [`crate::event_source_mapping_reconfiguration`] drives runs of updates
-//! over a mapping that was created POLLING and then settled. What is pinned only here is the
-//! scope of the refusal — the whole fixed sentence, and every other state the model
-//! enumerates answering 202 — and a run of updates over a mapping created PAUSED.
+//! [`crate::event_source_mapping_created_polling_window`] takes an update after waiting the
+//! create's own window out and [`crate::event_source_mapping_reconfiguration`] drives runs of
+//! updates over a mapping that was created POLLING and then settled, while
+//! [`crate::event_source_mapping_update_after_create`] takes one inside that window without
+//! touching the store at all. What is pinned only here is the SCOPE of the rule — every state
+//! the model enumerates, bar the one a delete owns, answering 202 — and a run of updates over
+//! a mapping created PAUSED.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -50,8 +48,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
     await_mapping_state, call, create_function, create_mapping, create_request, created_state,
-    get_mapping, refusal_message, router_on, Answer, MAPPINGS_URI, QUEUE_SOURCE, STATE_CREATING,
-    STATE_DISABLED, STATE_ENABLED,
+    get_mapping, router_on, Answer, MAPPINGS_URI, QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED,
+    STATE_ENABLED,
 };
 
 /// The states `EventSourceMappingConfiguration$State` enumerates beside the three the
@@ -62,15 +60,6 @@ const STATE_UPDATING: &str = "Updating";
 const STATE_ENABLING: &str = "Enabling";
 /// See [`STATE_UPDATING`].
 const STATE_DISABLING: &str = "Disabling";
-
-/// The modelled error a mapping that is not available to take a change answers with, at the
-/// `httpError` it declares.
-const RESOURCE_IN_USE: &str = "ResourceInUseException";
-
-/// The whole sentence that refusal carries — entirely fixed text, naming neither the mapping
-/// nor the state it is in, written out here so a change to the handler's wording fails this
-/// suite.
-const IN_USE_MESSAGE: &str = "Cannot update the event source mapping because it is in use.";
 
 /// The ends of the range `ScalingConfig$MaximumConcurrency` publishes
 /// (`smithy_query(query="shape", shape="ScalingConfig")`: `@range(min: 2, max: 1000)`),
@@ -145,8 +134,8 @@ fn close_the_window(engine: &Arc<engine::InMemoryEngine>, case: &str, uuid: &str
     record.settled_due = SystemTime::now() - Duration::from_secs(1);
 }
 
-/// One row of [`an_update_is_refused_only_while_the_mapping_is_being_stood_up`]: a state the
-/// mapping is held in when the identical update arrives, and whether that update is refused.
+/// One row of [`an_update_is_taken_in_every_state_the_mapping_reaches`]: a state the
+/// mapping is held in when the identical update arrives.
 struct StateCase {
     name: &'static str,
     function: &'static str,
@@ -155,8 +144,6 @@ struct StateCase {
     /// Whether polling is on while it is held there, which is what the state it settles into
     /// follows from.
     enabled: bool,
-    /// Whether an update arriving in that state is refused as unavailable.
-    refused: bool,
 }
 
 /// The rows: every state the model enumerates except `Deleting`, which is a mapping on its
@@ -168,42 +155,36 @@ fn state_cases() -> Vec<StateCase> {
             function: "esm-avail-creating",
             held_in: STATE_CREATING,
             enabled: true,
-            refused: true,
         },
         StateCase {
             name: "a mapping that is polling",
             function: "esm-avail-enabled",
             held_in: STATE_ENABLED,
             enabled: true,
-            refused: false,
         },
         StateCase {
             name: "a mapping whose polling is paused",
             function: "esm-avail-disabled",
             held_in: STATE_DISABLED,
             enabled: false,
-            refused: false,
         },
         StateCase {
             name: "a mapping still applying a configuration change it accepted",
             function: "esm-avail-updating",
             held_in: STATE_UPDATING,
             enabled: true,
-            refused: false,
         },
         StateCase {
             name: "a mapping still being resumed",
             function: "esm-avail-enabling",
             held_in: STATE_ENABLING,
             enabled: true,
-            refused: false,
         },
         StateCase {
             name: "a mapping still being paused",
             function: "esm-avail-disabling",
             held_in: STATE_DISABLING,
             enabled: false,
-            refused: false,
         },
     ]
 }
@@ -215,11 +196,12 @@ fn raise_to_the_ceiling() -> Value {
     json!({ "ScalingConfig": { "MaximumConcurrency": CONCURRENCY_CEILING } })
 }
 
-/// RULE: the one window a mapping is unavailable to an update in is its own `Creating`
-/// window; in every other state it reaches the identical update is applied and answered 202,
-/// and the refusal carries the modelled error and its fixed sentence while changing nothing.
+/// RULE: whichever state a mapping this account holds is in — the transitional ones a change
+/// the clock still owes leaves it in as much as the two terminal ones — the identical update
+/// is applied, persisted and answered 202, and the move the clock owes then settles it into
+/// the state its own polling setting asks for with that change in force.
 #[tokio::test]
-async fn an_update_is_refused_only_while_the_mapping_is_being_stood_up() {
+async fn an_update_is_taken_in_every_state_the_mapping_reaches() {
     for case in state_cases() {
         let label = case.name;
         let engine = Arc::new(engine::InMemoryEngine::new());
@@ -249,81 +231,25 @@ async fn an_update_is_refused_only_while_the_mapping_is_being_stood_up() {
         hold_mapping_in(&engine, label, &uuid, case.held_in, case.enabled);
 
         let answer = update_mapping(&router, &uuid, &raise_to_the_ceiling()).await;
-        if case.refused {
-            assert_eq!(
-                (answer.status, answer.error_code().contains(RESOURCE_IN_USE)),
-                (400, true),
-                "case {label:?}: an update in {} must be refused 400 {RESOURCE_IN_USE}, got {} {}",
-                case.held_in,
-                answer.status,
-                answer.text()
-            );
-            let reported = refusal_message(&answer).unwrap_or_default();
-            assert_eq!(
-                reported, IN_USE_MESSAGE,
-                "case {label:?}: expected {IN_USE_MESSAGE:?}, got {reported:?}"
-            );
+        assert_eq!(
+            answer.status,
+            202,
+            "case {label:?}: an update in {} must be accepted, got {} {}",
+            case.held_in,
+            answer.status,
+            answer.text()
+        );
+        assert_eq!(
+            scaling_config(&answer),
+            json!({ "MaximumConcurrency": CONCURRENCY_CEILING }),
+            "case {label:?}: the accepted update must answer the raised configuration, got \
+             {} in {}",
+            scaling_config(&answer),
+            answer.text()
+        );
 
-            // A refused update changes nothing: the mapping still carries the configuration
-            // its create stated, and is still in the window it was refused in.
-            let unchanged = get_mapping(&router, &uuid).await;
-            assert_eq!(
-                (
-                    unchanged.status,
-                    unchanged.string("State"),
-                    scaling_config(&unchanged)
-                ),
-                (
-                    200,
-                    Some(case.held_in.to_string()),
-                    json!({ "MaximumConcurrency": CONCURRENCY_FLOOR })
-                ),
-                "case {label:?}: a refused update must change nothing, got {} {}",
-                unchanged.status,
-                unchanged.text()
-            );
-
-            // And once that window is closed, the IDENTICAL update is accepted: nothing
-            // about the request changed, only the mapping's availability.
-            close_the_window(&engine, label, &uuid);
-            let accepted = update_mapping(&router, &uuid, &raise_to_the_ceiling()).await;
-            assert_eq!(
-                accepted.status,
-                202,
-                "case {label:?}: the identical update must be accepted once the mapping was \
-                 stood up, got {} {}",
-                accepted.status,
-                accepted.text()
-            );
-            assert_eq!(
-                scaling_config(&accepted),
-                json!({ "MaximumConcurrency": CONCURRENCY_CEILING }),
-                "case {label:?}: the accepted update must answer the raised configuration, got \
-                 {} in {}",
-                scaling_config(&accepted),
-                accepted.text()
-            );
-        } else {
-            assert_eq!(
-                answer.status,
-                202,
-                "case {label:?}: an update in {} must be accepted, got {} {}",
-                case.held_in,
-                answer.status,
-                answer.text()
-            );
-            assert_eq!(
-                scaling_config(&answer),
-                json!({ "MaximumConcurrency": CONCURRENCY_CEILING }),
-                "case {label:?}: the accepted update must answer the raised configuration, got \
-                 {} in {}",
-                scaling_config(&answer),
-                answer.text()
-            );
-        }
-
-        // The round trip, for the refused rows and the accepted ones alike: the value the
-        // mapping ends up with came out of the store.
+        // The round trip: the value the mapping ends up with came out of the store, and the
+        // one its create stated is gone.
         let reading = get_mapping(&router, &uuid).await;
         assert_eq!(
             (reading.status, scaling_config(&reading)),
@@ -331,6 +257,39 @@ async fn an_update_is_refused_only_while_the_mapping_is_being_stood_up() {
             "case {label:?}: the mapping must read back with the raised configuration, got {} {}",
             reading.status,
             reading.text()
+        );
+        assert_ne!(
+            scaling_config(&reading),
+            json!({ "MaximumConcurrency": CONCURRENCY_FLOOR }),
+            "case {label:?}: the configuration the create stated may not survive the update, \
+             got {}",
+            reading.text()
+        );
+
+        // And once the move the clock owes is due, the mapping is in the state its own
+        // polling setting asks for, still carrying the change this update made.
+        close_the_window(&engine, label, &uuid);
+        let settled_into = if case.enabled {
+            STATE_ENABLED
+        } else {
+            STATE_DISABLED
+        };
+        let settled = get_mapping(&router, &uuid).await;
+        assert_eq!(
+            (
+                settled.status,
+                settled.string("State"),
+                scaling_config(&settled)
+            ),
+            (
+                200,
+                Some(settled_into.to_string()),
+                json!({ "MaximumConcurrency": CONCURRENCY_CEILING })
+            ),
+            "case {label:?}: expected {settled_into} with the raised configuration once the \
+             move was due, got {} {}",
+            settled.status,
+            settled.text()
         );
     }
 }

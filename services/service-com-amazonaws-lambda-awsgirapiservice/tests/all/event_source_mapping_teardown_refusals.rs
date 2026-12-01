@@ -11,10 +11,8 @@
 //! answers the modelled `ResourceNotFoundException` (HTTP 404) with the service's fixed
 //! not-found sentence and changes nothing — while a READ of it still reports the `Deleting`
 //! state the teardown is in, until the removal the clock owes falls due and the read is
-//! that same not-found. The windows the model's `ResourceInUseException` names ("you tried
-//! to update an event source mapping in the CREATING state, or you tried to delete an event
-//! source mapping currently UPDATING") are the ones a mapping is still THERE for; a mapping
-//! being deleted is not one of them.
+//! that same not-found. A mapping that is still settling a change the clock owes IS still
+//! there, so this not-found is not about it; a mapping being deleted is on its way out.
 //!
 //! The rows differ along what the rule generalises over: WHICH event source the mapping
 //! polls (a queue, a Kinesis stream, a DynamoDB stream), WHICH call arrives after the delete

@@ -79,22 +79,20 @@
 //! `Updating` — so a client that paused a consumer and is waiting for the pause to take hold
 //! reads the pause's own window rather than a state that names an unrelated change.
 //!
-//! The window a mapping is UNAVAILABLE to an update in is the one its own CREATE opens:
-//! `ResourceInUseException` is "The operation conflicts with the resource's availability.
-//! For example, you tried to update an event source mapping in the CREATING state, or you
-//! tried to delete an event source mapping currently UPDATING" — so an update that arrives
-//! while the mapping is still being stood up is refused with that modelled error (see
-//! [`crate::state::EventSourceMappingRecord::is_creating`]), while the window an accepted
-//! change is being applied in is the one a DELETE is refused inside. A mapping that has
-//! settled out of its create therefore takes every further update, one after another and
-//! without waiting for the one before it to settle, and the last change accepted is the one
-//! that stands — which is what makes a setting reconfigurable and clearable at all. A value
-//! a member states is decided against its own constraints whatever the mapping is doing.
+//! A mapping this operation finds is AVAILABLE to take the change whatever transitional state
+//! it is reporting — the one its own create opened as much as the one an earlier accepted
+//! change opened. Those states are what the mapping REPORTS while a move the clock owes is
+//! still outstanding; they are not windows the service withholds the resource from its own
+//! caller in, so a mapping is reconfigurable from the instant its create was acknowledged.
+//! Every update is therefore taken, one after another and without waiting for the one before
+//! it to settle, and the last change accepted is the one that stands — which is what makes a
+//! setting raisable, lowerable and clearable at all. A value a member states is decided
+//! against its own constraints whatever the mapping is doing.
 //!
-//! A mapping whose DELETION has already been accepted is a different case: it is not an
-//! unavailable mapping but one on its way out, with nothing left to change, so an update of
-//! it answers the modelled not-found (HTTP 404) that an unheld `UUID` gets — the windows the
-//! sentence above names are the ones a mapping is still THERE for. A READ of it still
+//! A mapping whose DELETION has already been accepted is the one case an update does not
+//! reach: it is one on its way out, with nothing left to change, so an update of it answers
+//! the modelled not-found (HTTP 404) that an unheld `UUID` gets — the states above are the
+//! ones a mapping is still THERE for. A READ of it still
 //! reports the `Deleting` state the teardown is in, because "it enters a Deleting state and
 //! might not be completely deleted for several seconds" (`DeleteEventSourceMapping`).
 //!
@@ -482,16 +480,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
                 ));
             }
-            // "The operation conflicts with the resource's availability": the window a
-            // mapping is not available to be UPDATED in is the one its own create opens.
-            // See the module docs.
-            if record.is_creating() {
-                // The refusal is a FIXED sentence: it states that the mapping is in use,
-                // and names neither the mapping nor the state it is settling through.
-                return Err(resource_in_use(
-                    "Cannot update the event source mapping because it is in use.".to_string(),
-                ));
-            }
+            // A mapping that is still settling a change — its own create's as much as a
+            // later one's — IS available to take this one: the move out of that state is
+            // owed by the clock, and the change this call accepts supersedes whatever was
+            // still outstanding. See the module docs.
         }
 
         // The event source this mapping polls, which no update changes: a `FunctionName`
@@ -937,15 +929,6 @@ fn invalid_parameter(message: String) -> UpdateEventSourceMappingError {
 /// function this emulator holds.
 fn not_found(message: String) -> UpdateEventSourceMappingError {
     UpdateEventSourceMappingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        r#type: None,
-        message: Some(message),
-    })
-    .into()
-}
-
-/// The modelled refusal for a mapping that is not available to take this change.
-fn resource_in_use(message: String) -> UpdateEventSourceMappingError {
-    UpdateEventSourceMappingErrorModeled::ResourceInUseException(ResourceInUseException {
         r#type: None,
         message: Some(message),
     })

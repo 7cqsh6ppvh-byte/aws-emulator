@@ -4,12 +4,11 @@
 //! `UpdateEventSourceMapping` "updates an event source mapping. You can change the function
 //! that Lambda invokes, or pause invocation and resume later from the same location."
 //!
-//! RULE: a mapping is unavailable to an update only while it is still being STOOD UP — the
-//! `Creating` window, the model's own example of `ResourceInUseException` ("you tried to
-//! update an event source mapping in the CREATING state") — so once that window has closed
-//! every further update is accepted, including one that arrives while a change this mapping
-//! already acknowledged is still being applied; and a member of the request is decided
-//! against the VALUE it carries, which no state of the mapping shadows.
+//! RULE: a mapping this account holds takes an update whatever state it is in — a state a
+//! move the clock still owes leaves it in, its own create's `Creating` included, withholds it
+//! from no update — so every update is accepted, including one that arrives while a change
+//! this mapping already acknowledged is still being applied; and a member of the request is
+//! decided against the VALUE it carries, which no state of the mapping shadows.
 //!
 //! Each row drives real HTTP requests through the router — over the ONE mapping harness this
 //! binary has, [`crate::event_source_mappings`] — and reads the mapping back through

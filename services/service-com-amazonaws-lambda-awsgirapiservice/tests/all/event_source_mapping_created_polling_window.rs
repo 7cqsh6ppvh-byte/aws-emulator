@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for the window `CreateEventSourceMapping` opens — the one a mapping is
-//! transitional in, and the one it is "not available" to be changed in.
+//! transitional in, and the states a reader sees it move through.
 //!
 //! The rule under test: a create is ACCEPTED rather than applied (202), so what it answers is
 //! the mapping being stood up — the transitional `Creating`, whatever polling the request
 //! asked for — and the CLOCK then settles the mapping into the state its `Enabled` setting
 //! asks for: "when true, the event source mapping is active. When false, Lambda pauses
 //! polling and invocation. Default: True", so an active mapping ends `Enabled` and a paused
-//! one ends `Disabled`, on the read-back and in the listing as much as on the record. The
-//! window the create opens is the one `ResourceInUseException` names ("you tried to update an
-//! event source mapping in the CREATING state"), and a mapping that has left it takes a
-//! change.
+//! one ends `Disabled`, on the read-back and in the listing as much as on the record. A
+//! mapping that has left that window takes a change, exactly as one still inside it does.
 //!
 //! The rows span what the rule generalises over: HOW the polling setting is stated
 //! (omitted, `true`, `false`) crossed with WHICH event source the mapping polls (a queue,
@@ -170,9 +168,9 @@ async fn a_create_answers_the_transitional_state_and_the_clock_brings_the_termin
             fetched.text()
         );
 
-        // The availability window `ResourceInUseException` names is the create's own
-        // stand-up, so a change is taken once the mapping has left it — waited for by
-        // LOOKING for the state it settles into, never by sleeping a span.
+        // The move out of the create's own window is owed by the CLOCK, and a mapping that
+        // has left it takes a change — waited for by LOOKING for the state it settles into,
+        // never by sleeping a span.
         await_mapping_state(&router, case, &uuid, row.settles_into).await;
         let updated = update_batch_size(&router, &uuid).await;
         assert_eq!(

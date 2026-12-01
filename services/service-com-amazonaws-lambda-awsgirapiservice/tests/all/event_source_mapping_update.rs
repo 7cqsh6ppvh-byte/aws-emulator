@@ -8,10 +8,9 @@
 //! members the request states, leaves every member it omits at the value the store holds,
 //! and is ACCEPTED rather than applied — the operation answers 202 with the mapping in
 //! `Updating`, and the move to the state its `Enabled` setting asks for is owed by the
-//! clock. The window a mapping is NOT available to take a change in is the one its create
-//! opens, which is the model's own example of `ResourceInUseException`; a mapping that has
-//! settled out of it takes every further update, so two updates in a row are both accepted
-//! and the last one is the change that stands. A UUID no mapping is held under, and a
+//! clock. A state a move the clock still owes leaves the mapping in withholds it from no
+//! update, so every further update is accepted: two updates in a row are both taken and the
+//! last one is the change that stands. A UUID no mapping is held under, and a
 //! `FunctionName` that names no function, are refused with the modelled
 //! `ResourceNotFoundException` without changing anything.
 //!
@@ -234,9 +233,10 @@ async fn an_update_replaces_the_members_it_states_and_settles_by_the_clock() {
             .string("EventSourceMappingArn")
             .unwrap_or_else(|| panic!("case {label:?}: the create answers an ARN"));
 
-        // The mapping is not available while it is still being created, which is the
-        // model's own example of `ResourceInUseException`. Every create opens that window,
-        // whatever polling it asked for.
+        // A create is accepted rather than applied, so what it answers is the transitional
+        // state — every create answers it, whatever polling it asked for. What this row then
+        // drives is the update of the mapping once the clock has settled it, so the state the
+        // settled mapping reports is waited for rather than raced.
         let created_as = created_state();
         assert_eq!(
             created.string("State"),
@@ -247,19 +247,6 @@ async fn an_update_replaces_the_members_it_states_and_settles_by_the_clock() {
         assert_eq!(
             created_as, STATE_CREATING,
             "case {label:?}: a create answers the transitional state"
-        );
-        let too_early = update_mapping(&router, &uuid, &case.update).await;
-        assert_eq!(
-            too_early.status,
-            400,
-            "case {label:?}: an update inside the create window is refused, got {} {}",
-            too_early.status,
-            too_early.text()
-        );
-        assert!(
-            too_early.error_code().contains("ResourceInUseException"),
-            "case {label:?}: expected ResourceInUseException, got {}",
-            too_early.error_code()
         );
 
         // The settle out of the create window is owed by the CLOCK, so this waits for the

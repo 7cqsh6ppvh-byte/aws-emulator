@@ -124,8 +124,9 @@ pub const EVENT_SOURCE_MAPPING_DELETE_IN_USE_MESSAGE: &str =
 /// change to a running one, is not in the model), deliberately non-zero for the same
 /// reason as [`crate::state::ACTIVATION_DELAY`]: a caller that reads the mapping straight
 /// after creating or updating it sees the `Creating` or `Updating` state the call answered
-/// with, and so does a second write arriving inside that window. The instant it becomes
-/// due is stored on the record and nothing sleeps for it.
+/// with. What the span decides is what a mapping REPORTS, never whether it takes a further
+/// update: the mapping is reconfigurable from the instant its create was acknowledged. The
+/// instant the move becomes due is stored on the record and nothing sleeps for it.
 pub const EVENT_SOURCE_MAPPING_SETTLE_DELAY: Duration = Duration::from_millis(500);
 
 /// How long after `DeleteEventSourceMapping` the mapping's REMOVAL becomes due.
@@ -828,25 +829,6 @@ impl EventSourceMappingRecord {
         )
     }
 
-    /// Whether this mapping is still being STOOD UP by its own create — the `Creating`
-    /// window, which the clock closes at [`Self::settled_due`].
-    ///
-    /// What it is for: `ResourceInUseException` is "The operation conflicts with the
-    /// resource's availability. For example, you tried to update an event source mapping in
-    /// the CREATING state, or you tried to delete an event source mapping currently
-    /// UPDATING" — so the window a mapping is not available to be UPDATED in is the one its
-    /// create opens, while the one it is not available to be DELETED in is the one an
-    /// accepted update opens ([`Self::is_updating`]). A mapping that is applying a change it
-    /// already acknowledged still takes a further one, and the last change accepted is the
-    /// one that stands.
-    ///
-    /// Read it only after [`Self::materialize`], so a window the clock has already closed
-    /// is not read as still open.
-    #[must_use]
-    pub fn is_creating(&self) -> bool {
-        self.state == EVENT_SOURCE_MAPPING_STATE_CREATING
-    }
-
     /// Accept an `UpdateEventSourceMapping` of this mapping, which found it polling (or
     /// paused) as `polled_before` says.
     ///
@@ -951,8 +933,8 @@ impl EventSourceMappingRecord {
     /// acknowledged has settled — and a mapping that is still pausing or resuming is applying
     /// an accepted change exactly as one that is still taking a configuration change is, so
     /// the window is the same one however the update was worded. A further UPDATE inside it is
-    /// accepted — the window an update is refused inside is the create's
-    /// ([`Self::is_creating`]).
+    /// accepted, and supersedes the change still outstanding: no state a mapping is settling
+    /// through withholds it from an update of its own.
     /// Read it only after [`Self::materialize`], so a window the clock has already closed
     /// is not read as still open.
     #[must_use]
