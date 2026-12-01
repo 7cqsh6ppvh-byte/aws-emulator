@@ -36,7 +36,7 @@
 
 use crate::application_version_processing::zip_of;
 use crate::composed_environments::{compose, given_application, given_version, manifest};
-use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_dialable_address, TEST_REGION};
 use crate::published_environment_name::{dialled, ok_in};
 
@@ -378,33 +378,25 @@ async fn a_composed_environment_publishes_an_address_this_emulator_serves() {
         "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    let environments = composed.elements_at("Environments/member");
-    assert_eq!(
-        environments.len(),
-        2,
-        "case {case:?}: expected one environment per version label, got body {}",
-        composed.body
-    );
 
-    for (element, (environment_name, document)) in environments.iter().zip([
+    for (environment_name, document) in [
         ("addr-front-env", FRONT_DOCUMENT),
         ("addr-worker-env", WORKER_DOCUMENT),
-    ]) {
+    ] {
         let case = &format!("{case}: {environment_name}");
+        // The composition CREATES each environment the manifests name, so each
+        // one is described under its own name once the clock has created it.
+        let element = wait_for_described_environment(&emulator, case, environment_name).await;
         assert_eq!(
             element.value("EnvironmentName"),
             Some(environment_name),
-            "case {case:?}: the composed environments must be reported in the order composed, got \
-             body {}",
-            composed.body
+            "case {case:?}: the composed environment must be described under the name its \
+             manifest gave it, got body {}",
+            element.body
         );
-        // The composition reports the address of what answers behind the name
-        // from the start; the NAME is published once the launch has finished.
-        assert!(
-            element.value("CNAME").is_none(),
-            "case {case:?}: a launch still provisioning reports no CNAME, got body {}",
-            composed.body
-        );
+        // The created record carries the address of what answers behind the
+        // name from the start; the NAME is published once the launch has
+        // finished, which is what the poll below waits for.
         let endpoint_url = element.expect("EndpointURL", case).to_string();
         emulator_address(case, "EndpointURL", &endpoint_url);
 

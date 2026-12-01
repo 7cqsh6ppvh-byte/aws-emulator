@@ -29,10 +29,13 @@
 //! names, which of them declares the links, how many links one manifest
 //! declares, whether a link's target is a group template or a plain name,
 //! whether the target is composed by the same call or by an earlier one, and
-//! which tier each manifest declares (or none). Each row asserts the links the
-//! composition ANSWERS and the links the environment then STORES, read back
-//! through `DescribeEnvironments`, so a link that is only reported by the call
-//! that created it fails the row.
+//! which tier each manifest declares (or none).
+//!
+//! A composition CREATES the environments of a group it does not run yet, and
+//! creating them is work the call STARTS, so the call describes none of them:
+//! each row reads every created environment back through `DescribeEnvironments`,
+//! as soon as it is there and again once the whole group has settled, so a link
+//! the service wires but does not store fails the row.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns, and the harness (the router, the form
@@ -41,7 +44,7 @@
 use crate::composed_environments::{
     compose, described_environments, given_application, given_version, manifest, WORKER_TIER_TYPE,
 };
-use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, SOLUTION_STACK};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -116,8 +119,12 @@ fn stated_links(links: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Compose `manifests` and assert the call answered one environment per
+/// Compose `manifests` and assert the call created one environment per
 /// manifest, under the name the row states, carrying the links the row states.
+///
+/// The environments are the ones the group does not run yet, so the call
+/// describes none of them and each is read back under the name the row states
+/// once the clock has created it.
 async fn composed_with_its_links(emulator: &Emulator, case: &str, manifests: &[ManifestRow]) {
     let labels = manifests
         .iter()
@@ -129,31 +136,21 @@ async fn composed_with_its_links(emulator: &Emulator, case: &str, manifests: &[M
         "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    let answered = composed.elements_at("Environments/member");
-    let answered_names = answered
-        .iter()
-        .map(|environment| environment.value("EnvironmentName").unwrap_or_default())
-        .collect::<Vec<_>>();
-    let expected_names = manifests
-        .iter()
-        .map(|(_, _, _, _, environment_name, _)| *environment_name)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        answered_names, expected_names,
-        "case {case:?}: expected one environment per version label, named \
-         {expected_names:?}, got {answered_names:?} and body {}",
+    assert!(
+        composed.elements_at("Environments/member").is_empty(),
+        "case {case:?}: a composition that CREATES the group's environments describes none of \
+         them, got body {}",
         composed.body
     );
-    for (environment, (_, _, _, _, environment_name, expected_links)) in
-        answered.iter().zip(manifests)
-    {
-        let answered_links = links_of(environment);
+    for (_, _, _, _, environment_name, expected_links) in manifests {
+        let created = wait_for_described_environment(emulator, case, environment_name).await;
+        let created_links = links_of(&created);
         assert_eq!(
-            answered_links,
+            created_links,
             stated_links(expected_links),
             "case {case:?}: expected {environment_name:?} to report the links its manifest \
-             declared, got {answered_links:?} and body {}",
-            composed.body
+             declared, got {created_links:?} and body {}",
+            created.body
         );
     }
 }

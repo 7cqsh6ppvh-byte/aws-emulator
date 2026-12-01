@@ -753,6 +753,42 @@ pub(crate) const STATUS_DEADLINE: Duration = Duration::from_secs(120);
 /// See [`STATUS_DEADLINE`].
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
+/// Look again until the environment `name` is DESCRIBED at all, and hand back
+/// its description — or until [`STATUS_DEADLINE`] has passed.
+///
+/// The CONDITION a client that composed a group waits on: `ComposeEnvironments`
+/// STARTS creating the environments of the group it has to create, so nothing is
+/// described under a composed name until the clock has created it. Deleted
+/// records are included, as in [`wait_for_status`], so a suite reading an
+/// environment's record after its lifecycle still finds it.
+pub(crate) async fn wait_for_described_environment(
+    emulator: &Emulator,
+    case: &str,
+    name: &str,
+) -> Answer {
+    let started = std::time::Instant::now();
+    loop {
+        let described = emulator
+            .call(
+                "DescribeEnvironments",
+                &[
+                    ("EnvironmentNames.member.1", name),
+                    ("IncludeDeleted", "true"),
+                ],
+            )
+            .await;
+        if let Some(environment) = described.elements_at("Environments/member").pop() {
+            return environment;
+        }
+        assert!(
+            started.elapsed() < STATUS_DEADLINE,
+            "case {case:?}: environment {name:?} was never described, got body {}",
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// Look again until the environment `name` reports `expected` — the CONDITION the
 /// caller waits on, never a fixed wait for the clock — or until
 /// [`STATUS_DEADLINE`] has passed.

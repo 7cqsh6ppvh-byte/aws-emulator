@@ -40,7 +40,10 @@
 use std::collections::BTreeMap;
 
 use crate::application_version_processing::zip_of;
-use crate::harness::{wait_for_status, wait_for_version_status, Answer, Emulator, SOLUTION_STACK};
+use crate::harness::{
+    wait_for_described_environment, wait_for_status, wait_for_version_status, Answer, Emulator,
+    SOLUTION_STACK,
+};
 use crate::lifecycle::{account, ACCOUNT_KEY_ID, TEST_REGION};
 use crate::resource_tags::xml_unescaped;
 
@@ -540,11 +543,14 @@ async fn a_manifest_that_associates_no_instance_profile_composes_a_launch_that_f
         "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
+    // The composition CREATES the environment the manifest names, so the launch
+    // starts when the clock has created it.
+    let created = wait_for_described_environment(&emulator, case, COMPOSED_ENVIRONMENT).await;
     assert_eq!(
-        composed.values_at("Environments/member/Status"),
-        vec![LAUNCHING],
-        "case {case:?}: an accepted composition starts {LAUNCHING}, got body {}",
-        composed.body
+        created.value("EnvironmentName"),
+        Some(COMPOSED_ENVIRONMENT),
+        "case {case:?}: expected the manifest's environment, got body {}",
+        created.body
     );
 
     wait_for_status(&emulator, case, COMPOSED_ENVIRONMENT, TERMINATED).await;
@@ -604,17 +610,14 @@ async fn a_composed_launch_needs_the_same_permission() {
             "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
             composed.status, composed.body
         );
+        // The composition creates the manifest's environment, which is
+        // described under its name once the clock has created it.
+        let created = wait_for_described_environment(&emulator, case, COMPOSED_ENVIRONMENT).await;
         assert_eq!(
-            composed.values_at("Environments/member/EnvironmentName"),
-            vec![COMPOSED_ENVIRONMENT],
+            created.value("EnvironmentName"),
+            Some(COMPOSED_ENVIRONMENT),
             "case {case:?}: expected the manifest's environment, got body {}",
-            composed.body
-        );
-        assert_eq!(
-            composed.values_at("Environments/member/Status"),
-            vec![LAUNCHING],
-            "case {case:?}: an accepted composition starts {LAUNCHING}, got body {}",
-            composed.body
+            created.body
         );
 
         let expected = if launched { READY } else { TERMINATED };

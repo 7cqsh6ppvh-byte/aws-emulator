@@ -3116,6 +3116,11 @@ pub struct ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
     /// [`event_notifications::deliver_environment_notifications`], which is what
     /// publishes them.
     pub pending_notifications: Vec<PendingEventNotification>,
+    /// The environments compositions have started creating and the clock has
+    /// not created yet, in the order the compositions started them. See
+    /// [`PendingComposition`]: creating the environments of a group is work a
+    /// `ComposeEnvironments` call starts rather than work it completes.
+    pub pending_compositions: Vec<PendingComposition>,
     /// The socket every environment's published address is served on, opened when
     /// the first address is needed. `None` until then, and on an engine that
     /// vends no listeners at all. See [`EnvironmentPlaneEndpoint`].
@@ -3163,6 +3168,9 @@ impl Default for ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             // Nothing has happened to an environment yet, so nothing is owed a
             // notification.
             pending_notifications: Vec::new(),
+            // No composition has started, so there is no environment waiting to
+            // be created.
+            pending_compositions: Vec::new(),
             // No environment has an address yet, so there is no socket to serve
             // one on.
             environment_plane: None,
@@ -3944,7 +3952,8 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
 
     /// Materialise every change the clock has already made due — an
     /// environment's status, a platform version's status, an application
-    /// version's pre-processing, an application whose
+    /// version's pre-processing, an environment a composition started creating,
+    /// an application whose
     /// deletion has completed and a managed action that has finished — record
     /// the event each completed change owes, and drop the events the clock has
     /// carried out of the reporting window. Every handler that reads or acts on
@@ -3954,6 +3963,11 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         let at = Instant::now();
         self.materialize_due_application_deletions(at);
         self.materialize_due_version_processing_at(at);
+        // Before the environments' own transitions, so an environment a
+        // composition has just created starts its launch here and the clock
+        // carries that launch out from its own due instant rather than from
+        // this one.
+        self.materialize_due_compositions(at);
         // The event cannot be appended while `environments` is borrowed, so the
         // completions are collected first and recorded below.
         let mut completed: Vec<CompletedTransition> = Vec::new();

@@ -25,7 +25,7 @@
 //! (`CreateEnvironment`, and `ComposeEnvironments` for the CNAME rule).
 
 use crate::composed_environments::{compose, given_application as given_composed_application, given_version, manifest};
-use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
+use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, SOLUTION_STACK};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -265,7 +265,8 @@ async fn a_launch_publishes_its_cname_once_it_has_been_assigned_one() {
 }
 
 /// RULE 2 through the OTHER launch: a composed environment is assigned its name
-/// the same way, so the composition's own answer carries none.
+/// the same way, so the record the composition creates carries none while it is
+/// still provisioning.
 #[tokio::test]
 async fn a_composed_launch_publishes_its_cname_once_it_has_been_assigned_one() {
     let case = "a composed launch";
@@ -292,16 +293,20 @@ async fn a_composed_launch_publishes_its_cname_once_it_has_been_assigned_one() {
         "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
+    // The composition creates the manifest's environment, which is described
+    // under its name once the clock has created it — still provisioning, so it
+    // has been assigned no address yet.
+    let created = wait_for_described_environment(&emulator, case, environment).await;
     assert_eq!(
-        composed.values_at("Environments/member/EnvironmentName"),
-        vec![environment],
+        created.value("EnvironmentName"),
+        Some(environment),
         "case {case:?}: expected the manifest's environment, got body {}",
-        composed.body
+        created.body
     );
     assert!(
-        composed.values_at("Environments/member/CNAME").is_empty(),
-        "case {case:?}: a composition still provisioning reports no CNAME, got body {}",
-        composed.body
+        created.value("CNAME").is_none(),
+        "case {case:?}: a composed launch still provisioning reports no CNAME, got body {}",
+        created.body
     );
 
     wait_for_status(&emulator, case, environment, eb::state::STATUS_READY).await;

@@ -24,6 +24,16 @@
 //! rule `environment_launch_authorization.rs` owns — so every manifest below
 //! supplies one. A label that describes no environment composes none.
 //!
+//! WHICH half of "creates or updates" a label is decides what the call ANSWERS.
+//! An environment the group already runs is UPDATED by the call and described by
+//! it, because it exists. An environment the group does not run yet has to be
+//! CREATED, and creating the environments of a group is work the call STARTS:
+//! nothing is described under that name until the clock has created it, so the
+//! answer of a group composed for the first time describes no environment, and
+//! every suite below reads the created environments through
+//! `DescribeEnvironments` once they are there
+//! (`crate::harness::wait_for_described_environment`).
+//!
 //! A manifest is what a version's PRE-PROCESSING reads and validates, so only a
 //! version that "was successfully pre-processed and validated" can be composed
 //! from: a version of the application in any other processing status is refused
@@ -45,7 +55,10 @@
 //! `application_version_processing.rs` owns.
 
 use crate::application_version_processing::zip_of;
-use crate::harness::{wait_for_status, wait_for_version_status, Answer, Emulator, SOLUTION_STACK};
+use crate::harness::{
+    wait_for_described_environment, wait_for_status, wait_for_version_status, Answer, Emulator,
+    SOLUTION_STACK,
+};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -75,11 +88,9 @@ const BUNDLE_KEY: &str = "bundles/bundle.zip";
 /// The group name a composition passes, where it passes one.
 const GROUP_NAME: &str = "dev";
 
-/// The `EnvironmentStatus` a launch starts in and the one it reaches, taken from
-/// the service's own constants so an expectation cannot drift from what the
-/// service reports.
-const LAUNCHING: &str = eb::state::STATUS_LAUNCHING;
-/// See [`LAUNCHING`].
+/// The `EnvironmentStatus` a composed launch settles in, taken from the
+/// service's own constants so an expectation cannot drift from what the service
+/// reports.
 const READY: &str = eb::state::STATUS_READY;
 
 /// An option setting a manifest declares, in a namespace the published option
@@ -414,16 +425,24 @@ async fn compose_environments_launches_one_environment_per_manifest() {
         "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    let answered = composed.elements_at("Environments/member");
-    assert_eq!(
-        answered.len(),
-        2,
-        "case {case:?}: expected one environment per version label, got {} and body {}",
-        answered.len(),
+    // The group is composed for the FIRST time here, so the composition has to
+    // create both of its environments and neither exists yet when the call
+    // answers: the answer describes the environments of the group it could
+    // describe, which is none.
+    assert!(
+        composed.elements_at("Environments/member").is_empty(),
+        "case {case:?}: a first composition has no environment of the group to describe, got \
+         body {}",
         composed.body
     );
-    // In the order the labels were named, each environment named by its own
-    // manifest.
+
+    // Both composed environments are launches, so both are created and reach
+    // `Ready`.
+    for name in ["c-front", "c-worker"] {
+        wait_for_status(&emulator, case, name, READY).await;
+    }
+    // Each environment created by the composition, named by its own manifest
+    // and carrying what that manifest declared.
     let expected: [(&str, &str, &str, &str, &str); 2] = [
         (
             "c-front",
@@ -440,38 +459,31 @@ async fn compose_environments_launches_one_environment_per_manifest() {
             WORKER_TIER_TYPE,
         ),
     ];
-    for (answered, (name, version_label, stack, tier_name, tier_type)) in
-        answered.iter().zip(expected)
-    {
+    for (name, version_label, stack, tier_name, tier_type) in expected {
+        let created = wait_for_described_environment(&emulator, case, name).await;
         assert_eq!(
-            answered.value("EnvironmentName"),
+            created.value("EnvironmentName"),
             Some(name),
             "case {case:?}: expected the environment the manifest named, got body {}",
-            composed.body
+            created.body
         );
         assert_eq!(
-            answered.value("VersionLabel"),
+            created.value("VersionLabel"),
             Some(version_label),
             "case {case:?}: {name} must run the version whose manifest described it, got body {}",
-            composed.body
+            created.body
         );
         assert_eq!(
-            answered.value("SolutionStackName"),
+            created.value("SolutionStackName"),
             Some(stack),
             "case {case:?}: {name} must run the manifest's own solution stack, got body {}",
-            composed.body
-        );
-        assert_eq!(
-            answered.value("Status"),
-            Some(LAUNCHING),
-            "case {case:?}: {name} must start {LAUNCHING}, got body {}",
-            composed.body
+            created.body
         );
         assert_eq!(
             (
-                answered.value("Tier/Name"),
-                answered.value("Tier/Type"),
-                answered.value("Tier/Version"),
+                created.value("Tier/Name"),
+                created.value("Tier/Type"),
+                created.value("Tier/Version"),
             ),
             (
                 Some(tier_name),
@@ -479,33 +491,8 @@ async fn compose_environments_launches_one_environment_per_manifest() {
                 Some(eb::state::DEFAULT_TIER_VERSION)
             ),
             "case {case:?}: {name} must report the manifest's tier, got body {}",
-            composed.body
+            created.body
         );
-    }
-    // The link the front manifest declared, naming the group's worker the way
-    // the manifest wrote it.
-    let links = answered[0].elements_at("EnvironmentLinks/member");
-    assert_eq!(
-        links
-            .iter()
-            .map(|link| (link.value("LinkName"), link.value("EnvironmentName")))
-            .collect::<Vec<_>>(),
-        vec![(Some("WORKERQUEUE"), Some("c-worker"))],
-        "case {case:?}: expected the manifest's link to the group's worker, got body {}",
-        composed.body
-    );
-    assert!(
-        answered[1]
-            .elements_at("EnvironmentLinks/member")
-            .is_empty(),
-        "case {case:?}: a manifest declaring no links composes an environment with none, got \
-         body {}",
-        composed.body
-    );
-
-    // Both composed environments are launches, so both reach `Ready`.
-    for name in ["c-front", "c-worker"] {
-        wait_for_status(&emulator, case, name, READY).await;
     }
 
     // And the group is the STORED state every later reader sees.
@@ -614,14 +601,11 @@ async fn a_group_template_name_is_completed_by_the_group_name() {
             "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
             composed.status, composed.body
         );
-        let answered = composed.values_at("Environments/member/EnvironmentName");
-        assert_eq!(
-            answered,
-            vec![expected.as_str()],
-            "case {case:?}: expected the composition to answer {expected:?}, got {answered:?} and \
-             body {}",
-            composed.body
-        );
+        // The composition CREATES the environment the manifest names, so the
+        // name the group completed is the name it is described under once the
+        // clock has created it — and it is a launch like any other under that
+        // name.
+        wait_for_status(&emulator, case, &expected, READY).await;
         let (described, answer) = described_environments(&emulator, case).await;
         let stored = described
             .iter()
@@ -634,9 +618,6 @@ async fn a_group_template_name_is_completed_by_the_group_name() {
              body {}",
             answer.body
         );
-        // The composed environment is a launch like any other, under the name
-        // the group completed.
-        wait_for_status(&emulator, case, &expected, READY).await;
     }
 }
 
@@ -669,12 +650,11 @@ async fn one_template_composed_into_two_groups_holds_one_environment_per_group()
              and body {}",
             composed.status, composed.body
         );
-        let answered = composed.values_at("Environments/member/EnvironmentName");
-        assert_eq!(
-            answered,
-            vec![format!("c-api-{group_name}")],
-            "case {case:?}: expected the environment of group {group_name:?}, got {answered:?} and \
-             body {}",
+        // Each group composes its OWN environment, which neither group runs
+        // yet, so each call starts a creation and describes nothing.
+        assert!(
+            composed.elements_at("Environments/member").is_empty(),
+            "case {case:?}: group {group_name:?} has no environment to describe yet, got body {}",
             composed.body
         );
     }
@@ -753,18 +733,21 @@ async fn a_grouped_multi_tier_manifest_set_composes_the_group() {
     );
     let front = format!("c-front-{GROUP_NAME}");
     let worker = format!("c-worker-{GROUP_NAME}");
-    let answered = composed.elements_at("Environments/member");
-    let composed_names = answered
-        .iter()
-        .map(|environment| environment.value("EnvironmentName").unwrap_or_default())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        composed_names,
-        vec![front.as_str(), worker.as_str()],
-        "case {case:?}: expected the group's two environments, got {composed_names:?} and body {}",
+    // Neither environment of the group exists yet, so this call describes none
+    // of them: it starts creating both.
+    assert!(
+        composed.elements_at("Environments/member").is_empty(),
+        "case {case:?}: a first composition of the group describes no environment, got body {}",
         composed.body
     );
-    let declared = answered[0].elements_at("EnvironmentLinks/member");
+
+    for name in [front.as_str(), worker.as_str()] {
+        wait_for_status(&emulator, case, name, READY).await;
+    }
+    // The link the front manifest declared on the worker's TEMPLATE name names
+    // the worker environment the group composed.
+    let created = wait_for_described_environment(&emulator, case, &front).await;
+    let declared = created.elements_at("EnvironmentLinks/member");
     let links = declared
         .iter()
         .map(|link| (link.value("LinkName"), link.value("EnvironmentName")))
@@ -773,29 +756,38 @@ async fn a_grouped_multi_tier_manifest_set_composes_the_group() {
         links,
         vec![(Some("WORKERQUEUE"), Some(worker.as_str()))],
         "case {case:?}: expected the link to name the group's worker, got {links:?} and body {}",
-        composed.body
+        created.body
     );
     // Each environment reports its own manifest's tier and platform.
-    let tiers = answered
-        .iter()
-        .map(|environment| (environment.value("Tier/Name"), environment.value("Tier/Type")))
-        .collect::<Vec<_>>();
+    let mut tiers = Vec::new();
+    for name in [front.as_str(), worker.as_str()] {
+        let created = wait_for_described_environment(&emulator, case, name).await;
+        tiers.push((
+            created.value("Tier/Name").unwrap_or_default().to_string(),
+            created.value("Tier/Type").unwrap_or_default().to_string(),
+            created
+                .value("SolutionStackName")
+                .unwrap_or_default()
+                .to_string(),
+        ));
+    }
     assert_eq!(
         tiers,
         vec![
             (
-                Some(eb::state::TIER_NAME_WEB_SERVER),
-                Some(eb::state::TIER_TYPE_STANDARD)
+                eb::state::TIER_NAME_WEB_SERVER.to_string(),
+                eb::state::TIER_TYPE_STANDARD.to_string(),
+                front_stack.clone(),
             ),
-            (Some(eb::state::TIER_NAME_WORKER), Some(WORKER_TIER_TYPE)),
+            (
+                eb::state::TIER_NAME_WORKER.to_string(),
+                WORKER_TIER_TYPE.to_string(),
+                worker_stack.clone(),
+            ),
         ],
-        "case {case:?}: expected each manifest's own tier, got {tiers:?} and body {}",
-        composed.body
+        "case {case:?}: expected each manifest's own tier and platform, got {tiers:?}"
     );
 
-    for name in [front.as_str(), worker.as_str()] {
-        wait_for_status(&emulator, case, name, READY).await;
-    }
     // The group is the STORED state every later reader sees — newest first.
     let (described, answer) = described_environments(&emulator, case).await;
     let stored = described
@@ -879,21 +871,20 @@ async fn a_template_manifest_beside_a_named_one_composes_both() {
         composed.status, composed.body
     );
     let completed = format!("c-template-{GROUP_NAME}");
-    let answered = composed.elements_at("Environments/member");
-    let composed_names = answered
-        .iter()
-        .map(|environment| environment.value("EnvironmentName").unwrap_or_default())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        composed_names,
-        vec![completed.as_str(), "c-named"],
-        "case {case:?}: expected both manifests' environments, got {composed_names:?} and body {}",
+    // Both manifests name an environment the application does not run yet, so
+    // this call starts creating both and describes neither.
+    assert!(
+        composed.elements_at("Environments/member").is_empty(),
+        "case {case:?}: a first composition describes no environment, got body {}",
         composed.body
     );
-    let declared = answered
-        .get(1)
-        .map(|composed| composed.elements_at("EnvironmentLinks/member"))
-        .unwrap_or_default();
+    for name in [completed.as_str(), "c-named"] {
+        wait_for_status(&emulator, case, name, READY).await;
+    }
+    // The link the NAMED manifest declared on the template's name carries the
+    // target the group completed.
+    let created = wait_for_described_environment(&emulator, case, "c-named").await;
+    let declared = created.elements_at("EnvironmentLinks/member");
     let links = declared
         .iter()
         .map(|link| (link.value("LinkName"), link.value("EnvironmentName")))
@@ -902,11 +893,8 @@ async fn a_template_manifest_beside_a_named_one_composes_both() {
         links,
         vec![(Some("WORKERQUEUE"), Some(completed.as_str()))],
         "case {case:?}: expected the link to carry the completed target, got {links:?} and body {}",
-        composed.body
+        created.body
     );
-    for name in [completed.as_str(), "c-named"] {
-        wait_for_status(&emulator, case, name, READY).await;
-    }
     let (described, answer) = described_environments(&emulator, case).await;
     let mut stored = described
         .iter()
@@ -974,17 +962,32 @@ async fn composing_a_group_again_deploys_the_new_version_to_it() {
     .await;
 
     let first = compose(&emulator, Some(GROUP_NAME), &["v1"]).await;
-    let environment_id = first
-        .value("Environments/member/EnvironmentId")
+    assert_eq!(
+        first.status, 200,
+        "case {case:?}: expected 200 from the first ComposeEnvironments, got {} and body {}",
+        first.status, first.body
+    );
+    // The group runs nothing under that name yet, so the first composition
+    // CREATES the environment and describes none.
+    assert!(
+        first.elements_at("Environments/member").is_empty(),
+        "case {case:?}: a first composition describes no environment, got body {}",
+        first.body
+    );
+    wait_for_status(&emulator, case, "c-api", READY).await;
+    let created = wait_for_described_environment(&emulator, case, "c-api").await;
+    let environment_id = created
+        .value("EnvironmentId")
         .unwrap_or_default()
         .to_string();
     assert!(
         !environment_id.is_empty(),
-        "case {case:?}: the composition must report the environment's id, got body {}",
-        first.body
+        "case {case:?}: the created environment must report an id, got body {}",
+        created.body
     );
-    wait_for_status(&emulator, case, "c-api", READY).await;
 
+    // And the SECOND composition updates the environment the group now runs,
+    // which exists — so it is the environment this call describes.
     let again = compose(&emulator, Some(GROUP_NAME), &["v2"]).await;
     assert_eq!(
         again.status, 200,
@@ -1431,12 +1434,12 @@ async fn version_labels_are_scoped_to_the_named_applications_versions() {
                     "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
                     answer.status, answer.body
                 );
-                assert_eq!(
-                    answer.values_at("Environments/member/EnvironmentName"),
-                    names.to_vec(),
-                    "case {case:?}: expected the scoped version's environment, got body {}",
-                    answer.body
-                );
+                // The composition creates the environment the scoped version's
+                // manifest names, so the name it holds is the one it is
+                // described under once the clock has created it.
+                for name in names {
+                    wait_for_described_environment(&emulator, case, name).await;
+                }
                 let (described, body) = described_environments(&emulator, case).await;
                 assert_eq!(
                     described
