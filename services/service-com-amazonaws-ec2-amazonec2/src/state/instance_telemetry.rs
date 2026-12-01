@@ -56,7 +56,7 @@
 //! period folds a datapoint under — so the stamps of a 5-minute series are 5-minute boundaries
 //! and a datapoint stamped off that grid can only be a reading of a 1-minute window.
 //!
-//! A window is only a reading once it is OVER: the quantity a reading measures is measured
+//! A WHOLE window is only a reading once it is OVER: the quantity a reading measures is measured
 //! ACROSS that window, so the window the clock is still inside has not been measured yet and the
 //! reading due at any instant is the last window that has ELAPSED ([`due_period_start`]) — the
 //! same rule the volume series of this store are published by ([`super::volume_telemetry`]). A
@@ -67,6 +67,19 @@
 //! often the sampler looks ([`ComAmazonawsEc2Amazonec2State::instance_metric_periods`] remembers
 //! which window each series was last read for), so a period holds one reading of one instance
 //! rather than as many as something happened to look.
+//!
+//! The window a series became MEASURABLE on an instance inside is the exception, because it is not
+//! a whole window of that series at all: what there is to measure of it is what happened between
+//! the instant the series became measurable and the instant the reading is taken, and that much has
+//! been measured already. A guest measurement becomes measurable when the guest comes UP, and a
+//! status check when it reaches a VERDICT ([`measurable_from`]) — "it can take a few minutes for
+//! the instance to pass its status checks" (Amazon EC2 User Guide, status checks), and a check with
+//! no verdict has none to publish for any window. So the reading of that PARTIAL window is owed as
+//! soon as the series is measurable ([`owed_windows`]), which is what lets a client that has just
+//! launched an instance read its series rather than wait a whole period for the series to exist at
+//! all. It is one reading like any other — stamped with the window's own start, so it sits on that
+//! cadence's grid, and taken once — and every LATER window of the same series is whole, so from the
+//! second reading on the series advances one window per period, one period behind the clock.
 //!
 //! Only a RUNNING instance publishes: these measurements are taken on a guest that is up, so
 //! an instance that is pending, stopped or terminated has nothing measuring it and no datapoint
@@ -81,8 +94,8 @@
 //! it is running in carries its reading.
 //!
 //! Three things drive those samples, and none of them decides WHICH window a sample is due for —
-//! [`due_period_start`] alone decides that, so what they change is only how soon after a period
-//! is over the reading of it is taken:
+//! [`owed_windows`] alone decides that, so what they change is only how soon after a window owes
+//! its reading that reading is taken:
 //!
 //! * [`publish_instance_metrics`], called from the one seam every request of this service
 //!   passes through ([`crate::service`]), so what the request left the account's instances in
@@ -141,7 +154,7 @@ use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwat
 
 use super::{
     instance_status_checks, service_state, ComAmazonawsEc2Amazonec2State, InstanceRecord,
-    InstanceStateName, MONITORING_STATE_DISABLING, MONITORING_STATE_ENABLED,
+    InstanceStateName, MONITORING_STATE_DISABLING, MONITORING_STATE_ENABLED, STATUS_CHECK_SPAN,
     SUMMARY_STATUS_IMPAIRED, SUMMARY_STATUS_OK,
 };
 
@@ -308,8 +321,8 @@ const STANDARD_STORAGE_RESOLUTION_SECONDS: i32 = 60;
 
 /// How often the clock looks at the store for a sample that has come due.
 ///
-/// Not a publishing schedule — what is published is decided by [`due_sample_instant`] alone —
-/// only how soon after a period's boundary the reading of that period is taken. Far shorter than
+/// Not a publishing schedule — what is published is decided by [`owed_windows`] alone —
+/// only how soon after a window owes its reading that reading is taken. Far shorter than
 /// the shortest period above, so no period waits long for the reading it owes.
 const SAMPLE_TICK: Duration = Duration::from_secs(5);
 
@@ -674,40 +687,124 @@ fn due_samples(store: &mut ComAmazonawsEc2Amazonec2State, now: SystemTime) -> Ve
             .or_default();
         for metric in INSTANCE_METRICS {
             let period = publish_period(metric, &instance.monitoring_state);
-            // The window this reading measures: the last one of this metric's period that is
-            // OVER, which is also the instant the datapoint is stamped with. A window at or
-            // before the one this series was last read for is a window this series has already
-            // passed — the same window looked at twice, or, right after a monitoring move
-            // SHORTENED the periods it was read at, a coarse window whose minutes were each read
-            // on their own — and a series gains no second reading of a window it has passed.
-            let period_start_secs = due_period_start(now, period);
-            if published
-                .get(metric.name)
-                .is_some_and(|last_read| *last_read >= period_start_secs)
-            {
-                continue;
+            // The windows this series owes a reading of at this instant, oldest first: the last
+            // one of this metric's period to have ELAPSED, and the one the clock is still inside
+            // when this series became measurable inside it ([`owed_windows`]).
+            for window in owed_windows(instance, metric, now, period) {
+                // A window at or before the one this series was last read for is a window this
+                // series has already passed — the same window looked at twice, or, right after a
+                // monitoring move SHORTENED the periods it was read at, a coarse window whose
+                // minutes were each read on their own — and a series gains no second reading of a
+                // window it has passed.
+                if published
+                    .get(metric.name)
+                    .is_some_and(|last_read| *last_read >= window.period_start_secs)
+                {
+                    continue;
+                }
+                // A guest that was up at no instant of the window was measured by nothing in it,
+                // and the verdict a status check publishes for the window is the verdict it had
+                // reached by the instant the reading is taken.
+                if !was_measured_in(instance, window.taken_at) {
+                    continue;
+                }
+                let Some(value) = measurement(instance, metric, window.taken_at) else {
+                    continue;
+                };
+                published.insert(metric.name, window.period_start_secs);
+                samples.push(DueSample {
+                    instance_id: instance.instance_id.clone(),
+                    metric,
+                    value,
+                    period_start_secs: window.period_start_secs,
+                    aggregates: aggregate_dimensions(instance, metric),
+                });
             }
-            // The instant that window CLOSED, which is when its reading was taken: a guest that
-            // was up at no instant of the window was measured by nothing in it, and the verdict a
-            // status check publishes for the window is the verdict it had reached by its close.
-            let closed_at = instant_at(period_end(period_start_secs, period));
-            if !was_measured_in(instance, closed_at) {
-                continue;
-            }
-            let Some(value) = measurement(instance, metric, closed_at) else {
-                continue;
-            };
-            published.insert(metric.name, period_start_secs);
-            samples.push(DueSample {
-                instance_id: instance.instance_id.clone(),
-                metric,
-                value,
-                period_start_secs,
-                aggregates: aggregate_dimensions(instance, metric),
-            });
         }
     }
     samples
+}
+
+/// One window a series owes a reading of: the instant that window BEGINS at, which is the stamp
+/// the reading carries, and the instant the reading is TAKEN at.
+#[derive(Debug, Clone, Copy)]
+struct OwedWindow {
+    /// The start of the window, as epoch seconds.
+    period_start_secs: i64,
+    /// The instant the reading of it is taken at — the window's close for a whole window, and the
+    /// instant of the look for the partial one the clock is still inside.
+    taken_at: SystemTime,
+}
+
+/// The windows of a `period`-long cadence whose reading `instance` owes for `metric` at `now`,
+/// oldest first.
+///
+/// Two kinds of window can owe one:
+///
+/// * the last window to have ELAPSED ([`due_period_start`]). Its reading measures the whole of
+///   it, so it is taken at the instant that window CLOSED — which is why a series stops one whole
+///   period behind the clock.
+/// * the window the clock is still INSIDE, when this series became measurable on the instance
+///   inside it ([`measurable_from`]). That window is not a whole window of the series: what there
+///   is to measure of it is what happened between the instant the series became measurable and the
+///   instant the reading is taken, and that much is measured already, so its reading is owed as
+///   soon as the series is measurable rather than a whole period later. It carries the window's own
+///   start like every other reading, so it sits on the cadence's grid, and the bookkeeping of
+///   windows already read is what keeps the whole-window rule from reading it a second time.
+///
+/// Both are listed whenever the second one applies, because which of them yields a reading is
+/// decided where every other reason a window yields none is ([`was_measured_in`] and
+/// [`measurement`], which the caller applies to each): a window the series was not measurable
+/// across is no reading of it, whichever kind it is.
+fn owed_windows(
+    instance: &InstanceRecord,
+    metric: &InstanceMetric,
+    now: SystemTime,
+    period: Duration,
+) -> Vec<OwedWindow> {
+    let elapsed = due_period_start(now, period);
+    let mut windows = vec![OwedWindow {
+        period_start_secs: elapsed,
+        taken_at: instant_at(period_end(elapsed, period)),
+    }];
+    let current = period_start(now, period);
+    if became_measurable_inside(instance, metric, current) {
+        windows.push(OwedWindow {
+            period_start_secs: current,
+            taken_at: now,
+        });
+    }
+    windows
+}
+
+/// Whether `metric` became measurable on `instance` INSIDE the window beginning at
+/// `window_start_secs` — which is what makes that window a partial one for this series.
+fn became_measurable_inside(
+    instance: &InstanceRecord,
+    metric: &InstanceMetric,
+    window_start_secs: i64,
+) -> bool {
+    let window_start = instant_at(window_start_secs);
+    measurable_from(instance, metric).is_some_and(|measurable| measurable >= window_start)
+}
+
+/// The instant `metric` became measurable on `instance`, or `None` for a guest that has not come
+/// up at all.
+///
+/// A quantity measured ON the guest is measurable from the boot the guest actually had
+/// ([`super::instance_boots`]), the same instant [`was_measured_in`] is measured from. A status
+/// CHECK is measurable only once it has reached a VERDICT, which is [`STATUS_CHECK_SPAN`] past that
+/// boot ([`super::instance_status_checks`], whose verdict this reads the same span off) — a check
+/// still initializing publishes nothing for any window, so the window its verdict lands in is the
+/// first one of its series.
+fn measurable_from(instance: &InstanceRecord, metric: &InstanceMetric) -> Option<SystemTime> {
+    let booted_at = super::instance_boots(instance)
+        .last()
+        .map(|boot| boot.booted_at)?;
+    match metric.class {
+        MetricClass::Instance => Some(booted_at),
+        MetricClass::StatusCheck(_) => booted_at.checked_add(STATUS_CHECK_SPAN),
+    }
 }
 
 /// The AGGREGATE series one reading of `metric` on `instance` is also a contribution to, as
@@ -743,7 +840,8 @@ fn aggregate_dimensions(
     .collect()
 }
 
-/// Whether the guest of `instance` was up inside the window that CLOSED at `closed_at`.
+/// Whether the guest of `instance` was up inside the window whose reading is being taken at
+/// `taken_at`.
 ///
 /// A window this guest was up at no instant of is a window nothing of this instance was measured
 /// in, so there is no reading of it: an instance that has just launched has no history of the
@@ -753,10 +851,10 @@ fn aggregate_dimensions(
 /// is the first reading of a freshly launched instance. The instant measured against is the boot
 /// the guest actually had ([`super::instance_boots`]), which is also what the status checks are
 /// measured from.
-fn was_measured_in(instance: &InstanceRecord, closed_at: SystemTime) -> bool {
+fn was_measured_in(instance: &InstanceRecord, taken_at: SystemTime) -> bool {
     super::instance_boots(instance)
         .last()
-        .is_some_and(|boot| boot.booted_at < closed_at)
+        .is_some_and(|boot| boot.booted_at < taken_at)
 }
 
 /// The instant the epoch second `secs` names, or the epoch itself for a second no instant can be
