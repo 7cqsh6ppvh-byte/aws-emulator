@@ -41,7 +41,10 @@
 //!
 //! Which ARN names a CloudFront distribution and which names a WAF web ACL is read
 //! through [`super::resource_eligibility`]'s own classification, so this crate places a
-//! resource ARN in exactly one place.
+//! resource ARN in exactly one place. Whether the subscription's own state admits a change
+//! at all is stated once in the same spirit: `state_admits_a_resource_change` answers it
+//! for either direction, so a growing and a shrinking resource set are never weighed against
+//! two different readings of the same record.
 
 use super::resource_eligibility::{
     distribution_id, names_a_web_acl, resources_incompatible_with_plan_tier_message,
@@ -229,6 +232,31 @@ impl ResourceChangeRefusal {
     }
 }
 
+/// Whether `record`'s own state admits a change to its resource set AT ALL, or why it does
+/// not.
+///
+/// The question is about the stored subscription rather than about the change asked for, so
+/// it is the same question in either direction: both [`plan_resource_removal`] and
+/// [`plan_resource_addition`] ask it before they weigh the set a request would leave behind,
+/// and this is the one place it is answered — the two operations cannot disagree about which
+/// stored record admits a change, and a further admission condition is added here once.
+///
+/// "The subscription must be in an active state that is not pending other changes"
+/// (`smithy_query(query="doc", shape="AssociateResourcesToSubscription")`): the status is
+/// the first half of that sentence, the pending change the second.
+fn state_admits_a_resource_change(
+    record: &SubscriptionRecord,
+) -> Result<(), ResourceChangeRefusal> {
+    if record.status != RESOURCE_CHANGE_STATUS {
+        return Err(ResourceChangeRefusal::Status(record.status));
+    }
+    // A subscription with a downgrade or a cancellation already scheduled is pending one.
+    if record.scheduled_change.is_some() {
+        return Err(ResourceChangeRefusal::ChangePending);
+    }
+    Ok(())
+}
+
 /// The resource set `record` is left with once the resources `requested` names are
 /// removed, or why that removal is refused.
 ///
@@ -245,14 +273,7 @@ pub fn plan_resource_removal(
     record: &SubscriptionRecord,
     requested: &[String],
 ) -> Result<Vec<String>, ResourceChangeRefusal> {
-    if record.status != RESOURCE_CHANGE_STATUS {
-        return Err(ResourceChangeRefusal::Status(record.status));
-    }
-    // "The subscription must be in an active state that is not pending other changes" — a
-    // subscription with a downgrade or a cancellation already scheduled is pending one.
-    if record.scheduled_change.is_some() {
-        return Err(ResourceChangeRefusal::ChangePending);
-    }
+    state_admits_a_resource_change(record)?;
     // Keeping the stored order, and keeping every resource the request did not name —
     // including the ones it named that the subscription never covered, which are nothing
     // this set has to lose.
@@ -295,14 +316,7 @@ pub fn plan_resource_addition(
     record: &SubscriptionRecord,
     requested: &[String],
 ) -> Result<Vec<String>, ResourceChangeRefusal> {
-    if record.status != RESOURCE_CHANGE_STATUS {
-        return Err(ResourceChangeRefusal::Status(record.status));
-    }
-    // "The subscription must be in an active state that is not pending other changes" — a
-    // subscription with a downgrade or a cancellation already scheduled is pending one.
-    if record.scheduled_change.is_some() {
-        return Err(ResourceChangeRefusal::ChangePending);
-    }
+    state_admits_a_resource_change(record)?;
     // In the order the request named them, so a caller reading the refusal sees its own
     // list's entries in its own order.
     for resource in requested {
