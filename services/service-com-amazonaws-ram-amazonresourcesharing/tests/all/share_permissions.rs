@@ -13,9 +13,8 @@
 //!
 //! * WHICH resource types a share shares, and so which defaults it carries: every
 //!   default the catalog publishes is driven, not only the one the recording named,
-//!   including resource types whose service code carries a hyphen, a resource type the
-//!   catalog publishes no permission for at all, and a resource ARN that names no
-//!   resource type;
+//!   including resource types whose service code carries a hyphen and a resource ARN
+//!   that names no resource type;
 //! * WHETHER the share names a permission itself: none, one that applies to a type it
 //!   shares (so no default is added for that type), one that applies to a type it does
 //!   not share, a customer managed permission a create minted, a permission no store
@@ -49,10 +48,6 @@ const LICENSE_CONFIGURATION: &str =
     "arn:aws:license-manager:us-west-2:000000000000:license-configuration/lic-0a1b2c3d";
 /// A CodeBuild project: the resource type the customer managed permission below is for.
 const CODEBUILD_PROJECT: &str = "arn:aws:codebuild:us-west-2:000000000000:project/builder";
-/// A Network Insights access scope: a resource type `ListResourceTypes` reports
-/// (`RESOURCE_TYPES`) that the AWS managed catalog publishes no permission for.
-const NETWORK_INSIGHTS_ACCESS_SCOPE: &str =
-    "arn:aws:ec2:us-west-2:000000000000:network-insights-access-scope/nis-0a1b2c3d4e5f60718";
 /// An ARN whose resource field carries no separator, so it names no resource type at
 /// all (`Resource$type`) — a Glue data catalog, one of the resource types this service
 /// can share (`RESOURCE_TYPES`).
@@ -232,12 +227,6 @@ async fn a_share_reports_the_permissions_it_was_created_with_and_the_defaults_of
             ],
             resource_arns: vec![],
             expected: vec![managed("AWSRAMDefaultPermissionSubnet")],
-        },
-        AttachCase {
-            case: "a resource type the catalog publishes no permission for",
-            permission_arns: vec![],
-            resource_arns: vec![NETWORK_INSIGHTS_ACCESS_SCOPE],
-            expected: vec![],
         },
         AttachCase {
             case: "a resource ARN that names no resource type",

@@ -543,7 +543,7 @@ fn grant_rows() -> Vec<GrantRow> {
             refused: None,
         },
         GrantRow {
-            case: "an inline prefix wildcard covering the discovery call alone",
+            case: "an inline prefix wildcard covering the discovery call the create makes",
             role: "grant-form-prefix-wildcard",
             stream: "grant-form-prefix-wildcard",
             grant: |source, _bucket| {

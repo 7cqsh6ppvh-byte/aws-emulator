@@ -118,7 +118,7 @@ fn shareable_arns() -> Vec<ArnCase> {
             arn: format!("arn:aws:glue:{REGION}:{ACCOUNT}:table/analytics/events"),
         },
         ArnCase {
-            case: "the resource code is nested under another resource",
+            case: "a child resource named under the published resource code",
             arn: format!(
                 "arn:aws:s3-outposts:{REGION}:{ACCOUNT}:outpost/op-0a1b2c3d/bucket/reports"
             ),
@@ -135,9 +135,7 @@ fn shareable_arns() -> Vec<ArnCase> {
         },
         ArnCase {
             case: "the ARN names no Region",
-            arn: format!(
-                "arn:aws:networkmanager::{ACCOUNT}:global-network/global-network-01231231231231231"
-            ),
+            arn: format!("arn:aws:ec2::{ACCOUNT}:ipam-pool/ipam-pool-0a1b2c3d4e5f60718"),
         },
         ArnCase {
             case: "the ARN names another account",

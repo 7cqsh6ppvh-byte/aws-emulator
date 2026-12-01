@@ -562,13 +562,12 @@ async fn an_arn_of_a_type_the_catalog_does_not_publish_is_still_refused_by_kind(
 // ---------------------------------------------------------------------------
 
 /// One row of the catalog table: a published resource type, an ARN of a resource of
-/// that type spelled the way the OWNING service spells it, and the Region scope of
-/// such resources.
+/// that type spelled the way the OWNING service spells it, and the Region scope the
+/// catalog publishes for such resources.
 ///
-/// The ARN forms are each service's own, and the scope follows `ResourceRegionScope`:
-/// `GLOBAL` is a resource reachable "from any Amazon Web Services Region", which such a
-/// service's ARN names none of, and `REGIONAL` one reachable only in the Region it
-/// exists in, which its ARN carries.
+/// The ARN forms are each service's own; the scope is the published property of the TYPE
+/// rather than a reading of the ARN's form, so a type whose resources name no Region in
+/// their own ARN is published `REGIONAL` all the same.
 struct CatalogRow {
     case: &'static str,
     resource_type: &'static str,
@@ -606,8 +605,8 @@ fn catalog_rows() -> Vec<CatalogRow> {
             region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
         },
         CatalogRow {
-            case: "a resource code nested under another resource",
-            resource_type: "s3-outposts:Bucket",
+            case: "a child resource named under the published resource code",
+            resource_type: "s3-outposts:Outpost",
             arn: format!(
                 "arn:aws:s3-outposts:{REGION}:{ACCOUNT}:outpost/op-0a1b2c3d4e5f6a7b8/bucket/\
                  device-enrolment"
@@ -615,16 +614,24 @@ fn catalog_rows() -> Vec<CatalogRow> {
             region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
         },
         CatalogRow {
-            case: "a resource of a service that names no Region",
-            resource_type: "networkmanager:CoreNetwork",
-            arn: format!("arn:aws:networkmanager::{ACCOUNT}:core-network/core-network-0a1b2c3d4"),
-            region_scope: RESOURCE_REGION_SCOPE_GLOBAL,
+            case: "a type published as a later version of an earlier one",
+            resource_type: "events:EventBusv2",
+            arn: format!("arn:aws:events:{REGION}:{ACCOUNT}:event-bus/device-enrolment"),
+            region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
         },
         CatalogRow {
-            case: "a Region-less resource of a service whose other resources are Regional",
-            resource_type: "ec2:Ipam",
-            arn: format!("arn:aws:ec2::{ACCOUNT}:ipam/ipam-0a1b2c3d4e5f6a7b8"),
-            region_scope: RESOURCE_REGION_SCOPE_GLOBAL,
+            case: "a type whose resources name no Region in their own ARN",
+            resource_type: "ec2:IpamPool",
+            arn: format!("arn:aws:ec2::{ACCOUNT}:ipam-pool/ipam-pool-0a1b2c3d4e5f6a7b8"),
+            region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
+        },
+        CatalogRow {
+            case: "a second type whose resources name no Region in their own ARN",
+            resource_type: "ec2:IpamResourceDiscovery",
+            arn: format!(
+                "arn:aws:ec2::{ACCOUNT}:ipam-resource-discovery/ipam-res-disco-0a1b2c3d4e5f6a7b8"
+            ),
+            region_scope: RESOURCE_REGION_SCOPE_REGIONAL,
         },
     ]
 }

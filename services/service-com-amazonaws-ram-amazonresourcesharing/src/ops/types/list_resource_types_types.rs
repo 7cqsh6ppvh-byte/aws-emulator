@@ -26,11 +26,8 @@ pub struct ListResourceTypesOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ram#ServiceNameAndResourceType")]
-#[derive(Debug, Clone, Default)]
-pub struct ServiceNameAndResourceType {
-    pub resource_type: Option<String>,
-    pub service_name: Option<String>,
-    pub resource_region_scope: Option<String>,
-}
+// `ServiceNameAndResourceType`, the element of `resourceTypes`, is NOT derived here: the
+// wire carries a member on every entry that this service's model does not declare, which
+// the derive refuses, so the shape's schema and codecs are written out by hand in
+// `super::resource_type_wire`.
 

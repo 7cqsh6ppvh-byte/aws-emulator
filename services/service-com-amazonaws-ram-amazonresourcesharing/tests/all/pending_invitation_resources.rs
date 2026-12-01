@@ -53,15 +53,14 @@ const FOREIGN_ROLE: &str = "arn:aws:iam::111122223333:role/Reader";
 const REGIONAL_RESOURCE: &str = LOCAL_RESOURCE;
 /// A second regional one.
 const REGIONAL_RESOURCE_TWO: &str = LOCAL_RESOURCE_TWO;
-/// A resource of a global service: its ARN names no Region, so it "can be accessed
-/// from any Amazon Web Services Region" — `GLOBAL`. A global resource type this
-/// service can share (`RESOURCE_TYPES`, the catalog `ListResourceTypes` reports),
-/// since a resource type it cannot share is refused whatever its Region scope.
-const GLOBAL_RESOURCE: &str =
-    "arn:aws:networkmanager::000000000000:global-network/global-network-01231231231231231";
-/// A second global one, of another shareable global resource type.
+/// A resource whose ARN names no Region, so it "can be accessed from any Amazon Web
+/// Services Region" — `GLOBAL`. A resource type this service can share
+/// (`RESOURCE_TYPES`, the catalog `ListResourceTypes` reports), since a resource type it
+/// cannot share is refused whatever its Region scope.
+const GLOBAL_RESOURCE: &str = "arn:aws:ec2::000000000000:ipam-pool/ipam-pool-0123456789abcdef0";
+/// A second one, of another shareable resource type whose ARNs name no Region.
 const GLOBAL_RESOURCE_TWO: &str =
-    "arn:aws:networkmanager::000000000000:core-network/core-network-0123456789abcdef0";
+    "arn:aws:ec2::000000000000:ipam-resource-discovery/ipam-res-disco-0123456789abcdef0";
 
 // ---------------------------------------------------------------------------
 // Who gets invited
@@ -488,15 +487,15 @@ async fn a_pending_invitation_reports_the_resources_of_its_share() {
         ResourcesCase {
             case: "one global resource, whose ARN names no Region",
             resources: vec![GLOBAL_RESOURCE],
-            expected: vec![(GLOBAL_RESOURCE, "networkmanager:global-network", "GLOBAL")],
+            expected: vec![(GLOBAL_RESOURCE, "ec2:ipam-pool", "GLOBAL")],
         },
         ResourcesCase {
             case: "global and regional resources together",
             resources: vec![GLOBAL_RESOURCE_TWO, REGIONAL_RESOURCE, GLOBAL_RESOURCE],
             expected: vec![
-                (GLOBAL_RESOURCE_TWO, "networkmanager:core-network", "GLOBAL"),
+                (GLOBAL_RESOURCE_TWO, "ec2:ipam-resource-discovery", "GLOBAL"),
                 (REGIONAL_RESOURCE, "ec2:subnet", "REGIONAL"),
-                (GLOBAL_RESOURCE, "networkmanager:global-network", "GLOBAL"),
+                (GLOBAL_RESOURCE, "ec2:ipam-pool", "GLOBAL"),
             ],
         },
     ];

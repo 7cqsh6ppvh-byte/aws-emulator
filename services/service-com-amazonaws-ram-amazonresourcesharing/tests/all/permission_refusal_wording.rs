@@ -513,8 +513,8 @@ fn unsupported_action_cases() -> Vec<ActionCase> {
         },
         ActionCase {
             case: "a delete of the shared type cased differently",
-            resource_type: "cloudtrail:EventDataStore",
-            action: json!(["cloudtrail:deleteeventdatastore"]),
+            resource_type: "backup:BackupVault",
+            action: json!(["backup:deletebackupvault"]),
         },
         ActionCase {
             case: "one action the type supports beside one it does not",

@@ -11,9 +11,13 @@
 //! ([`crate::state::resource_type_rejection`]) — so a type this service shares is a
 //! type this read publishes, and the two can never disagree. Each entry is reported
 //! with the display name the catalog publishes, the service code half of it as the
-//! service the resources belong to, and the Region scope of that service's resources
-//! ([`crate::state::resource_type_region_scope`]); `resourceRegionScope` keeps one
-//! scope, or both under `ALL`, which is also what a request naming no filter gets.
+//! service the resources belong to, the Region scope that catalog entry carries
+//! ([`crate::state::ResourceTypeEntry::region_scope`]) and the service-linked-share
+//! restriction it carries
+//! ([`crate::state::ResourceTypeEntry::restrict_to_service_linked_shares`]) — every one
+//! of them read off the catalog rather than derived from the entry's name or from the
+//! form of a resource's ARN. `resourceRegionScope` keeps one scope, or both under `ALL`,
+//! which is also what a request naming no filter gets.
 //!
 //! ## Shape of an operation
 //!
@@ -206,10 +210,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The catalog is published in its own order, so a token names where in that
         // order the page resumes rather than a value to compare entries against.
         for entry in &crate::state::RESOURCE_TYPES[start..] {
-            let scope = crate::state::resource_type_region_scope(entry.resource_type);
             if !crate::state::resource_region_scope_matches(
                 input.resource_region_scope.as_deref(),
-                scope,
+                entry.region_scope,
             ) {
                 continue;
             }
@@ -223,7 +226,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 resource_type: Some(entry.resource_type.to_string()),
                 service_name: crate::state::resource_type_service(entry.resource_type)
                     .map(str::to_string),
-                resource_region_scope: Some(scope.to_string()),
+                resource_region_scope: Some(entry.region_scope.to_string()),
+                restrict_to_service_linked_shares: Some(entry.restrict_to_service_linked_shares),
             });
         }
 

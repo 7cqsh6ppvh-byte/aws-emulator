@@ -396,202 +396,190 @@ pub struct ResourceTypeEntry {
     /// The display name `ListResourceTypes` reports:
     /// `<service-code>:<resource-code>`.
     pub resource_type: &'static str,
+    /// The `ResourceRegionScope` published for resources of THIS type:
+    /// [`RESOURCE_REGION_SCOPE_REGIONAL`] where a resource "can be accessed only by
+    /// using requests that target the Amazon Web Services Region in which the resource
+    /// exists", [`RESOURCE_REGION_SCOPE_GLOBAL`] where it is reachable "from any Amazon
+    /// Web Services Region" (`ServiceNameAndResourceType$resourceRegionScope`).
+    ///
+    /// A published property of the type, carried per entry rather than derived from the
+    /// form of a resource's ARN: the owning service decides which Region a resource of
+    /// the type is reachable from, and it publishes types whose resources' ARNs name no
+    /// Region as REGIONAL all the same. Deriving the scope from the ARN form reports the
+    /// wrong scope for every such type, and `resourceRegionScope` is also the filter a
+    /// caller pages this read with, so the type is then missing from one filtered page
+    /// and wrongly present in the other.
+    pub region_scope: &'static str,
     /// Whether a CUSTOMER MANAGED permission can be created for this resource type.
     /// A resource type that cannot still shares, through the managed permissions
     /// Amazon Web Services maintains for it.
     pub customer_managed_permissions: bool,
+    /// Whether RAM shares resources of this type ONLY through the resource shares an
+    /// Amazon Web Services service creates on an account's behalf, which is what
+    /// `restrictToServiceLinkedShares` reports beside the type.
+    ///
+    /// A published property of the type, like the scope above: a service that reaches
+    /// across the accounts of an organization by having RAM create the share for it —
+    /// rather than by having an account share the resource itself — publishes its type
+    /// under that restriction, and a client reads the flag to learn that its own
+    /// `CreateResourceShare` is not how a resource of the type is shared.
+    pub restrict_to_service_linked_shares: bool,
 }
 
+/// [`RESOURCE_REGION_SCOPE_REGIONAL`], under the name the catalog rows below read with.
+const SCOPE_REGIONAL: &str = RESOURCE_REGION_SCOPE_REGIONAL;
+
+/// [`ResourceTypeEntry::restrict_to_service_linked_shares`] of a type an account's own
+/// resource share may carry, which is every type this catalog publishes; a type RAM
+/// shares only through the resource share an Amazon Web Services service creates on an
+/// account's behalf carries `true` in that column instead.
+const ANY_SHARE: bool = false;
+
 /// The resource types this service can share, with the display name
-/// `ListResourceTypes` reports for each and whether a customer managed permission can
-/// be created for it.
+/// `ListResourceTypes` reports for each, the `ResourceRegionScope` published for its
+/// resources and whether a customer managed permission can be created for it.
 ///
 /// Written out here because `CreatePermission$resourceType` is checked against it
 /// ("To see the list of valid values for this parameter, query the ListResourceTypes
 /// operation. This value must match the display name of the resource (available in
-/// ListResourceTypes)"), and the model publishes no shape enumerating them. Source:
-/// the resource types AWS Resource Access Manager documents as shareable, one entry
-/// per `(service, resource)` pair it names, with the support for customer managed
-/// permissions that documentation records for each — the Amazon EC2, Amazon VPC,
-/// Amazon API Gateway and Amazon Web Services Private CA resources there are shared
-/// only through the permissions Amazon Web Services manages for them.
+/// ListResourceTypes)"), and the model publishes no shape enumerating them.
 ///
-/// ONE ENTRY PER TYPE. `Resource$type` is `<service-code>:<resource-code>` where the
-/// service code is the one the owning service's own ARNs carry, so a type is published
-/// once, under that code: a second spelling under a service code no ARN names would
-/// publish a type nothing can be shared as — no resource ARN classifies to it
-/// ([`is_shareable_resource_arn`]) and no managed permission is published for it
-/// ([`default_aws_managed_permission`]). EC2 Image Builder's resources, for one, are
-/// `imagebuilder:*`, the code its ARNs and its managed permissions carry. Where the
-/// owning service publishes a DIFFERENT resource code for a related resource — a later
-/// version of an earlier type, or a resource whose own ARN carries a plural code — that
-/// is a type of its own and takes its own entry, because the managed permissions
-/// published for it carry that spelling.
+/// MEMBERSHIP IS PART OF THAT DATA, as it is for the managed-permission library beside it
+/// ([`AWS_MANAGED_PERMISSIONS`]): the catalog carries an entry per resource type RAM
+/// publishes as shareable and nothing else. A plausible resource is not a published type —
+/// a resource an owning service shares through its own organization integration rather
+/// than through RAM, and a child resource that follows the parent a share names, carry no
+/// entry — because a type this catalog publishes is one a client then hands to
+/// `CreateResourceShare`, `AssociateResourceSharePermission` or `CreatePermission`, and
+/// one it will not find a managed permission published for. The two tables therefore
+/// agree: every type here is a type the library publishes a managed permission for, and
+/// every permission's `resourceType` is one of these.
 ///
-/// A custom billing view is one of the types: the Billing service declares no
-/// operation that attaches a resource-based policy to a view, and the document its
-/// `GetResourcePolicy` reports is the one a share of the view instantiates on it
-/// ([`ComAmazonawsRamAmazonresourcesharingState::resource_policies`]). Its entry
-/// records support for a customer managed permission, as every type this service
-/// publishes without the one documented exception above does \u2014 a custom billing
-/// view is not one of the Amazon EC2, Amazon VPC, Amazon API Gateway or Amazon Web
-/// Services Private CA resources that are shared only through the permissions
-/// Amazon Web Services manages.
+/// EVERY FIELD OF AN ENTRY IS PUBLISHED DATA, read off the row and derived nowhere, the
+/// way the managed-permission catalog carries each permission's own published facts. That
+/// holds for [`ResourceTypeEntry::region_scope`] in particular: the scope is the one the
+/// owning service publishes for resources of the type, not a value computed from the shape
+/// of a resource's ARN, so an IP Address Manager pool and an IP Address Manager resource
+/// discovery are published REGIONAL even though a resource of either names no Region in
+/// its own ARN.
+///
+/// ONE ENTRY PER TYPE, UNDER THE SPELLING THE OWNING SERVICE PUBLISHES. `Resource$type`
+/// is `<service-code>:<resource-code>` where the service code is the one the owning
+/// service's own ARNs carry, and the resource code is the one that service publishes for
+/// the type — the plural code of a resource whose own ARN carries it in the plural, and
+/// the version-suffixed code of a type published as a later version of an earlier one.
+/// That spelling is the one the managed permissions published for the type carry
+/// ([`AWS_MANAGED_PERMISSIONS`]), and it is the only one published: a second entry for
+/// the same resource family under another spelling publishes a type the service does not
+/// publish, which a client then reads out of this catalog and hands to
+/// `CreateResourceShare` or `CreatePermission`. A resource of such a family still
+/// classifies to the published type from its own ARN, because the ARN is matched against
+/// the published code with a version suffix the ARN does not carry dropped
+/// ([`is_shareable_resource_arn`]).
+/// Each row is `(resource type, published Region scope, customer managed permission,
+/// service-linked-share restriction)`.
 pub const RESOURCE_TYPES: &[ResourceTypeEntry] = &[
-    resource_type_entry("acm-pca:CertificateAuthority", false),
-    resource_type_entry("agent-registry:Registry", true),
-    resource_type_entry("apigateway:Domainnames", false),
-    resource_type_entry("apigateway:Portalproducts", false),
-    resource_type_entry("appmesh:Mesh", true),
-    resource_type_entry("appmesh-preview:Mesh", true),
-    resource_type_entry("appsync:Apis", true),
-    resource_type_entry("backup:BackupVault", true),
-    resource_type_entry("bedrock:CustomModel", true),
-    resource_type_entry("billing:BillingView", true),
-    resource_type_entry("cloudhsm:Backup", true),
-    resource_type_entry("cloudtrail:EventDataStore", true),
-    resource_type_entry("codebuild:Project", true),
-    resource_type_entry("codebuild:ReportGroup", true),
-    resource_type_entry("codeconnections:Connection", true),
-    resource_type_entry("datazone:Domain", true),
-    resource_type_entry("ec2:CapacityReservation", false),
-    resource_type_entry("ec2:CoipPool", false),
-    resource_type_entry("ec2:DedicatedHost", false),
-    resource_type_entry("ec2:Ipam", false),
-    resource_type_entry("ec2:IpamPool", false),
-    resource_type_entry("ec2:IpamResourceDiscovery", false),
-    resource_type_entry("ec2:LocalGatewayRouteTable", false),
-    resource_type_entry("ec2:NetworkInsightsAccessScope", false),
-    resource_type_entry("ec2:PlacementGroup", false),
-    resource_type_entry("ec2:PrefixList", false),
-    resource_type_entry("ec2:SecurityGroup", false),
-    resource_type_entry("ec2:Subnet", false),
-    resource_type_entry("ec2:TrafficMirrorTarget", false),
-    resource_type_entry("ec2:TransitGateway", false),
-    resource_type_entry("ec2:TransitGatewayMulticastDomain", false),
-    resource_type_entry("ec2:VerifiedAccessGroup", false),
-    resource_type_entry("ec2:VerifiedAccessInstance", false),
-    resource_type_entry("ec2:Volume", false),
-    resource_type_entry("elasticloadbalancing:TrustStore", true),
-    resource_type_entry("events:EventBus", true),
-    resource_type_entry("events:EventBusv2", true),
-    resource_type_entry("fsx:Volume", true),
-    resource_type_entry("glue:Catalog", true),
-    resource_type_entry("glue:Database", true),
-    resource_type_entry("glue:Table", true),
-    resource_type_entry("imagebuilder:Component", true),
-    resource_type_entry("imagebuilder:ContainerRecipe", true),
-    resource_type_entry("imagebuilder:Image", true),
-    resource_type_entry("imagebuilder:ImageRecipe", true),
-    resource_type_entry("license-manager:LicenseConfiguration", true),
-    resource_type_entry("network-firewall:ContainerAssociation", true),
-    resource_type_entry("network-firewall:Firewall", true),
-    resource_type_entry("network-firewall:FirewallPolicy", true),
-    resource_type_entry("network-firewall:StatefulRulegroup", true),
-    resource_type_entry("network-firewall:StatelessRulegroup", true),
-    resource_type_entry("network-firewall:TLSInspectionConfiguration", true),
-    resource_type_entry("networkmanager:CoreNetwork", false),
-    resource_type_entry("networkmanager:GlobalNetwork", false),
-    resource_type_entry("odb:CloudExadataInfrastructure", true),
-    resource_type_entry("odb:ExascaleDbStorageVault", true),
-    resource_type_entry("odb:OdbNetwork", true),
-    resource_type_entry("outposts:Outpost", true),
-    resource_type_entry("outposts:Site", true),
-    resource_type_entry("rds:Cluster", true),
-    resource_type_entry("refactor-spaces:Environment", true),
-    resource_type_entry("resource-explorer-2:View", true),
-    resource_type_entry("resource-groups:Group", true),
-    resource_type_entry("route53profiles:Profile", true),
-    resource_type_entry("route53resolver:FirewallRuleGroup", true),
-    resource_type_entry("route53resolver:ResolverQueryLogConfig", true),
-    resource_type_entry("route53resolver:ResolverRule", true),
-    resource_type_entry("s3:AccessGrants", true),
-    resource_type_entry("s3:AccessGrantsInstance", true),
-    resource_type_entry("s3-outposts:AccessPoint", true),
-    resource_type_entry("s3-outposts:Bucket", true),
-    resource_type_entry("s3-outposts:Endpoint", true),
-    resource_type_entry("s3-outposts:Outpost", true),
-    resource_type_entry("sagemaker:FeatureGroup", true),
-    resource_type_entry("sagemaker:Hub", true),
-    resource_type_entry("sagemaker:LineageGroup", true),
-    resource_type_entry("sagemaker:MlflowApp", true),
-    resource_type_entry("sagemaker:MlflowTrackingServer", true),
-    resource_type_entry("sagemaker:ModelCard", true),
-    resource_type_entry("sagemaker:ModelPackageGroup", true),
-    resource_type_entry("sagemaker:PartnerApp", true),
-    resource_type_entry("sagemaker:Pipeline", true),
-    resource_type_entry("sagemaker:SagemakerCatalog", true),
-    resource_type_entry("servicecatalog:Application", true),
-    resource_type_entry("servicecatalog:Applications", true),
-    resource_type_entry("servicecatalog:AttributeGroup", true),
-    resource_type_entry("servicecatalog:AttributeGroups", true),
-    resource_type_entry("servicediscovery:Namespace", true),
-    resource_type_entry("sms-voice:OptOutList", true),
-    resource_type_entry("sms-voice:PhoneNumber", true),
-    resource_type_entry("sms-voice:Pool", true),
-    resource_type_entry("sms-voice:RcsAgent", true),
-    resource_type_entry("sms-voice:SenderId", true),
-    resource_type_entry("ssm:Document", true),
-    resource_type_entry("ssm:ManagedInstance", true),
-    resource_type_entry("ssm:Parameter", true),
-    resource_type_entry("ssm-contacts:Contact", true),
-    resource_type_entry("ssm-contacts:Rotation", true),
-    resource_type_entry("ssm-incidents:ResponsePlan", true),
-    resource_type_entry("vpc-lattice:ResourceConfiguration", true),
-    resource_type_entry("vpc-lattice:Service", true),
-    resource_type_entry("vpc-lattice:ServiceNetwork", true),
+    resource_type_entry("acm-pca:CertificateAuthority", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("agent-registry:Registry", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("apigateway:Domainnames", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("apigateway:Portalproducts", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("appmesh:Mesh", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("appmesh-preview:Mesh", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("appsync:Apis", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("backup:BackupVault", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("bedrock:CustomModel", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("cloudhsm:Backup", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("codebuild:Project", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("codebuild:ReportGroup", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("codeconnections:Connection", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("datazone:Domain", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("ec2:CapacityReservation", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:CoipPool", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:DedicatedHost", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:IpamPool", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:IpamResourceDiscovery", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:LocalGatewayRouteTable", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:PlacementGroup", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:PrefixList", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:SecurityGroup", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:Subnet", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:TrafficMirrorTarget", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:TransitGateway", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:TransitGatewayMulticastDomain", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:VerifiedAccessGroup", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("ec2:Volume", SCOPE_REGIONAL, false, ANY_SHARE),
+    resource_type_entry("elasticloadbalancing:TrustStore", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("events:EventBusv2", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("fsx:Volume", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("glue:Catalog", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("glue:Database", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("glue:Table", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("imagebuilder:Component", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("imagebuilder:ContainerRecipe", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("imagebuilder:Image", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("imagebuilder:ImageRecipe", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("license-manager:LicenseConfiguration", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("network-firewall:ContainerAssociation", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("network-firewall:Firewall", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("network-firewall:FirewallPolicy", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("network-firewall:StatefulRulegroup", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("network-firewall:StatelessRulegroup", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("odb:CloudExadataInfrastructure", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("odb:ExascaleDbStorageVault", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("odb:OdbNetwork", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("outposts:Outpost", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("outposts:Site", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("rds:Cluster", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("refactor-spaces:Environment", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("resource-explorer-2:View", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("resource-groups:Group", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("route53profiles:Profile", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("route53resolver:FirewallRuleGroup", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("route53resolver:ResolverQueryLogConfig", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("route53resolver:ResolverRule", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("s3:AccessGrants", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("s3-outposts:Outpost", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:FeatureGroup", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:Hub", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:LineageGroup", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:MlflowApp", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:ModelCard", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:ModelPackageGroup", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:PartnerApp", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:Pipeline", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sagemaker:SagemakerCatalog", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("servicecatalog:Applications", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("servicecatalog:AttributeGroups", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("servicediscovery:Namespace", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sms-voice:OptOutList", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sms-voice:PhoneNumber", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sms-voice:Pool", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sms-voice:RcsAgent", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("sms-voice:SenderId", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("ssm:Document", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("ssm:Parameter", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("ssm-contacts:Contact", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("ssm-incidents:ResponsePlan", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("vpc-lattice:ResourceConfiguration", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("vpc-lattice:Service", SCOPE_REGIONAL, true, ANY_SHARE),
+    resource_type_entry("vpc-lattice:ServiceNetwork", SCOPE_REGIONAL, true, ANY_SHARE),
 ];
 
-/// One catalog entry, so [`RESOURCE_TYPES`] reads as the table it is.
+/// One catalog entry, so [`RESOURCE_TYPES`] reads as the table it is: the display name,
+/// the `ResourceRegionScope` published for resources of that type, whether a customer
+/// managed permission can be created for it, and whether RAM shares resources of it only
+/// through a service-linked share ([`ANY_SHARE`] where it does not).
 const fn resource_type_entry(
     resource_type: &'static str,
+    region_scope: &'static str,
     customer_managed_permissions: bool,
+    restrict_to_service_linked_shares: bool,
 ) -> ResourceTypeEntry {
     ResourceTypeEntry {
         resource_type,
+        region_scope,
         customer_managed_permissions,
-    }
-}
-
-/// The resource types of [`RESOURCE_TYPES`] whose resources are reachable from any
-/// Amazon Web Services Region.
-///
-/// `ResourceRegionScope` tells the two apart by where a resource can be reached from —
-/// `GLOBAL` "from any Amazon Web Services Region", `REGIONAL` "only by using requests
-/// that target the Amazon Web Services Region in which the resource exists" — and a
-/// resource reachable from anywhere names no Region in its own ARN, which is the same
-/// test [`resource_region_scope`] applies to a resource ARN. Source: the ARN format each
-/// owning service documents for the type. The entries below are the catalog's types
-/// whose ARN leaves the Region field empty — a global network and a core network
-/// (`arn:<partition>:networkmanager::<account>:core-network/<id>`), an IP Address
-/// Manager, one of its pools and one of its resource discoveries
-/// (`arn:<partition>:ec2::<account>:ipam/<id>`), and a billing view
-/// (`arn:<partition>:billing::<account>:billingview/<id>`, the form the Billing
-/// model's own `BillingViewArn` pattern declares); every other type in the catalog
-/// names its resources inside one Region.
-const GLOBAL_SCOPE_RESOURCE_TYPES: &[&str] = &[
-    "billing:BillingView",
-    "ec2:Ipam",
-    "ec2:IpamPool",
-    "ec2:IpamResourceDiscovery",
-    "networkmanager:CoreNetwork",
-    "networkmanager:GlobalNetwork",
-];
-
-/// The `ResourceRegionScope` of the resources of `resource_type`.
-///
-/// A property of the type rather than of any one resource of it, so it is read off the
-/// catalog ([`GLOBAL_SCOPE_RESOURCE_TYPES`]) the way `ListResourceTypes` reports it
-/// beside the type, and matched the way every other spelling of a resource type is
-/// ([`resource_type_matches`]).
-pub fn resource_type_region_scope(resource_type: &str) -> &'static str {
-    let global = GLOBAL_SCOPE_RESOURCE_TYPES
-        .iter()
-        .any(|global| resource_type_matches(global, resource_type));
-    if global {
-        RESOURCE_REGION_SCOPE_GLOBAL
-    } else {
-        RESOURCE_REGION_SCOPE_REGIONAL
+        restrict_to_service_linked_shares,
     }
 }
 
@@ -2317,8 +2305,37 @@ pub const NON_SHAREABLE_RESOURCE_TYPE_MESSAGE: &str =
 /// of its resource field: a field that leads with the code (`subnet/subnet-1111`), one
 /// that nests it under another resource (`outpost/op-1/bucket/example`) and one that is
 /// the code alone (`catalog`) all name it. The two spellings are compared the way
-/// [`resource_type_matches`] compares them, because the owning service spells the code
-/// in an ARN the way it spells it there (`prefix-list`) rather than the way RAM
+/// [`arn_resource_type_matches`] compares them, because the owning service spells the
+/// code in an ARN the way it spells it there (`prefix-list`) rather than the way RAM
+/// publishes the type (`ec2:PrefixList`).
+/// The resource types RAM shares that the catalog read does not publish.
+///
+/// [`RESOURCE_TYPES`] is what `ListResourceTypes` publishes, and a share admits a resource
+/// of a type that read publishes. A service may nevertheless share one of its own
+/// resources THROUGH RAM while RAM's published list does not carry the type, and a custom
+/// billing view is one: the Billing service declares no operation that attaches a
+/// resource-based policy to a view, so the document its `GetResourcePolicy` reports is the
+/// one a RAM share instantiates on it
+/// ([`ComAmazonawsRamAmazonresourcesharingState::resource_policies`]) and the share is the
+/// only path that attaches it. A resource of a type named here is therefore admitted by
+/// [`is_shareable_resource_arn`], while the catalog read publishes exactly what RAM
+/// publishes and no customer managed permission can be created for it —
+/// [`resource_type_rejection`] reads the published catalog alone, because
+/// `CreatePermission$resourceType` "must match the display name of the resource (available
+/// in ListResourceTypes)".
+const SHAREABLE_UNPUBLISHED_RESOURCE_TYPES: &[&str] = &["billing:BillingView"];
+
+/// Whether `arn` names a resource of a type this service can share.
+///
+/// The types it can share are [`RESOURCE_TYPES`], the catalog `ListResourceTypes`
+/// reports, plus [`SHAREABLE_UNPUBLISHED_RESOURCE_TYPES`], each spelled
+/// `<service-code>:<resource-code>`. A resource's own ARN carries
+/// the service code in its service field, and the resource code as one of the segments
+/// of its resource field: a field that leads with the code (`subnet/subnet-1111`), one
+/// that nests it under another resource (`outpost/op-1/bucket/example`) and one that is
+/// the code alone (`catalog`) all name it. The two spellings are compared the way
+/// [`arn_resource_type_matches`] compares them, because the owning service spells the
+/// code in an ARN the way it spells it there (`prefix-list`) rather than the way RAM
 /// publishes the type (`ec2:PrefixList`).
 pub fn is_shareable_resource_arn(arn: &str) -> bool {
     let Some(service) = arn_service(arn) else {
@@ -2334,8 +2351,42 @@ pub fn is_shareable_resource_arn(arn: &str) -> bool {
             let candidate = format!("{service}:{segment}");
             RESOURCE_TYPES
                 .iter()
-                .any(|entry| resource_type_matches(entry.resource_type, &candidate))
+                .map(|entry| entry.resource_type)
+                .chain(SHAREABLE_UNPUBLISHED_RESOURCE_TYPES.iter().copied())
+                .any(|resource_type| arn_resource_type_matches(resource_type, &candidate))
         })
+}
+
+/// Whether `candidate`, a resource type read off a resource's own ARN, names the
+/// published resource type `published`.
+///
+/// Both spellings name one type, so they are compared the way [`resource_type_matches`]
+/// compares any two — and with the version suffix of a published resource code dropped as
+/// well. A service that publishes a later version of an earlier type carries the version
+/// in the name RAM publishes (`<code>v2`) while the resources of that type keep spelling
+/// the code in their ARNs without it, so an ARN matches the published type either way.
+fn arn_resource_type_matches(published: &str, candidate: &str) -> bool {
+    if resource_type_matches(published, candidate) {
+        return true;
+    }
+    resource_type_without_version_suffix(published)
+        .is_some_and(|unversioned| resource_type_matches(&unversioned, candidate))
+}
+
+/// `resource_type` with the version suffix of its resource code removed
+/// (`events:EventBusv2` -> `events:EventBus`), or `None` when the code carries none.
+///
+/// A version suffix is a `v` followed by digits at the end of the resource code, the form
+/// a service publishes a later version of a type under.
+fn resource_type_without_version_suffix(resource_type: &str) -> Option<String> {
+    let (service, code) = resource_type.split_once(':')?;
+    let digits = code.len() - code.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 {
+        return None;
+    }
+    let base = &code[..code.len() - digits];
+    let unversioned = base.strip_suffix(['v', 'V'])?;
+    (!unversioned.is_empty()).then(|| format!("{service}:{unversioned}"))
 }
 
 /// Why an entry of `resourceArns` is not usable as the ARN of a shareable resource, or

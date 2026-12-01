@@ -4,16 +4,16 @@
 //!
 //! The rule the rows below pin: every entry of the shareable-resource-type catalog
 //! describes one resource type this service can share, and describes it with exactly the
-//! members `ServiceNameAndResourceType` declares — the type's display name, the service
-//! code half of it as the service its resources belong to, and that type's Region scope —
-//! and with no member the shape does not declare.
+//! members the read carries — the type's display name, the service code half of it as the
+//! service its resources belong to, that type's Region scope and the service-linked-share
+//! restriction published for it — and with no member beyond them.
 //!
 //! The rows vary along what the rule generalises over:
 //!
 //! * WHICH type is read: every entry the catalog publishes, not only the cited ones, with
 //!   named rows for a type whose library publishes one permission, one whose library
-//!   publishes several, one whose library publishes none, a Regional type and a global
-//!   one;
+//!   publishes several, one whose library publishes a whole family, and types whose
+//!   resources name no Region in their own ARN;
 //! * HOW the entries are reached: one page per entry, a page of several, a page wider than
 //!   the catalog, and each `resourceRegionScope` filter — an entry is the same entry
 //!   however the read was paged or filtered;
@@ -33,9 +33,16 @@ use smithy_server_runtime::MultiServiceRouter;
 // Every suite in this crate calls the service the one way: through `tests/all/harness.rs`.
 use super::harness::*;
 
-/// The members RAM reports on every `ServiceNameAndResourceType`, from
-/// `smithy_query(query="shape",shape="ServiceNameAndResourceType")`.
-const ENTRY_MEMBERS: [&str; 3] = ["resourceType", "serviceName", "resourceRegionScope"];
+/// The members RAM reports on every `ServiceNameAndResourceType`: the three
+/// `smithy_query(query="shape",shape="ServiceNameAndResourceType")` declares, plus the
+/// one the wire carries that this service's model does not declare (see
+/// `src/ops/types/resource_type_wire.rs`).
+const ENTRY_MEMBERS: [&str; 4] = [
+    "resourceType",
+    "serviceName",
+    "resourceRegionScope",
+    "restrictToServiceLinkedShares",
+];
 
 async fn list_resource_types(router: &MultiServiceRouter, body: &Value) -> (u16, Value) {
     call(router, "POST", "/listresourcetypes", Some(body)).await
@@ -126,7 +133,7 @@ fn halves(resource_type: &str) -> (String, String) {
 }
 
 #[tokio::test]
-async fn every_published_entry_reports_all_three_members_of_its_resource_type() {
+async fn every_published_entry_reports_all_the_members_of_its_resource_type() {
     let router = emulator();
     let case = "the whole catalog";
     let reported = walk_catalog(&router, case, None, None).await;
@@ -181,50 +188,49 @@ async fn an_entry_reports_the_scope_of_the_type_whatever_its_library_publishes()
         .collect();
 
     // One row per shape a type's managed-permission library can take, each naming a type
-    // the issue did not cite: the library publishes one permission for it, several, or
-    // none at all — an entry describes the type the same way either way.
-    for (case, resource_type, publishes, scope) in [
+    // the issue did not cite: the library publishes one permission for it, several, or a
+    // whole family — an entry describes the type the same way either way, and the scope it
+    // reports is the type's own rather than a reading of its resources' ARN form.
+    for (case, resource_type, at_least, scope) in [
         (
-            "a type the library publishes a permission for",
+            "a type the library publishes one permission for",
             "fsx:Volume",
-            true,
+            1,
             RESOURCE_REGION_SCOPE_REGIONAL,
         ),
         (
             "a type the library publishes several permissions for",
             "glue:Database",
-            true,
+            2,
             RESOURCE_REGION_SCOPE_REGIONAL,
         ),
         (
-            "a type the library publishes no permission for",
-            "cloudtrail:EventDataStore",
-            false,
+            "a type the library publishes a family of permissions for",
+            "acm-pca:CertificateAuthority",
+            5,
             RESOURCE_REGION_SCOPE_REGIONAL,
         ),
         (
-            "a global type the library publishes no permission for",
-            "networkmanager:CoreNetwork",
-            false,
-            RESOURCE_REGION_SCOPE_GLOBAL,
-        ),
-        (
-            "a global type whose resources a permission does govern",
+            "a type whose resources name no Region in their own ARN, published REGIONAL",
             "ec2:IpamPool",
-            true,
-            RESOURCE_REGION_SCOPE_GLOBAL,
+            2,
+            RESOURCE_REGION_SCOPE_REGIONAL,
+        ),
+        (
+            "a second type whose resources name no Region in their own ARN",
+            "ec2:IpamResourceDiscovery",
+            1,
+            RESOURCE_REGION_SCOPE_REGIONAL,
         ),
     ] {
         let entry = by_name
             .get(resource_type)
             .unwrap_or_else(|| panic!("case {case:?}: the read must publish {resource_type:?}"));
         let published = published_permissions(resource_type);
-        assert_eq!(
-            published > 0,
-            publishes,
-            "case {case:?}: expected the library to publish {} permission for \
-             {resource_type:?}, it publishes {published}",
-            if publishes { "a" } else { "no" }
+        assert!(
+            published >= at_least,
+            "case {case:?}: expected the library to publish at least {at_least} permission(s) \
+             for {resource_type:?}, it publishes {published}"
         );
         assert_eq!(
             text(case, entry, "resourceRegionScope"),
@@ -240,7 +246,7 @@ async fn an_entry_reports_the_scope_of_the_type_whatever_its_library_publishes()
         assert_eq!(
             members,
             ENTRY_MEMBERS.into_iter().collect::<BTreeSet<&str>>(),
-            "case {case:?}: expected exactly the members the shape declares, got {entry:?}"
+            "case {case:?}: expected exactly the members the read carries, got {entry:?}"
         );
     }
 }
@@ -260,27 +266,40 @@ async fn an_entry_is_the_same_entry_however_the_read_is_paged_and_filtered() {
     );
 
     // A page per entry, a page of several, a page wider than the catalog, and each
-    // filter the model admits: the entries are the same objects every way.
-    for (case, max_results, scope) in [
-        ("one entry per page", Some(1), None),
-        ("seven entries per page", Some(7), None),
-        ("the whole catalog in one page", Some(500), None),
+    // filter the model admits: the entries are the same objects every way. The last
+    // column is whether the catalog publishes a type of that scope at all — the GLOBAL
+    // filter of a catalog that publishes every type as Regional reports no entry, and
+    // reporting one would be reporting a scope no entry carries.
+    for (case, max_results, scope, expect_entries) in [
+        ("one entry per page", Some(1), None, true),
+        ("seven entries per page", Some(7), None, true),
+        ("the whole catalog in one page", Some(500), None, true),
         (
             "the filter that keeps every scope",
             None,
             Some(RESOURCE_REGION_SCOPE_FILTER_ALL),
+            true,
         ),
-        ("the global scope, paged", Some(2), Some(RESOURCE_REGION_SCOPE_GLOBAL)),
+        (
+            "the global scope, paged",
+            Some(2),
+            Some(RESOURCE_REGION_SCOPE_GLOBAL),
+            false,
+        ),
         (
             "the regional scope, paged",
             Some(5),
             Some(RESOURCE_REGION_SCOPE_REGIONAL),
+            true,
         ),
     ] {
         let walked = walk_catalog(&router, case, max_results, scope).await;
-        assert!(
+        assert_eq!(
             !walked.is_empty(),
-            "case {case:?}: expected at least one entry"
+            expect_entries,
+            "case {case:?}: expected {} entry, got {}",
+            if expect_entries { "at least one" } else { "no" },
+            walked.len()
         );
         for entry in &walked {
             let name = text(case, entry, "resourceType");
