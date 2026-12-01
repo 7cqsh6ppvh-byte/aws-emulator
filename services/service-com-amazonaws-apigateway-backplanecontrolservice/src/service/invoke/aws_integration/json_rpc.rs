@@ -69,14 +69,24 @@ pub(super) struct JsonRpcApi {
     /// on that type's own wildcard (`stream/*`, `table/*`), which matches this one and not a
     /// bare `*` — so naming the type keeps both spellings of the grant in force.
     pub(super) resource_type: &'static str,
+    /// What this api's own ARNs separate the resource TYPE from the resource NAME with, which
+    /// is a fact of the service rather than of this plane: a path-shaped resource field writes
+    /// it as `/` (`table/{name}`, `stream/{name}`) and a colon-shaped one as `:`
+    /// (`stateMachine:{name}`).
+    ///
+    /// Read because an identity-based policy is written about the ARN form the SERVICE
+    /// publishes, so a grant only covers the call when the ARN this plane asks about is spelled
+    /// the way that service spells it.
+    pub(super) resource_delimiter: char,
     /// The members an input document names its resource in BY ARN, in the order a request
     /// narrows what it addresses: the first one the document carries names the resource
     /// outright, whichever of the api's resource types it is of.
     pub(super) arn_members: &'static [&'static str],
     /// The members an input document names its resource in BY NAME, each with the resource
     /// type that name is of — asked after the ARN members, because a request carrying both
-    /// addresses the ARN's resource. A name becomes the `{resource-type}/{name}` path of an
-    /// ARN in the call's own partition, Region and account.
+    /// addresses the ARN's resource. A name becomes the
+    /// `{resource-type}{delimiter}{name}` resource field of an ARN in the call's own
+    /// partition, Region and account ([`JsonRpcApi::resource_delimiter`]).
     pub(super) name_members: &'static [(&'static str, &'static str)],
     /// What this api's frontend names an AUTHORIZATION REFUSAL in the body's `__type`, or
     /// `None` where it names it by the bare error code ([`ACCESS_DENIED_TYPE`]).
@@ -92,7 +102,8 @@ pub(super) struct JsonRpcApi {
 /// Every AWS JSON-RPC api this data plane places an `AWS` integration's call against. The
 /// subdomain of the integration ARN picks one of them, so serving another service is one
 /// more entry here and nothing else.
-const SERVED: &[&JsonRpcApi] = &[&super::dynamodb::API, &super::kinesis::API];
+const SERVED: &[&JsonRpcApi] =
+    &[&super::dynamodb::API, &super::kinesis::API, &super::states::API];
 
 /// The status one of these apis refuses a call the caller may not make with: each declares
 /// `AccessDeniedException` a CLIENT error carrying no explicit `@httpError`, which the
@@ -183,11 +194,12 @@ impl Call {
             Addressed::Any => (self.api.resource_type, "*"),
         };
         format!(
-            "arn:{partition}:{namespace}:{region}:{account}:{resource_type}/{name}",
+            "arn:{partition}:{namespace}:{region}:{account}:{resource_type}{delimiter}{name}",
             partition = self.partition,
             namespace = self.api.subdomain,
             region = self.region,
             account = ::emulator_server::EMULATOR_ACCOUNT_ID,
+            delimiter = self.api.resource_delimiter,
         )
     }
 

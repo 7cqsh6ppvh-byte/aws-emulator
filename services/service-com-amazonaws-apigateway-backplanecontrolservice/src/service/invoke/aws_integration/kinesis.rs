@@ -25,7 +25,8 @@ const KINESIS_SUBDOMAIN: &str = "kinesis";
 /// * `resource_type` is the resource field of a stream ARN, whose published form this model
 ///   states as the `@pattern` of `StreamARN`
 ///   (`^arn:aws.*:kinesis:.*:\d{12}:stream/\S+$`, `smithy_query(query="shape",
-///   shape="StreamARN")`);
+///   shape="StreamARN")`), and `resource_delimiter` the `/` that same pattern separates the
+///   type from the name with;
 /// * `arn_members` are the members an input names its resource in by ARN, in the order a
 ///   request narrows what it addresses: `ResourceARN` (the tagging and resource-policy
 ///   operations), `ChannelARN`, `ConsumerARN` (a registered consumer, its own resource type)
@@ -42,6 +43,7 @@ pub(super) const API: JsonRpcApi = JsonRpcApi {
     target_prefix: "Kinesis_20131202",
     media_type: "application/x-amz-json-1.1",
     resource_type: "stream",
+    resource_delimiter: '/',
     arn_members: &["ResourceARN", "ChannelARN", "ConsumerARN", "StreamARN"],
     name_members: &[("StreamName", "stream"), ("ChannelName", "channel")],
     access_denied_type: None,

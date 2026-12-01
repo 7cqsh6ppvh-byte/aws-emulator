@@ -216,6 +216,27 @@ pub(crate) fn gateway_with_dynamodb_iam_and_logs() -> Gateway {
     gateway
 }
 
+/// One emulator with this service, AWS Step Functions and AWS IAM mounted on ONE shared
+/// engine.
+///
+/// An `AWS` integration whose `uri` names a workflow action makes that call against the service
+/// that OWNS the state machine, in process, under the role its `credentials` names — so a suite
+/// that drives such an integration needs the workflow service to answer the call and to report
+/// the execution it started, and IAM to hold the role whose policies decide whether the call is
+/// made. Built on the one constructor above, so this service is mounted and the router
+/// configured exactly once in this target.
+pub(crate) fn gateway_with_sfn_and_iam() -> Gateway {
+    let mut gateway = Gateway::new();
+    let engine = Arc::clone(&gateway.engine);
+    gateway.router.register_service(
+        service_com_amazonaws_sfn_awsstepfunctions::EmulatedService::new(Arc::clone(&engine)),
+    );
+    gateway.router.register_service(
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::EmulatedService::new(engine),
+    );
+    gateway
+}
+
 /// One emulator with this service, Amazon SNS, Amazon SQS and IAM mounted on ONE shared
 /// engine.
 ///

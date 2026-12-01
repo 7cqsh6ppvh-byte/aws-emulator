@@ -25,8 +25,8 @@
 //! * EVERY AWS JSON-RPC API, whose operation the `action` form names and whose inputs the
 //!   integration request carries in its BODY, as that protocol's wire form does — one rule
 //!   over the wire facts each such api's own model publishes ([`json_rpc`]), rather than a
-//!   reading per service: the table api ([`dynamodb`]) and the data-stream api
-//!   ([`kinesis`]);
+//!   reading per service: the table api ([`dynamodb`]), the data-stream api
+//!   ([`kinesis`]) and the workflow api ([`states`]);
 //! * AMAZON SNS, whose actions the `action` form names and whose parameters the integration
 //!   request then carries as its own query api's wire form does ([`sns`]) — the `path` form
 //!   of a `uri` naming it addresses that api's root, which is where every action of it is
@@ -129,6 +129,7 @@ mod lambda;
 mod query_form;
 mod sns;
 mod sqs;
+mod states;
 
 /// The integration type whose `uri` names an AWS service action: `AWS`, "for integrating
 /// the API method request with an AWS service action" (`IntegrationType`). `AWS_PROXY` is
