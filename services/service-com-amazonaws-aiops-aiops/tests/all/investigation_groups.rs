@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_aiops_aiops::state::{
-    AWS_OWNED_KEY_TYPE, MAX_COLLECTION_ENTRIES, MAX_INVESTIGATION_GROUPS, MAX_TAGS,
+    AWS_OWNED_KEY_TYPE, DEFAULT_CLOUD_TRAIL_EVENT_HISTORY_ENABLED, MAX_COLLECTION_ENTRIES,
+    MAX_INVESTIGATION_GROUPS, MAX_TAGS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -713,15 +714,29 @@ async fn update_replaces_only_the_members_the_request_carries() {
              so it must survive: was {before:?} now {after:?}"
         );
         let patched = patch.as_object().expect("an object patch");
-        for member in ["roleArn", "isCloudTrailEventHistoryEnabled"] {
-            if !patched.contains_key(member) {
-                assert_eq!(
-                    after.get(member),
-                    before.get(member),
-                    "case {patch}: {member} was not patched, so it must survive"
-                );
-            }
+        // `roleArn`'s documentation states nothing about what the service does when the
+        // request omits it, so an update that does not name it keeps the stored role.
+        if !patched.contains_key("roleArn") {
+            assert_eq!(
+                after.get("roleArn"),
+                before.get("roleArn"),
+                "case {patch}: roleArn was not patched, so it must survive"
+            );
         }
+        // `isCloudTrailEventHistoryEnabled` DOES document what the service does when
+        // the request omits it ("The default is true."), so an update that does not
+        // name it stores that documented value rather than keeping the stored one;
+        // `tests/all/cloud_trail_event_history_default.rs` spans that rule.
+        let expected_cloud_trail = patched
+            .get("isCloudTrailEventHistoryEnabled")
+            .cloned()
+            .unwrap_or_else(|| json!(DEFAULT_CLOUD_TRAIL_EVENT_HISTORY_ENABLED));
+        assert_eq!(
+            after.get("isCloudTrailEventHistoryEnabled"),
+            Some(&expected_cloud_trail),
+            "case {patch}: expected isCloudTrailEventHistoryEnabled \
+             {expected_cloud_trail} after the update, got {after:?}"
+        );
 
         // The update is recorded: `lastModifiedAt` advances past what the read before
         // it reported, and is never earlier than `createdAt`.

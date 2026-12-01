@@ -115,11 +115,24 @@ pub(super) async fn settle_rolling_updates(
                 stack.record_rolling_update_start(&plan.logical_id, &found, desired_capacity);
                 let signals = stack.recorded_signals(&plan.logical_id);
                 let withheld = stack.withholds_group_launch(&plan.physical_resource_id);
-                stack
+                let step = stack
                     .open_rolling_updates()
                     .into_iter()
                     .find(|open| open.logical_id == plan.logical_id)
-                    .map(|open| open.next_step(&reported, &signals, withheld, now))
+                    .map(|open| open.next_step(&reported, &signals, withheld, now));
+                // A batch is CLAIMED in the very lock its step was decided in, before the
+                // lock is released and before any call: a pass of this module runs beside
+                // every other one (every operation that reports a stack's progress drives
+                // one), so a claim taken any later leaves a window in which a second pass
+                // decides a batch of its own over the same group — and two batches taken out
+                // of service at once breach the floor the policy states, whatever
+                // `MaxBatchSize` is. With the claim recorded here, the next pass reads a
+                // batch in flight ([`RollingUpdate::next_step`]) and holds.
+                if let Some(BatchStep::Replace(batch)) = step.as_ref() {
+                    stack.withhold_group_launch(&plan.physical_resource_id);
+                    stack.record_rolling_update_batch(&plan.logical_id, batch.clone(), now);
+                }
+                step
             };
             let Some(step) = decided else {
                 continue;
@@ -129,29 +142,13 @@ pub(super) async fn settle_rolling_updates(
                 // pass asks the owning service again.
                 BatchStep::Hold => {}
                 BatchStep::Replace(batch) => {
-                    // CLAIMED first, under one lock and before any call: the batch this pass is
-                    // about to take out of service, and the hold on the group's launches that
-                    // keeps their replacements from being launched before them. A pass of this
-                    // module runs beside every other one, and a batch two of them both decided
-                    // would take more instances out of service than `MaxBatchSize` allows
-                    // ([`crate::state::StoredStack::record_rolling_update_batch`]).
-                    {
-                        let mut store = state.lock();
-                        let Some(stack) = store.resolve_mut(region, &stack_id) else {
-                            continue;
-                        };
-                        stack.withhold_group_launch(&plan.physical_resource_id);
-                        stack.record_rolling_update_batch(
-                            &plan.logical_id,
-                            batch.clone(),
-                            SystemTime::now(),
-                        );
-                    }
-                    // The group is held back from LAUNCHING before anything is terminated, so
-                    // the batch's instances leave service before their replacements are
-                    // launched — which is what the dip a reader of the group sees is. Every
-                    // call is made with the store RELEASED, exactly as every other call this
-                    // module makes.
+                    // The batch and the hold on the group's launches were CLAIMED above, in
+                    // the lock the step was decided in, so no second pass can be between the
+                    // two halves of this one. The group is held back from LAUNCHING before
+                    // anything is terminated, so the batch's instances leave service before
+                    // their replacements are launched — which is what the dip a reader of the
+                    // group sees is. Every call is made with the store RELEASED, exactly as
+                    // every other call this module makes.
                     //
                     // A call that is refused gives the CLAIM back, so the next pass asks for the
                     // same batch again. The hold on the group's launches stays recorded either

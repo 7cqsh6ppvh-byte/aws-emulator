@@ -295,12 +295,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // states what the service does when the parameter is omitted, in which case the
         // write stores that documented value — the member says what an omission means,
         // so an omission is an instruction like any other. `roleArn`,
-        // `tagKeyBoundaries`, `chatbotNotificationChannel`,
-        // `isCloudTrailEventHistoryEnabled` and `crossAccountConfigurations` each
-        // document only what naming them does, so omitting them changes nothing; the
-        // one member of this request that documents its omission is
-        // `encryptionConfiguration`, handled below. `name` is not updatable — the model
-        // does not accept it here — so the group keeps the name it was created with.
+        // `tagKeyBoundaries`, `chatbotNotificationChannel` and
+        // `crossAccountConfigurations` each document only what naming them does, so
+        // omitting them changes nothing; the two members of this request that document
+        // their omission are `encryptionConfiguration` and
+        // `isCloudTrailEventHistoryEnabled`, both handled below through the value
+        // `crate::state` owns for them, which is the value the create stores for the
+        // same omission. `name` is not updatable — the model does not accept it here —
+        // so the group keeps the name it was created with.
         if let Some(role_arn) = input.role_arn {
             group.role_arn = role_arn;
         }
@@ -324,9 +326,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             group.chatbot_notification_channel =
                 chatbot_notification_channel.into_iter().collect();
         }
-        if let Some(enabled) = input.is_cloud_trail_event_history_enabled {
-            group.is_cloud_trail_event_history_enabled = Some(enabled);
-        }
+        // `isCloudTrailEventHistoryEnabled` documents what the service does when the
+        // request omits it — "The default is true." — so EVERY write of this group
+        // stores the value the request named, or that documented default when it named
+        // none (`crate::state::DEFAULT_CLOUD_TRAIL_EVENT_HISTORY_ENABLED`, the same
+        // constant the create applies): this writer and the create cannot disagree
+        // about what an omitted member means.
+        group.is_cloud_trail_event_history_enabled = Some(
+            input
+                .is_cloud_trail_event_history_enabled
+                .unwrap_or(crate::state::DEFAULT_CLOUD_TRAIL_EVENT_HISTORY_ENABLED),
+        );
         if let Some(cross_account_configurations) = input.cross_account_configurations {
             group.cross_account_configurations = cross_account_configurations;
         }

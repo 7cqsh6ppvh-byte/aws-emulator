@@ -699,3 +699,120 @@ async fn a_replacement_cancelled_mid_batch_leaves_the_group_able_to_launch_again
          got {serving:?} against the original {originals:?}"
     );
 }
+
+/// The row the CONCURRENTLY WATCHED replacement is driven on: the floor leaves the group
+/// nothing to spare, so every batch has to launch before it terminates — the shape where a
+/// second batch taken out of service at the same time as the first is visible as a group below
+/// the floor its policy states.
+const CONCURRENTLY_WATCHED: Row = Row {
+    case: "a replacement watched by several clients at once",
+    stack: "rolling-pacing-concurrent-readers",
+    desired: 2,
+    max_size: 3,
+    max_batch_size: 1,
+    min_instances_in_service: 2,
+    wait_on_signals: true,
+    batch: 1,
+    working: 3,
+    batches: 2,
+};
+
+/// How many clients report the stack's progress at the same instant in the case below: more
+/// than one, which is all the rule needs, and few enough that each round of looks is one round
+/// of the replacement's own passes.
+const CONCURRENT_READERS: usize = 4;
+
+/// RULE, held under concurrency: the pacing belongs to the REPLACEMENT, not to the client
+/// watching it. Every operation that reports a stack's progress drives a pass of the
+/// replacement, so several clients reporting it at once decide steps over one group — and the
+/// floor the policy states holds whatever that number is, because a batch one pass has taken is
+/// a batch the next pass sees. Two passes each taking a batch of their own would put the group
+/// below `MinInstancesInService` while `MaxBatchSize` is 1, which is what this case would see.
+#[tokio::test]
+async fn the_floor_holds_while_several_clients_report_the_stacks_progress_at_once() {
+    let row = &CONCURRENTLY_WATCHED;
+    let case = row.case;
+    let router = router();
+    let (group, originals) = deployed(&router, row).await;
+
+    cfn(
+        &router,
+        "UpdateStack",
+        &[
+            ("StackName", row.stack),
+            ("TemplateBody", row.template("2").as_str()),
+        ],
+    )
+    .await;
+
+    let deadline = Instant::now() + DEADLINE;
+    let mut counts: Vec<usize> = Vec::new();
+    let mut signalled: BTreeSet<String> = BTreeSet::new();
+    let settled_at = loop {
+        // Several clients report the stack at the same instant, which is several passes of the
+        // one replacement deciding what the group owes.
+        let (first, second, third, fourth) = tokio::join!(
+            stack_status(&router, row.stack),
+            stack_status(&router, row.stack),
+            stack_status(&router, row.stack),
+            stack_status(&router, row.stack),
+        );
+        let reported = [first, second, third, fourth];
+        assert_eq!(
+            reported.len(),
+            CONCURRENT_READERS,
+            "case {case:?}: expected {CONCURRENT_READERS} reports per round, got {reported:?}"
+        );
+
+        let serving = in_service(&router, &group).await;
+        counts.push(serving.len());
+        for instance_id in serving.difference(&originals) {
+            if signalled.insert(instance_id.clone()) {
+                signal(&router, row.stack, instance_id).await;
+            }
+        }
+        if let Some(status) = reported.iter().find(|status| settled(status)) {
+            break status.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the update never settled: it is {reported:?} after the in-service \
+             counts {counts:?}, with the failures {:?}",
+            failed_events(&router, row.stack).await
+        );
+        tokio::time::sleep(POLL).await;
+    };
+
+    assert_eq!(
+        settled_at, "UPDATE_COMPLETE",
+        "case {case:?}: expected the paced replacement to complete, got {settled_at:?} after \
+         the in-service counts {counts:?}, with the failures {:?}",
+        failed_events(&router, row.stack).await
+    );
+    // The floor is the whole of this case: whatever the looks caught, none of them may have
+    // found the group below the capacity the batch its policy allows leaves — which is also at
+    // or above the `MinInstancesInService` the policy states.
+    let floor = counts.iter().copied().min().unwrap_or(row.working);
+    assert!(
+        floor >= row.dipped_to(),
+        "case {case:?}: expected the group never to be taken below {} in-service instance(s) — \
+         the {} it works at less the batch of {} — got {floor} ({counts:?})",
+        row.dipped_to(),
+        row.working,
+        row.batch
+    );
+    assert!(
+        floor >= row.min_instances_in_service,
+        "case {case:?}: expected the group never to be taken below the \
+         MinInstancesInService of {}, got {floor} ({counts:?})",
+        row.min_instances_in_service
+    );
+    // And the replacement really ran: every instance of the earlier configuration is gone and
+    // the group is back to the capacity it was declared with.
+    let serving = wait_for_capacity(&router, case, &group, row.desired).await;
+    assert!(
+        serving.is_disjoint(&originals),
+        "case {case:?}: expected every instance of the earlier configuration replaced, got \
+         {serving:?} against the original {originals:?}"
+    );
+}

@@ -83,9 +83,12 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// of 90 days is used."
 pub const DEFAULT_RETENTION_IN_DAYS: i64 = 90;
 
-/// Applied when `CreateInvestigationGroup` omits `isCloudTrailEventHistoryEnabled`.
+/// Applied by EVERY write of an investigation group whose request omits
+/// `isCloudTrailEventHistoryEnabled` — the create and the update alike, so the two
+/// writers of the member cannot disagree about what an omission means.
 ///
-/// From that member's own documentation: "The default is true."
+/// From that member's own documentation, on `CreateInvestigationGroup`'s input and on
+/// `UpdateInvestigationGroup`'s: "The default is true."
 pub const DEFAULT_CLOUD_TRAIL_EVENT_HISTORY_ENABLED: bool = true;
 
 // ---------------------------------------------------------------------------

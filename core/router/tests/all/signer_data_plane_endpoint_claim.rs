@@ -90,7 +90,9 @@ fn authorization(signing_name: &str) -> String {
     )
 }
 
-/// A signing-profile version ARN of this emulator's own account (`Arn`, length 20..2048).
+/// A signing-profile version ARN of this emulator's own account (`Arn`, length 20..2048),
+/// shaped as the control plane writes one. These rows need a well-formed value and no resource
+/// behind it: nothing of a claim decision reads the store.
 fn profile_version_arn() -> String {
     engine::emulator_arn("signer", REGION, "/signing-profiles/Claim_Probe/v1")
 }
@@ -100,8 +102,8 @@ fn job_arn() -> String {
     engine::emulator_arn("signer", REGION, "/signing-jobs/claim-probe")
 }
 
-/// The `GET /revocations` query string: every one of the five `@required` `@httpQuery`
-/// members of `GetRevocationStatus`.
+/// The `GET /revocations` query string: every one of the five `@required` `@httpQuery` members
+/// of `GetRevocationStatus`.
 fn revocations_query() -> String {
     format!(
         "{MODELLED_PATH}?signatureTimestamp={SIGNATURE_TIMESTAMP}&platformId={PLATFORM}\
