@@ -1,31 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a target is handed when its `InputTransformer` renders TEXT rather than a
-//! JSON document — end to end over the wire (`awsJson1_1`, `POST /` with
-//! `X-Amz-Target: AWSEvents.<Operation>`) through the real `MultiServiceRouter`
-//! with Amazon SNS and Amazon SQS on the same engine, so the rendering is read
-//! where a consumer reads it: as the notification's `Message` on the queue
-//! subscribed to the rule's topic target, and as the body on a queue target.
+//! What a target is handed when its `InputTransformer` renders the JSON STRING a
+//! message is written as rather than an object or an array — end to end over the
+//! wire (`awsJson1_1`, `POST /` with `X-Amz-Target: AWSEvents.<Operation>`) through
+//! the real `MultiServiceRouter` with Amazon SNS and Amazon SQS on the same engine,
+//! so the rendering is read where a consumer reads it: as the notification's
+//! `Message` on the queue subscribed to the rule's topic target, and as the body on
+//! a queue target.
 //!
-//! The RULE asserted here: `InputTemplate` is "the input template where you
-//! specify placeholders that will be filled with the values of the keys from
-//! `InputPathsMap`" (`InputTransformer$InputTemplate`), a plain 1..8192 string,
-//! and the one restriction the member states it states for ONE kind of template —
-//! "if `InputTemplate` is a JSON object (surrounded by curly braces) … the
-//! placeholder cannot be used as an object key". So a template that OPENS a JSON
-//! object or array is a document with holes in it and has to state one, while
-//! every other template — the member's own example `<instance> is in state
-//! <status>`, a quoted string, text over as many lines as the caller wrote it on —
-//! is TEXT: `PutTargets` stores it, and what it renders is handed to the target as
-//! the message it reads as. Only an input that PROMISED a document and does not
-//! render one is refused at delivery and dead-lettered
-//! (`tests/all/transformed_input_is_json.rs` is the suite for that half).
+//! The RULE asserted here: an `InputTemplate` "can also be valid JSON with varibles
+//! in quotes or out" (`InputTransformer$InputTemplate`), so a message is a template
+//! as the QUOTED string it is — and what that template renders is its own
+//! characters, with each placeholder standing for the TEXT its value reads as,
+//! delivered to the target as the message it reads as. A template that states no
+//! JSON document at all is refused where the target is configured, and never
+//! reaches a delivery
+//! (`tests/all/input_template_states_a_json_document.rs` is the suite for that
+//! half). Only an input that PROMISED a document and does not render one is refused
+//! at delivery and dead-lettered (`tests/all/transformed_input_is_json.rs` is the
+//! suite for that one).
 //!
 //! The tables span the class rather than the one recorded case: the rows differ
-//! along the FORM of the template (a bare sentence, a quoted string, a structured
-//! object), along how many LINES it is written over, along how many placeholders
-//! it carries and WHERE they stand, and along the kind of target the rendering is
-//! handed to (a topic read through its subscription, a queue read directly).
+//! along the FORM of the template (a quoted string, a structured object), along how
+//! many LINES the message is written over, along how many placeholders it carries
+//! and WHERE they stand, and along the kind of target the rendering is handed to (a
+//! topic read through its subscription, a queue read directly).
 //!
 //! The harness (the router with EventBridge, Amazon SNS, Amazon SQS and the other
 //! services a target lives in on one engine, and the queue, topic and rule
@@ -104,43 +103,38 @@ struct Row {
 }
 
 /// The rows both tests below drive: every FORM of template a transformation
-/// renders, text and structured alike.
+/// renders, the quoted string a message is written as and the structured document
+/// alike.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            // The member's own example of a template: a sentence with the
-            // placeholders in it.
-            case: "a bare sentence",
-            template: "order <order> taken",
-            rendered: || format!("order {ORDER} taken"),
+            // The member's own example of a message, as the JSON string a
+            // template states it with: the placeholders stand for the text their
+            // values read as, and the quotes the template writes around its own
+            // text are characters the target receives.
+            case: "a quoted message",
+            template: "\"order <order> taken\"",
+            rendered: || format!("\"order {ORDER} taken\""),
         },
         Row {
             // The multi-line message a notification is written as: the break
-            // between the lines is a character of the template, so it is a
-            // character of what the target is handed.
-            case: "a bare template written over two lines",
-            template: "line one <order>\nline two",
-            rendered: || format!("line one {ORDER}\nline two"),
+            // between the lines is escaped as a JSON string literal carries it,
+            // and those two characters are the characters the target receives.
+            case: "a quoted message written over two lines",
+            template: "\"line one <order>\\nline two\"",
+            rendered: || format!("\"line one {ORDER}\\nline two\""),
         },
         Row {
-            case: "a bare template over three lines carrying two placeholders",
-            template: "Order: <order>\nAmount: <amount>\n--",
-            rendered: || format!("Order: {ORDER}\nAmount: {AMOUNT}\n--"),
+            case: "a quoted message over three lines carrying two placeholders",
+            template: "\"Order: <order>\\nAmount: <amount>\\n--\"",
+            rendered: || format!("\"Order: {ORDER}\\nAmount: {AMOUNT}\\n--\""),
         },
         Row {
-            // A quoted template is text too: nothing of it opens a JSON
-            // structure, so the quotes it writes around its own text are
-            // characters the target receives.
-            case: "a quoted string written over two lines",
-            template: "\"line one <order>\nline two\"",
-            rendered: || format!("\"line one {ORDER}\nline two\""),
-        },
-        Row {
-            // A placeholder EventBridge fills from the DELIVERY stands in text
-            // as it stands in a document.
-            case: "text carrying a placeholder of the reserved namespace",
-            template: "<aws.events.rule-name> saw <order>",
-            rendered: || format!("{RULE} saw {ORDER}"),
+            // A placeholder EventBridge fills from the DELIVERY stands in a
+            // message as it stands in a document.
+            case: "a message carrying a placeholder of the reserved namespace",
+            template: "\"<aws.events.rule-name> saw <order>\"",
+            rendered: || format!("\"{RULE} saw {ORDER}\""),
         },
         Row {
             // The contrast: a template that OPENS an object states a document,

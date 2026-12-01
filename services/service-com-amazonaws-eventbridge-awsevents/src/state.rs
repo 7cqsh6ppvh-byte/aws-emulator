@@ -4773,10 +4773,13 @@ pub fn parse_event_envelope(event: &str) -> Result<::serde_json::Value, String> 
 /// * `InputTransformer` — `InputPathsMap`, "a map of JSON paths to be extracted
 ///   from the event", together with `InputTemplate`, the text in which "you
 ///   specify placeholders that will be filled with the values of the keys from
-///   `InputPathsMap`", each placeholder written `<key>`. The template is
-///   delivered as it renders: one that opens a JSON value carries its
-///   placeholders "in quotes or out", and any other template is text
-///   (`"<instance> is in state <status>"`).
+///   `InputPathsMap`", each placeholder written `<key>`. The template "can also
+///   be valid JSON with varibles in quotes or out", which is what every template
+///   has to be: it states a JSON document once each placeholder stands for what
+///   it will be filled with, so an object or array carrying placeholders, a
+///   quoted string (`"\"<instance> is in state <status>\""`) and a bare
+///   placeholder are templates, and bare unquoted text is none. It is delivered
+///   as it renders.
 ///
 /// A path is evaluated through the ONE bounded reader of a caller-supplied JSON
 /// path (`service_common::json_reference_path`), in its SELECTION form: a path

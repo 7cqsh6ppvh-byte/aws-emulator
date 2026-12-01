@@ -2769,14 +2769,13 @@ fn invalid_input_refusal(body: &str) -> Option<crate::state::InvocationOutcome> 
 /// A target's `Input` is "valid JSON text passed to the target" and an `InputPath`
 /// selects part of the event, whose JSON text is a document by construction: both
 /// promise one. An `InputTransformer` promises what its TEMPLATE states
-/// ([`crate::state::input_transform::states_a_json_document`]): a template that
-/// opens a JSON object or array, or quotes a string, is a document with holes in it
-/// and so renders one — unless a value spliced into it breaks the JSON it was
-/// written as, which is the rendering that is dead-lettered. A template that states
-/// NO document is plain TEXT (`"<instance> is in state <status>"` is the member's
-/// own example), and text is what it renders: nothing promised a document, so
-/// nothing is refused for not being one and the target is handed the message the
-/// template reads as.
+/// ([`crate::state::input_transform::states_a_json_document`]), and every template a
+/// target carries states a document — one that states none is refused where the target
+/// is CONFIGURED, before it is ever delivered through
+/// (`crate::state::request_validation`) — so a transformer promises one too: the
+/// document its template is with holes in it. What is NOT promised is that a RENDERING
+/// is one, because a value spliced into the template can break the JSON it was written
+/// as, and that rendering is the one dead-lettered here.
 fn promises_a_json_document(target: &CompiledTarget) -> bool {
     match &target.transformer {
         Some(transformer) => {

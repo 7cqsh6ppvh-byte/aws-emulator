@@ -216,10 +216,10 @@ pub fn by_input_path(path: &str, event: &Value) -> Result<String, String> {
 ///   nothing and re-quotes nothing: `{"o": "<order>"}` renders the selected
 ///   object's compact JSON between the template's own quote characters, so the
 ///   rendering is no JSON document at all;
-/// * a PLAIN-TEXT one — a sentence, and the quoted string a sentence is written
-///   as (`"<instance> is in state <status>"`) — is text, so every placeholder in
-///   it carries that same reading as TEXT and NOTHING is escaped for the text
-///   around it.
+/// * a QUOTED-STRING one — the JSON string a message is written as
+///   (`"<instance> is in state <status>"`) — carries TEXT between its own quote
+///   characters, so every placeholder in it carries that same reading as TEXT and
+///   NOTHING is escaped for the text around it.
 ///
 /// So a template splicing a value that carries a quote or a newline into its own
 /// text, and one splicing a whole document into one of its own strings, render
@@ -338,13 +338,13 @@ impl Scan {
     /// the template's own string literals, and what lands inside such a literal is
     /// written as that literal carries it ([`escaped_for_a_string`]).
     ///
-    /// Every other template is PLAIN TEXT — a sentence, and the quoted string a
-    /// sentence is written as to make its rendering a JSON document — so the
-    /// template's own characters are delivered as written, a placeholder in it
-    /// stands for the characters its value reads as ([`text`]) and NOTHING is
-    /// escaped for the text around it: a value carrying a quote or a newline
-    /// renders exactly those characters, which is what can leave such a rendering
-    /// no JSON document at all ([`render`] states what becomes of one).
+    /// Every other template a target may carry is the QUOTED STRING a message is
+    /// written as ([`not_a_json_document`] refuses the rest where the target is
+    /// configured) — so the template's own characters are delivered as written, a
+    /// placeholder in it stands for the characters its value reads as ([`text`])
+    /// and NOTHING is escaped for the text around it: a value carrying a quote or
+    /// a newline renders exactly those characters, which is what can leave such a
+    /// rendering no JSON document at all ([`render`] states what becomes of one).
     fn of(template: &str) -> Self {
         Self {
             structured: template.trim_start().starts_with(['{', '[']),
@@ -480,76 +480,90 @@ pub fn unfilled_placeholder<'a>(
 /// every fill stands in the place of.
 const A_PLACEHOLDERS_VALUE: &str = "null";
 
-/// Whether `template` states a JSON document: whether it is one once every
-/// placeholder stands for what it will be filled with.
+/// `template` as a JSON PARSER reads it: every placeholder replaced by what it
+/// stands for, so what is left is the document the template states.
 ///
-/// What an `InputTransformer` delivers is the JSON text a target is handed, and a
-/// template is that document with holes in it: a placeholder standing where a
-/// value does will be filled with a value, and one standing inside a string
-/// literal with characters of that string. So the template is read with each
-/// placeholder replaced by what it stands for — a JSON value where a value
-/// stands, nothing inside a structured template's own string literal — and what
-/// is left must parse. A template that is nothing but one placeholder states a
-/// document (`<aws.events.event.json>` is the event), an object or array with
-/// placeholders in it states one, a quoted string states the string it is, and a
-/// bare unquoted sentence states none.
-///
-/// The walk stands where [`render`]'s does ([`Scan`]), so this reads the same
-/// placeholders a rendering fills and judges the same template the delivery will
-/// build. What it judges is the template's own FORM: a template that states a
-/// document can still RENDER text that is not one, because what a placeholder
-/// carries is a value the event supplies rather than the `null` read here — that
-/// half is charged at delivery time, where such an input is dead-lettered rather
-/// than handed over (`crate::ops::put_events`).
-///
-/// A template that states NO document is not refused for it: it is one of the two
-/// kinds of template there are ([`is_a_renderable_template`]), the plain TEXT a
-/// transformation renders as written, and this is the question of WHICH kind a
-/// template is.
-pub fn states_a_json_document(template: &str) -> bool {
+/// A placeholder standing where a JSON value does will be filled with a value, so
+/// it reads as one ([`A_PLACEHOLDERS_VALUE`]); one standing inside a string
+/// literal will be filled with characters of that string, so it reads as no
+/// characters at all. The walk stands where [`render`]'s does ([`Scan`]), so this
+/// reads the SAME placeholders a rendering fills and judges the same template the
+/// delivery will build.
+fn as_a_parser_reads_it(template: &str) -> String {
     let mut scan = Scan::of(template);
-    let mut neutral = String::with_capacity(template.len());
+    let mut read = String::with_capacity(template.len());
     let mut rest = template;
     while !rest.is_empty() {
         if let Some((_, tail)) = placeholder(rest).filter(|_| !scan.escaped()) {
             if !scan.in_string() {
-                neutral.push_str(A_PLACEHOLDERS_VALUE);
+                read.push_str(A_PLACEHOLDERS_VALUE);
             }
             rest = tail;
             continue;
         }
         let character = rest.chars().next().unwrap_or_default();
         scan.advance(character);
-        neutral.push(character);
+        read.push(character);
         rest = &rest[character.len_utf8()..];
     }
-    ::serde_json::from_str::<Value>(neutral.trim()).is_ok()
+    read
 }
 
-/// Whether `template` is one EventBridge renders at all.
+/// The most characters of the text it read a parser's account quotes.
 ///
-/// `InputTemplate` is "the input template where you specify placeholders that
-/// will be filled with the values of the keys from `InputPathsMap`"
-/// (`InputTransformer$InputTemplate`) — a plain 1..8192 string rather than a JSON
-/// document — and the ONE restriction the member states is stated for ONE kind of
-/// template: "if `InputTemplate` is a JSON object (surrounded by curly braces) …
-/// the placeholder cannot be used as an object key". So a template that OPENS a
-/// JSON structure is a document with holes in it and has to state one
-/// ([`states_a_json_document`]) — a placeholder standing where a key does, or a
-/// structure never closed, states none — while every other template is TEXT the
-/// transformation renders as written, over as many lines as the caller wrote it
-/// on, and the member admits it whatever it says.
+/// An `InputTemplate` is modelled at 8192 characters, and what the account is FOR is where
+/// the reading stopped: the head of the text and how much of it was left out answer that,
+/// so a caller reads its own template back bounded rather than in full
+/// ([`quoted_source`]).
+const MAX_QUOTED_SOURCE_CHARS: usize = 500;
+
+/// The text `read` as a parser's account quotes it: between quote characters, with the
+/// characters past [`MAX_QUOTED_SOURCE_CHARS`] left out and counted.
+fn quoted_source(read: &str) -> String {
+    let kept: String = read.chars().take(MAX_QUOTED_SOURCE_CHARS).collect();
+    let left_out = read.chars().count() - kept.chars().count();
+    if left_out == 0 {
+        return format!("\"{kept}\"");
+    }
+    format!("\"{kept}\"[truncated {left_out} chars]")
+}
+
+/// Why `template` states no JSON document — the parser's own account of the text it read
+/// and where in it the reading stopped — or `None` when it states one.
 ///
-/// What such a rendering is then worth to the target is the DELIVERY's business,
-/// where an input the target cannot be handed fails that invocation
-/// (`crate::ops::put_events`), not this operation's: a template is refused for
-/// being no template rather than for the payload one event will render through it.
-pub fn is_a_renderable_template(template: &str) -> bool {
-    !Scan::of(template).structured() || states_a_json_document(template)
+/// What an `InputTransformer` delivers is the JSON text a target is handed, and a
+/// template is that document with holes in it ([`as_a_parser_reads_it`]): an
+/// object or array carrying placeholders states one, a QUOTED string states the
+/// string it is, a template that is nothing but one placeholder states the value
+/// that placeholder will carry (`<aws.events.event.json>` is the event), and a
+/// bare unquoted sentence, a structure never closed, a placeholder standing where
+/// an object's KEY does and a raw line break inside a string literal state none.
+///
+/// The account is the parser's, so a caller reads WHERE its template stopped
+/// being a document: the text that was read, bounded ([`quoted_source`]), and the line
+/// and column the reading stopped at, which is how the service words this refusal. Only
+/// the FORM is judged here — a template that states a document can still RENDER text that
+/// is not one, because a placeholder carries the value the event supplies rather
+/// than the one read here, and that half is charged at delivery time, where such
+/// an input is dead-lettered rather than handed over (`crate::ops::put_events`).
+pub fn not_a_json_document(template: &str) -> Option<String> {
+    let read = as_a_parser_reads_it(template);
+    let error = ::serde_json::from_str::<Value>(&read).err()?;
+    Some(format!(
+        "[Source: (String){}; line: {}, column: {}]",
+        quoted_source(&read),
+        error.line(),
+        error.column()
+    ))
+}
+
+/// Whether `template` states a JSON document at all ([`not_a_json_document`]).
+pub fn states_a_json_document(template: &str) -> bool {
+    not_a_json_document(template).is_none()
 }
 
 /// The characters a selected value contributes where a placeholder stands for it
-/// AS TEXT: anywhere in a plain-text template, whose own characters are
+/// AS TEXT: anywhere in a quoted-string template, whose own characters are
 /// delivered as written.
 ///
 /// A STRING contributes its own characters, with none of JSON's quoting of a
@@ -912,10 +926,8 @@ mod tests {
             ("leading whitespace", "  {\"n\": <amount>}", true),
             ("a quoted string", "\"<order> is for <amount>\"", true),
             // A raw line break is not a character JSON's own grammar admits in a
-            // string literal, so a template written over two lines states the
-            // TEXT it reads as rather than a document — which is one of the two
-            // kinds of template there are (see
-            // [`a_template_is_renderable_unless_it_opens_a_structure_it_does_not_state`]).
+            // string literal, so a template written over two lines inside its own
+            // quotes states no document at all.
             (
                 "a quoted string written over two lines",
                 "\"line one <order>\nline two\"",
@@ -962,65 +974,94 @@ mod tests {
         }
     }
 
-    /// WHICH templates EventBridge renders at all: `InputTemplate` is a plain
-    /// string, and the one restriction the member states ("if `InputTemplate` is a
-    /// JSON object (surrounded by curly braces) … the placeholder cannot be used
-    /// as an object key") is stated for a template that OPENS a JSON structure. So
-    /// a template that opens one has to state a document, and every other template
-    /// is text.
+    /// What a template that states NO document is refused WITH: the parser's own
+    /// account of the text it read — the template with its placeholders read as
+    /// what they stand for — and the line and column the reading stopped at.
     ///
-    /// The rows differ along WHAT the template opens (an object, an array, a
-    /// quoted string, a placeholder, a sentence), along how many LINES it is
-    /// written over, and along what it gets wrong where it opens a structure (a
-    /// placeholder as an object key, a structure never closed, text after the
-    /// document).
+    /// The rows differ along WHAT is wrong with the template (a bare sentence, a
+    /// structure never closed, a placeholder standing where an object's key does)
+    /// and along how many LINES it is written over, so the account is shown to be
+    /// read off the template rather than written for one of them.
     #[test]
-    fn a_template_is_renderable_unless_it_opens_a_structure_it_does_not_state() {
-        // (case, the template, whether EventBridge renders it)
+    fn a_template_that_states_no_document_carries_the_parsers_own_account() {
+        // (case, the template, the text a parser reads it as)
         let rows = [
-            ("an object stating a document", "{\"n\": <amount>}", true),
-            ("an array stating a document", "[<amount>]", true),
             (
-                "an object written over several lines",
-                "{\n  \"n\": <amount>,\n  \"o\": \"<order>\"\n}",
-                true,
+                "a bare sentence",
+                "<order> is for <amount>",
+                "null is for null",
             ),
-            // Text, whatever it says: nothing of it opens a JSON structure, so
-            // the member admits it and the transformation renders it as written.
-            ("a quoted string", "\"<order> is for <amount>\"", true),
+            ("a sentence carrying no placeholder", "a sentence", "a sentence"),
             (
-                "a quoted string written over two lines",
-                "\"line one <order>\nline two\"",
-                true,
-            ),
-            ("a bare sentence", "<order> is for <amount>", true),
-            (
-                "a bare sentence written over two lines",
+                "a sentence written over two lines",
                 "line one <order>\nline two",
-                true,
+                "line one null\nline two",
             ),
-            ("nothing but a placeholder", "<order>", true),
-            ("a string that is never closed", "\"<order>", true),
-            // A template that OPENS a JSON structure states a document or none.
             (
-                "an object using a placeholder as a key",
-                "{<order>: 1}",
-                false,
+                "an object that is never closed",
+                "{\"n\": <amount>",
+                "{\"n\": null",
             ),
-            ("an object that is never closed", "{\"n\": <amount>", false),
-            ("an array that is never closed", "[<amount>", false),
-            ("an object with text after it", "{\"n\": 1} and more", false),
+            ("an object using a placeholder as a key", "{<order>: 1}", "{null: 1}"),
             (
-                "an object whose string value spans two lines",
-                "{\"n\": \"line one <order>\nline two\"}",
-                false,
+                "an object written over two lines it never closes",
+                "{\n  \"n\": <amount>",
+                "{\n  \"n\": null",
             ),
         ];
-        for (case, template, renderable) in rows {
-            let actual = super::is_a_renderable_template(template);
+        for (case, template, read) in rows {
+            let detail = super::not_a_json_document(template).unwrap_or_else(|| {
+                panic!("case {case:?}: expected {template:?} to state no JSON document")
+            });
+            assert!(
+                detail.starts_with(&format!("[Source: (String)\"{read}\"; line: ")),
+                "case {case:?}: expected the account to quote the text {read:?}, got {detail:?}"
+            );
+            assert!(
+                detail.contains(", column: ") && detail.ends_with(']'),
+                "case {case:?}: expected the account to name the column, got {detail:?}"
+            );
+        }
+    }
+
+    /// The quoted text of a LONG template's account is bounded: its head, and how many
+    /// characters were left out — so one template cannot answer a caller with every
+    /// character it sent.
+    #[test]
+    fn the_accounts_quoted_source_is_bounded() {
+        let bound = super::MAX_QUOTED_SOURCE_CHARS;
+        // (case, the template, how many characters of the read text are left out)
+        let rows = [
+            ("a template read as fewer characters than the bound", "a sentence", 0),
+            ("a template read as exactly the bound", &"x".repeat(bound), 0),
+            ("a template read as one character past it", &"x".repeat(bound + 1), 1),
+            (
+                "a long template carrying a placeholder",
+                &format!("{} <order>", "x".repeat(bound)),
+                // The placeholder is read as the value it stands for, so the text read
+                // is the template's own characters with that reading in place of it.
+                " null".len(),
+            ),
+        ];
+        for (case, template, left_out) in rows {
+            let detail = super::not_a_json_document(template).unwrap_or_else(|| {
+                panic!("case {case:?}: expected the template to state no JSON document")
+            });
+            let marker = format!("[truncated {left_out} chars]");
             assert_eq!(
-                actual, renderable,
-                "case {case:?}: expected {template:?} to be renderable={renderable}, got {actual}"
+                detail.contains(&marker),
+                left_out > 0,
+                "case {case:?}: expected the marker {marker:?} to be present={}, got {detail:?}",
+                left_out > 0
+            );
+            let quoted = detail
+                .split('"')
+                .nth(1)
+                .unwrap_or_else(|| panic!("case {case:?}: no quoted source in {detail:?}"));
+            assert!(
+                quoted.chars().count() <= bound,
+                "case {case:?}: expected at most {bound} quoted characters, got {}",
+                quoted.chars().count()
             );
         }
     }

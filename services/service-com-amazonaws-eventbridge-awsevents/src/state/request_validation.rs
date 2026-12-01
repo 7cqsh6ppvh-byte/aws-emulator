@@ -945,14 +945,13 @@ fn input_not_json(target_id: &str) -> String {
     format!("Input for target {target_id} is not valid JSON.")
 }
 
-/// What the service states for an `InputTemplate` that states no document the
-/// target could be handed: that the template is not a valid one, and the `Id` the
-/// request gave the target it was written for — the one thing a caller has to
-/// look at to fix it. The member is not a JSON document itself (it is text with
-/// placeholders in it, over as many lines as it was written on), so the refusal
-/// says the template is invalid rather than that it is no JSON.
-fn invalid_input_template(target_id: &str) -> String {
-    format!("Invalid InputTemplate for target {target_id}")
+/// What the service states for an `InputTemplate` that states no JSON document:
+/// that the template is not a valid one, the `Id` the request gave the target it
+/// was written for, and the parser's own account of the text it read and where in
+/// it the reading stopped (`detail`) — which is what tells a caller WHERE its
+/// template stopped being a document.
+fn invalid_input_template(target_id: &str, detail: &str) -> String {
+    format!("Invalid InputTemplate for target {target_id} : {detail}")
 }
 
 /// What the service states for a target that asks to be handed its input in more
@@ -1011,27 +1010,29 @@ fn target_input_violation(target: &Target) -> Option<String> {
         .then(|| input_not_json(&target.id))
 }
 
-/// Why the template a target renders its input with is not one EventBridge
-/// renders, or `None` when it is — and for a target carrying no transformer.
+/// Why the template a target renders its input with states no document a target
+/// could be handed, or `None` when it states one — and for a target carrying no
+/// transformer.
 ///
-/// An `InputTemplate` is "the input template where you specify placeholders"
-/// (`InputTransformer$InputTemplate`), a plain 1..8192 string rather than a JSON
-/// document, and the one restriction the member states it states for ONE kind of
-/// template: "if `InputTemplate` is a JSON object (surrounded by curly braces) …
-/// the placeholder cannot be used as an object key". So a template that OPENS a
-/// JSON object or array is a document with holes in it and has to state one, while
-/// any other template — a sentence, a quoted string, a bare placeholder, text over
-/// as many lines as the caller wrote it on — is TEXT the transformation renders as
-/// written ([`super::input_transform::is_a_renderable_template`]). A template
-/// stating a structure it does not close, or naming a placeholder where an
-/// object's key stands, could only render an input no target could be handed, so
-/// it is refused where the target is CONFIGURED rather than stored and found to
-/// deliver nothing at every firing.
+/// What an `InputTransformer` delivers is the JSON text a target is handed, and the
+/// template is that document with holes in it: "valid JSON with variables in quotes
+/// or out" (`InputTransformer$InputTemplate`), so a template is read with each
+/// placeholder standing for what it will be filled with and what is left has to
+/// PARSE ([`super::input_transform::not_a_json_document`]). An object or array
+/// carrying placeholders states a document, a QUOTED string states the string it
+/// is, and a template that is nothing but a placeholder states the value it will
+/// carry — while bare unquoted text, a structure never closed, a placeholder
+/// standing where an object's key does and a raw line break inside a string
+/// literal state none. The member is modelled a plain 1..8192 string, so the
+/// boundary validator passes any text and the form is read here: the target is
+/// refused where it is CONFIGURED rather than stored and found to deliver an input
+/// no target could be handed at every firing.
 ///
 /// Worded for the member and the target the request named it on, as the other
-/// refusals of a target's input reshaping are.
+/// refusals of a target's input reshaping are, and carrying the parser's own
+/// account of where the template stopped being a document.
 fn target_input_template_form_violation(target: &Target) -> Option<String> {
     let template = &target.input_transformer.as_ref()?.input_template;
-    (!super::input_transform::is_a_renderable_template(template))
-        .then(|| invalid_input_template(&target.id))
+    super::input_transform::not_a_json_document(template)
+        .map(|detail| invalid_input_template(&target.id, &detail))
 }
