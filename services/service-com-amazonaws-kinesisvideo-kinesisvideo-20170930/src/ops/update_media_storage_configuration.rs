@@ -297,6 +297,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         channel.media_storage_status = input.media_storage_configuration.status;
         channel.media_storage_stream_arn = mapped_stream_arn;
 
+        // The record changed, so its optimistic-concurrency token is re-minted: a
+        // `CurrentVersion` read before this write is a stale read from here on.
+        store.remint_channel_version(&channel_name);
+
         Ok(UpdateMediaStorageConfigurationOutput {})
     }
 }

@@ -290,11 +290,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sync_status: crate::state::SYNC_STATUS_SYNCING.to_string(),
             synced_at: Some(syncs_at),
         };
+        let stream_name = stream.stream_name.clone();
+        let stream_arn = stream.stream_arn.clone();
         stream.edge = Some(edge.clone());
 
+        // The record changed, so its optimistic-concurrency token is re-minted: a
+        // `CurrentVersion` read before this write is a stale read from here on.
+        store.remint_stream_version(&stream_name);
+
         Ok(Report::of(StartEdgeConfigurationUpdateOutput {
-            stream_name: Some(stream.stream_name.clone()),
-            stream_arn: Some(stream.stream_arn.clone()),
+            stream_name: Some(stream_name),
+            stream_arn: Some(stream_arn),
             creation_time: Some(::aws_smithy_types::DateTime::from_millis(
                 edge.creation_time_millis,
             )),

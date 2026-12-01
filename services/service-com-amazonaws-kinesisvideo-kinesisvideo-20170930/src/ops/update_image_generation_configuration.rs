@@ -213,7 +213,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request REPLACES whatever the stream carried, and a request carrying no
         // structure clears it: "If null, the configuration will be deleted from the
         // stream" (`ImageGenerationConfiguration` docs).
+        let stream_name = stream.stream_name.clone();
         stream.image_generation_configuration = input.image_generation_configuration;
+
+        // The record changed, so its optimistic-concurrency token is re-minted: a
+        // `CurrentVersion` read before this write is a stale read from here on.
+        store.remint_stream_version(&stream_name);
 
         Ok(UpdateImageGenerationConfigurationOutput {})
     }

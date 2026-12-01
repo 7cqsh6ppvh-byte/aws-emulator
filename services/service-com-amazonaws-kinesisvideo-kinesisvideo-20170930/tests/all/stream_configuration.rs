@@ -1552,6 +1552,49 @@ async fn an_edge_configuration_submitted_to_a_stream_that_is_not_active_is_refus
     );
 }
 
+/// `Version`'s modeled `@length` bounds, from
+/// `smithy_query(query="shape", shape="Version")`.
+const VERSION_MIN_LENGTH: usize = 1;
+/// See [`VERSION_MIN_LENGTH`].
+const VERSION_MAX_LENGTH: usize = 64;
+
+/// Assert one token satisfies the modeled `Version` shape (`@length` 1..64, `@pattern`
+/// `^[a-zA-Z0-9]+$`), so a re-minted token is one a caller can hand back as
+/// `CurrentVersion` without the boundary validator refusing it.
+fn assert_modeled_version(case: &str, token: &str) {
+    assert!(
+        token.chars().all(|symbol| symbol.is_ascii_alphanumeric()),
+        "case {case:?}: a Version must satisfy ^[a-zA-Z0-9]+$, got {token:?}"
+    );
+    let length = token.chars().count();
+    assert!(
+        (VERSION_MIN_LENGTH..=VERSION_MAX_LENGTH).contains(&length),
+        "case {case:?}: expected a Version length within \
+         {VERSION_MIN_LENGTH}..={VERSION_MAX_LENGTH}, got {length} in {token:?}"
+    );
+}
+
+/// The `Version` `DescribeSignalingChannel` reports for the channel `name`.
+async fn channel_version(router: &MultiServiceRouter, case: &str, name: &str) -> String {
+    let answer = call(
+        router,
+        "/describeSignalingChannel",
+        serde_json::json!({ "ChannelName": name }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: DescribeSignalingChannel {name:?} expected 200, got {} {:?}",
+        answer.status, answer.body
+    );
+    answer
+        .body
+        .pointer("/ChannelInfo/Version")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: no ChannelInfo.Version in {:?}", answer.body))
+        .to_string()
+}
+
 /// Look at `DescribeSignalingChannel` until `name` reports [`ACTIVE`], the status a
 /// media-storage write needs the channel it addresses to be in.
 ///
@@ -1584,6 +1627,334 @@ async fn poll_until_channel_active(router: &MultiServiceRouter, name: &str) {
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
+}
+
+/// Assert a mutation guarded by a stale `CurrentVersion` is refused: HTTP 400,
+/// `VersionMismatchException`, and the fixed version-conflict sentence of the resource
+/// whose version was compared.
+fn assert_stale_version_refused(answer: &Answer, case: &str, expected_message: &str) {
+    assert_eq!(
+        (answer.status, answer.error_code().as_str()),
+        (400, "VersionMismatchException"),
+        "case {case:?}: a CurrentVersion read before the configuration write must be stale, \
+         got {} {:?}",
+        answer.status,
+        answer.body
+    );
+    assert_eq!(
+        answer.message(),
+        expected_message,
+        "case {case:?}: expected Message {expected_message:?}, got {:?}",
+        answer.body
+    );
+}
+
+/// One configuration write of a stream record, as a row of the table below.
+struct StreamWrite {
+    case: &'static str,
+    /// The request path the write is sent to.
+    path: &'static str,
+    /// The request the write carries, apart from the identifier the row addresses the
+    /// stream by, which is merged in per row.
+    body: serde_json::Value,
+    /// Whether the row names the stream by `StreamARN` rather than by `StreamName`, so
+    /// the rule is exercised over both halves of the identifier pair every one of these
+    /// writes accepts.
+    by_arn: bool,
+    /// A write sent FIRST, so the row under test rewrites or clears a configuration the
+    /// stream already carries rather than storing its first one.
+    seed: Option<serde_json::Value>,
+}
+
+/// RULE: an operation that WRITES a stored record re-mints that record's `Version`, the
+/// opaque optimistic-concurrency token every `CurrentVersion`-guarded mutation is
+/// compared against ("When you update a stream, Kinesis Video Streams assigns a new
+/// version number"), so the token a caller read before the write no longer satisfies
+/// that guard.
+///
+/// The rows are the configuration writes of a stream record — the notification
+/// configuration, the image-generation configuration and the edge configuration — each
+/// in the forms the rule generalises over: storing a configuration, rewriting one,
+/// clearing one, and addressing the stream by either half of its identifier pair.
+#[tokio::test]
+async fn a_configuration_write_remints_the_stream_record_s_version() {
+    let router = harness();
+
+    /// What this service says when a stream mutation's `CurrentVersion` is not the
+    /// stored one, from [`kvs::state::STREAM_VERSION_MISMATCH_MESSAGE`].
+    const STREAM_MISMATCH: &str =
+        "The provided stream version does not match the existing stream version.";
+
+    // Every value satisfies the modeled constraint of its member, so the boundary
+    // validator passes each request through to the rule under test.
+    let notification = serde_json::json!({
+        "Status": "ENABLED",
+        "DestinationConfig": { "Uri": "arn:aws:sns:us-east-1:000000000000:stream-notifications" }
+    });
+    let image_generation = serde_json::json!({
+        "Status": "ENABLED",
+        "ImageSelectorType": "SERVER_TIMESTAMP",
+        "DestinationConfig": { "Uri": "s3://image-destination/prefix", "DestinationRegion": "us-east-1" },
+        "SamplingInterval": 3000,
+        "Format": "JPEG"
+    });
+    let edge_config = serde_json::json!({
+        "HubDeviceArn": "arn:aws:iot:us-east-1:000000000000:thing/version-hub",
+        "RecorderConfig": {
+            "MediaSourceConfig": {
+                "MediaUriSecretArn":
+                    "arn:aws:secretsmanager:us-east-1:000000000000:secret:camera-credentials",
+                "MediaUriType": "RTSP_URI"
+            }
+        }
+    });
+
+    let rows: &[StreamWrite] = &[
+        StreamWrite {
+            case: "a notification configuration stored on a stream that had none",
+            path: "/updateNotificationConfiguration",
+            body: serde_json::json!({ "NotificationConfiguration": notification.clone() }),
+            by_arn: false,
+            seed: None,
+        },
+        StreamWrite {
+            case: "a notification configuration cleared from a stream that carried one",
+            path: "/updateNotificationConfiguration",
+            body: serde_json::json!({}),
+            by_arn: true,
+            seed: Some(serde_json::json!({ "NotificationConfiguration": notification.clone() })),
+        },
+        StreamWrite {
+            case: "an image-generation configuration stored on a stream that had none",
+            path: "/updateImageGenerationConfiguration",
+            body: serde_json::json!({
+                "ImageGenerationConfiguration": image_generation.clone()
+            }),
+            by_arn: true,
+            seed: None,
+        },
+        StreamWrite {
+            case: "an image-generation configuration cleared from a stream that carried one",
+            path: "/updateImageGenerationConfiguration",
+            body: serde_json::json!({}),
+            by_arn: false,
+            seed: Some(serde_json::json!({
+                "ImageGenerationConfiguration": image_generation.clone()
+            })),
+        },
+        StreamWrite {
+            case: "an edge configuration submitted for a stream",
+            path: "/startEdgeConfigurationUpdate",
+            body: serde_json::json!({ "EdgeConfig": edge_config.clone() }),
+            by_arn: false,
+            seed: None,
+        },
+    ];
+
+    // Every stream is created first and then polled, so the rows wait on ONE activation
+    // window between them rather than one each.
+    let mut arns: Vec<String> = Vec::new();
+    for index in 0..rows.len() {
+        arns.push(
+            create_stream(
+                &router,
+                &format!("version-write-{index}"),
+                serde_json::json!({ "DataRetentionInHours": 24 }),
+            )
+            .await,
+        );
+    }
+    for index in 0..rows.len() {
+        poll_until_active(&router, &format!("version-write-{index}")).await;
+    }
+
+    let mut minted: Vec<(String, String)> = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let name = format!("version-write-{index}");
+        let arn = arns[index].clone();
+        // The identifier the row addresses the stream by, merged into its request.
+        let request = |extra: &serde_json::Value| {
+            let mut request = extra.clone();
+            if let Some(members) = request.as_object_mut() {
+                if row.by_arn {
+                    members.insert("StreamARN".to_string(), serde_json::json!(arn.clone()));
+                } else {
+                    members.insert("StreamName".to_string(), serde_json::json!(name.clone()));
+                }
+            }
+            request
+        };
+
+        if let Some(seed) = row.seed.as_ref() {
+            let answer = call(&router, row.path, request(seed)).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {:?}: the seeding write expected 200, got {} {:?}",
+                row.case, answer.status, answer.body
+            );
+        }
+
+        let before = stream_version(&router, &name).await;
+        let answer = call(&router, row.path, request(&row.body)).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {:?}: the configuration write expected 200, got {} {:?}",
+            row.case, answer.status, answer.body
+        );
+
+        let after = stream_version(&router, &name).await;
+        assert_modeled_version(row.case, &after);
+        assert_ne!(
+            after, before,
+            "case {:?}: the write must re-mint the record's Version, still {after:?}",
+            row.case
+        );
+        minted.push((row.case.to_string(), after.clone()));
+
+        // What the token is FOR: the guard the next mutation applies. The version read
+        // before the write is stale, and the re-minted one is what the record now takes.
+        let answer = call(
+            &router,
+            "/updateDataRetention",
+            serde_json::json!({
+                "StreamName": &name,
+                "CurrentVersion": &before,
+                "Operation": "INCREASE_DATA_RETENTION",
+                "DataRetentionChangeInHours": 1
+            }),
+        )
+        .await;
+        assert_stale_version_refused(&answer, row.case, STREAM_MISMATCH);
+
+        let answer = call(
+            &router,
+            "/updateDataRetention",
+            serde_json::json!({
+                "StreamName": &name,
+                "CurrentVersion": &after,
+                "Operation": "INCREASE_DATA_RETENTION",
+                "DataRetentionChangeInHours": 1
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {:?}: the re-minted Version must be the one the record takes, got {} {:?}",
+            row.case, answer.status, answer.body
+        );
+    }
+
+    // One record's token is its own: no two of the writes above landed the same one.
+    for (left_index, (left_case, left)) in minted.iter().enumerate() {
+        for (right_case, right) in minted.iter().skip(left_index + 1) {
+            assert_ne!(
+                left, right,
+                "case {left_case:?} vs {right_case:?}: two re-minted tokens must differ, \
+                 both {left:?}"
+            );
+        }
+    }
+}
+
+/// RULE (the same one, on the channel record): `UpdateMediaStorageConfiguration` writes
+/// the signaling-channel record, so it re-mints that record's `Version` — the token
+/// `CurrentVersion` on the channel mutations is compared against.
+///
+/// The two writes are the two forms the configuration takes: enabling it against a
+/// retaining stream, and disabling it again.
+#[tokio::test]
+async fn a_media_storage_write_remints_the_channel_record_s_version() {
+    let router = harness();
+
+    /// What this service says when a channel mutation's `CurrentVersion` is not the
+    /// stored one, from [`kvs::state::CHANNEL_VERSION_MISMATCH_MESSAGE`].
+    const CHANNEL_MISMATCH: &str =
+        "The provided channel version does not match the existing channel version.";
+
+    let stream_arn = create_stream(
+        &router,
+        "version-media-stream",
+        serde_json::json!({ "DataRetentionInHours": 24 }),
+    )
+    .await;
+    let channel_arn = create_channel(&router, "version-media-channel").await;
+    poll_until_active(&router, "version-media-stream").await;
+    poll_until_channel_active(&router, "version-media-channel").await;
+
+    // (case, the configuration the write stores)
+    let rows: &[(&str, serde_json::Value)] = &[
+        (
+            "the media-storage configuration enabled against a retaining stream",
+            serde_json::json!({ "Status": "ENABLED", "StreamARN": stream_arn.clone() }),
+        ),
+        (
+            "the media-storage configuration disabled again",
+            serde_json::json!({ "Status": "DISABLED" }),
+        ),
+    ];
+
+    let mut first_read: Option<String> = None;
+    let mut current = channel_version(&router, "at creation", "version-media-channel").await;
+    for (case, configuration) in rows {
+        first_read.get_or_insert(current.clone());
+        let answer = call(
+            &router,
+            "/updateMediaStorageConfiguration",
+            serde_json::json!({
+                "ChannelARN": channel_arn.clone(),
+                "MediaStorageConfiguration": configuration.clone()
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: the configuration write expected 200, got {} {:?}",
+            answer.status, answer.body
+        );
+
+        let after = channel_version(&router, case, "version-media-channel").await;
+        assert_modeled_version(case, &after);
+        assert_ne!(
+            after, current,
+            "case {case:?}: the write must re-mint the record's Version, still {after:?}"
+        );
+        current = after;
+    }
+
+    // What the token is FOR: the channel's own guarded mutation refuses the version read
+    // before the configuration writes, and takes the one they left.
+    let stale = first_read.expect("the table has at least one row");
+    let answer = call(
+        &router,
+        "/updateSignalingChannel",
+        serde_json::json!({
+            "ChannelARN": channel_arn.clone(),
+            "CurrentVersion": stale,
+            "SingleMasterConfiguration": { "MessageTtlSeconds": 60 }
+        }),
+    )
+    .await;
+    assert_stale_version_refused(
+        &answer,
+        "a channel version read before the media-storage writes",
+        CHANNEL_MISMATCH,
+    );
+
+    let answer = call(
+        &router,
+        "/updateSignalingChannel",
+        serde_json::json!({
+            "ChannelARN": channel_arn.clone(),
+            "CurrentVersion": current.clone(),
+            "SingleMasterConfiguration": { "MessageTtlSeconds": 60 }
+        }),
+    )
+    .await;
+    assert_eq!(
+        answer.status, 200,
+        "case \"the re-minted channel version\": expected 200, got {} {:?}",
+        answer.status, answer.body
+    );
 }
 
 /// The `Version` `DescribeStream` reports for `name`, which the retention update has to

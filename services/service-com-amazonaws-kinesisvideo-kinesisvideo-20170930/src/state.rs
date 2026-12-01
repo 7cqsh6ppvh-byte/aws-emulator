@@ -702,6 +702,38 @@ impl ComAmazonawsKinesisvideoKinesisvideo20170930State {
         mint_version_token(self.version_seq)
     }
 
+    /// Re-mint the `Version` of the stored stream `stream_name`, after a call WROTE that
+    /// record.
+    ///
+    /// [`Stream::version`] is the record's optimistic-concurrency token, re-minted on
+    /// every mutation of the record, because that is what a later `CurrentVersion` is
+    /// compared against: "When you update a stream, Kinesis Video Streams assigns a new
+    /// version number" (`CurrentVersion` on `UpdateDataRetention`). So a caller holding
+    /// the token it read BEFORE this write is told the record moved under it instead of
+    /// being served on a stale read.
+    ///
+    /// Stated once, so every writer of a stream's stored configuration re-mints the one
+    /// way. The record is reached by the stream NAME, which is the primary index: a
+    /// caller holds the store across its resolution and its write, so the record it just
+    /// wrote is there, and a miss leaves the version as it was rather than inventing a
+    /// record.
+    pub fn remint_stream_version(&mut self, stream_name: &str) {
+        let version = self.mint_version();
+        if let Some(stream) = self.streams.get_mut(stream_name) {
+            stream.version = version;
+        }
+    }
+
+    /// [`Self::remint_stream_version`] for the signaling-channel index: the channel
+    /// record's `Version` carries the same rule, and is what `CurrentVersion` on the
+    /// channel mutations is compared against.
+    pub fn remint_channel_version(&mut self, channel_name: &str) {
+        let version = self.mint_version();
+        if let Some(channel) = self.signaling_channels.get_mut(channel_name) {
+            channel.version = version;
+        }
+    }
+
     /// The stored stream a `StreamName`/`StreamARN` pair names.
     ///
     /// The pair is an EXCLUSIVE choice ([`LookupError::NotExactlyOneIdentifier`]): exactly

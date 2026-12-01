@@ -215,7 +215,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request REPLACES whatever the stream carried, and a request carrying no
         // structure clears it: "If the structure is null, the configuration will be
         // deleted from the stream" (`NotificationConfiguration` on this input).
+        let stream_name = stream.stream_name.clone();
         stream.notification_configuration = input.notification_configuration;
+
+        // The record changed, so its optimistic-concurrency token is re-minted: a
+        // `CurrentVersion` read before this write is a stale read from here on.
+        store.remint_stream_version(&stream_name);
 
         Ok(UpdateNotificationConfigurationOutput {})
     }
