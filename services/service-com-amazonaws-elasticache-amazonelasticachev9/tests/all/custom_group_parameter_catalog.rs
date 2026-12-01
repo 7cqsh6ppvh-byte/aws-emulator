@@ -163,7 +163,13 @@ const PUBLISHED_ROWS: [(&str, &str, &str, &str, bool, Option<&str>); 5] = [
 
 /// Read `family`'s engine defaults in one page: the documented maximum
 /// `MaxRecords` is 100, which is above every published family's record count.
-async fn engine_defaults(emulator: &Emulator, family: &str) -> Reply {
+///
+/// `pub(crate)` for the reason the scanners in
+/// [`crate::describe_cache_parameters`] are: the suite covering the SPELLING a
+/// family publishes a renamed setting under reads a family's engine defaults
+/// exactly this way, and a second copy of this driver would be a second thing to
+/// keep correct.
+pub(crate) async fn engine_defaults(emulator: &Emulator, family: &str) -> Reply {
     let reply = emulator
         .call(
             "DescribeEngineDefaultParameters",

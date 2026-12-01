@@ -604,6 +604,27 @@ pub(super) const REDIS_PARAMETERS: &[ParameterRow] = &[
         false,
     ),
     ParameterRow(
+        "cluster-require-full-coverage",
+        // The engine's own default for the setting as this service publishes it:
+        // the nodes of a cluster whose hash slots are not all covered still
+        // answer, which is why the published value set names that spelling
+        // first.
+        "no",
+        // The published wording for this row has NOT been transcribed yet; see
+        // `client-query-buffer-limit` above.
+        "Whether the cluster stops accepting queries while at least one hash slot is not \
+         covered by a node",
+        "string",
+        "yes,no",
+        true,
+        // Slot coverage is a question only a cluster has, so the row belongs to
+        // the generation whose cluster mode this service publishes — the same
+        // line `cluster-enabled` above arrives on.
+        "3.2.4",
+        CHANGE_TYPE_IMMEDIATE,
+        false,
+    ),
+    ParameterRow(
         "databases",
         "16",
         "Set the number of databases.",
@@ -1963,24 +1984,36 @@ pub const MAX_PARAMETERS_PER_REQUEST: usize = 20;
 /// withdrawal, both of them one rule here:
 ///
 /// * A setting the engine RENAMED. The family's line publishes whichever
-///   spelling its engine has, so one list encoding is published per family
-///   rather than every spelling the engine ever had: the pair that bounded a
-///   list's compact encoding by entry count and by entry size became the single
-///   entry-count setting in Redis OSS 3.2, which the listpack encoding renamed
-///   in turn in Redis OSS 7.0.
+///   spelling its engine has, so ONE spelling of a renamed setting is published
+///   per family rather than every spelling the engine ever had — the rule holds
+///   for every setting the engine renamed, not for one collection type's:
+///   * the pair that bounded a list's compact encoding by entry count and by
+///     entry size became the single entry-count setting in Redis OSS 3.2, which
+///     the listpack encoding renamed in turn in Redis OSS 7.0;
+///   * the same listpack rename gave the hash and the sorted-set encoding
+///     bounds their new spellings in Redis OSS 7.0, so the lines from 7.0 on
+///     publish the listpack rows and the lines below them the ziplist rows.
 /// * A setting the published table STOPS carrying, with nothing in its place.
 ///   The script-busy threshold is one: Redis OSS 7.0 renamed it, and the catalog
 ///   of a 7.x line carries no row at the name either spelling would be reported
 ///   under, so the lines that spell it the old way are the ones that publish it.
 ///   The rehashing flag is the other: the same 7.x catalog carries no row for it
 ///   either, while the published tables of the older lines do, so it is withheld
-///   from the 7.x lines alone rather than from every family.
+///   from the 7.x lines alone rather than from every family. The count of
+///   logical databases is the third, withheld from the same lines: the published
+///   table of a line from Redis OSS 7 on carries no row for it, while the tables
+///   of the lines below it do.
 pub const WITHDRAWN_PARAMETERS: &[(&str, &str)] = &[
     ("list-max-ziplist-entries", "3.2.4"),
     ("list-max-ziplist-value", "3.2.4"),
     ("list-max-ziplist-size", "7.0.0"),
+    ("hash-max-ziplist-entries", "7.0.0"),
+    ("hash-max-ziplist-value", "7.0.0"),
+    ("zset-max-ziplist-entries", "7.0.0"),
+    ("zset-max-ziplist-value", "7.0.0"),
     ("lua-time-limit", "7.0.0"),
     ("activerehashing", "7.0.0"),
+    ("databases", "7.0.0"),
 ];
 
 /// Whether a family on `line` still publishes the parameter `name`: it does

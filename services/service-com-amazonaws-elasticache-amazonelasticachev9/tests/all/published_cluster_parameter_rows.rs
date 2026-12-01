@@ -229,8 +229,8 @@ async fn the_catalog_is_reported_in_the_published_word_order() {
                 );
             }
             // The row this ordering decides the position of: a name whose words
-            // put it between the cluster-mode flag and the database count, which
-            // comparing the raw names would not.
+            // put it between the cluster-mode flag and the slot-coverage flag,
+            // which comparing the raw names would not.
             if published.contains(&"cluster-preferred-endpoint-type") {
                 let position = |name: &str| {
                     names
@@ -242,10 +242,13 @@ async fn the_catalog_is_reported_in_the_published_word_order() {
                 };
                 let endpoint_type = position("cluster-preferred-endpoint-type");
                 assert_eq!(
-                    (position("cluster-enabled"), position("databases")),
+                    (
+                        position("cluster-enabled"),
+                        position("cluster-require-full-coverage")
+                    ),
                     (endpoint_type - 1, endpoint_type + 1),
                     "case {family}/{read}: expected the endpoint-type row between the \
-                     cluster-mode flag and the database count, got {names:?}"
+                     cluster-mode flag and the slot-coverage flag, got {names:?}"
                 );
             }
         }
