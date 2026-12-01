@@ -644,24 +644,32 @@ macro_rules! impl_selection_filter {
 impl_selection_filter!(AutomationEventFilter, Filter, RecommendedActionFilter);
 
 /// A listing's filter list as the SELECTION it performs, for a page token to
-/// digest: every filter's alternatives as the set they are
+/// digest: every filter's alternatives as the values that filter COMPARES
+/// ([`canonical_filter_value`]) and as the set they are
 /// ([`canonical_membership`]), the filters themselves in one order, and a filter
 /// the request spelled twice only once.
 ///
 /// Every filter evaluator of this service requires ALL of the request's filters
 /// to hold and reads each filter's `values` by membership, so the order of the
 /// filters, the order of the values inside one and a filter repeated verbatim
-/// cannot change which items a walk selects or the order it serves them in. Two
-/// filters that share a name and differ in their values are two conditions and
-/// stay two, so a selection that really constrains differently still digests
-/// differently.
+/// cannot change which items a walk selects or the order it serves them in.
+/// Neither can a value re-spelled the way the comparison reads it alike, which
+/// is why the values are digested as compared rather than as written. Two
+/// filters that share a name and differ in the values they compare are two
+/// conditions and stay two, so a selection that really constrains differently
+/// still digests differently.
 pub fn canonical_filters<F: SelectionFilter>(filters: &[F]) -> Vec<F> {
     let mut canonical: Vec<F> = filters
         .iter()
         .map(|filter| {
+            let compared: Vec<String> = filter
+                .filter_values()
+                .iter()
+                .filter_map(|value| canonical_filter_value(filter.filter_name(), value))
+                .collect();
             filter
                 .clone()
-                .with_filter_values(canonical_membership(filter.filter_values()))
+                .with_filter_values(canonical_membership(&compared))
         })
         .collect();
     canonical.sort_by(|left, right| {
@@ -671,6 +679,52 @@ pub fn canonical_filters<F: SelectionFilter>(filters: &[F]) -> Vec<F> {
         left.filter_name() == right.filter_name() && left.filter_values() == right.filter_values()
     });
     canonical
+}
+
+/// ONE filter value as the filter of `name` COMPARES it, or `None` when that
+/// comparison can read no comparand out of it.
+///
+/// A filter value arrives as a string, but a filter over a member that is not
+/// one is not compared as a string: `LookBackPeriodInDays` "matches when the
+/// lookback period of the recommended action EQUALS the value", spelled as "a
+/// number of days", and `RestartNeeded` matches on "whether implementing them
+/// requires a resource restart", spelled `true` or `false`
+/// (`smithy_query(query="doc",shape="RecommendedActionFilter",member="values")`),
+/// so the one reads the number the value names and the other the boolean it
+/// names ([`recommended_action_matches_filters`]). Every other name of the three
+/// filter sets is compared as the string itself — exactly, "including case", or
+/// as a substring of a composite — so for those the spelling IS the compared
+/// value.
+///
+/// This is the reading a page token digests ([`canonical_filters`]), the same
+/// way a date-typed query member is digested as the instant it names
+/// ([`instant_key`]): two spellings of one compared value — a differently cased
+/// boolean, a number written with padding or leading zeros, one of them repeated
+/// beside the other — perform the identical selection over the identical
+/// sequence, so they continue ONE walk, while a value that really compares
+/// differently still digests differently. A value the comparison reads nothing
+/// from is one the filter matches nothing by, so it is digested as the absent
+/// alternative it is.
+fn canonical_filter_value(name: &str, value: &str) -> Option<String> {
+    match name {
+        "LookBackPeriodInDays" => look_back_period_filter_value(value).map(|days| days.to_string()),
+        "RestartNeeded" => restart_needed_filter_value(value).map(|needed| needed.to_string()),
+        _ => Some(value.to_string()),
+    }
+}
+
+/// The number a `LookBackPeriodInDays` filter value names: its decimal
+/// rendering, read past surrounding whitespace. A value naming no number is no
+/// comparand at all.
+fn look_back_period_filter_value(value: &str) -> Option<i32> {
+    value.trim().parse::<i32>().ok()
+}
+
+/// The boolean a `RestartNeeded` filter value names, read past surrounding
+/// whitespace and without regard to case, so neither JSON's nor the console's
+/// spelling is rejected. A value naming no boolean is no comparand at all.
+fn restart_needed_filter_value(value: &str) -> Option<bool> {
+    value.trim().to_ascii_lowercase().parse::<bool>().ok()
 }
 
 /// Why this listing's `filters` cannot narrow it, if they cannot: one of them
@@ -1920,15 +1974,19 @@ pub fn preview_selection_fingerprint(
 }
 
 /// `criteria` with every criterion that constrains nothing spelled the ONE way
-/// the selection reads it: absent.
+/// the selection reads it (absent), and every condition's values spelled the way
+/// the comparison it names READS them.
 ///
 /// A criterion the caller left out and a criterion present but holding no
 /// condition select identically — [`action_matches_criteria`] requires every
 /// condition of a criterion to hold, and a criterion with no condition has
 /// nothing to fail — so the two spellings name one selection and digest to one
-/// fingerprint. Only a criterion spelled as nothing is normalised: a criterion
-/// that carries conditions is digested as the request spells it, so a selection
-/// that constrains anything differently is still a different fingerprint.
+/// fingerprint. A condition compared without regard to case reads two differently
+/// cased values as one comparand, which is the same reading a filter's values are
+/// digested under ([`canonical_filter_value`]), so those values are digested
+/// case-folded. Nothing else is normalised: a condition is otherwise digested as
+/// the request spells it, so a selection that constrains anything differently is
+/// still a different fingerprint.
 fn canonical_criteria(criteria: &Criteria) -> Criteria {
     let mut canonical = criteria.clone();
     drop_unconstraining(&mut canonical.region);
@@ -1939,6 +1997,25 @@ fn canonical_criteria(criteria: &Criteria) -> Criteria {
     drop_unconstraining(&mut canonical.resource_tag);
     drop_unconstraining(&mut canonical.look_back_period_in_days);
     drop_unconstraining(&mut canonical.restart_needed);
+    for criterion in [
+        &mut canonical.region,
+        &mut canonical.resource_arn,
+        &mut canonical.ebs_volume_type,
+        &mut canonical.restart_needed,
+    ] {
+        for condition in criterion.iter_mut().flatten() {
+            fold_case_insensitive_values(
+                condition.comparison.as_deref(),
+                condition.values.as_deref_mut(),
+            );
+        }
+    }
+    for condition in canonical.resource_tag.iter_mut().flatten() {
+        fold_case_insensitive_values(
+            condition.comparison.as_deref(),
+            condition.values.as_deref_mut(),
+        );
+    }
     canonical
 }
 
@@ -1949,6 +2026,26 @@ fn drop_unconstraining<T>(criterion: &mut Option<Vec<T>>) {
         .is_some_and(|conditions| conditions.is_empty())
     {
         *criterion = None;
+    }
+}
+
+/// Case-fold `values` when `comparison` is one of the operators that compares
+/// without regard to case ([`string_comparison_holds`], which compares those by
+/// `eq_ignore_ascii_case`), so a page token digests the comparand rather than its
+/// spelling. Every other operator compares the value as written and leaves it
+/// alone.
+fn fold_case_insensitive_values(comparison: Option<&str>, values: Option<&mut [String]>) {
+    let Some(values) = values else {
+        return;
+    };
+    if !matches!(
+        split_comparison(comparison.unwrap_or_default()).0,
+        "StringEqualsIgnoreCase" | "StringNotEqualsIgnoreCase"
+    ) {
+        return;
+    }
+    for value in values {
+        *value = value.to_ascii_lowercase();
     }
 }
 
@@ -4373,7 +4470,9 @@ pub fn recommended_action_matches_filters(
             }
             // An integer member: the filter carries its decimal rendering, so
             // the comparison is numeric and a value that is not a number
-            // matches nothing rather than matching by spelling.
+            // matches nothing rather than matching by spelling
+            // (`canonical_filter_value`, which digests the same reading into a
+            // page token).
             "LookBackPeriodInDays" => {
                 let Some(days) = action.look_back_period_in_days else {
                     return false;
@@ -4381,11 +4480,12 @@ pub fn recommended_action_matches_filters(
                 return filter
                     .values
                     .iter()
-                    .filter_map(|value| value.trim().parse::<i32>().ok())
+                    .filter_map(|value| look_back_period_filter_value(value))
                     .any(|wanted| wanted == days);
             }
             // A boolean member: `true`/`false`, matched without regard to case
-            // so neither JSON's nor the console's spelling is rejected.
+            // so neither JSON's nor the console's spelling is rejected (again
+            // the reading `canonical_filter_value` digests).
             "RestartNeeded" => {
                 let Some(restart_needed) = action.restart_needed else {
                     return false;
@@ -4393,7 +4493,7 @@ pub fn recommended_action_matches_filters(
                 return filter
                     .values
                     .iter()
-                    .filter_map(|value| value.trim().to_ascii_lowercase().parse::<bool>().ok())
+                    .filter_map(|value| restart_needed_filter_value(value))
                     .any(|wanted| wanted == restart_needed);
             }
             // Both names search EVERY tag key and tag value of the resource, so

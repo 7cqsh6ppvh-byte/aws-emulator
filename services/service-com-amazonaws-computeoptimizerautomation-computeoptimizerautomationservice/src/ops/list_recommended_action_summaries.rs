@@ -213,7 +213,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(crate::state::canonical_membership);
 
         // The page token carries this operation's name and the SELECTION those
-        // filters perform — every filter's values as the set it tests membership
+        // filters perform — every filter's values as that filter COMPARES them
+        // (the number a lookback period names, the boolean a restart flag names,
+        // the string itself everywhere else) and as the set it tests membership
         // of, the filters in one order, a filter spelled twice once
         // (`crate::state::canonical_filters`), together with the OU restriction
         // — so resuming a walk with
