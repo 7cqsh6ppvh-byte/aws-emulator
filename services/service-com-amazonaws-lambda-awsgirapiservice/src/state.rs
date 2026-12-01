@@ -4182,27 +4182,58 @@ pub fn layer_version_without_policy_message(layer_version_arn: &str) -> String {
 pub const UTC_DESIGNATOR: &str = "+0000";
 
 /// `at` as an ISO-8601 instant ("in ISO-8601 format (YYYY-MM-DDThh:mm:ss.sTZD)") whose
-/// time-zone designator is `designator` — the ONE rendering of an instant this service
-/// has, so the designators it reports an instant under
-/// ([`UTC_DESIGNATOR`], [`function_url::FUNCTION_URL_UTC_DESIGNATOR`],
-/// [`durable_events::EVENT_UTC_DESIGNATOR`]) cannot differ in anything else.
+/// time-zone designator is `designator`, at the fractional-second width this service reports
+/// an instant at unless the member's own answers are written at another one
+/// ([`SUBSECOND_DIGITS`]) — one rendering behind every instant of this service, so the
+/// designators it reports an instant under ([`UTC_DESIGNATOR`],
+/// [`function_url::FUNCTION_URL_UTC_DESIGNATOR`],
+/// [`durable_events::EVENT_UTC_DESIGNATOR`]) and the widths those answers carry are the only
+/// things that differ between them.
 ///
-/// The subsecond field is TRUNCATED to whole milliseconds and rendered at a fixed three
-/// digits, so two instants this service reports always compare the same way as strings
-/// as they do as instants — two instants inside one millisecond render as the same
-/// string, so the order is not strict, but it is never reversed. The `DateTime`
-/// formatter trims trailing zeros instead, which makes one rendering a PREFIX of another
-/// (`…:43.848` against `…:43.848766`) and so reverses their order under a string
-/// comparison, and a caller reading such a member of one resource twice, or of two
+/// The subsecond field is TRUNCATED to the width it is reported at and rendered at
+/// exactly that many digits, so two instants this service reports always compare the same
+/// way as strings as they do as instants — two instants inside one unit of that width
+/// render as the same string, so the order is not strict, but it is never reversed. The
+/// `DateTime` formatter trims trailing zeros instead, which makes one rendering a PREFIX
+/// of another (`…:43.848` against `…:43.848766`) and so reverses their order under a
+/// string comparison, and a caller reading such a member of one resource twice, or of two
 /// resources, has only the string to order them by.
 fn designated_iso8601(at: SystemTime, designator: &str) -> String {
+    designated_iso8601_at_width(at, designator, SUBSECOND_DIGITS)
+}
+
+/// The width, in digits, of the fractional-second field an instant of this service is
+/// reported at unless the member's own answers are written at another one: the MILLISECOND
+/// field of the model's own instant example (`LayerVersionsListItem$CreatedDate`, "For
+/// example, `2018-11-27T15:10:45.123+0000`").
+const SUBSECOND_DIGITS: usize = 3;
+
+/// `at` as an ISO-8601 instant under the time-zone designator `designator`, its
+/// fractional-second field truncated to `subsecond_digits` digits and rendered at exactly
+/// that width.
+///
+/// The width is part of the FORM a member is reported in, and the members of this service
+/// are not reported at one width: what AWS's own answers for that member carry decides it —
+/// the example the model publishes of it where there is one, and the recorded answers where
+/// there is none ([`SUBSECOND_DIGITS`] for the service's own form,
+/// [`function_url::FUNCTION_URL_SUBSECOND_DIGITS`] for the function URL's), so the one
+/// renderer takes the width from the member rather than fixing it here. A width above the
+/// nine digits a nanosecond field holds names no field of an instant, so it is read as the
+/// whole field.
+fn designated_iso8601_at_width(
+    at: SystemTime,
+    designator: &str,
+    subsecond_digits: usize,
+) -> String {
+    let width = subsecond_digits.min(9);
     let instant = ::aws_smithy_types::DateTime::from(at);
     let seconds = ::aws_smithy_types::DateTime::from_secs(instant.secs())
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .unwrap_or_default();
-    let millis = instant.subsec_nanos() / 1_000_000;
+    let dropped = u32::try_from(9 - width).unwrap_or(0);
+    let fraction = u64::from(instant.subsec_nanos()) / 10_u64.pow(dropped);
     format!(
-        "{}.{millis:03}{designator}",
+        "{}.{fraction:0width$}{designator}",
         seconds.trim_end_matches('Z')
     )
 }

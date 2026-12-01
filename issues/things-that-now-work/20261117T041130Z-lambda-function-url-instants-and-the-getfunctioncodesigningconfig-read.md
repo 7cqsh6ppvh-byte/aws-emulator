@@ -14,6 +14,30 @@ Issue-Commit: d66b49b5d20b841ed555a4c1167817e25b409ab6
 
 # lambda: function-URL instants and the GetFunctionCodeSigningConfig read still diverge from the recorded payloads (3 causes)
 
+## Resolution
+
+Causes 1 and 2 are FIXED. A function URL's instants are now rendered at the
+fractional-second width AWS's own answers for those members carry — a NINE-digit
+(nanosecond) field under the `Z` designator — from the one renderer the two write paths
+stamp the record with and every read projects
+(`state::function_url::function_url_iso8601`, whose width is
+`FUNCTION_URL_SUBSECOND_DIGITS`); the service's other instant members keep the
+millisecond width of the model's own instant example. The width the issue hypothesised
+from a documented example (six digits) does NOT satisfy the recorded shape: the corpus
+replay rejects three- and six-digit fields alike and passes on the nanosecond field, so
+the width is taken from the recorded answers (recorded behavior only — the model states
+no precision). Pinned by `tests/all/function_url_instant_width.rs` and the renderer's
+own table test.
+
+Cause 3 was already correct in the code base this was fixed on (the issue was filed
+against an older commit): `GetFunctionCodeSigningConfig` values `FunctionName` with the
+attachment it reports and nulls it with it, so a read of a function holding no
+association carries what the recorded 200 carries. The replay reports
+`GetFunctionCodeSigningConfig|$.FunctionName` as fixed, and all four fixtures
+(`lam-page-list-function-url-configs`, `lambda-code-signing-config-enforcement`,
+`lambda-function-codesigning-attach-detach-lifecycle`,
+`lambda-function-codesigning-attach-error-paths`) now replay clean end to end.
+
 > _Note: this issue was identified against the code base at commit `d66b49b5d20b841ed555a4c1167817e25b409ab6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

@@ -570,8 +570,21 @@ pub fn function_url_marker_cursor(key: &PageTokenKey, marker: &str) -> Option<St
 /// `super::UTC_DESIGNATOR` spells and what `super::iso8601` renders.
 pub const FUNCTION_URL_UTC_DESIGNATOR: &str = "Z";
 
+/// The width, in digits, of the fractional-second field a function URL's own instants
+/// carry: the NINE-digit NANOSECOND field the recorded answers of these members are written
+/// at, where the `s` of the documented "YYYY-MM-DDThh:mm:ss.sTZD" form leaves the width to
+/// the member's own serialization (recorded behavior only — the model states no precision,
+/// and the corpus asserts this member's FORM rather than its instant).
+///
+/// It is the function URL's instants that are reported at this width and not every instant
+/// of this service: `FunctionConfiguration$LastModified` and its siblings are published by
+/// AWS at the millisecond width their own documented example is written at, which is what
+/// `super::SUBSECOND_DIGITS` spells and what `super::iso8601` renders.
+pub const FUNCTION_URL_SUBSECOND_DIGITS: usize = 9;
+
 /// `at` as the ISO-8601 instant a function URL's `CreationTime` and `LastModifiedTime`
-/// describe, with the designator [`FUNCTION_URL_UTC_DESIGNATOR`] spells.
+/// describe, with the designator [`FUNCTION_URL_UTC_DESIGNATOR`] spells and the
+/// fractional-second width [`FUNCTION_URL_SUBSECOND_DIGITS`] states.
 ///
 /// The ONE rendering behind every function-URL answer: the two write paths
 /// (`CreateFunctionUrlConfig`, `UpdateFunctionUrlConfig`) store what this renders and every
@@ -579,12 +592,16 @@ pub const FUNCTION_URL_UTC_DESIGNATOR: &str = "Z";
 /// cannot disagree about the form.
 ///
 /// The instant itself is rendered by the one renderer this service has
-/// (`super::designated_iso8601`, which states the truncation and the fixed width every
-/// instant member of this service is reported at); all this adds is WHICH designator these
-/// members carry.
+/// (`super::designated_iso8601_at_width`, which states the truncation every instant member
+/// of this service is reported under); all this adds is WHICH designator and WHICH width
+/// these members carry.
 #[must_use]
 pub fn function_url_iso8601(at: ::std::time::SystemTime) -> String {
-    super::designated_iso8601(at, FUNCTION_URL_UTC_DESIGNATOR)
+    super::designated_iso8601_at_width(
+        at,
+        FUNCTION_URL_UTC_DESIGNATOR,
+        FUNCTION_URL_SUBSECOND_DIGITS,
+    )
 }
 
 #[cfg(test)]
@@ -592,36 +609,56 @@ mod tests {
     use super::*;
 
     /// A function URL's instant renders in the designator form the member's own profile
-    /// admits, at a fixed width, and the text orders as the instants do.
+    /// admits, at the fractional-second width the recorded answers of the member are
+    /// written at, and the text orders as the instants do.
     ///
     /// The rows span what the rendering generalises over: the epoch itself, a subsecond
-    /// field of every magnitude (none, milliseconds, and a sub-millisecond remainder that
-    /// is truncated away), and instants far apart.
+    /// field of every magnitude (none, nanoseconds alone, milliseconds, microseconds and a
+    /// nanosecond remainder), and instants far apart. Each expectation is the text the row's
+    /// instant renders as, written out rather than computed, so the width and the padding
+    /// are both pinned.
     #[test]
-    fn a_function_urls_instant_carries_the_utc_designator_at_a_fixed_width() {
+    fn a_function_urls_instant_carries_the_utc_designator_at_the_recorded_width() {
         let epoch = ::std::time::SystemTime::UNIX_EPOCH;
-        let rows: &[(&str, ::std::time::Duration)] = &[
-            ("the epoch", ::std::time::Duration::from_secs(0)),
-            ("a whole second", ::std::time::Duration::from_secs(1_767_225_600)),
+        let rows: &[(&str, ::std::time::Duration, &str)] = &[
+            (
+                "the epoch",
+                ::std::time::Duration::from_secs(0),
+                "1970-01-01T00:00:00.000000000Z",
+            ),
+            (
+                "a whole second",
+                ::std::time::Duration::from_secs(1_767_225_600),
+                "2026-01-01T00:00:00.000000000Z",
+            ),
+            (
+                "a nanosecond field alone",
+                ::std::time::Duration::new(1_767_225_600, 999),
+                "2026-01-01T00:00:00.000000999Z",
+            ),
             (
                 "a millisecond field",
                 ::std::time::Duration::new(1_767_225_600, 333_000_000),
+                "2026-01-01T00:00:00.333000000Z",
             ),
             (
-                "a microsecond remainder, truncated away",
+                "a microsecond field",
                 ::std::time::Duration::new(1_767_225_600, 333_444_000),
+                "2026-01-01T00:00:00.333444000Z",
             ),
             (
-                "a nanosecond remainder, truncated away",
-                ::std::time::Duration::new(1_767_225_600, 333_999_999),
+                "a nanosecond remainder beside it",
+                ::std::time::Duration::new(1_767_225_600, 333_444_999),
+                "2026-01-01T00:00:00.333444999Z",
             ),
             (
                 "a later instant",
                 ::std::time::Duration::new(1_800_000_000, 1_000),
+                "2027-01-15T08:00:00.000001000Z",
             ),
         ];
         let mut rendered: Vec<(&str, String)> = Vec::new();
-        for (case, since_epoch) in rows {
+        for (case, since_epoch, expected) in rows {
             let text = function_url_iso8601(epoch + *since_epoch);
             assert!(
                 text.ends_with(FUNCTION_URL_UTC_DESIGNATOR) && text.contains('T'),
@@ -629,10 +666,9 @@ mod tests {
                  {FUNCTION_URL_UTC_DESIGNATOR:?} designator, got {text:?}"
             );
             assert_eq!(
-                text.len(),
-                "2026-01-01T00:00:00.000Z".len(),
-                "case {case:?}: expected the fixed width of a three-digit subsecond field, \
-                 got {text:?}"
+                &text, expected,
+                "case {case:?}: expected {expected:?} at the recorded \
+                 {FUNCTION_URL_SUBSECOND_DIGITS}-digit subsecond width, got {text:?}"
             );
             let parsed = ::aws_smithy_types::DateTime::from_str(
                 &text,
@@ -644,9 +680,9 @@ mod tests {
             );
             rendered.push((case, text));
         }
-        // The millisecond truncation is what makes the text order the instant order: a
-        // sub-millisecond remainder renders as the millisecond instant below it, never
-        // above it.
+        // The truncation is what makes the text order the instant order: a remainder below
+        // the reported width renders as the instant below it, never above it, so the rows
+        // (which run from the earliest instant to the latest) render in that same order.
         for window in rendered.windows(2) {
             let (before, after) = (&window[0], &window[1]);
             assert!(
