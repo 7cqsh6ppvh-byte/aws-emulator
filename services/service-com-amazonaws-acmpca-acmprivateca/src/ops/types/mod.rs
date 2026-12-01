@@ -14,9 +14,13 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+pub mod batch_create_certificate_authority_replica_types;
+pub mod create_certificate_authority_association_types;
 pub mod create_certificate_authority_audit_report_types;
+pub mod create_certificate_authority_replica_types;
 pub mod create_certificate_authority_types;
 pub mod create_permission_types;
+pub mod delete_certificate_authority_association_types;
 pub mod delete_certificate_authority_types;
 pub mod delete_permission_types;
 pub mod delete_policy_types;
@@ -29,6 +33,8 @@ pub mod get_policy_types;
 pub mod import_certificate_authority_certificate_types;
 pub mod issue_certificate_types;
 pub mod list_certificate_authorities_types;
+pub mod list_certificate_authority_associations_types;
+pub mod list_certificate_authority_replicas_types;
 pub mod list_permissions_types;
 pub mod list_tags_types;
 pub mod put_policy_types;
@@ -40,11 +46,19 @@ pub mod untag_certificate_authority_types;
 pub mod update_certificate_authority_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_create_certificate_authority_replica_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_certificate_authority_association_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_certificate_authority_audit_report_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_certificate_authority_replica_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_certificate_authority_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_permission_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_certificate_authority_association_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_certificate_authority_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -69,6 +83,10 @@ pub use import_certificate_authority_certificate_types::*;
 pub use issue_certificate_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_certificate_authorities_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_certificate_authority_associations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_certificate_authority_replicas_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_permissions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

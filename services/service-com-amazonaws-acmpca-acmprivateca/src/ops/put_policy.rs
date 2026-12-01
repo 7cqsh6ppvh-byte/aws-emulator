@@ -130,6 +130,7 @@ pub enum PutPolicyErrorModeled {
     ConcurrentModificationException(ConcurrentModificationException),
     InvalidArnException(InvalidArnException),
     InvalidPolicyException(InvalidPolicyException),
+    InvalidRequestException(InvalidRequestException),
     InvalidStateException(InvalidStateException),
     LockoutPreventedException(LockoutPreventedException),
     RequestFailedException(RequestFailedException),

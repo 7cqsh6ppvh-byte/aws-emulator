@@ -13,12 +13,26 @@
 //! The model declares more than one wire protocol for this service, so the last section of
 //! this file ([`Wire`] and the tests under it) drives the SAME operations over each of
 //! them: the protocol a request is served in is the one that request names.
+//!
+//! Two sections before it carry the multi-Region and the service-affiliated halves of a
+//! private CA: the replicas a primary CA has in other Regions, and the Amazon Web Services
+//! resources a service-affiliated CA issues certificates for.
 
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_acmpca_acmprivateca::state::SETTLE_AFTER;
+use service_com_amazonaws_acmpca_acmprivateca::state::{
+    association_quota_message, invalid_next_token_message, CA_NOT_FOUND_MESSAGE,
+    INVALID_ARN_MESSAGE, MULTI_REGION_PRIMARY, MULTI_REGION_REPLICA, NOT_SERVICE_AFFILIATED_MESSAGE,
+    NOT_THE_PRIMARY_CA_MESSAGE, REPLICATE_INVALID_STATE_MESSAGE, REPLICA_ALREADY_EXISTS_MESSAGE,
+    REPLICA_FAILURE_CONFLICT, REPLICA_FAILURE_INVALID_TAG, REPLICA_FAILURE_REQUEST_IN_PROGRESS,
+    REPLICA_REGION_IS_THE_PRIMARYS_MESSAGE, REPLICA_REGION_REPEATED_MESSAGE,
+    REPLICA_REQUEST_IN_PROGRESS_MESSAGE, RESERVED_TAG_MESSAGE,
+    RESOURCE_ASSOCIATED_ELSEWHERE_MESSAGE, SERVICE_AFFILIATION_MEMBER,
+    SERVICE_AFFILIATION_WITHOUT_THE_MODE_MESSAGE, SETTLE_AFTER, STATUS_ACTIVE, STATUS_CREATING,
+    USAGE_MODE_SERVICE_AFFILIATED,
+};
 use service_com_amazonaws_acmpca_acmprivateca::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 use x509_cert::der::{DecodePem, Encode};
@@ -2411,6 +2425,1256 @@ async fn a_ca_reports_the_serial_number_of_the_certificate_it_holds() {
              got {authority:?}"
         );
     }
+}
+
+// --- multi-Region replication ------------------------------------------------------------
+
+/// How long a poll keeps looking before it fails: far longer than any transition this
+/// emulator owes, so only a condition that never holds reaches it.
+const POLL_DEADLINE: Duration = Duration::from_secs(30);
+
+/// How long a poll waits between two looks.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Call `operation` again and again until its answer satisfies `ready`, and return that
+/// answer's body.
+///
+/// What a test waits for is the CONDITION, never a span of time: a transition the clock owes
+/// comes due at an instant of its own, so a test that slept for a fixed span would pass or
+/// fail on how fast the host runs. The deadline is generous and exists only so a condition
+/// that never holds fails with the last answer in hand instead of hanging.
+pub(crate) async fn poll_until(
+    emulator: &Emulator,
+    case: &str,
+    operation: &str,
+    body: &Value,
+    ready: impl Fn(u16, &Value) -> bool,
+) -> Value {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, answer) = emulator.call(operation, body).await;
+        if ready(status, &answer) {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: {operation} never answered what this case waits for; \
+             last answer {status} {answer:?}"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// The ARN a replica of `primary_arn` in `region` carries: "the replica has the same Amazon
+/// Resource Name (ARN) as the primary CA, except for the Region"
+/// (`CreateCertificateAuthorityReplica` docs), restated here rather than read off the answer.
+fn expected_replica_arn(primary_arn: &str, region: &str) -> String {
+    let fields: Vec<&str> = primary_arn.split(':').collect();
+    assert_eq!(
+        fields.len(),
+        6,
+        "case \"the primary's ARN\": a CA ARN has six colon-separated fields, got {primary_arn}"
+    );
+    format!(
+        "{}:{}:{}:{region}:{}:{}",
+        fields[0], fields[1], fields[2], fields[4], fields[5]
+    )
+}
+
+/// The CA `arn` names, as `DescribeCertificateAuthority` reports it.
+async fn described_authority(emulator: &Emulator, case: &str, arn: &str) -> Value {
+    let answer = emulator
+        .ok(
+            case,
+            "DescribeCertificateAuthority",
+            &json!({"CertificateAuthorityArn": arn}),
+        )
+        .await;
+    answer
+        .get("CertificateAuthority")
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: no CertificateAuthority in {answer:?}"))
+}
+
+/// The `MultiRegionType` a CA reports, or `None` when it reports no multi-Region
+/// configuration at all.
+fn multi_region_type(authority: &Value, case: &str) -> Option<String> {
+    authority
+        .get("MultiRegionConfiguration")
+        .map(|configuration| string(configuration, "MultiRegionType", case))
+}
+
+/// The replicas one `ListCertificateAuthorityReplicas` page reports for `arn`, with whatever
+/// `extra` members the request carries.
+async fn listed_replicas(
+    emulator: &Emulator,
+    case: &str,
+    arn: &str,
+    extra: Value,
+) -> (Vec<Value>, Option<String>) {
+    let mut body = json!({"CertificateAuthorityArn": arn});
+    if let Some(members) = extra.as_object() {
+        for (member, value) in members {
+            body[member] = value.clone();
+        }
+    }
+    let answer = emulator
+        .ok(case, "ListCertificateAuthorityReplicas", &body)
+        .await;
+    let replicas = answer
+        .get("Replicas")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: no Replicas list in {answer:?}"))
+        .clone();
+    let next = answer
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    (replicas, next)
+}
+
+/// The Regions a listing reports replicas in, in the order it reports them.
+fn replica_regions(replicas: &[Value], case: &str) -> Vec<String> {
+    replicas
+        .iter()
+        .map(|replica| string(replica, "Region", case))
+        .collect()
+}
+
+/// A replica settles into the status of the ACTIVE CA it copies, so a listing that reports
+/// every replica as `ACTIVE` is what the clock owes this primary.
+async fn replicas_once_settled(emulator: &Emulator, case: &str, arn: &str) -> Vec<Value> {
+    let answer = poll_until(
+        emulator,
+        case,
+        "ListCertificateAuthorityReplicas",
+        &json!({"CertificateAuthorityArn": arn}),
+        |status, body| {
+            status == 200
+                && body
+                    .get("Replicas")
+                    .and_then(Value::as_array)
+                    .is_some_and(|replicas| {
+                        !replicas.is_empty()
+                            && replicas.iter().all(|replica| {
+                                replica.get("Status").and_then(Value::as_str)
+                                    == Some(STATUS_ACTIVE)
+                            })
+                    })
+        },
+    )
+    .await;
+    answer
+        .get("Replicas")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: no Replicas list in {answer:?}"))
+        .clone()
+}
+
+/// A replica is created in the Region the request names, under the primary's ARN restated in
+/// that Region, and settles into the status of the CA it copies — which
+/// `DescribeCertificateAuthority` then reports as a REPLICA holding the primary's own
+/// certificate, while the primary reports itself the PRIMARY of the multi-Region CA.
+#[tokio::test]
+async fn a_replica_is_created_in_its_own_region_and_read_back() {
+    let emulator = Emulator::new();
+    let case = "replicated";
+    let (primary_arn, primary_certificate) = active_ca(&emulator, "replicated-root").await;
+
+    // Before any replica exists the CA is part of no multi-Region CA, so it reports no
+    // multi-Region configuration at all.
+    let before = described_authority(&emulator, case, &primary_arn).await;
+    assert_eq!(
+        multi_region_type(&before, case),
+        None,
+        "case {case:?}: a CA with no replicas is part of no multi-Region CA, got {before:?}"
+    );
+
+    // The rows differ along the shape of the Region the replica lives in: the two- and
+    // three-segment spellings `AwsRegion` admits (`length 1..64`, pattern
+    // ^([a-z]+-){2,3}\d+$), across partitions.
+    let regions = ["us-west-2", "ap-southeast-1", "us-gov-west-1", "eu-central-1"];
+    for region in regions {
+        let case = format!("replica in {region}");
+        let answer = emulator
+            .ok(
+                &case,
+                "CreateCertificateAuthorityReplica",
+                &json!({"CertificateAuthorityArn": primary_arn, "ReplicaRegion": region}),
+            )
+            .await;
+        let replica = answer
+            .get("Replica")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: no Replica in {answer:?}"));
+        let expected_arn = expected_replica_arn(&primary_arn, region);
+        assert_eq!(
+            string(&replica, "Arn", &case),
+            expected_arn,
+            "case {case:?}: expected the primary's ARN in {region}, got {replica:?}"
+        );
+        assert_eq!(
+            string(&replica, "Region", &case),
+            region,
+            "case {case:?}: expected the Region asked for, got {replica:?}"
+        );
+        // "A new replica has the status CREATING."
+        // (`CreateCertificateAuthorityReplicaResponse$Replica`.)
+        assert_eq!(
+            string(&replica, "Status", &case),
+            STATUS_CREATING,
+            "case {case:?}: expected a new replica in {STATUS_CREATING}, got {replica:?}"
+        );
+
+        // What the clock owes it is the status of the ACTIVE CA it copies.
+        let settled = replicas_once_settled(&emulator, &case, &primary_arn).await;
+        assert!(
+            replica_regions(&settled, &case).contains(&region.to_string()),
+            "case {case:?}: the listing must report the replica, got {settled:?}"
+        );
+
+        // The replica answers as the private CA it is, in its own Region: a REPLICA of its
+        // primary, holding the certificate that primary was activated with.
+        let described = described_authority(&emulator, &case, &expected_arn).await;
+        assert_eq!(
+            multi_region_type(&described, &case),
+            Some(MULTI_REGION_REPLICA.to_string()),
+            "case {case:?}: expected the replica's own role, got {described:?}"
+        );
+        assert_eq!(
+            string(&described, "Status", &case),
+            STATUS_ACTIVE,
+            "case {case:?}: expected the status of the CA it copies, got {described:?}"
+        );
+        assert_eq!(
+            string(&described, "Type", &case),
+            "ROOT",
+            "case {case:?}: a replica is the same certificate authority, got {described:?}"
+        );
+        let held = emulator
+            .ok(
+                &case,
+                "GetCertificateAuthorityCertificate",
+                &json!({"CertificateAuthorityArn": expected_arn}),
+            )
+            .await;
+        assert_eq!(
+            string(&held, "Certificate", &case),
+            primary_certificate,
+            "case {case:?}: a replica holds the primary's own certificate, got {held:?}"
+        );
+
+        // And the CA that has replicas is the primary of the multi-Region CA they belong to.
+        let primary = described_authority(&emulator, &case, &primary_arn).await;
+        assert_eq!(
+            multi_region_type(&primary, &case),
+            Some(MULTI_REGION_PRIMARY.to_string()),
+            "case {case:?}: expected the primary's own role, got {primary:?}"
+        );
+    }
+
+    // Every replica created is reported, once each, in Region order.
+    let settled = replicas_once_settled(&emulator, case, &primary_arn).await;
+    let mut expected: Vec<String> = regions.iter().map(|region| region.to_string()).collect();
+    expected.sort();
+    assert_eq!(
+        replica_regions(&settled, case),
+        expected,
+        "case {case:?}: expected every replica once, in Region order, got {settled:?}"
+    );
+}
+
+/// A CA that cannot be replicated, and a Region a replica cannot be created in, are each
+/// refused with the code and the sentence that name the rule they broke — and the refusal
+/// creates nothing.
+#[tokio::test]
+async fn a_replica_that_cannot_be_created_is_refused_and_creates_nothing() {
+    let emulator = Emulator::new();
+    let (primary_arn, _) = active_ca(&emulator, "refused-replicas-root").await;
+
+    // A CA that was created and never activated: it still waits for its certificate, so it
+    // is not a CA a replica can copy.
+    let created = emulator
+        .ok(
+            "pending",
+            "CreateCertificateAuthority",
+            &root_ca_request("refused-replicas-pending"),
+        )
+        .await;
+    let pending_arn = string(&created, "CertificateAuthorityArn", "pending");
+
+    // And one replica, so the Region it lives in already has one and the replica itself can
+    // be asked to be replicated.
+    emulator
+        .ok(
+            "seed",
+            "CreateCertificateAuthorityReplica",
+            &json!({"CertificateAuthorityArn": primary_arn, "ReplicaRegion": "us-west-2"}),
+        )
+        .await;
+    replicas_once_settled(&emulator, "seed", &primary_arn).await;
+    let replica_arn = expected_replica_arn(&primary_arn, "us-west-2");
+
+    // The rows differ along what makes the request unservable: the ARN's form, the CA's
+    // existence, the CA's status, the CA's role in its multi-Region CA, the Region's
+    // relation to the primary's, and the Region already having a replica.
+    let absent_arn = format!(
+        "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
+         11111111-2222-3333-4444-555555555555"
+    );
+    let malformed_arn =
+        format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/one/two");
+    let rows: Vec<(&str, &str, &str, &str, String)> = vec![
+        (
+            "an ARN that names no resource of this service",
+            &malformed_arn,
+            "us-east-2",
+            "InvalidArnException",
+            INVALID_ARN_MESSAGE.to_string(),
+        ),
+        (
+            "a well-formed ARN no CA answers to",
+            &absent_arn,
+            "us-east-2",
+            "ResourceNotFoundException",
+            CA_NOT_FOUND_MESSAGE.to_string(),
+        ),
+        (
+            "a CA still waiting for its certificate",
+            &pending_arn,
+            "us-east-2",
+            "InvalidStateException",
+            REPLICATE_INVALID_STATE_MESSAGE.to_string(),
+        ),
+        (
+            "the primary's own Region",
+            &primary_arn,
+            REGION,
+            "InvalidArgsException",
+            REPLICA_REGION_IS_THE_PRIMARYS_MESSAGE.to_string(),
+        ),
+        (
+            "a replica rather than its primary",
+            &replica_arn,
+            "us-east-2",
+            "InvalidArgsException",
+            NOT_THE_PRIMARY_CA_MESSAGE.to_string(),
+        ),
+        (
+            "a Region that already has a replica",
+            &primary_arn,
+            "us-west-2",
+            "ConflictException",
+            REPLICA_ALREADY_EXISTS_MESSAGE.to_string(),
+        ),
+    ];
+
+    for (case, arn, region, code, message) in rows {
+        let refusal = emulator
+            .refused(
+                case,
+                "CreateCertificateAuthorityReplica",
+                &json!({"CertificateAuthorityArn": arn, "ReplicaRegion": region}),
+                code,
+            )
+            .await;
+        let stated = error_message(&refusal, case);
+        assert_eq!(
+            stated, message,
+            "case {case:?}: expected {message:?}, got {stated:?}"
+        );
+        if code == "ConflictException" {
+            // "The identifier of the resource involved in the conflict."
+            // (`ConflictException$resourceId`.)
+            assert_eq!(
+                refusal.get("resourceId").and_then(Value::as_str),
+                Some(replica_arn.as_str()),
+                "case {case:?}: expected the replica already there, got {refusal:?}"
+            );
+        }
+    }
+
+    // Nothing above created a replica: the one seeded is still the only one.
+    let (replicas, _) = listed_replicas(&emulator, "after the refusals", &primary_arn, json!({})).await;
+    assert_eq!(
+        replica_regions(&replicas, "after the refusals"),
+        vec!["us-west-2".to_string()],
+        "case \"after the refusals\": a refused request creates nothing, got {replicas:?}"
+    );
+}
+
+/// A repeat of a replica request under the same idempotency token answers with the replica
+/// the first call created and creates no second one; the same token asked for another Region
+/// creates that Region's own replica, and another token asked for a Region that already has
+/// one conflicts.
+#[tokio::test]
+async fn a_repeated_replica_request_under_one_token_creates_one_replica() {
+    let emulator = Emulator::new();
+    let case = "replica-idempotency";
+    let (primary_arn, _) = active_ca(&emulator, "idempotent-replicas-root").await;
+
+    let request = |region: &str, token: &str| {
+        json!({
+            "CertificateAuthorityArn": primary_arn,
+            "ReplicaRegion": region,
+            "IdempotencyToken": token,
+        })
+    };
+
+    let first = emulator
+        .ok(case, "CreateCertificateAuthorityReplica", &request("us-west-2", "token-one"))
+        .await;
+    let repeated = emulator
+        .ok(case, "CreateCertificateAuthorityReplica", &request("us-west-2", "token-one"))
+        .await;
+    assert_eq!(
+        string(&first["Replica"], "Arn", case),
+        string(&repeated["Replica"], "Arn", case),
+        "case {case:?}: a repeat answers with the replica the first call created, \
+         got {first:?} then {repeated:?}"
+    );
+
+    // The replica the token created has to have settled before the same token asks for
+    // another Region: an earlier request that has not finished is a request in progress,
+    // which the batch below covers.
+    replicas_once_settled(&emulator, case, &primary_arn).await;
+    let elsewhere = emulator
+        .ok(
+            case,
+            "CreateCertificateAuthorityReplica",
+            &request("ap-southeast-1", "token-one"),
+        )
+        .await;
+    assert_eq!(
+        string(&elsewhere["Replica"], "Region", case),
+        "ap-southeast-1",
+        "case {case:?}: one token asked for another Region creates that Region's replica, \
+         got {elsewhere:?}"
+    );
+
+    // A different token does not make a second replica of one Region possible.
+    emulator
+        .refused(
+            case,
+            "CreateCertificateAuthorityReplica",
+            &request("us-west-2", "token-two"),
+            "ConflictException",
+        )
+        .await;
+
+    let settled = replicas_once_settled(&emulator, case, &primary_arn).await;
+    assert_eq!(
+        replica_regions(&settled, case),
+        vec!["ap-southeast-1".to_string(), "us-west-2".to_string()],
+        "case {case:?}: expected one replica per Region asked for, got {settled:?}"
+    );
+}
+
+/// A batch processes each Region independently: the Regions it could serve are listed under
+/// `Successful` and each Region it could not carries its own `ReplicaFailureReason` and
+/// sentence under `Failed` — while a request that is invalid as a whole creates nothing at
+/// all.
+#[tokio::test]
+async fn a_batch_creates_each_region_independently_and_reports_each_failure() {
+    let emulator = Emulator::new();
+    let case = "batch";
+    let (primary_arn, _) = active_ca(&emulator, "batch-replicas-root").await;
+
+    // One Region already has a replica, so the batch entry for it conflicts.
+    emulator
+        .ok(
+            case,
+            "CreateCertificateAuthorityReplica",
+            &json!({"CertificateAuthorityArn": primary_arn, "ReplicaRegion": "us-west-2"}),
+        )
+        .await;
+    replicas_once_settled(&emulator, case, &primary_arn).await;
+
+    // The entries differ along what each Region's own outcome is: one is served, one already
+    // has a replica, one repeats a token whose replica this same request has only just
+    // started, and one asks for a tag no resource of this service can carry.
+    let answer = emulator
+        .ok(
+            case,
+            "BatchCreateCertificateAuthorityReplica",
+            &json!({
+                "CertificateAuthorityArn": primary_arn,
+                "Replicas": [
+                    {"ReplicaRegion": "ap-southeast-1", "IdempotencyToken": "batch-shared"},
+                    {"ReplicaRegion": "eu-central-1", "IdempotencyToken": "batch-shared"},
+                    {"ReplicaRegion": "us-west-2", "IdempotencyToken": "batch-conflict"},
+                    {
+                        "ReplicaRegion": "us-gov-west-1",
+                        "IdempotencyToken": "batch-tag",
+                        "Tags": [{"Key": "aws:reserved", "Value": "no"}],
+                    },
+                ],
+            }),
+        )
+        .await;
+
+    let successful = answer
+        .get("Successful")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: no Successful list in {answer:?}"))
+        .clone();
+    assert_eq!(
+        replica_regions(&successful, case),
+        vec!["ap-southeast-1".to_string()],
+        "case {case:?}: expected the one Region the batch could serve, got {successful:?}"
+    );
+
+    let failed = answer
+        .get("Failed")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: no Failed list in {answer:?}"))
+        .clone();
+    let reported: Vec<(String, String, String)> = failed
+        .iter()
+        .map(|entry| {
+            (
+                string(entry, "Region", case),
+                string(entry, "FailureReason", case),
+                string(entry, "Message", case),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        vec![
+            (
+                "eu-central-1".to_string(),
+                REPLICA_FAILURE_REQUEST_IN_PROGRESS.to_string(),
+                REPLICA_REQUEST_IN_PROGRESS_MESSAGE.to_string(),
+            ),
+            (
+                "us-west-2".to_string(),
+                REPLICA_FAILURE_CONFLICT.to_string(),
+                REPLICA_ALREADY_EXISTS_MESSAGE.to_string(),
+            ),
+            (
+                "us-gov-west-1".to_string(),
+                REPLICA_FAILURE_INVALID_TAG.to_string(),
+                RESERVED_TAG_MESSAGE.to_string(),
+            ),
+        ],
+        "case {case:?}: expected each Region's own failure, got {failed:?}"
+    );
+
+    // Only the Region the batch served was added to the CA's replicas.
+    let settled = replicas_once_settled(&emulator, case, &primary_arn).await;
+    assert_eq!(
+        replica_regions(&settled, case),
+        vec!["ap-southeast-1".to_string(), "us-west-2".to_string()],
+        "case {case:?}: expected only the Regions a call served, got {settled:?}"
+    );
+
+    // A request that is invalid AS A WHOLE returns an error and creates no replica: an entry
+    // naming the primary's own Region, and two entries naming one Region.
+    let whole_request_refusals: [(&str, Value, String); 2] = [
+        (
+            "an entry in the primary's own Region",
+            json!([
+                {"ReplicaRegion": "me-south-1", "IdempotencyToken": "batch-whole-one"},
+                {"ReplicaRegion": REGION, "IdempotencyToken": "batch-whole-two"},
+            ]),
+            REPLICA_REGION_IS_THE_PRIMARYS_MESSAGE.to_string(),
+        ),
+        (
+            "one Region named twice",
+            json!([
+                {"ReplicaRegion": "me-south-1", "IdempotencyToken": "batch-whole-three"},
+                {"ReplicaRegion": "me-south-1", "IdempotencyToken": "batch-whole-four"},
+            ]),
+            REPLICA_REGION_REPEATED_MESSAGE.to_string(),
+        ),
+    ];
+    for (case, replicas, message) in whole_request_refusals {
+        let refusal = emulator
+            .refused(
+                case,
+                "BatchCreateCertificateAuthorityReplica",
+                &json!({"CertificateAuthorityArn": primary_arn, "Replicas": replicas}),
+                "InvalidArgsException",
+            )
+            .await;
+        let stated = error_message(&refusal, case);
+        assert_eq!(
+            stated, message,
+            "case {case:?}: expected {message:?}, got {stated:?}"
+        );
+        let (replicas, _) = listed_replicas(&emulator, case, &primary_arn, json!({})).await;
+        assert_eq!(
+            replica_regions(&replicas, case),
+            vec!["ap-southeast-1".to_string(), "us-west-2".to_string()],
+            "case {case:?}: an invalid request creates no replica, got {replicas:?}"
+        );
+    }
+}
+
+/// A listing of replicas is cut into pages in one order and resumed exactly where the
+/// previous page stopped, and a token it never minted is refused.
+#[tokio::test]
+async fn replicas_are_paged_and_resumed_in_one_order() {
+    let emulator = Emulator::new();
+    let case = "replica-paging";
+    let (primary_arn, _) = active_ca(&emulator, "paged-replicas-root").await;
+
+    let regions = ["us-west-2", "ap-southeast-1", "us-gov-west-1", "eu-central-1"];
+    emulator
+        .ok(
+            case,
+            "BatchCreateCertificateAuthorityReplica",
+            &json!({
+                "CertificateAuthorityArn": primary_arn,
+                "Replicas": regions
+                    .iter()
+                    .map(|region| json!({
+                        "ReplicaRegion": region,
+                        "IdempotencyToken": format!("paged-{region}"),
+                    }))
+                    .collect::<Vec<Value>>(),
+            }),
+        )
+        .await;
+    let settled = replicas_once_settled(&emulator, case, &primary_arn).await;
+    let mut in_order: Vec<String> = regions.iter().map(|region| region.to_string()).collect();
+    in_order.sort();
+    assert_eq!(
+        replica_regions(&settled, case),
+        in_order,
+        "case {case:?}: expected every replica in Region order, got {settled:?}"
+    );
+
+    // The rows differ along how small a page the caller asks for: every page size that cuts
+    // the set, and one that does not cut it at all.
+    for size in [1usize, 2, 3, 4] {
+        let case = format!("pages of {size}");
+        let mut walked: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut extra = json!({"MaxResults": size});
+            if let Some(resume) = &token {
+                extra["NextToken"] = json!(resume);
+            }
+            let (page, next) = listed_replicas(&emulator, &case, &primary_arn, extra).await;
+            assert!(
+                page.len() <= size,
+                "case {case:?}: a page must hold at most {size} replicas, got {page:?}"
+            );
+            walked.extend(replica_regions(&page, &case));
+            match next {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(
+            walked, in_order,
+            "case {case:?}: paging must walk every replica once, in one order, got {walked:?}"
+        );
+    }
+
+    // A token this listing never minted is refused rather than silently answering the whole
+    // set.
+    let forged = emulator
+        .refused(
+            "a forged token",
+            "ListCertificateAuthorityReplicas",
+            &json!({"CertificateAuthorityArn": primary_arn, "NextToken": "not-a-token"}),
+            "InvalidNextTokenException",
+        )
+        .await;
+    assert_eq!(
+        error_message(&forged, "a forged token"),
+        invalid_next_token_message("ListCertificateAuthorityReplicas"),
+        "case \"a forged token\": expected the service's own sentence, got {forged:?}"
+    );
+}
+
+/// A replica carries the tags the request asked for and none of the primary's, and a tag no
+/// resource of this service can carry is refused before any replica is created.
+#[tokio::test]
+async fn a_replica_carries_its_own_tags_and_not_the_primarys() {
+    let emulator = Emulator::new();
+    let case = "replica-tags";
+    let (primary_arn, _) = active_ca(&emulator, "tagged-replicas-root").await;
+    emulator
+        .ok(
+            case,
+            "TagCertificateAuthority",
+            &json!({
+                "CertificateAuthorityArn": primary_arn,
+                "Tags": [{"Key": "primary-only", "Value": "yes"}],
+            }),
+        )
+        .await;
+
+    emulator
+        .ok(
+            case,
+            "CreateCertificateAuthorityReplica",
+            &json!({
+                "CertificateAuthorityArn": primary_arn,
+                "ReplicaRegion": "us-west-2",
+                "Tags": [{"Key": "replica-only", "Value": "yes"}],
+            }),
+        )
+        .await;
+    replicas_once_settled(&emulator, case, &primary_arn).await;
+
+    let replica_arn = expected_replica_arn(&primary_arn, "us-west-2");
+    let on_replica = emulator
+        .ok(
+            case,
+            "ListTags",
+            &json!({"CertificateAuthorityArn": replica_arn}),
+        )
+        .await;
+    assert_eq!(
+        on_replica.get("Tags"),
+        Some(&json!([{"Key": "replica-only", "Value": "yes"}])),
+        "case {case:?}: a replica carries the tags asked for it, got {on_replica:?}"
+    );
+    let on_primary = emulator
+        .ok(
+            case,
+            "ListTags",
+            &json!({"CertificateAuthorityArn": primary_arn}),
+        )
+        .await;
+    assert_eq!(
+        on_primary.get("Tags"),
+        Some(&json!([{"Key": "primary-only", "Value": "yes"}])),
+        "case {case:?}: the primary keeps its own tags, got {on_primary:?}"
+    );
+
+    // A tag in the reserved namespace is refused, and the Region it was asked for still has
+    // no replica.
+    let refusal = emulator
+        .refused(
+            "a reserved tag",
+            "CreateCertificateAuthorityReplica",
+            &json!({
+                "CertificateAuthorityArn": primary_arn,
+                "ReplicaRegion": "ap-southeast-1",
+                "Tags": [{"Key": "aws:reserved", "Value": "no"}],
+            }),
+            "InvalidTagException",
+        )
+        .await;
+    assert_eq!(
+        error_message(&refusal, "a reserved tag"),
+        RESERVED_TAG_MESSAGE,
+        "case \"a reserved tag\": expected the service's own sentence, got {refusal:?}"
+    );
+    let (replicas, _) = listed_replicas(&emulator, "a reserved tag", &primary_arn, json!({})).await;
+    assert_eq!(
+        replica_regions(&replicas, "a reserved tag"),
+        vec!["us-west-2".to_string()],
+        "case \"a reserved tag\": a refused request creates nothing, got {replicas:?}"
+    );
+}
+
+// --- service affiliation and the resources an affiliated CA issues for -------------------
+
+/// A `CreateCertificateAuthority` body with the usage mode and the service affiliation the
+/// case names, and nothing else of either.
+fn affiliated_ca_request(
+    common_name: &str,
+    usage_mode: Option<&str>,
+    affiliation_code: Option<&str>,
+) -> Value {
+    let mut body = root_ca_request(common_name);
+    if let Some(usage_mode) = usage_mode {
+        body["UsageMode"] = json!(usage_mode);
+    }
+    if let Some(code) = affiliation_code {
+        body["ServiceAffiliation"] = json!({"ServiceAffiliationCode": code});
+    }
+    body
+}
+
+/// What a row of the table below expects of the create it describes.
+enum AffiliationOutcome {
+    /// The CA is created, and reports the affiliation code (or none).
+    Created(Option<&'static str>),
+    /// The request-validation stage refuses it, naming the member it is missing.
+    MissingMember,
+    /// The service's own semantic argument fault refuses it.
+    InvalidArgs,
+}
+
+/// A CA's usage mode and its service affiliation are set TOGETHER or not at all: the
+/// service-affiliated mode takes an affiliation, every other mode takes none, and what the
+/// CA then reports is what it was created with.
+#[tokio::test]
+async fn the_usage_mode_and_the_service_affiliation_are_set_together() {
+    let emulator = Emulator::new();
+
+    // The rows differ along which usage mode the request names (including none at all, where
+    // the CA takes the default) and whether it names an affiliation, with two affiliation
+    // codes so the rule is not read off one.
+    let rows: [(&str, Option<&str>, Option<&str>, AffiliationOutcome); 8] = [
+        ("no mode and no affiliation", None, None, AffiliationOutcome::Created(None)),
+        (
+            "the general-purpose mode",
+            Some("GENERAL_PURPOSE"),
+            None,
+            AffiliationOutcome::Created(None),
+        ),
+        (
+            "the short-lived mode",
+            Some("SHORT_LIVED_CERTIFICATE"),
+            None,
+            AffiliationOutcome::Created(None),
+        ),
+        (
+            "the affiliated mode with a service code",
+            Some(USAGE_MODE_SERVICE_AFFILIATED),
+            Some("ACM"),
+            AffiliationOutcome::Created(Some("ACM")),
+        ),
+        (
+            "the affiliated mode with another service code",
+            Some(USAGE_MODE_SERVICE_AFFILIATED),
+            Some("ELASTIC_LOAD_BALANCING"),
+            AffiliationOutcome::Created(Some("ELASTIC_LOAD_BALANCING")),
+        ),
+        (
+            "the affiliated mode with no service code",
+            Some(USAGE_MODE_SERVICE_AFFILIATED),
+            None,
+            AffiliationOutcome::MissingMember,
+        ),
+        (
+            "a service code under the general-purpose mode",
+            Some("GENERAL_PURPOSE"),
+            Some("ACM"),
+            AffiliationOutcome::InvalidArgs,
+        ),
+        ("a service code under no mode", None, Some("ACM"), AffiliationOutcome::InvalidArgs),
+    ];
+
+    for (case, usage_mode, code, outcome) in rows {
+        let body = affiliated_ca_request(case, usage_mode, code);
+        match outcome {
+            AffiliationOutcome::Created(expected) => {
+                let created = emulator.ok(case, "CreateCertificateAuthority", &body).await;
+                let arn = string(&created, "CertificateAuthorityArn", case);
+                let described = described_authority(&emulator, case, &arn).await;
+                let reported = described
+                    .get("ServiceAffiliation")
+                    .map(|affiliation| string(affiliation, "ServiceAffiliationCode", case));
+                assert_eq!(
+                    reported,
+                    expected.map(str::to_string),
+                    "case {case:?}: expected the affiliation it was created with, \
+                     got {described:?}"
+                );
+                assert_eq!(
+                    string(&described, "UsageMode", case),
+                    usage_mode.unwrap_or("GENERAL_PURPOSE"),
+                    "case {case:?}: expected the usage mode asked for, got {described:?}"
+                );
+            }
+            AffiliationOutcome::MissingMember => {
+                let refusal = emulator
+                    .refused(case, "CreateCertificateAuthority", &body, "ValidationException")
+                    .await;
+                let expected = format!(
+                    "1 validation error detected: Value null or empty at \
+                     '{SERVICE_AFFILIATION_MEMBER}' failed to satisfy constraint: Member must \
+                     not be null or empty."
+                );
+                let stated = error_message(&refusal, case);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+            }
+            AffiliationOutcome::InvalidArgs => {
+                let refusal = emulator
+                    .refused(case, "CreateCertificateAuthority", &body, "InvalidArgsException")
+                    .await;
+                let stated = error_message(&refusal, case);
+                assert_eq!(
+                    stated, SERVICE_AFFILIATION_WITHOUT_THE_MODE_MESSAGE,
+                    "case {case:?}: expected the service's own sentence, got {stated:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Wait until the CA `arn` names has finished being created: `CREATING` is the status in
+/// which it holds nothing yet, which a caller waits out rather than works around.
+async fn once_created(emulator: &Emulator, case: &str, arn: &str) {
+    poll_until(
+        emulator,
+        case,
+        "DescribeCertificateAuthority",
+        &json!({"CertificateAuthorityArn": arn}),
+        |status, body| {
+            status == 200
+                && body
+                    .get("CertificateAuthority")
+                    .and_then(|authority| authority.get("Status"))
+                    .and_then(Value::as_str)
+                    != Some(STATUS_CREATING)
+        },
+    )
+    .await;
+}
+
+/// Create a service-affiliated CA under `code` and return its ARN.
+async fn service_affiliated_ca(emulator: &Emulator, case: &str, code: &str) -> String {
+    let created = emulator
+        .ok(
+            case,
+            "CreateCertificateAuthority",
+            &affiliated_ca_request(case, Some(USAGE_MODE_SERVICE_AFFILIATED), Some(code)),
+        )
+        .await;
+    let arn = string(&created, "CertificateAuthorityArn", case);
+    once_created(emulator, case, &arn).await;
+    arn
+}
+
+/// Every association one `ListCertificateAuthorityAssociations` page reports, with the
+/// affiliation the CA is listed under and the token to resume at.
+async fn listed_associations(
+    emulator: &Emulator,
+    case: &str,
+    arn: &str,
+    extra: Value,
+) -> (Vec<Value>, Option<String>, Option<String>) {
+    let mut body = json!({"CertificateAuthorityArn": arn});
+    if let Some(members) = extra.as_object() {
+        for (member, value) in members {
+            body[member] = value.clone();
+        }
+    }
+    let answer = emulator
+        .ok(case, "ListCertificateAuthorityAssociations", &body)
+        .await;
+    let associations = answer
+        .get("Associations")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case:?}: no Associations list in {answer:?}"))
+        .clone();
+    let next = answer
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let affiliation = answer
+        .get("ServiceAffiliation")
+        .map(|affiliation| string(affiliation, "ServiceAffiliationCode", case));
+    (associations, next, affiliation)
+}
+
+/// The resource ARNs a listing reports, in the order it reports them.
+fn associated_resources(associations: &[Value], case: &str) -> Vec<String> {
+    associations
+        .iter()
+        .map(|association| string(association, "AssociatedResourceArn", case))
+        .collect()
+}
+
+/// A resource associated with a service-affiliated CA is listed back under that CA and its
+/// affiliation, re-associating it changes nothing, and removing it is idempotent.
+#[tokio::test]
+async fn resources_associated_with_a_service_affiliated_ca_are_listed_back() {
+    let emulator = Emulator::new();
+    let case = "associations";
+    let arn = service_affiliated_ca(&emulator, "associated-ca", "ACM").await;
+
+    // Before anything is associated the CA reports an empty set under its affiliation.
+    let (empty, token, affiliation) = listed_associations(&emulator, case, &arn, json!({})).await;
+    assert!(
+        empty.is_empty() && token.is_none(),
+        "case {case:?}: a CA with no associations reports none, got {empty:?}"
+    );
+    assert_eq!(
+        affiliation,
+        Some("ACM".to_string()),
+        "case {case:?}: the listing states the CA's affiliation, got {affiliation:?}"
+    );
+
+    // The rows differ along the resource the ARN names: which service owns it, how many
+    // segments its resource part has, and whether the ARN carries an account at all (an
+    // `AssociatedResourceArn` admits an empty account and an organization id).
+    let resources = [
+        format!("arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:loadbalancer/app/one/abc"),
+        format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/search"),
+        format!("arn:aws:acm:{REGION}:{ACCOUNT}:certificate/0bf1c2d3"),
+        format!("arn:aws:s3:::bucket-of-{ACCOUNT}"),
+    ];
+    for resource in &resources {
+        let answer = emulator
+            .ok(
+                case,
+                "CreateCertificateAuthorityAssociation",
+                &json!({
+                    "CertificateAuthorityArn": arn,
+                    "AssociatedResourceArn": resource,
+                }),
+            )
+            .await;
+        assert_eq!(
+            answer,
+            Value::Object(serde_json::Map::new()),
+            "case {case:?}: an association answers an empty body, got {answer:?}"
+        );
+    }
+
+    let (associations, _, _) = listed_associations(&emulator, case, &arn, json!({})).await;
+    let mut in_order: Vec<String> = resources.to_vec();
+    in_order.sort();
+    assert_eq!(
+        associated_resources(&associations, case),
+        in_order,
+        "case {case:?}: expected every association once, in resource order, \
+         got {associations:?}"
+    );
+    for association in &associations {
+        assert_eq!(
+            string(association, "CertificateAuthorityArn", case),
+            arn,
+            "case {case:?}: an association names the CA it is held on, got {association:?}"
+        );
+        assert!(
+            association.get("CreatedAt").is_some(),
+            "case {case:?}: an association states when it was created, got {association:?}"
+        );
+    }
+
+    // "This operation is idempotent; associating a resource that is already associated with
+    // the private CA succeeds." Nothing about the association changes, the instant it was
+    // created included.
+    let before = associations.clone();
+    emulator
+        .ok(
+            "a repeated association",
+            "CreateCertificateAuthorityAssociation",
+            &json!({"CertificateAuthorityArn": arn, "AssociatedResourceArn": resources[0]}),
+        )
+        .await;
+    let (after, _, _) =
+        listed_associations(&emulator, "a repeated association", &arn, json!({})).await;
+    assert_eq!(
+        after, before,
+        "case \"a repeated association\": a repeat changes nothing, got {after:?}"
+    );
+
+    // Removing one removes exactly that one, and "removing an association that does not
+    // exist succeeds".
+    for case in ["the first removal", "the same removal again"] {
+        let answer = emulator
+            .ok(
+                case,
+                "DeleteCertificateAuthorityAssociation",
+                &json!({"CertificateAuthorityArn": arn, "AssociatedResourceArn": resources[0]}),
+            )
+            .await;
+        assert_eq!(
+            answer,
+            Value::Object(serde_json::Map::new()),
+            "case {case:?}: a removal answers an empty body, got {answer:?}"
+        );
+        let (remaining, _, _) = listed_associations(&emulator, case, &arn, json!({})).await;
+        let mut expected: Vec<String> = in_order.clone();
+        expected.retain(|resource| *resource != resources[0]);
+        assert_eq!(
+            associated_resources(&remaining, case),
+            expected,
+            "case {case:?}: expected exactly the associations left, got {remaining:?}"
+        );
+    }
+}
+
+/// An association is refused with the code and the sentence that name the rule it broke, and
+/// the refusal associates nothing.
+#[tokio::test]
+async fn an_association_that_cannot_be_made_is_refused() {
+    let emulator = Emulator::new();
+    let affiliated = service_affiliated_ca(&emulator, "refused-associations", "ACM").await;
+    let other_affiliated =
+        service_affiliated_ca(&emulator, "refused-associations-other", "ACM").await;
+    let general = emulator
+        .ok(
+            "general",
+            "CreateCertificateAuthority",
+            &root_ca_request("refused-associations-general"),
+        )
+        .await;
+    let general_arn = string(&general, "CertificateAuthorityArn", "general");
+    once_created(&emulator, "general", &general_arn).await;
+    let resource = format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/shared");
+    emulator
+        .ok(
+            "seed",
+            "CreateCertificateAuthorityAssociation",
+            &json!({
+                "CertificateAuthorityArn": affiliated,
+                "AssociatedResourceArn": resource,
+            }),
+        )
+        .await;
+
+    let absent_arn = format!(
+        "arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/\
+         99999999-8888-7777-6666-555555555555"
+    );
+    let malformed_arn =
+        format!("arn:aws:acm-pca:{REGION}:{ACCOUNT}:certificate-authority/one/two");
+    // The rows differ along what makes the association unservable: the ARN's form, the CA's
+    // existence, the CA's affiliation, and the resource already belonging to another CA.
+    let rows: [(&str, &String, &String, &str, &str); 4] = [
+        (
+            "an ARN that names no resource of this service",
+            &malformed_arn,
+            &resource,
+            "InvalidArnException",
+            INVALID_ARN_MESSAGE,
+        ),
+        (
+            "a well-formed ARN no CA answers to",
+            &absent_arn,
+            &resource,
+            "ResourceNotFoundException",
+            CA_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "a CA with no affiliated service",
+            &general_arn,
+            &resource,
+            "InvalidStateException",
+            NOT_SERVICE_AFFILIATED_MESSAGE,
+        ),
+        (
+            "a resource another CA already issues for",
+            &other_affiliated,
+            &resource,
+            "ConflictException",
+            RESOURCE_ASSOCIATED_ELSEWHERE_MESSAGE,
+        ),
+    ];
+
+    for (case, arn, resource_arn, code, message) in rows {
+        let refusal = emulator
+            .refused(
+                case,
+                "CreateCertificateAuthorityAssociation",
+                &json!({
+                    "CertificateAuthorityArn": arn,
+                    "AssociatedResourceArn": resource_arn,
+                }),
+                code,
+            )
+            .await;
+        let stated = error_message(&refusal, case);
+        assert_eq!(
+            stated, message,
+            "case {case:?}: expected {message:?}, got {stated:?}"
+        );
+        if code == "ConflictException" {
+            assert_eq!(
+                refusal.get("resourceId").and_then(Value::as_str),
+                Some(resource_arn.as_str()),
+                "case {case:?}: expected the resource in conflict, got {refusal:?}"
+            );
+        }
+    }
+
+    // Neither refused CA holds an association, and the one that does still holds exactly one.
+    for (case, arn, expected) in [
+        ("the affiliated CA", &affiliated, vec![resource.clone()]),
+        ("the second affiliated CA", &other_affiliated, Vec::new()),
+        ("the general-purpose CA", &general_arn, Vec::new()),
+    ] {
+        let (associations, _, _) = listed_associations(&emulator, case, arn, json!({})).await;
+        assert_eq!(
+            associated_resources(&associations, case),
+            expected,
+            "case {case:?}: expected exactly the associations made, got {associations:?}"
+        );
+    }
+    // The quota the store bounds a CA's associations by is named in a sentence of its own, so
+    // a caller reading it learns which quota it was.
+    assert!(
+        association_quota_message().contains("associated resources"),
+        "case \"the quota sentence\": expected the quota to be named, \
+         got {:?}",
+        association_quota_message()
+    );
+}
+
+/// A listing of associations is cut into pages in one order and resumed exactly where the
+/// previous page stopped, and a token it never minted is refused.
+#[tokio::test]
+async fn associations_are_paged_and_resumed_in_one_order() {
+    let emulator = Emulator::new();
+    let case = "association-paging";
+    let arn = service_affiliated_ca(&emulator, "paged-associations", "ACM").await;
+
+    let resources: Vec<String> = ["alpha", "bravo", "charlie", "delta", "echo"]
+        .iter()
+        .map(|name| format!("arn:aws:es:{REGION}:{ACCOUNT}:domain/{name}"))
+        .collect();
+    for resource in &resources {
+        emulator
+            .ok(
+                case,
+                "CreateCertificateAuthorityAssociation",
+                &json!({"CertificateAuthorityArn": arn, "AssociatedResourceArn": resource}),
+            )
+            .await;
+    }
+    let mut in_order = resources.clone();
+    in_order.sort();
+
+    // The rows differ along how small a page the caller asks for: sizes that cut the set at
+    // different points, and one that does not cut it at all.
+    for size in [1usize, 2, 3, 5] {
+        let case = format!("pages of {size}");
+        let mut walked: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut extra = json!({"MaxResults": size});
+            if let Some(resume) = &token {
+                extra["NextToken"] = json!(resume);
+            }
+            let (page, next, _) = listed_associations(&emulator, &case, &arn, extra).await;
+            assert!(
+                page.len() <= size,
+                "case {case:?}: a page must hold at most {size} associations, got {page:?}"
+            );
+            walked.extend(associated_resources(&page, &case));
+            match next {
+                Some(next) => token = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(
+            walked, in_order,
+            "case {case:?}: paging must walk every association once, in one order, \
+             got {walked:?}"
+        );
+    }
+
+    let forged = emulator
+        .refused(
+            "a forged token",
+            "ListCertificateAuthorityAssociations",
+            &json!({"CertificateAuthorityArn": arn, "NextToken": "not-a-token"}),
+            "InvalidNextTokenException",
+        )
+        .await;
+    assert_eq!(
+        error_message(&forged, "a forged token"),
+        invalid_next_token_message("ListCertificateAuthorityAssociations"),
+        "case \"a forged token\": expected the service's own sentence, got {forged:?}"
+    );
 }
 
 // --- the wire protocols this service declares -------------------------------------------

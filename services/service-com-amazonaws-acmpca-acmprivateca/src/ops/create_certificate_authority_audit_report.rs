@@ -101,6 +101,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-acmpca-acmprivateca.jso
 pub enum CreateCertificateAuthorityAuditReportErrorModeled {
     InvalidArgsException(InvalidArgsException),
     InvalidArnException(InvalidArnException),
+    InvalidRequestException(InvalidRequestException),
     InvalidStateException(InvalidStateException),
     RequestFailedException(RequestFailedException),
     RequestInProgressException(RequestInProgressException),

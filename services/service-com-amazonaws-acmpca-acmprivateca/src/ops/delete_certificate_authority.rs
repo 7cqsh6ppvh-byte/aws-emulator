@@ -147,6 +147,7 @@ pub enum DeleteCertificateAuthorityErrorModeled {
     ConcurrentModificationException(ConcurrentModificationException),
     InvalidArnException(InvalidArnException),
     InvalidStateException(InvalidStateException),
+    ResourceInUseException(ResourceInUseException),
     ResourceNotFoundException(ResourceNotFoundException),
     RequestFailedException(RequestFailedException),
 }

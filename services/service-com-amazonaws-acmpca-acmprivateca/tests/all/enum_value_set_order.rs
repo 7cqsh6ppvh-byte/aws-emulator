@@ -17,8 +17,7 @@
 //! The rows differ along what the rules generalise over: which enumerated type failed (two
 //! to nine values; types whose stated order is the declared one and types whose is not;
 //! types with a bucket collision and types without), how its values are spelled
-//! (SCREAMING_SNAKE and mixed case), which operation carried it (seven, one of them still a
-//! stub, so the refusal is the request-validation layer's rather than a handler's), where
+//! (SCREAMING_SNAKE and mixed case), which operation carried it (seven of them), where
 //! in the request the member sits (top level, a structure, a structure inside a structure,
 //! a list element at its 1-based index), and how many values failed at once.
 //!
@@ -77,10 +76,17 @@ const S3_OBJECT_ACL_SET: &str = "PUBLIC_READ, BUCKET_OWNER_FULL_CONTROL";
 /// (`smithy_query(query="shape", shape="ResourceOwner")`).
 const RESOURCE_OWNER_SET: &str = "SELF, OTHER_ACCOUNTS";
 
-/// `ActionType`, declared `IssueCertificate`, `GetCertificate`, `ListPermissions`
+/// `ActionType`, declared `IssueCertificate`, `GetCertificate`, `ListPermissions`,
+/// `CreateCertificateAuthorityAssociation`, `DescribeCertificateAuthority`,
+/// `GetCertificateAuthorityCertificate`, `DeleteCertificateAuthorityAssociation`
 /// (`smithy_query(query="shape", shape="ActionType")`) — mixed-case values, which the
-/// buckets are taken over exactly as spelled.
-const ACTION_TYPE_SET: &str = "GetCertificate, ListPermissions, IssueCertificate";
+/// buckets are taken over exactly as spelled. No two of the seven share a bucket, so the
+/// stated order is the buckets' own.
+const ACTION_TYPE_SET: &str = "GetCertificate, ListPermissions, \
+                               DeleteCertificateAuthorityAssociation, \
+                               GetCertificateAuthorityCertificate, \
+                               DescribeCertificateAuthority, \
+                               CreateCertificateAuthorityAssociation, IssueCertificate";
 
 /// `CertificateAuthorityStatus`, declared `CREATING`, `PENDING_CERTIFICATE`, `ACTIVE`,
 /// `DELETED`, `DISABLED`, `EXPIRED`, `FAILED`
@@ -152,7 +158,7 @@ fn rows() -> Vec<Row> {
             declared: VALIDITY_PERIOD_TYPE_VALUES,
         },
         Row {
-            case: "an audit report format, on an operation that is still a stub",
+            case: "an audit report format, refused before the report is asked for",
             operation: "CreateCertificateAuthorityAuditReport",
             body: json!({
                 "CertificateAuthorityArn": arn,

@@ -5,8 +5,11 @@
 //!
 //! The rules under test:
 //!
-//! 1. `CreatePermission` records a grant only when it names EVERY `ActionType` member; a
-//!    request naming only part of that set is refused with HTTP 400 `ValidationException`
+//! 1. `CreatePermission` records a grant only when it names every action the renewals a
+//!    permission exists for take — "in order for ACM to automatically renew private
+//!    certificates, you must give the ACM service principal all available permissions
+//!    (`IssueCertificate`, `GetCertificate`, and `ListPermissions`)" (`Permission` docs) — so
+//!    a request naming only part of that set is refused with HTTP 400 `ValidationException`
 //!    and the service's fixed sentence, and stores nothing.
 //! 2. `CreatePermission` records a grant only for a service principal this service supports
 //!    — "at this time, the only valid principal is `acm.amazonaws.com`"
@@ -37,6 +40,10 @@ use crate::resource_policy::error_message;
 
 /// The error code a refusal of an incomplete grant carries.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// How many actions one grant can name: `ActionList` is `len 1..4`
+/// (`smithy_query(query="shape", shape="Permission", member="Actions")`).
+const ACTION_LIST_MAX_LENGTH: usize = 4;
 
 /// The sentence Amazon Web Services Private CA refuses a grant to a principal it does not
 /// support with: entirely fixed text, as that service words it.
@@ -107,12 +114,12 @@ fn every_action_in_reported_order() -> Vec<String> {
     in_reported_order(ACTIONS_IN_MODEL_ORDER)
 }
 
-/// The action lists that are NOT the full set: every proper subset of the actions a grant
-/// can name, including the empty-but-padded ones a repeat of one member makes.
+/// The action lists that do NOT name the whole renewal set: every proper subset of it,
+/// including the empty-but-padded ones a repeat of one member makes.
 fn incomplete_action_lists() -> Vec<(String, Vec<&'static str>)> {
     let mut rows: Vec<(String, Vec<&'static str>)> = Vec::new();
     // Every proper subset of the three members, by the bitmask of which ones it names.
-    // `ActionList` is len 1..3, so the empty subset never reaches the handler.
+    // `ActionList` is len 1..4, so the empty subset never reaches the handler.
     for mask in 1u8..((1 << ACTIONS_IN_MODEL_ORDER.len()) - 1) {
         let named: Vec<&'static str> = ACTIONS_IN_MODEL_ORDER
             .iter()
@@ -143,11 +150,11 @@ fn incomplete_action_lists() -> Vec<(String, Vec<&'static str>)> {
     rows
 }
 
-/// A grant that does not name every action is refused with the service's fixed sentence,
-/// and nothing is stored — whichever part of the set it leaves out, and for whichever
-/// principal and source account it is made.
+/// A grant that does not name every action the renewals take is refused with the service's
+/// fixed sentence, and nothing is stored — whichever part of the set it leaves out, and for
+/// whichever principal and source account it is made.
 #[tokio::test]
-async fn a_grant_that_names_less_than_every_action_is_refused_and_stores_nothing() {
+async fn a_grant_that_names_less_than_every_renewal_action_is_refused_and_stores_nothing() {
     let emulator = Emulator::new();
     let arn = certificate_authority(&emulator, "incomplete").await;
 
@@ -188,20 +195,27 @@ async fn a_grant_that_names_less_than_every_action_is_refused_and_stores_nothing
     }
 }
 
-/// The sentence a refused grant carries names every action the model declares, in the
-/// order the model declares them, and nothing of the request.
+/// The sentence a refused grant carries names every action the renewals take, in the order
+/// the model declares them, and nothing of the request.
 #[tokio::test]
-async fn the_refusal_sentence_names_every_action_the_model_declares() {
+async fn the_refusal_sentence_names_every_action_the_renewals_take() {
     // `ACTION_TYPE_VALUES` is generated from `ActionType` (and sorted); the sentence lists
-    // the same members in the model's declaration order, so neither list can drift from
-    // the model without this failing.
-    let mut declared: Vec<&str> = ACTION_TYPE_VALUES.to_vec();
-    declared.sort();
-    let mut stated: Vec<&str> = ACTIONS_IN_MODEL_ORDER.to_vec();
-    stated.sort();
-    assert_eq!(
-        stated, declared,
-        "case \"the stated set\": expected the model's own ActionType members, got {stated:?}"
+    // the members the renewals take, in the model's declaration order. `ActionList` is
+    // `len 1..4` while `ActionType` declares more members than that, so the requirement is
+    // the renewal set and not the whole declared one — and every member of it is still one
+    // the model declares, which is what cannot drift without this failing.
+    for action in ACTIONS_IN_MODEL_ORDER {
+        assert!(
+            ACTION_TYPE_VALUES.contains(action),
+            "case \"the stated set\": {action:?} is not an ActionType the model declares, \
+             got {ACTION_TYPE_VALUES:?}"
+        );
+    }
+    assert!(
+        ACTIONS_IN_MODEL_ORDER.len() <= ACTION_LIST_MAX_LENGTH,
+        "case \"the stated set\": a grant cannot name {} actions, the list holds at most \
+         {ACTION_LIST_MAX_LENGTH}",
+        ACTIONS_IN_MODEL_ORDER.len()
     );
 
     // The sentence is FIXED text, so it is pinned as recorded rather than rebuilt from the

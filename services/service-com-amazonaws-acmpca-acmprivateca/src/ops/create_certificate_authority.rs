@@ -218,6 +218,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         validate_configuration(&input.certificate_authority_configuration)?;
         validate_revocation_configuration(input.revocation_configuration.as_ref())?;
         validate_tags(input.tags.as_deref())?;
+        validate_service_affiliation(
+            input.usage_mode.as_deref(),
+            input.service_affiliation.as_ref(),
+        )?;
 
         let region = crate::state::request_region(&ctx.parts().headers);
         // The bucket an enabled CRL configuration names is resolved against object
@@ -293,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let identity = crate::state::CreatedAuthorityRequest::new(
             &owner_account,
             &region,
-            input.certificate_authority_configuration.clone(),
+            &input.certificate_authority_configuration,
         );
         if let Some(arn) = crate::state::replay_idempotent(
             &mut state.create_idempotency,
@@ -346,6 +350,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the clock, so a caller that reads it immediately still sees the transient
             // status in which its CSR is not available yet.
             status: crate::state::STATUS_CREATING.to_string(),
+            // A CA created from scratch holds no certificate of its own, so what the clock
+            // owes it is the status in which it waits to be given one.
+            settles_to: crate::state::STATUS_PENDING_CERTIFICATE.to_string(),
             created_at: now,
             last_state_change_at: now,
             settles_at: now + crate::state::SETTLE_AFTER,
@@ -379,6 +386,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             audit_reports: ::std::vec::Vec::new(),
             permissions: ::std::vec::Vec::new(),
             issue_idempotency: crate::state::IdempotencyRecords::new(),
+            // "Present only when the CA is service-affiliated"
+            // (`CertificateAuthority$ServiceAffiliation`), which the two members the
+            // validation above holds together is what decides.
+            service_affiliation: input.service_affiliation,
+            // A new CA has no Amazon Web Services resource associated with it yet.
+            associations: ::std::vec::Vec::new(),
+            // A CA created in its own right is nobody's replica, and holds no replicas until
+            // one is created in another Region.
+            replicated_from: None,
+            replica_regions: ::std::vec::Vec::new(),
+            replica_idempotency: crate::state::IdempotencyRecords::new(),
             arn: arn.clone(),
         };
 
@@ -477,6 +495,33 @@ fn validate_revocation_configuration(
 fn validate_tags(tags: Option<&[Tag]>) -> Result<(), CreateCertificateAuthorityError> {
     match crate::state::invalid_tag_reason(tags.unwrap_or_default()) {
         Some(reason) => Err(invalid_tag(reason)),
+        None => Ok(()),
+    }
+}
+
+/// The usage mode and the service affiliation are set TOGETHER or not at all, the rule
+/// [`crate::state::service_affiliation_fault`] holds both ways.
+///
+/// Which stage refuses the pair is the fault's own classification, as it is for the
+/// revocation configuration above: a member the request had to carry because of another
+/// member's value is not one the model can mark `@required`, so the validating walk never
+/// sees it missing and the refusal is still the request-validation stage's
+/// ([`crate::service::missing_member_refusal`]); an affiliation stated where it cannot apply
+/// is a combination of members that cannot hold together, which is the semantic argument
+/// fault this operation models.
+fn validate_service_affiliation(
+    usage_mode: Option<&str>,
+    affiliation: Option<&ServiceAffiliation>,
+) -> Result<(), CreateCertificateAuthorityError> {
+    match crate::state::service_affiliation_fault(usage_mode, affiliation) {
+        Some(crate::state::ServiceAffiliationFault::MissingAffiliation) => Err(
+            CreateCertificateAuthorityError::validation(crate::service::missing_member_refusal(
+                crate::state::SERVICE_AFFILIATION_MEMBER,
+            )),
+        ),
+        Some(crate::state::ServiceAffiliationFault::AffiliationWithoutTheMode) => Err(
+            invalid_args(crate::state::SERVICE_AFFILIATION_WITHOUT_THE_MODE_MESSAGE),
+        ),
         None => Ok(()),
     }
 }

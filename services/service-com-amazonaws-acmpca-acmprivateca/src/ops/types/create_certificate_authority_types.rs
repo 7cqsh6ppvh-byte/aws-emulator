@@ -21,6 +21,7 @@ pub struct CreateCertificateAuthorityInput {
     pub key_storage_security_standard: Option<String>,
     pub tags: Option<Vec<Tag>>,
     pub usage_mode: Option<String>,
+    pub service_affiliation: Option<ServiceAffiliation>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#CreateCertificateAuthorityResponse")]

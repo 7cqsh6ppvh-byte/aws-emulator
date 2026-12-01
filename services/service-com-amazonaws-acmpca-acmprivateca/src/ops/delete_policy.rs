@@ -132,6 +132,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeletePolicyOutput {
 pub enum DeletePolicyErrorModeled {
     ConcurrentModificationException(ConcurrentModificationException),
     InvalidArnException(InvalidArnException),
+    InvalidRequestException(InvalidRequestException),
     InvalidStateException(InvalidStateException),
     LockoutPreventedException(LockoutPreventedException),
     RequestFailedException(RequestFailedException),

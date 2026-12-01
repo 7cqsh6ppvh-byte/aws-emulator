@@ -122,6 +122,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for CreatePermissionOutput {
 #[derive(Debug)]
 pub enum CreatePermissionErrorModeled {
     InvalidArnException(InvalidArnException),
+    InvalidRequestException(InvalidRequestException),
     InvalidStateException(InvalidStateException),
     LimitExceededException(LimitExceededException),
     PermissionAlreadyExistsException(PermissionAlreadyExistsException),
@@ -192,11 +193,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the one the request names by ARN, not one derived from the signed region.
         let _ = ctx;
 
-        // A grant has to name EVERY action a private CA's permission can carry: a
-        // permission exists so that the holder can renew certificates of the CA, which
-        // takes all of those actions, so a request naming only part of the set is refused
-        // at the front door — before the CA is resolved and before anything is written.
-        if !crate::state::grants_every_action(&input.actions) {
+        // A grant has to name every action the renewals a permission exists for take: a
+        // request that leaves any of them out is refused at the front door — before the CA
+        // is resolved and before anything is written.
+        if !crate::state::grants_every_renewal_action(&input.actions) {
             return Err(CreatePermissionError::validation(
                 crate::state::INCOMPLETE_PERMISSION_ACTIONS_MESSAGE,
             ));
@@ -253,9 +253,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // effect for those three asks for the state that already holds, so it answers
         // success and changes nothing — the converge/retry a caller makes is idempotent.
         // The modelled refusal is for a request that asks that same triple for a DIFFERENT
-        // set of actions, which would otherwise silently replace the access in force: a
-        // grant only ever records the whole action set today (the rule above), so that
-        // refusal stands for the sets a wider `ActionType` would make askable.
+        // set of actions, which would otherwise silently replace the access in force.
         if let Some(existing) = record.permission(&input.principal, &source_account) {
             if existing.allows_exactly(&input.actions) {
                 return Ok(CreatePermissionOutput);

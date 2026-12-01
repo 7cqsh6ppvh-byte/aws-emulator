@@ -18,3 +18,9 @@ pub struct DeleteCertificateAuthorityInput {
     pub permanent_deletion_time_in_days: Option<i32>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#ResourceInUseException")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceInUseException {
+    pub message: Option<String>,
+}
+

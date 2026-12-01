@@ -22,21 +22,18 @@ pub struct IssueCertificateInput {
     pub validity: Validity,
     pub validity_not_before: Option<Validity>,
     pub idempotency_token: Option<String>,
+    pub return_values: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#ApiPassthrough")]
-// `PartialEq`/`Eq` here and on every shape this one reaches: the content a request asks to
-// be carried into the certificate is part of WHICH certificate it asks for, so it is
-// compared member by member when a repeat of that request is recognised
-// (`crate::state::IssuedCertificateRequest`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ApiPassthrough {
     pub extensions: Option<Extensions>,
     pub subject: Option<ASN1Subject>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#Extensions")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Extensions {
     pub certificate_policies: Option<Vec<PolicyInformation>>,
     pub extended_key_usage: Option<Vec<ExtendedKeyUsage>>,
@@ -46,34 +43,34 @@ pub struct Extensions {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#PolicyInformation")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct PolicyInformation {
     pub cert_policy_id: String,
     pub policy_qualifiers: Option<Vec<PolicyQualifierInfo>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#PolicyQualifierInfo")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct PolicyQualifierInfo {
     pub policy_qualifier_id: String,
     pub qualifier: Qualifier,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#Qualifier")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Qualifier {
     pub cps_uri: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#ExtendedKeyUsage")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ExtendedKeyUsage {
     pub extended_key_usage_type: Option<String>,
     pub extended_key_usage_object_identifier: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#CustomExtension")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct CustomExtension {
     pub object_identifier: String,
     pub value: String,
@@ -81,7 +78,7 @@ pub struct CustomExtension {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#Validity")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Validity {
     pub value: i64,
     pub r#type: String,
@@ -91,6 +88,8 @@ pub struct Validity {
 #[derive(Debug, Clone, Default)]
 pub struct IssueCertificateOutput {
     pub certificate_arn: Option<String>,
+    pub certificate: Option<String>,
+    pub certificate_chain: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#MalformedCSRException")]

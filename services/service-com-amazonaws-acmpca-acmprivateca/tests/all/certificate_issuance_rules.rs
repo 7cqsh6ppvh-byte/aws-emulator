@@ -46,8 +46,8 @@ use x509_cert::name::Name;
 use x509_cert::Certificate;
 
 use crate::private_ca_lifecycle::{
-    active_ca, blob, certificate_of, csr_pem, pem, pem_of_bytes, request_of, root_ca_request,
-    string, subject_common_name, wait_for_the_clock, Emulator,
+    active_ca, blob, certificate_of, csr_pem, pem, pem_of_bytes, poll_until, request_of,
+    root_ca_request, string, subject_common_name, wait_for_the_clock, Emulator,
 };
 use crate::resource_policy::error_message;
 
@@ -1307,5 +1307,97 @@ async fn the_validity_period_starts_before_the_issuance_unless_the_request_names
                 not_after - issuance_instant
             );
         }
+    }
+}
+
+/// The answer carries the certificate itself only when the request asked for it.
+///
+/// "Specifies what the response contains. With `ARN`, the default, the response contains only
+/// the ARN of the issued certificate. With `CERTIFICATE`, the response also contains the
+/// issued certificate and its certificate chain."
+/// (`IssueCertificateRequest$ReturnValues`.) What it contains is the certificate the CA
+/// MINTED, so it is the same body `GetCertificate` serves for that ARN — and a repeat of a
+/// request the CA has already answered carries the body of the certificate that call minted
+/// rather than a second one.
+///
+/// The rows differ along what the request asks for (nothing, each member of
+/// `IssueCertificateReturnValue`) and along whether the call is the first of its kind or a
+/// repeat of one.
+#[tokio::test]
+async fn the_answer_carries_the_certificate_only_when_the_request_asks_for_it() {
+    let emulator = Emulator::new();
+    let (arn, _) = active_ca(&emulator, "return-values-root").await;
+
+    let rows: [(&str, Option<&str>, bool); 3] = [
+        ("no ReturnValues", None, false),
+        ("ReturnValues ARN", Some("ARN"), false),
+        ("ReturnValues CERTIFICATE", Some("CERTIFICATE"), true),
+    ];
+
+    for (case, return_values, carries_body) in rows {
+        let csr = csr_pem(&format!("return-values-{case}"));
+        let mut body = json!({
+            "CertificateAuthorityArn": arn,
+            "Csr": blob(&csr),
+            "SigningAlgorithm": "SHA256WITHRSA",
+            "Validity": {"Value": 30, "Type": "DAYS"},
+            "IdempotencyToken": format!("token-{carries_body}-{case}"),
+        });
+        if let Some(asked) = return_values {
+            body["ReturnValues"] = json!(asked);
+        }
+
+        let issued = emulator.ok(case, "IssueCertificate", &body).await;
+        let certificate_arn = string(&issued, "CertificateArn", case);
+        let reported = issued.get("Certificate").and_then(Value::as_str);
+        if !carries_body {
+            assert_eq!(
+                reported, None,
+                "case {case:?}: the certificate is present only under CERTIFICATE, \
+                 got {issued:?}"
+            );
+            assert_eq!(
+                issued.get("CertificateChain").and_then(Value::as_str),
+                None,
+                "case {case:?}: the chain is present only under CERTIFICATE, got {issued:?}"
+            );
+            continue;
+        }
+
+        // The body answered is the one the CA holds under that ARN, which is what
+        // `GetCertificate` serves once issuance has completed.
+        let served = poll_until(
+            &emulator,
+            case,
+            "GetCertificate",
+            &json!({"CertificateAuthorityArn": arn, "CertificateArn": certificate_arn}),
+            |status, _| status == 200,
+        )
+        .await;
+        assert_eq!(
+            reported.map(str::to_string),
+            Some(string(&served, "Certificate", case)),
+            "case {case:?}: expected the certificate the CA holds, got {issued:?}"
+        );
+        assert_eq!(
+            issued.get("CertificateChain").and_then(Value::as_str),
+            served.get("CertificateChain").and_then(Value::as_str),
+            "case {case:?}: expected the chain the CA holds, got {issued:?}"
+        );
+
+        // A repeat of the same request answers with the certificate the first call minted,
+        // body included.
+        let repeated = emulator.ok(case, "IssueCertificate", &body).await;
+        assert_eq!(
+            string(&repeated, "CertificateArn", case),
+            certificate_arn,
+            "case {case:?}: a repeat answers with the certificate the first call minted, \
+             got {repeated:?}"
+        );
+        assert_eq!(
+            repeated.get("Certificate").and_then(Value::as_str),
+            reported,
+            "case {case:?}: a repeat carries that certificate's own body, got {repeated:?}"
+        );
     }
 }

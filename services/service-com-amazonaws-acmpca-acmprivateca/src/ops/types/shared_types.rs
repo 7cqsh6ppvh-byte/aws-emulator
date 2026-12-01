@@ -11,11 +11,48 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-acmpca-acmprivateca.json");
 
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#Tag")]
+#[derive(Debug, Clone, Default)]
+pub struct Tag {
+    pub key: String,
+    pub value: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#Replica")]
+#[derive(Debug, Clone, Default)]
+pub struct Replica {
+    pub arn: Option<String>,
+    pub region: Option<String>,
+    pub status: Option<String>,
+    pub failure_reason: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidArgsException")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidArgsException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidArnException")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidArnException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidStateException")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidStateException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#ResourceNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceNotFoundException {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#CertificateAuthorityConfiguration")]
-// `PartialEq`/`Eq` here and on every shape this one reaches: a CA's configuration is what
-// `CreateCertificateAuthority`'s idempotency token is honoured FOR, so two requests sharing
-// a token are compared member by member (`crate::state::replay_idempotent`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct CertificateAuthorityConfiguration {
     pub key_algorithm: String,
     pub signing_algorithm: String,
@@ -24,7 +61,7 @@ pub struct CertificateAuthorityConfiguration {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#ASN1Subject")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct ASN1Subject {
     pub country: Option<String>,
     pub organization: Option<String>,
@@ -44,21 +81,21 @@ pub struct ASN1Subject {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#CustomAttribute")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct CustomAttribute {
     pub object_identifier: String,
     pub value: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#CsrExtensions")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct CsrExtensions {
     pub key_usage: Option<KeyUsage>,
     pub subject_information_access: Option<Vec<AccessDescription>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#KeyUsage")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct KeyUsage {
     pub digital_signature: bool,
     pub non_repudiation: bool,
@@ -72,21 +109,21 @@ pub struct KeyUsage {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#AccessDescription")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct AccessDescription {
     pub access_method: AccessMethod,
     pub access_location: GeneralName,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#AccessMethod")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct AccessMethod {
     pub custom_object_identifier: Option<String>,
     pub access_method_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#GeneralName")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct GeneralName {
     pub other_name: Option<OtherName>,
     pub rfc822_name: Option<String>,
@@ -99,14 +136,14 @@ pub struct GeneralName {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#OtherName")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct OtherName {
     pub type_id: String,
     pub value: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#EdiPartyName")]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct EdiPartyName {
     pub party_name: String,
     pub name_assigner: Option<String>,
@@ -145,17 +182,10 @@ pub struct OcspConfiguration {
     pub ocsp_custom_cname: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#Tag")]
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#ServiceAffiliation")]
 #[derive(Debug, Clone, Default)]
-pub struct Tag {
-    pub key: String,
-    pub value: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidArgsException")]
-#[derive(Debug, Clone, Default)]
-pub struct InvalidArgsException {
-    pub message: Option<String>,
+pub struct ServiceAffiliation {
+    pub service_affiliation_code: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidPolicyException")]
@@ -176,15 +206,16 @@ pub struct LimitExceededException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidArnException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#ConflictException")]
 #[derive(Debug, Clone, Default)]
-pub struct InvalidArnException {
-    pub message: Option<String>,
+pub struct ConflictException {
+    pub message: String,
+    pub resource_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidStateException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidRequestException")]
 #[derive(Debug, Clone, Default)]
-pub struct InvalidStateException {
+pub struct InvalidRequestException {
     pub message: Option<String>,
 }
 
@@ -197,12 +228,6 @@ pub struct RequestFailedException {
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#RequestInProgressException")]
 #[derive(Debug, Clone, Default)]
 pub struct RequestInProgressException {
-    pub message: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#ResourceNotFoundException")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceNotFoundException {
     pub message: Option<String>,
 }
 
@@ -236,12 +261,14 @@ pub struct CertificateAuthority {
     pub restorable_until: Option<::aws_smithy_types::DateTime>,
     pub key_storage_security_standard: Option<String>,
     pub usage_mode: Option<String>,
+    pub service_affiliation: Option<ServiceAffiliation>,
+    pub multi_region_configuration: Option<MultiRegionConfiguration>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidRequestException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.acmpca#MultiRegionConfiguration")]
 #[derive(Debug, Clone, Default)]
-pub struct InvalidRequestException {
-    pub message: Option<String>,
+pub struct MultiRegionConfiguration {
+    pub multi_region_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.acmpca#InvalidNextTokenException")]
@@ -255,7 +282,7 @@ pub const ACCESS_METHOD_TYPE_VALUES: &[&str] = &["CA_REPOSITORY", "RESOURCE_PKI_
 
 
 /// The values `ActionType` accepts on the wire.
-pub const ACTION_TYPE_VALUES: &[&str] = &["GetCertificate", "IssueCertificate", "ListPermissions"];
+pub const ACTION_TYPE_VALUES: &[&str] = &["CreateCertificateAuthorityAssociation", "DeleteCertificateAuthorityAssociation", "DescribeCertificateAuthority", "GetCertificate", "GetCertificateAuthorityCertificate", "IssueCertificate", "ListPermissions"];
 
 
 /// The values `AuditReportResponseFormat` accepts on the wire.
@@ -275,7 +302,7 @@ pub const CERTIFICATE_AUTHORITY_TYPE_VALUES: &[&str] = &["ROOT", "SUBORDINATE"];
 
 
 /// The values `CertificateAuthorityUsageMode` accepts on the wire.
-pub const CERTIFICATE_AUTHORITY_USAGE_MODE_VALUES: &[&str] = &["GENERAL_PURPOSE", "SHORT_LIVED_CERTIFICATE"];
+pub const CERTIFICATE_AUTHORITY_USAGE_MODE_VALUES: &[&str] = &["GENERAL_PURPOSE", "SERVICE_AFFILIATED", "SHORT_LIVED_CERTIFICATE"];
 
 
 /// The values `CrlType` accepts on the wire.
@@ -290,6 +317,10 @@ pub const EXTENDED_KEY_USAGE_TYPE_VALUES: &[&str] = &["CERTIFICATE_TRANSPARENCY"
 pub const FAILURE_REASON_VALUES: &[&str] = &["OTHER", "REQUEST_TIMED_OUT", "UNSUPPORTED_ALGORITHM"];
 
 
+/// The values `IssueCertificateReturnValue` accepts on the wire.
+pub const ISSUE_CERTIFICATE_RETURN_VALUE_VALUES: &[&str] = &["ARN", "CERTIFICATE"];
+
+
 /// The values `KeyAlgorithm` accepts on the wire.
 pub const KEY_ALGORITHM_VALUES: &[&str] = &["EC_prime256v1", "EC_secp384r1", "EC_secp521r1", "ML_DSA_44", "ML_DSA_65", "ML_DSA_87", "RSA_2048", "RSA_3072", "RSA_4096", "SM2"];
 
@@ -298,8 +329,16 @@ pub const KEY_ALGORITHM_VALUES: &[&str] = &["EC_prime256v1", "EC_secp384r1", "EC
 pub const KEY_STORAGE_SECURITY_STANDARD_VALUES: &[&str] = &["CCPC_LEVEL_1_OR_HIGHER", "FIPS_140_2_LEVEL_2_OR_HIGHER", "FIPS_140_2_LEVEL_3_OR_HIGHER"];
 
 
+/// The values `MultiRegionType` accepts on the wire.
+pub const MULTI_REGION_TYPE_VALUES: &[&str] = &["PRIMARY", "REPLICA"];
+
+
 /// The values `PolicyQualifierId` accepts on the wire.
 pub const POLICY_QUALIFIER_ID_VALUES: &[&str] = &["CPS"];
+
+
+/// The values `ReplicaFailureReason` accepts on the wire.
+pub const REPLICA_FAILURE_REASON_VALUES: &[&str] = &["CONFLICT", "INVALID_TAG", "LIMIT_EXCEEDED", "OTHER", "REQUEST_IN_PROGRESS", "REQUEST_TIMED_OUT"];
 
 
 /// The values `ResourceOwner` accepts on the wire.

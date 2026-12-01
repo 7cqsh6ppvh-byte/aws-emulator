@@ -13,8 +13,10 @@
 //! publishes asks for ([`csr_extensions`]), what makes a presented certificate the CA's own
 //! ([`imported_certificate`]) and what makes it chain up to the chain presented with it
 //! ([`certificate_chain`]), the audit reports a CA produces over the certificates it
-//! has issued ([`audit_reports`]) and the CloudWatch series a CA publishes about the
-//! certificates it issues ([`issuance_metrics`]).
+//! has issued ([`audit_reports`]), the CloudWatch series a CA publishes about the
+//! certificates it issues ([`issuance_metrics`]), the replicas a multi-Region CA has in
+//! other Regions ([`multi_region`]) and the Amazon Web Services resources a
+//! service-affiliated CA is associated with ([`service_affiliation`]).
 
 mod audit_reports;
 pub mod authorization;
@@ -26,6 +28,8 @@ mod issuance_metrics;
 mod issued_extensions;
 mod key_material;
 mod managed_issuance;
+mod multi_region;
+mod service_affiliation;
 
 pub use audit_reports::*;
 pub use certificate_chain::*;
@@ -36,6 +40,8 @@ pub use issuance_metrics::*;
 pub use issued_extensions::*;
 pub use key_material::*;
 pub use managed_issuance::*;
+pub use multi_region::*;
+pub use service_affiliation::*;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,9 +61,10 @@ use x509_cert::time::{Time, Validity as CertificateValidity};
 use x509_cert::{Certificate, TbsCertificate, Version};
 
 use crate::ops::types::{
-    ApiPassthrough, ASN1Subject, CertificateAuthority, CertificateAuthorityConfiguration,
-    CrlConfiguration, CsrExtensions, KeyUsage, Permission, RevocationConfiguration, Tag,
-    Validity,
+    ApiPassthrough, ASN1Subject, Association, CertificateAuthority,
+    CertificateAuthorityConfiguration, CrlConfiguration, CsrExtensions, KeyUsage,
+    MultiRegionConfiguration, Permission, Replica, RevocationConfiguration, ServiceAffiliation,
+    Tag, Validity,
 };
 
 /// A PKCS#10 certification request, as this service reads and writes one.
@@ -375,14 +382,21 @@ pub const RESTORE_WITHOUT_RESTORATION_PERIOD_MESSAGE: &str =
 /// sentence is an example of the wording.
 pub const PERMISSION_NOT_FOUND_MESSAGE: &str = "Could not find a Permission for specified CA.";
 
-/// The `ActionType` members in the order the model DECLARES them, which is the order a
-/// refusal of an incomplete grant lists them in
+/// The `ActionType` members a grant has to name, in the order the model DECLARES them,
+/// which is the order a refusal of an incomplete grant lists them in
 /// ([`INCOMPLETE_PERMISSION_ACTIONS_MESSAGE`]).
 ///
-/// `ops::types::ACTION_TYPE_VALUES` is the same set sorted alphabetically, so it cannot be
-/// read for this order; the order below is the enum's, from
-/// `smithy_query(query="shape",shape="ActionType")`. A test pins that the two hold the same
-/// members, so a member added to the model cannot go unnoticed here.
+/// These three are the actions a permission exists for: "in order for ACM to automatically
+/// renew private certificates, you must give the ACM service principal all available
+/// permissions (IssueCertificate, GetCertificate, and ListPermissions)" (`Permission` docs).
+/// `ActionType` declares further members a service-affiliated CA's own affiliated service
+/// calls it for, and `ActionList` is `len 1..4`, so the whole declared set is not what a
+/// grant can name — the renewal set is, and a grant may carry one action beside it.
+///
+/// `ops::types::ACTION_TYPE_VALUES` is the model's whole set sorted alphabetically, so it
+/// cannot be read for this order; the order below is the enum's, from
+/// `smithy_query(query="shape",shape="ActionType")`. A test pins that every member here is
+/// one the model declares, so a renaming in the model cannot go unnoticed.
 pub const ACTIONS_IN_MODEL_ORDER: &[&str] =
     &["IssueCertificate", "GetCertificate", "ListPermissions"];
 
@@ -681,16 +695,16 @@ fn action_set(actions: &[String]) -> HashSet<&str> {
     actions.iter().map(String::as_str).collect()
 }
 
-/// Whether `actions` names EVERY action a private CA's permission can carry, which is what
-/// a grant has to name to be recorded: an incomplete grant cannot serve the renewals a
-/// permission exists for ([`INCOMPLETE_PERMISSION_ACTIONS_MESSAGE`]).
+/// Whether `actions` names every action a grant has to name to be recorded: the renewal set
+/// a permission exists for ([`ACTIONS_IN_MODEL_ORDER`]). A grant missing any of them cannot
+/// serve those renewals ([`INCOMPLETE_PERMISSION_ACTIONS_MESSAGE`]).
 ///
-/// The set compared against is the model's own
-/// (`ops::types::ACTION_TYPE_VALUES`, generated from `ActionType`), so an action the model
-/// adds is part of the requirement without this being edited.
-pub fn grants_every_action(actions: &[String]) -> bool {
+/// It asks whether the set is CONTAINED, not whether it is all the grant names: `ActionList`
+/// admits one action beside the three, and an action the holder may also call does not stop
+/// the renewals from working.
+pub fn grants_every_renewal_action(actions: &[String]) -> bool {
     let granted = action_set(actions);
-    crate::ops::types::ACTION_TYPE_VALUES
+    ACTIONS_IN_MODEL_ORDER
         .iter()
         .all(|action| granted.contains(action))
 }
@@ -1217,8 +1231,16 @@ pub struct CertificateAuthorityRecord {
     pub created_at: SystemTime,
     /// When the CA last changed status.
     pub last_state_change_at: SystemTime,
-    /// When `CREATING` is due to settle into `PENDING_CERTIFICATE`.
+    /// When `CREATING` is due to settle into [`settles_to`](Self::settles_to).
     pub settles_at: SystemTime,
+    /// The status `CREATING` settles into on the clock: the status this CA is in service
+    /// in once its creation has completed.
+    ///
+    /// A CA created from scratch holds no certificate yet, so it settles into
+    /// `PENDING_CERTIFICATE` and waits for one; a CA created as the replica of an ACTIVE
+    /// one already holds the certificate that CA was activated with, so it settles into the
+    /// status of the CA it copies ([`replica_record`]).
+    pub settles_to: String,
     /// Start of the CA certificate's validity window; set on import.
     pub not_before: Option<SystemTime>,
     /// End of the CA certificate's validity window; set on import.
@@ -1285,6 +1307,41 @@ pub struct CertificateAuthorityRecord {
     /// requesting only one certificate and will issue only one"
     /// (`IssueCertificateRequest$IdempotencyToken`).
     pub issue_idempotency: IdempotencyRecords<IssuedCertificateRequest>,
+    /// "Service-affiliation details for the CA. Present only when the CA is
+    /// service-affiliated." (`CertificateAuthority$ServiceAffiliation`): the
+    /// `ServiceAffiliation` the create request named, which it names exactly when the CA's
+    /// usage mode is the service-affiliated one
+    /// ([`service_affiliation_fault`](crate::state::service_affiliation_fault)).
+    pub service_affiliation: Option<ServiceAffiliation>,
+    /// The Amazon Web Services resources associated with this CA, oldest first.
+    ///
+    /// An association lives ON the CA it associates a resource with — "the association is
+    /// identified by the private CA and the Amazon Resource Name (ARN) of the associated
+    /// resource" (`CreateCertificateAuthorityAssociation` docs) — so it goes away with the
+    /// CA rather than outliving it in a map of its own.
+    pub associations: Vec<AssociationRecord>,
+    /// The primary CA this one is a replica of, when it is one.
+    ///
+    /// A replica is a private CA in its own Region holding what its primary holds, so what
+    /// makes it a replica is the CA it was copied from, which is also what gives it the
+    /// `REPLICA` role of a multi-Region CA
+    /// ([`multi_region_configuration`](Self::multi_region_configuration)).
+    pub replicated_from: Option<String>,
+    /// The Regions this CA has replicas in, in the order the replicas were created.
+    ///
+    /// Only the REGION is kept: a replica's ARN is this CA's with that Region in it
+    /// ([`replica_arn`]) and everything a listing reports about it is read off the replica's
+    /// own record ([`replicas_of`]), so nothing a replica states is stored twice.
+    pub replica_regions: Vec<String>,
+    /// The replica-creating idempotency tokens this CA has answered -> the replica ARN each
+    /// minted, with the Region that replica was created in.
+    ///
+    /// Both replica operations are `@idempotent` and keyed the same way: "if this token
+    /// matches a previous request, Amazon Web Services Private CA returns the same replica
+    /// instead of creating another one"
+    /// (`CreateCertificateAuthorityReplicaRequest$IdempotencyToken`), and the request a token
+    /// is honoured as a replay of is the one that asked for a replica in that Region.
+    pub replica_idempotency: IdempotencyRecords<String>,
 }
 
 impl CertificateAuthorityRecord {
@@ -1295,7 +1352,7 @@ impl CertificateAuthorityRecord {
     /// could have seen differently.
     pub fn settle(&mut self, now: SystemTime) {
         if self.status == STATUS_CREATING && now >= self.settles_at {
-            self.status = STATUS_PENDING_CERTIFICATE.to_string();
+            self.status = self.settles_to.clone();
             self.last_state_change_at = self.settles_at;
         }
     }
@@ -1426,7 +1483,30 @@ impl CertificateAuthorityRecord {
             restorable_until: self.restorable_until.map(to_date_time),
             key_storage_security_standard: Some(self.key_storage_security_standard.clone()),
             usage_mode: Some(self.usage_mode.clone()),
+            service_affiliation: self.service_affiliation.clone(),
+            multi_region_configuration: self.multi_region_configuration(),
         }
+    }
+
+    /// "The multi-Region configuration of the private CA. This field is present only when
+    /// the private CA is the primary or a replica of a multi-Region CA."
+    /// (`CertificateAuthority$MultiRegionConfiguration`.)
+    ///
+    /// Which of the two roles a CA holds is read off the CA itself: one created as the copy
+    /// of another is a `REPLICA` of it, one that has replicas is the `PRIMARY` of the
+    /// multi-Region CA those replicas belong to, and one that is neither is not part of a
+    /// multi-Region CA and reports no configuration at all.
+    pub fn multi_region_configuration(&self) -> Option<MultiRegionConfiguration> {
+        let role = if self.replicated_from.is_some() {
+            MULTI_REGION_REPLICA
+        } else if !self.replica_regions.is_empty() {
+            MULTI_REGION_PRIMARY
+        } else {
+            return None;
+        };
+        Some(MultiRegionConfiguration {
+            multi_region_type: Some(role.to_string()),
+        })
     }
 
     /// The chain an end-entity certificate issued by this CA presents: the CA's own
@@ -2388,8 +2468,9 @@ pub struct IssuedCertificateRequest {
     pub validity: (i64, String),
     /// The `ValidityNotBefore` member, when the request named one.
     pub validity_not_before: Option<(i64, String)>,
-    /// The `ApiPassthrough` member, when the request carried one.
-    pub api_passthrough: Option<ApiPassthrough>,
+    /// The `ApiPassthrough` member, when the request carried one, as the comparable
+    /// rendering of the values it carries ([`shape_identity`]).
+    pub api_passthrough: Option<String>,
 }
 
 impl IssuedCertificateRequest {
@@ -2400,7 +2481,7 @@ impl IssuedCertificateRequest {
         template_arn: Option<String>,
         validity: &Validity,
         validity_not_before: Option<&Validity>,
-        api_passthrough: Option<ApiPassthrough>,
+        api_passthrough: Option<&ApiPassthrough>,
     ) -> Self {
         Self {
             csr,
@@ -2408,7 +2489,7 @@ impl IssuedCertificateRequest {
             template_arn,
             validity: validity_key(validity),
             validity_not_before: validity_not_before.map(validity_key),
-            api_passthrough,
+            api_passthrough: api_passthrough.map(shape_identity),
         }
     }
 }
@@ -2435,8 +2516,9 @@ pub struct CreatedAuthorityRequest {
     pub owner_account: String,
     /// The region the CA lives in.
     pub region: String,
-    /// The `CertificateAuthorityConfiguration` member the CA is built from.
-    pub configuration: CertificateAuthorityConfiguration,
+    /// The `CertificateAuthorityConfiguration` member the CA is built from, as the
+    /// comparable rendering of the values it carries ([`shape_identity`]).
+    pub configuration: String,
 }
 
 impl CreatedAuthorityRequest {
@@ -2445,14 +2527,31 @@ impl CreatedAuthorityRequest {
     pub fn new(
         owner_account: &str,
         region: &str,
-        configuration: CertificateAuthorityConfiguration,
+        configuration: &CertificateAuthorityConfiguration,
     ) -> Self {
         Self {
             owner_account: owner_account.to_string(),
             region: region.to_string(),
-            configuration,
+            configuration: shape_identity(configuration),
         }
     }
+}
+
+/// A modelled structure as the COMPARABLE rendering of the values it carries.
+///
+/// A request-identity record ([`IssuedCertificateRequest`], [`CreatedAuthorityRequest`]) tells
+/// a repeat of ONE call from a different call sharing its idempotency token, so it has to
+/// compare two requests member by member — and some of those members target structures
+/// rendered from the model, which carry no equality of their own. One cannot be added where
+/// they are declared: a rendered type file is re-rendered from the model by the next model
+/// update, so an equality derived there would not survive one. Every such structure is plain
+/// data (text, numbers, booleans, lists and nested structures of those), whose derived
+/// structural rendering distinguishes exactly the values it can hold: two of them render
+/// alike precisely when every member of both holds the same value. So the rendering is what
+/// an identity record stores, and a structure the model grows a member of is compared on that
+/// member too without anything being added here.
+pub fn shape_identity<T: ::std::fmt::Debug>(shape: &T) -> String {
+    format!("{shape:?}")
 }
 
 /// The bucket an `IssueCertificate` is remembered under: the `IdempotencyToken` it carried,

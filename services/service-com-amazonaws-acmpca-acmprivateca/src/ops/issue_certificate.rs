@@ -158,6 +158,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-acmpca-acmprivateca.jso
 )]
 #[derive(Debug)]
 pub enum IssueCertificateErrorModeled {
+    ConflictException(ConflictException),
     InvalidArgsException(InvalidArgsException),
     InvalidArnException(InvalidArnException),
     InvalidStateException(InvalidStateException),
@@ -165,6 +166,7 @@ pub enum IssueCertificateErrorModeled {
     MalformedCSRException(MalformedCSRException),
     ResourceNotFoundException(ResourceNotFoundException),
     RequestFailedException(RequestFailedException),
+    RequestInProgressException(RequestInProgressException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -240,6 +242,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .collect(),
         )?;
+        // "Specifies what the response contains. With ARN, the default, the response contains
+        // only the ARN of the issued certificate. With CERTIFICATE, the response also contains
+        // the issued certificate and its certificate chain. To use CERTIFICATE, you must have
+        // the acm-pca:GetCertificate permission on the private CA."
+        // (`IssueCertificateRequest$ReturnValues`.) Asking for the certificate itself is
+        // asking this CA for a certificate it holds, so the second action is decided by the
+        // same gate and before anything is issued — a caller that may issue but may not read
+        // is refused rather than served the body.
+        let returns_certificate = input.return_values.as_deref() == Some(RETURN_VALUE_CERTIFICATE);
+        if returns_certificate {
+            crate::state::authorization::authorize(
+                &*self.engine,
+                ctx,
+                READ_CERTIFICATE_ACTION,
+                &input.certificate_authority_arn,
+            )?;
+        }
         // How long the issuance takes is what the CA's `Time` series observes, so it is
         // measured over the work itself — from here, where the request has arrived, to the
         // instant the issuance is complete.
@@ -248,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the guard is released with it; what comes back is the certificate's ARN, the CRL
         // the CA owes object storage and the CA that completed the issuance, each delivered
         // here with no lock held.
-        let issuance = self.issue(input)?;
+        let issuance = self.issue(input, returns_certificate)?;
         // An issuance this CA completed is also its own contribution to the CA's CloudWatch
         // issuance series ([`crate::state::publish_completed_issuance`]).
         if let Some(certificate_authority_arn) = &issuance.completed_by {
@@ -264,9 +283,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(IssueCertificateOutput {
             certificate_arn: Some(issuance.arn),
+            // "This field is present only when the ReturnValues parameter is CERTIFICATE."
+            // (`IssueCertificateResponse$Certificate` and `$CertificateChain`.)
+            certificate: issuance
+                .certificate
+                .as_ref()
+                .map(|(certificate, _)| certificate.clone()),
+            certificate_chain: issuance
+                .certificate
+                .and_then(|(_, chain)| chain),
         })
     }
 }
+
+/// The `IssueCertificateReturnValue` member that asks for the certificate itself
+/// (`ops::types::ISSUE_CERTIFICATE_RETURN_VALUE_VALUES` is the whole enum); `ARN`, the other
+/// member, is also what a request naming none is answered under: "With ARN, the default, the
+/// response contains only the ARN of the issued certificate."
+/// (`IssueCertificateRequest$ReturnValues`.)
+const RETURN_VALUE_CERTIFICATE: &str = "CERTIFICATE";
+
+/// The operation whose permission reading the issued certificate back takes: "to use
+/// CERTIFICATE, you must have the acm-pca:GetCertificate permission on the private CA"
+/// (`IssueCertificateRequest$ReturnValues`), and an action of this service is
+/// `acm-pca:<OperationName>` ([`crate::state::authorization`]).
+const READ_CERTIFICATE_ACTION: &str = "GetCertificate";
 
 /// What one answered `IssueCertificate` leaves for the handler to deliver once this
 /// service's store has been released.
@@ -282,6 +323,11 @@ struct Issuance {
     /// the certificate every issuance it serves is signed under rather than being one of
     /// them (`crate::state::issuance_metrics`).
     completed_by: Option<String>,
+    /// The certificate body and the chain it chains up through, for a request that asked for
+    /// the certificate itself rather than only its ARN
+    /// ([`RETURN_VALUE_CERTIFICATE`]) — read off the certificate the CA holds, so a repeat of
+    /// a request it has already answered carries the body of the certificate that call minted.
+    certificate: Option<(String, Option<String>)>,
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<Eng> {
@@ -293,7 +339,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
     /// Everything that reads or writes the store happens here, so this service's lock is
     /// taken and released inside one synchronous call and no handler holds it while calling
     /// another service.
-    fn issue(&self, input: IssueCertificateInput) -> Result<Issuance, IssueCertificateError> {
+    fn issue(
+        &self,
+        input: IssueCertificateInput,
+        returns_certificate: bool,
+    ) -> Result<Issuance, IssueCertificateError> {
         let ca_arn = input.certificate_authority_arn;
         if crate::state::parse_certificate_authority_arn(&ca_arn).is_none() {
             return Err(IssueCertificateErrorModeled::InvalidArnException(
@@ -384,7 +434,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
             input.template_arn.clone(),
             &input.validity,
             input.validity_not_before.as_ref(),
-            input.api_passthrough.clone(),
+            input.api_passthrough.as_ref(),
         );
         let idempotency_key =
             crate::state::issuance_idempotency_key(input.idempotency_token.as_ref());
@@ -394,6 +444,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
             &identity,
             now,
         ) {
+            // A repeat is answered with the certificate the first call minted, body included
+            // for a request that asked for one: the certificate is read off the CA that holds
+            // it rather than signed again.
+            let certificate = returns_certificate
+                .then(|| record.certificates.get(&arn))
+                .flatten()
+                .map(|certificate| {
+                    (
+                        certificate.certificate_pem.clone(),
+                        certificate.certificate_chain_pem.clone(),
+                    )
+                });
             return Ok(Issuance {
                 arn,
                 // A repeat changes nothing the CRL says, so the CA owes object storage
@@ -402,6 +464,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
                 // It is an issuance request the CA completed all the same, so the CA
                 // accounts for it like the one it replays.
                 completed_by: completing_ca.clone(),
+                certificate,
             });
         }
 
@@ -546,6 +609,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
             ));
         };
         let arn = certificate.arn.clone();
+        let issued_body = returns_certificate.then(|| {
+            (
+                certificate.certificate_pem.clone(),
+                certificate.certificate_chain_pem.clone(),
+            )
+        });
 
         crate::state::record_idempotent(
             &mut record.issue_idempotency,
@@ -565,6 +634,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> IssueCertificate<
             arn,
             publication,
             completed_by: completing_ca,
+            certificate: issued_body,
         })
     }
 }
