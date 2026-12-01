@@ -4160,6 +4160,18 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// The task of the running instance-metric clock, so the next claim can abort a clock that
     /// outlived its lease instead of leaving two clocks over one store.
     pub(super) instance_metric_clock: Option<::tokio::task::JoinHandle<()>>,
+    /// The register this store reads a FIREWALL ENDPOINT's verdict about a packet out of
+    /// ([`::service_common::firewall_endpoint_packets`]), planted when the service is mounted
+    /// on the engine ([`ComAmazonawsEc2Amazonec2State::record_endpoint_packet_filters`]) — see
+    /// [`guest_network_paths`](crate::state::guest_network_paths), the submodule that owns this
+    /// slice.
+    ///
+    /// Held HERE because a guest's own program is performed when the CLOCK brings the machine
+    /// up, with no request of its own to reach the engine through; `None` until the service is
+    /// mounted, and on an engine that vends no such register, where no endpoint decides
+    /// anything about a packet.
+    pub(super) endpoint_packet_filters:
+        Option<::service_common::firewall_endpoint_packets::EndpointPacketFilters>,
 }
 
 /// A fresh account's EC2 state: the ambient network AWS gives it — the default VPC, that
@@ -4168,6 +4180,9 @@ pub struct ComAmazonawsEc2Amazonec2State {
 impl Default for ComAmazonawsEc2Amazonec2State {
     fn default() -> Self {
         let mut state = Self {
+            // Nothing decides a packet crossing a firewall endpoint until the service is
+            // mounted on an engine that vends the register.
+            endpoint_packet_filters: None,
             traffic_mirror_filters: BTreeMap::new(),
             traffic_mirror_filter_client_tokens: HashMap::new(),
             traffic_mirror_filter_rule_client_tokens: HashMap::new(),

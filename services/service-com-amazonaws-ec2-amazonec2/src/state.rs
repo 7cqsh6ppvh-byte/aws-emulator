@@ -2961,6 +2961,19 @@ pub use guest_http_client::*;
 pub mod security_group_admission;
 pub use security_group_admission::*;
 
+/// Whether a program inside one instance's guest can OPEN A CONNECTION to an address of the
+/// account's own network — the security groups on the two interfaces, the firewall endpoint the
+/// route sends the packets through, and what is listening there. A SUBMODULE for the same
+/// reason [`image_usage_reports`] is one.
+pub mod guest_network_paths;
+pub use guest_network_paths::*;
+
+/// The AWS CLI an instance's guest provides — the `aws ec2 create-tags` a boot program records
+/// what it computed with, performed against this service's own resources as the instance's
+/// role. A SUBMODULE for the same reason [`image_usage_reports`] is one.
+pub mod guest_aws_cli;
+pub use guest_aws_cli::*;
+
 /// Which capacity resources each of Capacity Manager's metrics measures, and the DIMENSION
 /// VALUES each of those resources carries — the one reading every operation that answers
 /// along Capacity Manager's dimensions shares, so the report of the available dimensions and

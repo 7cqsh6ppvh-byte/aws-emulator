@@ -92,6 +92,17 @@ impl ComAmazonawsEc2Amazonec2State {
         // How many bytes this machine's storage may hold, which is its own bound and never more
         // than the store has room for ([`super::guest_disk_io::MAX_GUEST_DATA_BYTES`]).
         let storage_bytes = self.guest_storage_allowance(instance_id);
+        // What this machine's guest can REACH over the account's own network, read here
+        // because the boot's own program is performed with this store's guard held
+        // ([`super::guest_network_paths`]): the addresses of the account that are up, the
+        // security groups on the interfaces between them, and the firewall endpoints the
+        // routes send their packets through.
+        let network = self.guest_network_view(instance_id);
+        // Where the calls this boot's own program makes against the account's resources are
+        // recorded, applied below once the program is over ([`super::guest_aws_cli`]): the
+        // program runs with this store's guard held, so it cannot take that guard to write.
+        let tag_writes = crate::state::guest_aws_cli::GuestTagWrites::new();
+        let holds_credential = self.instance_guest_holds_credential(instance_id);
         // Minted after that read, since the mint draws on the store's own counter; the id is
         // already known to resolve, so no counter is spent for an instance that is not
         // there.
@@ -118,6 +129,9 @@ impl ComAmazonawsEc2Amazonec2State {
                 storage_bytes,
                 runtime: &instance.guest_runtime,
                 disks: &disks,
+                network: &network,
+                tag_writes: &tag_writes,
+                holds_credential,
             },
         );
         instance.guest_files = written.files;
@@ -140,6 +154,9 @@ impl ComAmazonawsEc2Amazonec2State {
         // What the boot's own program wrote THROUGH a device goes onto the volume behind it, which
         // is where the data of a volume lives ([`super::guest_disk_io`]).
         self.apply_guest_disk_writes(disks.taken(), at);
+        // ... and the tags it asked to put on resources of the account go on those resources,
+        // which is the write `CreateTags` performs ([`super::guest_aws_cli`]).
+        self.apply_guest_tag_writes(&tag_writes.taken());
     }
 
     /// Materialise every guest boot the clock already owes at `now`.
@@ -154,7 +171,7 @@ impl ComAmazonawsEc2Amazonec2State {
     /// Each boot is stamped with the instant it FELL DUE rather than with this call, so the
     /// same history always renders the same console text.
     pub(super) fn boot_due_instance_guests(&mut self, now: SystemTime) {
-        let due: Vec<(String, SystemTime)> = self
+        let mut due: Vec<(String, SystemTime)> = self
             .instances
             .values()
             .filter(|instance| instance.state == InstanceStateName::Running)
@@ -163,6 +180,11 @@ impl ComAmazonawsEc2Amazonec2State {
                 Some((instance.instance_id.clone(), at))
             })
             .collect();
+        // In the order the boots FELL DUE, so a machine whose guest came up earlier is already
+        // up while a later one's own program runs: what that program observes of the account's
+        // network ([`super::guest_network_paths`]) is then what the clock had already made
+        // true, rather than depending on which order this store holds its instances in.
+        due.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
         for (instance_id, at) in due {
             self.record_instance_boot(&instance_id, at);
         }

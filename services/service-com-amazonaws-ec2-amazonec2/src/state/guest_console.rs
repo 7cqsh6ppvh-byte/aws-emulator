@@ -499,9 +499,20 @@ pub struct GuestStart<'a> {
     pub storage_bytes: usize,
     /// The state its init system was in ([`super::guest_services::GuestRuntime`]).
     pub runtime: &'a super::guest_services::GuestRuntime,
-    /// The volumes attached to it, as its guest addresses them
+    /// The volumes attached to it, as its guest addresses it
     /// ([`super::guest_disk_io::GuestDisks`]).
     pub disks: &'a super::guest_disk_io::GuestDisks,
+    /// What its guest can REACH over the account's own network
+    /// ([`super::guest_network_paths::GuestNetworkView`]), read before the boot's program runs
+    /// because that program is performed with this store's guard held.
+    pub network: &'a super::guest_network_paths::GuestNetworkView,
+    /// Where the calls the boot's own program makes against the account's resources are
+    /// recorded ([`super::guest_aws_cli::GuestTagWrites`]), applied by the boot once the
+    /// program is over, for the same reason.
+    pub tag_writes: &'a super::guest_aws_cli::GuestTagWrites,
+    /// Whether the machine holds a credential a program inside it can sign a call with
+    /// ([`ComAmazonawsEc2Amazonec2State::instance_guest_holds_credential`]).
+    pub holds_credential: bool,
 }
 
 /// What boot number `number` of `machine`'s guest writes to the console, the files it leaves
@@ -543,6 +554,9 @@ pub fn boot_console(
             storage_bytes: start.storage_bytes,
             services: &services,
             disks: start.disks,
+            network: start.network,
+            tag_writes: start.tag_writes,
+            holds_credential: start.holds_credential,
         },
     );
     lines.extend(performed.into_iter().map(|written| match written {
@@ -887,6 +901,14 @@ struct Performing<'a> {
     services: &'a super::guest_services::GuestServices,
     /// The volumes attached to it ([`super::guest_disk_io::GuestDisks`]).
     disks: &'a super::guest_disk_io::GuestDisks,
+    /// What its guest can reach over the account's own network
+    /// ([`super::guest_network_paths::GuestNetworkView`]).
+    network: &'a super::guest_network_paths::GuestNetworkView,
+    /// Where the calls its own program makes are recorded
+    /// ([`super::guest_aws_cli::GuestTagWrites`]).
+    tag_writes: &'a super::guest_aws_cli::GuestTagWrites,
+    /// Whether it holds a credential a program inside it can sign a call with.
+    holds_credential: bool,
 }
 
 /// Perform the guest's own program for boot number `number`, answering what it wrote, the
@@ -910,6 +932,9 @@ fn run_guest_program(
         storage_bytes,
         services,
         disks,
+        network,
+        tag_writes,
+        holds_credential,
     } = against;
     // The files the document's own `write_files` module names are part of the storage the
     // FIRST boot of this instance starts with — that module writes them once per instance —
@@ -937,6 +962,11 @@ fn run_guest_program(
     // Where a datagram this program SENDS goes: the machine's own network stack, which is
     // what carries it to whatever of this guest is listening ([`super::guest_services`]).
     .with_datagram_sink(::std::sync::Arc::new(services.clone()))
+    // ... and whether a CONNECTION it opens is made: the same stack, which decides it over the
+    // account's own network ([`super::guest_network_paths`]) — the security groups on the two
+    // interfaces, the firewall endpoint the route sends the packets through, and what is
+    // listening at the address.
+    .with_stream_sink(::std::sync::Arc::new(network.clone()))
     // ... and where the bytes of its BLOCK DEVICES come from: the volumes attached to it, so a
     // program that reads a device with any utility reads what that volume holds
     // ([`super::guest_disk_io`]).
@@ -972,14 +1002,25 @@ fn run_guest_program(
     // The initialisation of this boot has NOT finished while this program is being performed:
     // the user-data program IS a step of it, so what it is told about it is that it is still
     // running ([`super::guest_cloud_init`]).
-    .with_environment_programs(super::guest_services::installed_programs(
-        machine,
-        services,
-        disks,
-        super::guest_cloud_init::BootStage {
-            booted_at,
-            finished: false,
-        },
+    .with_environment_programs(::service_common::posix_shell_session::layered(
+        super::guest_services::installed_programs(
+            machine,
+            services,
+            disks,
+            super::guest_cloud_init::BootStage {
+                booted_at,
+                finished: false,
+            },
+        ),
+        // ... and the program it opens a CONNECTION to another address of the account with,
+        // asked after them so nothing here can shadow one of them
+        // ([`super::guest_network_paths::network_programs`]).
+        ::service_common::posix_shell_session::layered(
+            super::guest_network_paths::network_programs(network),
+            // ... and the AWS CLI, which this machine's own program records what it computed
+            // with ([`super::guest_aws_cli`]), asked last for the same reason.
+            super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
+        ),
     ));
     // The instant the boot happened is the console's, and it is also what the kernel counts
     // this boot's uptime from ([`GUEST_UPTIME_PATH`]), which the tree above publishes.
@@ -1267,6 +1308,9 @@ mod tests {
                 storage_bytes: MAX_GUEST_FILE_BYTES,
                 runtime: &GuestRuntime::default(),
                 disks: &super::super::guest_disk_io::GuestDisks::none(),
+                network: &crate::state::GuestNetworkView::default(),
+                tag_writes: &crate::state::GuestTagWrites::new(),
+                holds_credential: false,
             },
         );
         let stamped = boot
@@ -1340,6 +1384,9 @@ mod tests {
                 storage_bytes: MAX_GUEST_FILE_BYTES,
                 runtime: &GuestRuntime::default(),
                 disks: &super::super::guest_disk_io::GuestDisks::none(),
+                network: &crate::state::GuestNetworkView::default(),
+                tag_writes: &crate::state::GuestTagWrites::new(),
+                holds_credential: false,
             },
         );
         assert!(
@@ -1366,6 +1413,9 @@ mod tests {
                 storage_bytes: MAX_GUEST_FILE_BYTES,
                 runtime: &first.runtime,
                 disks: &super::super::guest_disk_io::GuestDisks::none(),
+                network: &crate::state::GuestNetworkView::default(),
+                tag_writes: &crate::state::GuestTagWrites::new(),
+                holds_credential: false,
             },
         );
         assert!(

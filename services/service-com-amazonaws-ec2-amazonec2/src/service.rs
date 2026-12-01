@@ -179,8 +179,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// anybody called, and the client that reads those series reads them from the service that
     /// holds the metric store rather than from this one — so that service asks the register for
     /// them before it answers, instead of the series stopping at the last EC2 call.
+    /// Mounting this service also plants the register a guest's own program reads a FIREWALL
+    /// ENDPOINT's verdict about a packet out of
+    /// ([`crate::state::record_endpoint_packet_filters_of`]): such a program is performed when
+    /// the clock brings the machine up, so it has no request of its own to reach the engine
+    /// through and the handle is held on this service's store instead.
     pub fn new(engine: Arc<Eng>) -> Self {
         crate::state::register_as_a_due_metric_publisher(&*engine);
+        crate::state::record_endpoint_packet_filters_of(&*engine);
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             // Built once, per `override_protocol`'s contract: never per request.

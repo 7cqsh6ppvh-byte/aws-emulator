@@ -70,6 +70,14 @@
 //! keeping a file at that path, and the sink decides what, if anything, receives it. A tree
 //! given none keeps the write as what it is to this tree: a path like any other.
 //!
+//! The other family is the CONNECTION one: a shell opens a stream socket for a redirection to
+//! `/dev/tcp/<host>/<port>` ([`STREAM_PATH_PREFIX`]), which is how a program inside a machine
+//! asks whether something at an address accepts a connection at all — the form every
+//! `>/dev/tcp/<host>/<port>` reachability probe is written in. A tree given a sink for those
+//! addresses ([`ShellVolume::with_stream_sink`]) asks it whether the connection is made:
+//! redirecting to such a path succeeds exactly when it is, which is what the probe branches on,
+//! and the path holds no file either way.
+//!
 //! # What a write to the tree is REPORTED to
 //!
 //! A filesystem whose whole premise is that a file written into it becomes something else —
@@ -142,6 +150,37 @@ pub fn datagram_address(path: &str) -> Option<(String, u16)> {
         return None;
     }
     Some((host.to_string(), port.parse().ok()?))
+}
+
+/// The prefix of the paths a shell opens a STREAM socket for rather than a file: a redirection
+/// to `/dev/tcp/<host>/<port>` opens a connection to that address, which is how a program in a
+/// machine asks whether something there accepts one.
+pub const STREAM_PATH_PREFIX: &str = "/dev/tcp/";
+
+/// The address the resolved `path` names, for a path under [`STREAM_PATH_PREFIX`] that names a
+/// host and a port — and `None` for every other path, including one under that prefix whose
+/// last segment is no port number at all.
+#[must_use]
+pub fn stream_address(path: &str) -> Option<(String, u16)> {
+    let (host, port) = path.strip_prefix(STREAM_PATH_PREFIX)?.split_once('/')?;
+    if host.is_empty() || port.contains('/') {
+        return None;
+    }
+    Some((host.to_string(), port.parse().ok()?))
+}
+
+/// Whether a CONNECTION a program of this machine opens is made: the machine's own network
+/// stack, held by whoever owns the machine.
+///
+/// A tree is given one so that a redirection to `/dev/tcp/<host>/<port>` is a connection rather
+/// than a file ([`STREAM_PATH_PREFIX`]). The implementation answers out of state its own holder
+/// keeps — which address of the account is there, what the filters between the two admit, and
+/// what is listening at the port — and nothing here opens a socket, resolves a name or reaches
+/// the host: a connection this process decides travels inside it.
+pub trait StreamSink: ::std::fmt::Debug + Send + Sync {
+    /// Whether a connection to `port` at `host` is made, which is what the redirection opening
+    /// it succeeds or fails by.
+    fn connect(&self, host: &str, port: u16) -> bool;
 }
 
 /// Where a datagram a program of this machine SENDS goes: the machine's own network stack,
@@ -438,6 +477,9 @@ pub struct ShellVolume {
     /// Where a write to one of the machine's datagram addresses goes, for a tree whose owner
     /// gave it one ([`ShellVolume::with_datagram_sink`]).
     datagrams: Option<Arc<dyn DatagramSink>>,
+    /// Whether a connection to one of the machine's stream addresses is made, for a tree whose
+    /// owner gave it one ([`ShellVolume::with_stream_sink`]).
+    streams: Option<Arc<dyn StreamSink>>,
     /// Where a write to one of this tree's OWN files is reported, for a tree whose owner gave
     /// it one ([`ShellVolume::with_file_write_sink`]).
     writes: Option<Arc<dyn FileWrites>>,
@@ -514,6 +556,7 @@ impl ShellVolume {
             held_bytes: 0,
             mounts: Vec::new(),
             datagrams: None,
+            streams: None,
             writes: None,
             block_devices: None,
             limits,
@@ -534,6 +577,15 @@ impl ShellVolume {
     #[must_use]
     pub fn with_datagram_sink(mut self, sink: Arc<dyn DatagramSink>) -> Self {
         self.datagrams = Some(sink);
+        self
+    }
+
+    /// The same tree, with `sink` as what decides whether a CONNECTION to one of the machine's
+    /// stream addresses is made ([`StreamSink`], [`STREAM_PATH_PREFIX`]) — so a redirection to
+    /// one succeeds exactly when the connection is made, and keeps no file either way.
+    #[must_use]
+    pub fn with_stream_sink(mut self, sink: Arc<dyn StreamSink>) -> Self {
+        self.streams = Some(sink);
         self
     }
 
@@ -851,6 +903,15 @@ impl ShellVolume {
         if let Some(Device::Discard) = self.devices.get(&resolved) {
             return Some(Vec::new());
         }
+        // A READ of one of the machine's STREAM addresses is a connection too — the form
+        // `</dev/tcp/<host>/<port>` a probe is written in — so it answers the bytes a stream
+        // nothing has sent on carries, which is none of them, exactly when the connection is
+        // made, and nothing at all when it is not.
+        if let Some(sink) = self.streams.as_ref() {
+            if let Some((host, port)) = stream_address(&resolved) {
+                return sink.connect(&host, port).then(Vec::new);
+            }
+        }
         // A BLOCK DEVICE of the machine holds what the component owning its storage holds, and
         // not what this tree keeps at the path the device is published at: asked before the
         // tree's own files, so every utility that reads a path reads the device's own bytes.
@@ -1003,6 +1064,15 @@ impl ShellVolume {
                 // A datagram carries the TEXT of those bytes, which is what the stack this
                 // tree was given takes.
                 return sink.send(&host, port, &String::from_utf8_lossy(contents));
+            }
+        }
+        // A write to one of the machine's STREAM addresses is a CONNECTION rather than storage
+        // ([`STREAM_PATH_PREFIX`]): what the write answers is whether the connection was made,
+        // which is what the redirection opening it succeeds or fails by, and this tree keeps no
+        // file at that path either way.
+        if let Some(sink) = self.streams.clone() {
+            if let Some((host, port)) = stream_address(&resolved) {
+                return sink.connect(&host, port);
             }
         }
         if self.sealed.contains(&resolved) || self.directories.contains(&resolved) {

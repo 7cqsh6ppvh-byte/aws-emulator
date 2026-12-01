@@ -20,6 +20,7 @@ use crate::ops::types::{
 pub mod firewall_endpoints;
 pub mod firewall_policies_v2;
 pub mod log_destinations;
+pub mod packet_inspection;
 pub mod stateful_rules;
 
 /// The ARN namespace (and SigV4 signing name) this service's ARNs carry, from the

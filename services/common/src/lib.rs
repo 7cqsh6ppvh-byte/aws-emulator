@@ -540,6 +540,11 @@ pub mod dialable_data_planes;
 /// owns the rule groups, and read by whatever ANSWERS such a query, so the decision is made
 /// over that service's own live records rather than over a copy of them.
 pub mod vpc_dns_firewall;
+/// What a FIREWALL ENDPOINT named as a route target decides about a packet crossing it —
+/// recorded by the service that owns firewalls, their policies and their rule groups, and read
+/// by whatever CARRIES such a packet, so the decision is made over that service's own live
+/// records rather than over a copy of them.
+pub mod firewall_endpoint_packets;
 /// The AUTHORITATIVE DNS of this emulator's public hosted zones — which addresses the name
 /// servers a zone is delegated to answer at, and what one of them answers a DNS message with —
 /// recorded by the service that owns hosted zones and read by whatever CARRIES a query to them,
@@ -813,6 +818,10 @@ pub mod aws_sns_cli;
 /// how a line's named parameters are read, and the two options that decide what the answer to a
 /// call is printed as.
 pub mod aws_cli_options;
+/// The ONE reading of the AWS CLI's `aws ec2 create-tags` a caller-supplied command line asks
+/// for, for every service that runs such a line — the command a program that has computed
+/// something about its own machine records it with.
+pub mod aws_ec2_cli;
 /// The ONE reading of the AWS CLI's `aws cloudwatch put-metric-data` a caller-supplied command
 /// line asks for, and the ONE performance of the publish it names, for every service that runs
 /// such a line.
