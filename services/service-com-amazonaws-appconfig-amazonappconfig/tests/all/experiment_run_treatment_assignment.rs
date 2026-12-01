@@ -72,7 +72,10 @@ async fn definition_with(
 /// the control's `Key` first, then one per entry of `Treatments` in the order the document
 /// lists them. These are the names an override may assign, in the order a refusal states
 /// them.
-fn defined_keys(case: &str, definition: &Value) -> Vec<String> {
+///
+/// `pub(crate)` because more than one suite assigns an entity to a treatment and has to know
+/// which names the experiment it addresses defines.
+pub(crate) fn defined_keys(case: &str, definition: &Value) -> Vec<String> {
     let key_of = |owner: &str, treatment: &Value| -> String {
         treatment
             .get("Key")
@@ -103,7 +106,9 @@ fn defined_keys(case: &str, definition: &Value) -> Vec<String> {
 
 /// How AppConfig states the refusal: the name the request assigned, then the names the
 /// experiment defines, in the order it defines them.
-fn expected_message(assigned: &str, defined: &[String]) -> String {
+///
+/// `pub(crate)` because more than one suite asserts that sentence.
+pub(crate) fn expected_message(assigned: &str, defined: &[String]) -> String {
     format!(
         "Invalid treatment name: {assigned}. Valid treatment names are: [{}]",
         defined.join(", ")
