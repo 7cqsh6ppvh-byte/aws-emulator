@@ -20,6 +20,10 @@
 //! * the **prompt-cache** entries a Converse-API `cachePoint` marker writes
 //!   (`prompt_cache`), which is what lets a later call with the same marked
 //!   prefix report it as read from the cache instead of as input tokens;
+//! * the **application inference profiles** ([`inference_profile_registry`]) the
+//!   Bedrock control plane created, which is what lets a `modelId` naming one of
+//!   them be invoked: the profile resolves to the model its own
+//!   `modelSource.copyFrom` names;
 //! * the **account-enforced guardrail** ([`enforced_guardrail`]) the Bedrock
 //!   control plane installs, which every invocation surface evaluates its
 //!   request against whether or not the request asked for a guardrail;
@@ -67,6 +71,10 @@ pub mod enforced_guardrail;
 /// The guardrail revisions this plane can apply, as the control plane published
 /// them.
 pub mod guardrail_registry;
+
+/// The APPLICATION inference profiles this plane can invoke a model THROUGH, as the
+/// control plane published them.
+pub mod inference_profile_registry;
 
 /// Applying a guardrail revision to submitted content, and what the evaluation
 /// reports.
@@ -217,6 +225,13 @@ pub struct ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
     /// absent, which is what makes a request naming one answer that it was not
     /// found.
     pub guardrails: BTreeMap<String, guardrail_registry::PublishedGuardrail>,
+    /// The APPLICATION inference profiles this plane can invoke a model THROUGH,
+    /// keyed by `inferenceProfileArn`, as the Bedrock control plane published
+    /// each one ([`inference_profile_registry`]). A profile this account does not
+    /// hold is absent, which is what makes a `modelId` naming one answer that the
+    /// resource it names was not found.
+    pub application_inference_profiles:
+        BTreeMap<String, inference_profile_registry::ApplicationInferenceProfile>,
     /// Where this account's invocation records are delivered, as the Bedrock
     /// control plane's `PutModelInvocationLoggingConfiguration` installed it
     /// ([`invocation_logging`]). `None` while the account has configured no
@@ -243,6 +258,7 @@ impl Default for ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
             prompt_cache: BTreeMap::new(),
             enforced_guardrail: None,
             guardrails: BTreeMap::new(),
+            application_inference_profiles: BTreeMap::new(),
             invocation_log_delivery: None,
             next_id: 0,
         }
@@ -258,7 +274,9 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
     /// `inference-profile/<id>` ARN, and a cross-region inference profile id,
     /// which prefixes the model id with a geography (`us.`, `eu.`, `apac.`,
     /// `us-gov.`) — see "Supported Regions and models for cross-region
-    /// inference" in the Amazon Bedrock User Guide.
+    /// inference" in the Amazon Bedrock User Guide. An
+    /// `application-inference-profile/<id>` ARN resolves to the model the profile
+    /// of that identity routes to ([`Self::routed_model_key`]).
     ///
     /// This is the raw registry lookup: it says nothing about whether the model
     /// can serve inference. An operation that is about to invoke a model calls
@@ -267,7 +285,42 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
     pub fn resolve_model(&self, model_id: &str) -> Option<&ModelEntry> {
         match interpret_model_id(model_id) {
             ModelIdentifier::BaseModel { key, .. } => self.models.get(key.as_str()),
+            ModelIdentifier::ApplicationInferenceProfile { arn } => self
+                .application_inference_profiles
+                .get(&arn)
+                .and_then(|profile| self.models.get(profile.model_id.as_str())),
             ModelIdentifier::AccountResource => None,
+        }
+    }
+
+    /// The inventory key, and whether the identifier named it by ARN, that
+    /// `model_id` resolves to — or the refusal the identifier itself earns.
+    ///
+    /// An `application-inference-profile/<id>` ARN is resolved HERE rather than in
+    /// the inventory: an application inference profile is a resource of the Bedrock
+    /// control plane, so the model it routes to is the one its own
+    /// `modelSource.copyFrom` names, read out of the profiles that plane published
+    /// into this one ([`inference_profile_registry`]). An ARN naming no profile
+    /// this account holds names an absent resource, exactly as an ARN of any other
+    /// account-scoped inference resource does.
+    fn routed_model_key(&self, model_id: &str) -> Result<(String, bool), ModelRejection> {
+        match interpret_model_id(model_id) {
+            ModelIdentifier::BaseModel {
+                key, named_by_arn, ..
+            } => Ok((key, named_by_arn)),
+            ModelIdentifier::ApplicationInferenceProfile { arn } => self
+                .application_inference_profiles
+                .get(&arn)
+                .map(|profile| (profile.model_id.clone(), true))
+                .ok_or_else(|| ModelRejection::NotFound(absent_resource_message(model_id))),
+            // A well-formed ARN of an account-scoped resource: a custom model, a
+            // provisioned throughput, an imported model, a custom-model
+            // deployment, a prompt, a prompt router or a SageMaker endpoint.
+            // This emulator holds no such resource, so the ARN names one that
+            // does not exist.
+            ModelIdentifier::AccountResource => {
+                Err(ModelRejection::NotFound(absent_resource_message(model_id)))
+            }
         }
     }
 
@@ -282,22 +335,7 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
     /// model still serves inference is a fact of an inference call, so a caller
     /// that runs none takes the entry the catalogue holds whatever its lifecycle.
     pub fn recognise_model(&self, model_id: &str) -> Result<&ModelEntry, ModelRejection> {
-        let (key, named_by_arn) = match interpret_model_id(model_id) {
-            ModelIdentifier::BaseModel {
-                key, named_by_arn, ..
-            } => (key, named_by_arn),
-            // A well-formed ARN of an account-scoped resource: a custom model, a
-            // provisioned throughput, an imported model, a custom-model
-            // deployment, a prompt, a prompt router or a SageMaker endpoint.
-            // This emulator holds no such resource, so the ARN names one that
-            // does not exist.
-            ModelIdentifier::AccountResource => {
-                return Err(ModelRejection::NotFound(format!(
-                    "Could not resolve the resource named by the provided model identifier: \
-                     {model_id}"
-                )))
-            }
-        };
+        let (key, named_by_arn) = self.routed_model_key(model_id)?;
         match self.models.get(key.as_str()) {
             Some(entry) => Ok(entry),
             None if named_by_arn => Err(ModelRejection::NotFound(format!(
@@ -350,7 +388,8 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
     /// is refused with [`ModelRejection::Invalid`] (`ValidationException`, 400)
     /// carrying [`on_demand_throughput_unsupported_message`], while the SAME model
     /// named through an inference profile that contains it (a cross-region profile
-    /// id, or an `inference-profile` ARN) is served.
+    /// id, an `inference-profile` ARN, or the ARN of an application inference
+    /// profile copied from one of those) is served.
     ///
     /// Which inference types a model is offered with is published per model, and it
     /// is a property of the INVOCATION: an operation that only names a model
@@ -361,12 +400,35 @@ impl ComAmazonawsBedrockruntimeAmazonbedrockfrontendserviceState {
         model_id: &str,
     ) -> Result<&ModelEntry, ModelRejection> {
         let entry = self.resolve_model_for_inference(model_id)?;
-        if !entry.offers_on_demand && !names_inference_profile(model_id) {
+        if !entry.offers_on_demand && !self.names_inference_profile(model_id) {
             return Err(ModelRejection::Invalid(
                 on_demand_throughput_unsupported_message(model_id),
             ));
         }
         Ok(entry)
+    }
+
+    /// Whether `model_id` names its model through an INFERENCE PROFILE — a
+    /// geography-prefixed cross-region profile id, an `inference-profile` ARN, or
+    /// the ARN of an application inference profile whose `modelSource.copyFrom`
+    /// named one of those — rather than as a foundation model, which is what asks
+    /// for on-demand throughput.
+    ///
+    /// An application inference profile copied from a FOUNDATION MODEL tracks that
+    /// model's own on-demand invocations, so naming the profile asks for on-demand
+    /// throughput exactly as naming the model does.
+    fn names_inference_profile(&self, model_id: &str) -> bool {
+        match interpret_model_id(model_id) {
+            ModelIdentifier::BaseModel {
+                names_inference_profile,
+                ..
+            } => names_inference_profile,
+            ModelIdentifier::ApplicationInferenceProfile { arn } => self
+                .application_inference_profiles
+                .get(&arn)
+                .is_some_and(|profile| profile.routes_through_inference_profile),
+            ModelIdentifier::AccountResource => false,
+        }
     }
 
     /// The next async-invoke id: 12 lowercase alphanumeric characters, as the
@@ -845,17 +907,17 @@ pub fn on_demand_throughput_unsupported_message(model_id: &str) -> String {
     )
 }
 
-/// Whether `model_id` names its model through an INFERENCE PROFILE — a
-/// geography-prefixed cross-region profile id, or an `inference-profile` ARN —
-/// rather than as a foundation model, which is what asks for on-demand throughput.
-fn names_inference_profile(model_id: &str) -> bool {
-    matches!(
-        interpret_model_id(model_id),
-        ModelIdentifier::BaseModel {
-            names_inference_profile: true,
-            ..
-        }
-    )
+/// The service's message for a `modelId` that names an account-scoped inference
+/// resource this emulator holds no record of.
+///
+/// The fixed text is the service's own; the single variable part is the `modelId`
+/// the request carried, reported as the caller spelled it. Answered as
+/// [`ModelRejection::NotFound`] (`ResourceNotFoundException`, 404), because an
+/// identifier of this class names a RESOURCE: it is readable, and what is missing
+/// is the resource it addresses.
+#[must_use]
+pub fn absent_resource_message(model_id: &str) -> String {
+    format!("Could not resolve the resource named by the provided model identifier: {model_id}")
 }
 
 /// The service's fixed message for a `modelId` it cannot interpret as naming a
@@ -918,6 +980,11 @@ enum ModelIdentifier {
         named_by_arn: bool,
         names_inference_profile: bool,
     },
+    /// An ARN of an APPLICATION inference profile: an account-scoped profile that
+    /// routes to the model its own `modelSource.copyFrom` names, so the model it
+    /// resolves to is read out of the profiles the control plane published
+    /// ([`inference_profile_registry`]) rather than off the identifier.
+    ApplicationInferenceProfile { arn: String },
     /// An ARN of an account-scoped inference resource.
     AccountResource,
 }
@@ -931,6 +998,18 @@ fn interpret_model_id(model_id: &str) -> ModelIdentifier {
             .any(|segment| model_id.contains(segment))
         {
             return ModelIdentifier::AccountResource;
+        }
+        // An APPLICATION inference profile's ARN names a profile of this account,
+        // not a model: which model it routes to is the profile's, so it is read
+        // against the published profiles rather than off the ARN. Decided ahead of
+        // the segments below, whose `inference-profile/` this resource type ends
+        // with.
+        if ::service_common::arn::parse(model_id).is_some_and(|arn| {
+            arn.resource_type() == inference_profile_registry::APPLICATION_PROFILE_RESOURCE_TYPE
+        }) {
+            return ModelIdentifier::ApplicationInferenceProfile {
+                arn: model_id.to_string(),
+            };
         }
         // A foundation-model ARN, or an inference-profile ARN whose resource id
         // is the (possibly geography-prefixed) model id. Which of the two it is

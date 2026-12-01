@@ -225,6 +225,14 @@ pub struct InferenceProfileRecord {
     /// `models` — the foundation models this profile tracks metrics and costs for,
     /// derived from the `modelSource` the create named.
     pub models: Vec<InferenceProfileModel>,
+    /// `modelSource.copyFrom` — the ARN of the foundation model or system-defined
+    /// inference profile this profile was copied from, as the create named it.
+    ///
+    /// Which of the two it is decides the THROUGHPUT an invocation of the profile asks
+    /// for, so it is what the inference plane's own routing is published from
+    /// ([`publish_inference_profile_to_inference`]); the models the profile TRACKS are
+    /// the list above, derived from this source.
+    pub source_arn: String,
     pub tags: Vec<Tag>,
     /// `InferenceProfileStatus`; [`INFERENCE_PROFILE_ACTIVE`] for every profile minted
     /// here.

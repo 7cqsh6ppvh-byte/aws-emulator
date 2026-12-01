@@ -16,7 +16,12 @@
 //! A replay of the same `clientRequestToken` answers with the profile that token already
 //! minted (`@idempotencyToken`). A name is NOT unique: unlike `promptRouterName`, the
 //! model documents `inferenceProfileName` as "a name for the inference profile" with no
-//! uniqueness clause, so a second create of one name mints a second profile.
+//! uniqueness clause, so a second create of one profile name mints a second profile.
+//!
+//! A created profile is also an identifier the INFERENCE plane invokes through — `Converse`
+//! and `InvokeModel` take a profile's ARN as their `modelId` — so the model this profile
+//! routes to is published into that plane's own registry before the caller is told the
+//! profile exists ([`crate::state::publish_inference_profile_to_inference`]).
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -229,6 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let models = tracked_models(&input.model_source, &region);
         let id = store.mint_inference_profile_id(now);
         let arn = crate::state::application_inference_profile_arn(&region, &id);
+        let InferenceProfileModelSource::copyFrom(source_arn) = &input.model_source;
         let record = crate::state::InferenceProfileRecord {
             arn: arn.clone(),
             id,
@@ -236,6 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             description: input.description,
             region: region.clone(),
             models,
+            source_arn: source_arn.clone(),
             tags: input.tags.unwrap_or_default(),
             status: crate::state::INFERENCE_PROFILE_ACTIVE,
             profile_type: crate::state::INFERENCE_PROFILE_TYPE_APPLICATION,
@@ -260,10 +267,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        Ok(CreateInferenceProfileOutput {
+        let answered = CreateInferenceProfileOutput {
             inference_profile_arn: stored.arn.clone(),
             status: Some(stored.status.to_string()),
-        })
+        };
+        // A profile that exists on this plane is a `modelId` the inference plane invokes
+        // through, so the model it routes to is published there before the caller is told
+        // the profile was created — with this service's store released, so two services'
+        // stores are never locked at once.
+        let published = stored.clone();
+        drop(store);
+        crate::state::publish_inference_profile_to_inference(&*self.engine, &published);
+        Ok(answered)
     }
 }
 

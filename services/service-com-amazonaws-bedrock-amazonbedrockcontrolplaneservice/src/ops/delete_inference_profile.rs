@@ -12,6 +12,10 @@
 //! other resource, names a model source by ARN rather than owning the profile, so the
 //! `ConflictException` this operation models is not what a referenced profile gets.
 //!
+//! The deleted profile is withdrawn from the inference plane's own registry too
+//! ([`crate::state::withdraw_inference_profile_from_inference`]), so its ARN is no longer a
+//! `modelId` an invocation resolves.
+//!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
 //! ---
@@ -153,6 +157,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         store.remove_inference_profile(&arn);
+        // A profile that is gone routes nothing, so it is withdrawn from the inference
+        // plane too — with this service's store released, so two services' stores are
+        // never locked at once.
+        drop(store);
+        crate::state::withdraw_inference_profile_from_inference(&*self.engine, &arn);
         Ok(DeleteInferenceProfileOutput {})
     }
 }

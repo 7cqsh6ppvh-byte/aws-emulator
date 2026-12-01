@@ -140,6 +140,9 @@
 //! mints, `ops/get_inference_profile.rs` reads back,
 //! `ops/list_inference_profiles.rs` reports and `ops/delete_inference_profile.rs`
 //! removes, each holding the foundation models that profile tracks metrics and costs for.
+//! The create of one also publishes the model it routes to into the inference plane's own
+//! registry ([`inference_profile_publication`]) and the delete withdraws it, so a profile
+//! this plane holds is a `modelId` that plane can invoke.
 //!
 //! And it holds the batch inference jobs `ops/create_model_invocation_job.rs` submits,
 //! `ops/get_model_invocation_job.rs` reads back, `ops/list_model_invocation_jobs.rs`
@@ -201,6 +204,13 @@ use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::
 /// every request that changes one ([`guardrail_publication`]) and the
 /// `ApplyGuardrail` and Converse surfaces read.
 use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::guardrail_registry as runtime_registry;
+
+/// The INFERENCE plane's registry of the APPLICATION inference profiles it can invoke a
+/// model through: the one home of the routing each profile IS, which this control plane
+/// writes on the create of a profile and withdraws on its delete
+/// ([`inference_profile_publication`]), and every invocation surface resolves a `modelId`
+/// against.
+use ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::inference_profile_registry as runtime_profiles;
 
 use crate::ops::types::{
     AdvancedPromptOptimizationInputConfig, AdvancedPromptOptimizationOutputConfig,
@@ -334,6 +344,12 @@ pub use enforcement::*;
 /// written across on every request that changes one.
 mod guardrail_publication;
 pub use guardrail_publication::*;
+
+/// The projection of a stored application inference profile onto the model the inference
+/// plane resolves it to, written across on the create of a profile and withdrawn on its
+/// delete.
+mod inference_profile_publication;
+pub use inference_profile_publication::*;
 
 /// The store itself: the state struct a handler reaches through [`service_state`], and the
 /// tag writes made through it.
