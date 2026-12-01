@@ -401,6 +401,12 @@ aws-smithy-cbor = "0.62.2"
 # every macro in this workspace does — Cargo.lock lists a crate's build and normal dependencies
 # alike, which is why its entry sits beside the rest.
 jmespath = { version = "0.5", default-features = false }
+# `rtmp_ingest`: the RTMP protocol — the handshake, the chunk reader and writer and the AMF0
+# messages an encoder publishing to an announced `rtmp`/`rtmps` endpoint speaks — from the
+# maintained implementation of it this workspace already serves those planes with, so the one
+# server half of that wire is written over that crate's framing rather than a second one. A
+# codec over bytes: it opens no socket (the core owns it) and reaches nothing off this process.
+rml_rtmp = "0.8"
 
 [dev-dependencies]
 # `acm_certificate_termination`'s own cases load REAL certificate material, minted by the

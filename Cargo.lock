@@ -24320,6 +24320,7 @@ dependencies = [
  "regex",
  "regex-syntax",
  "ring",
+ "rml_rtmp",
  "rusqlite",
  "rustls",
  "rustls-pemfile",

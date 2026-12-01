@@ -33,7 +33,9 @@
 //! ingest configuration dials are served on that one address: the connection's first byte
 //! says which ([`::service_common::in_band_tls`], the tree's one reading of that
 //! negotiation), a TLS record is handed to the core's own TLS server and everything after
-//! it is read decrypted, and an RTMP handshake is read as it stands. The wire itself is
+//! it is read decrypted, and an RTMP handshake is read as it stands. The wire itself is the
+//! tree's one server half of that protocol ([`::service_common::rtmp_ingest`]); what THIS
+//! service says for itself — which publishes are admitted and what they write — is
 //! [`rtmp_wire`].
 //!
 //! What an accepted publish WRITES is the state the reads already derive from, and nothing
@@ -51,7 +53,8 @@
 
 use super::*;
 
-/// The wire an encoder publishes over, served on the socket this module opens.
+/// This service's half of the conversation an encoder publishes over, served on the socket
+/// this module opens.
 mod rtmp_wire;
 
 /// The service that opened the socket, as the register of the planes this emulator serves
@@ -134,13 +137,15 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     }
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let listeners = shared.listeners();
-    let handler = ::std::sync::Arc::new(rtmp_wire::StageIngest {
-        state: state.clone(),
+    let handler = ::std::sync::Arc::new(::service_common::rtmp_ingest::IngestServer::new(
+        ::std::sync::Arc::new(rtmp_wire::StageIngest {
+            state: state.clone(),
+        }),
         // The core's own TLS server, lent to this plaintext socket so an `rtmps://`
         // publisher's handshake is terminated by the core rather than here. An emulator
         // that could prepare none serves the publishers that dial in the clear alone.
-        upgrader: listeners.tls_upgrader().ok(),
-    });
+        listeners.tls_upgrader().ok(),
+    ));
     // ONE handler at both ends of this plane's address: the core's socket, and a connection
     // an in-process client opens to that same address. Byte 0 is the handler's on both,
     // because the encryption of a contribution is negotiated by the protocol itself rather

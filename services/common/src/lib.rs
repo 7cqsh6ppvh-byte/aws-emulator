@@ -948,6 +948,11 @@ pub mod rfc3339;
 /// addresses that protocol's own `/service/{Service}/operation/{Operation}` URI.
 pub mod rpc_v2_cbor_claim;
 pub mod rpc_target;
+/// The ONE server half of the RTMP(S) INGEST wire, for every service that announces an
+/// address an encoder contributes live media to: the handshake, the chunk stream, the AMF0
+/// commands a publishing encoder speaks, and the dialects real encoders speak them in — with
+/// what an admitted publish MEANS left to the owning service.
+pub mod rtmp_ingest;
 /// The ONE reading of what an Amazon S3 BUCKET NAME has to be, for every service that
 /// takes one as a caller-supplied string and points a resource of its own at it.
 pub mod s3_bucket_name;

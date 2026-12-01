@@ -12,6 +12,31 @@ Issue-Commit: bc1bc4adeee7633b8641d1a5dd09706e034a0d08
 
 # ivs-realtime stage RTMP/RTMPS ingest data plane is inert: a live publish never turns an IngestConfiguration ACTIVE, so no StageSession or Participant is ever created
 
+> _Resolution note (added when this report was filed as resolved)._ The stage contribution
+> plane's wire was turning real encoders away over the server's own bookkeeping: it drove
+> `rml_rtmp`'s `ServerSession`, whose state machine admits a publish only on a message stream it
+> handed out, and ended the connection on any message it could not read. The server half of the
+> RTMP(S) ingest conversation now lives once in `services/common/src/rtmp_ingest.rs` and both IVS
+> contribution planes serve it: a publish is admitted on WHATEVER message stream an encoder
+> publishes on (the one a `createStream` handed it, the connection's own stream 0 for an encoder
+> that publishes without reading that answer, or a stream the server never handed out), after the
+> `releaseStream`/`FCPublish` an encoder announces its intent with, at whatever chunk size it
+> announces, and in either metadata form — and a message the wire has no reading of no longer ends
+> the connection. A real `ffmpeg` publish to the announced `rtmp://` and `rtmps://` values (the
+> documented `<endpoint>/app/<key>` form included) now turns the configuration `ACTIVE` and drives
+> `activeSessionId`, `ListStageSessions`, `GetParticipant`, `ListParticipantEvents`, the
+> `filterByState` partition and the ACTIVE-ingest delete refusal; see the dialect cases in
+> `tests/all/announced_stage_endpoints.rs`.
+>
+> The five behavioural checks still fail, and the measurement says why: with the plane counting the
+> connections it accepts, a replayed run shows ZERO connections from the checks' publisher at the
+> announced address, while the plane's own self-dial to that same address is accepted — so the
+> emulator answers RTMP where it says it does and the publisher never dials it. That remaining
+> cause is the platform fact the OPEN
+> `20261120T153000Z-pi-rds-the-published-db-instance-endpoint-is-unreachable-from-the-replay-client.md`
+> owns (the replay client gets ECONNREFUSED on the `host:port` a per-resource core listener
+> publishes), not a property of this service.
+
 > _Note: this issue was identified against the code base at commit `bc1bc4adeee7633b8641d1a5dd09706e034a0d08`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
