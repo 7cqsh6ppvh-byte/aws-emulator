@@ -18,10 +18,10 @@
 //! What decides that is IAM's evaluation of the policies in force on the role, not the shape of
 //! the document a client wrote: the first table below spans the FORMS a grant arrives in — an
 //! action wildcard over a whole service namespace, a prefix wildcard covering the create's own
-//! call and not the calls after it, an explicit `Deny` beside an `Allow`, a resource wildcard
-//! over every stream of the Region, and a grant carried by an ATTACHED managed policy rather
-//! than by an inline one — where the sibling suite `delivery_role_refusal` spans which ACTIONS
-//! and which RESOURCE a plain inline `Allow` names.
+//! call and one that does not reach it, an explicit `Deny` beside an `Allow`, a resource
+//! wildcard over every stream of the Region, and a grant carried by an ATTACHED managed policy
+//! rather than by an inline one — where the sibling suite `delivery_role_refusal` spans which
+//! ACTIONS and which RESOURCE a plain inline `Allow` names.
 //!
 //! The second case is the pair a client sets up over ONE source stream: the under-permissioned
 //! create is refused and leaves no stream and an empty destination, while its
@@ -505,11 +505,11 @@ struct GrantRow {
 ///
 /// They differ along the FORM the permissions arrive in rather than along which calls a plain
 /// `Allow` names: an action wildcard over a service namespace or over everything, a prefix
-/// wildcard that covers the call the create itself makes, an explicit `Deny` of a call after
-/// that one and an explicit `Deny` of that one, a resource wildcard over every stream of the
-/// Region, and a grant carried by an attached managed policy instead of an inline one — plus
-/// the two bare cases either side of them: no policy at all and a managed policy about Amazon
-/// S3 alone.
+/// wildcard that covers the call the create itself makes and one that stops short of it, an
+/// explicit `Deny` of a call after that one and an explicit `Deny` of that one, a resource
+/// wildcard over every stream of the Region, and a grant carried by an attached managed policy
+/// instead of an inline one — plus the two bare cases either side of them: no policy at all and
+/// a managed policy about Amazon S3 alone.
 ///
 /// What a row owes the create is decided by the ONE call the create makes on the source — the
 /// stream's description ([`READ_ACTIONS[0]`](READ_ACTIONS)) — because the calls after it belong
@@ -541,6 +541,15 @@ fn grant_rows() -> Vec<GrantRow> {
                 Grant::Inline(document(vec![statement("Allow", &["*"], "*")]))
             },
             refused: None,
+        },
+        GrantRow {
+            case: "an inline prefix wildcard that does not reach the discovery call",
+            role: "grant-form-get-prefix-wildcard",
+            stream: "grant-form-get-prefix-wildcard",
+            grant: |source, _bucket| {
+                Grant::Inline(document(vec![statement("Allow", &["kinesis:Get*"], source)]))
+            },
+            refused: Some(READ_ACTIONS[0]),
         },
         GrantRow {
             case: "an inline prefix wildcard covering the discovery call the create makes",
@@ -818,5 +827,98 @@ async fn the_refused_create_leaves_nothing_while_its_permissioned_sibling_delive
         withheld_keys.is_empty(),
         "case {case:?}: expected the refused create's destination to stay empty, got \
          {withheld_keys:?}"
+    );
+}
+
+/// The source stream both halves of the retrieval-boundary case read.
+const BOUNDARY_SOURCE: &str = "source-retrieval-boundary";
+
+/// The destination of the stream whose role stops short of the records read.
+const BOUNDARY_WITHHELD_BUCKET: &str = "firehose-retrieval-withheld";
+
+/// The destination of the stream whose role carries the whole read set.
+const BOUNDARY_ALLOWED_BUCKET: &str = "firehose-retrieval-allowed";
+
+/// RULE: the calls the create does NOT make are resolved by the retrieval that makes them, so a
+/// role allowing the create's own call and stopping short of the records read configures a
+/// stream that IS created and reaches `ACTIVE`, whose retrieval then takes nothing — while its
+/// sibling over the SAME source stream, under a role carrying the whole read set, delivers the
+/// record published to it.
+///
+/// This is the other side of the table above: it pins that a create-time acceptance is not a
+/// statement that the retrieval is permitted, and that the permission the retrieval needs is
+/// read where that call is made.
+#[tokio::test]
+async fn a_grant_short_of_the_records_read_creates_a_stream_whose_retrieval_takes_nothing() {
+    let case = "a role allowing the create's own call and not the records read";
+    let aws = Aws::new();
+    aws.create_bucket(BOUNDARY_WITHHELD_BUCKET).await;
+    aws.create_bucket(BOUNDARY_ALLOWED_BUCKET).await;
+    let source_arn = aws.create_active_source(BOUNDARY_SOURCE).await;
+
+    // The role allowing the stream's description and the position taken in its shards, and not
+    // the read of the records.
+    let withheld = aws
+        .create_role(
+            "retrieval-withheld",
+            &Grant::Inline(document(vec![
+                statement("Allow", &READ_ACTIONS[..2], &source_arn),
+                statement(
+                    "Allow",
+                    &[S3_WRITE],
+                    &format!("{}/*", bucket_arn(BOUNDARY_WITHHELD_BUCKET)),
+                ),
+            ])),
+        )
+        .await;
+    // And the role carrying the whole read set, which is what a working retrieval needs.
+    let allowed = aws
+        .create_role(
+            "retrieval-allowed",
+            &Grant::Inline(document(vec![
+                statement("Allow", &READ_ACTIONS, &source_arn),
+                statement(
+                    "Allow",
+                    &[S3_WRITE],
+                    &format!("{}/*", bucket_arn(BOUNDARY_ALLOWED_BUCKET)),
+                ),
+            ])),
+        )
+        .await;
+
+    for (name, role, bucket) in [
+        ("retrieval-withheld", &withheld, BOUNDARY_WITHHELD_BUCKET),
+        ("retrieval-allowed", &allowed, BOUNDARY_ALLOWED_BUCKET),
+    ] {
+        let (status, answered) = aws
+            .create_source_fed_stream(name, &source_arn, role, bucket)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {name} to be created, got {status} with {answered}"
+        );
+        let description = aws.await_active(case, name).await;
+        let source = at(&description, "Source/KinesisStreamSourceDescription");
+        assert_eq!(
+            source["KinesisStreamARN"].as_str(),
+            Some(source_arn.as_str()),
+            "case {case:?}: expected {name} to read the configured source, got {source}"
+        );
+    }
+
+    let payload = b"retrieval-boundary-record";
+    aws.put_to_source(BOUNDARY_SOURCE, payload).await;
+    // The sibling carrying the whole read set retrieves the record and delivers it, which is
+    // what bounds the other half: by the time that object is there, the stream whose role stops
+    // short of the records read has had the same chances to retrieve the same record.
+    aws.await_delivered(case, BOUNDARY_ALLOWED_BUCKET, payload)
+        .await;
+
+    let withheld_keys = aws.keys(BOUNDARY_WITHHELD_BUCKET).await;
+    assert!(
+        withheld_keys.is_empty(),
+        "case {case:?}: expected the destination of the stream whose role withholds {} to stay \
+         empty, got {withheld_keys:?}",
+        READ_ACTIONS[2]
     );
 }
