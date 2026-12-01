@@ -14,7 +14,10 @@
 //! any handler runs (`vendor/smithy-server-runtime/src/pre_dispatch.rs`). The key is set
 //! in ONE place, the member schema each of this service's exception shapes is serialized
 //! through (`src/ops/types/exception_wire.rs`), and a body states its text under exactly
-//! one of the two.
+//! one of the two. One refusal is not one of this service's exceptions at all and is keyed
+//! by the layer that states it: the authorization refusal the patient-insights runtime host
+//! answers ahead of the operations, which capitalises it
+//! (`src/service/authorizer_refusal.rs`).
 //!
 //! The text itself is built from the REQUEST:
 //!
@@ -31,7 +34,8 @@
 //!
 //! The rows differ along what the rule generalises over: which PLANE answers, which
 //! operation is called, which error CLASS answers (404 `ResourceNotFoundException`, 400
-//! `ValidationException`, 401 `AccessDeniedException`), whether the call reports or
+//! `ValidationException`, the runtime host's 403 `AccessDeniedException`), whether the call
+//! reports or
 //! mutates, which of the two identifiers is the missing one, the form of the identifiers
 //! (both modelled `DomainId` prefixes, the shortest and longest the length constraint
 //! allows, mixed-case `SubscriptionId` suffixes), and — for the range — each published
@@ -47,6 +51,10 @@
 //! member, `message` -> `String`.
 
 use serde_json::{json, Value};
+
+use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
+    AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
+};
 
 use crate::domain_subscription_lifecycle::{error_code, string_at, Emulator};
 
@@ -440,8 +448,9 @@ struct Rendered {
 ///
 /// The rows span the error CLASSES reachable over this service's HTTP surface — 404
 /// `ResourceNotFoundException` from a reader, from a state transition and from a listing,
-/// 400 `ValidationException` from each bound a handler applies itself, and 401
-/// `AccessDeniedException` from the patient-insights runtime endpoint — across both planes,
+/// 400 `ValidationException` from each bound a handler applies itself, and the 403
+/// `AccessDeniedException` the patient-insights runtime host's authorization layer answers
+/// ahead of its operations — across both planes,
 /// readers and mutations, three HTTP methods and both URI families. The remaining classes
 /// are driven where their condition lives: 500 `InternalServerException` in
 /// `tests/all/store_unreachable_channel.rs` and the event-stream operation's own refusals
@@ -589,15 +598,16 @@ async fn every_class_is_keyed_by_the_plane_that_answered() {
             member: MODEL_MEMBER_DETAIL,
         },
         Rendered {
-            // The patient-insights runtime endpoint authorizes the domain before it
-            // resolves anything, so an unresolvable one is an authorization failure.
+            // The patient-insights runtime host authorizes the domain before the request
+            // reaches the operation, so an unresolvable one is that layer's refusal — its
+            // own status and its own key (`src/service/authorizer_refusal.rs`).
             case: "StartPatientInsightsJob under an absent domain".to_string(),
             method: "POST",
             path: format!("/domain/{absent_domain}/patient-insights-job"),
             body: Some(crate::patient_insights_job_lifecycle::minimal_body()),
-            status: 401,
-            code: "AccessDeniedException",
-            member: MODEL_MEMBER_DETAIL,
+            status: AUTHORIZER_REFUSAL_STATUS,
+            code: AUTHORIZER_REFUSAL_CODE,
+            member: AUTHORIZER_DETAIL_KEY,
         },
     ];
 

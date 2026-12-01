@@ -16,11 +16,16 @@
 //! The rows differ along what the rule generalises over:
 //!
 //! * WHICH operation carries the domain id — every operation of this service that binds a
-//!   `DomainId` member, across three HTTP methods, both URI families (`/domain/…` and
-//!   `/domains/…`) and the one operation that binds it to a request HEADER and reads its
-//!   own members (`StartMedicalScribeListeningSession`, driven in its own test below),
-//!   listed from
-//!   `smithy_query(query="digest",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`;
+//!   `DomainId` member AND is served on this service's own regional host, across three HTTP
+//!   methods, both URI families (`/domain/…` and `/domains/…`) and the one operation that
+//!   binds it to a request HEADER and reads its own members
+//!   (`StartMedicalScribeListeningSession`, driven in its own test below), listed from
+//!   `smithy_query(query="digest",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`.
+//!   The two patient-insights operations are NOT rows: the model binds them to the
+//!   `runtime.` host (`endpoint.hostPrefix`), whose own authorization layer answers a
+//!   `domainId` it cannot read as one before the request reaches the operation — 403 with a
+//!   fixed sentence naming nothing from the request — which
+//!   `tests/all/patient_insights_runtime_refusals.rs` asserts;
 //! * the FORM of the fault — a prefix outside the pattern at a length inside the bound (the
 //!   form the corpus recorded), a value below the shortest modelled length, one above the
 //!   longest, a modelled prefix with characters outside the pattern's class, and a value
@@ -41,7 +46,6 @@ use service_com_amazonaws_connecthealth_connecthealth::ops::start_medical_scribe
 };
 
 use crate::domain_subscription_lifecycle::{error_code, string_at, Emulator};
-use crate::patient_insights_job_lifecycle::{minimal_body, start_path};
 
 /// The Region every request of this suite is signed for.
 const REGION: &str = "us-west-2";
@@ -85,9 +89,6 @@ const WELL_FORMED_SUBSCRIPTION_ID: &str = "sub-000000000000000000000";
 /// A well-formed `ScribeSessionId` (`@length 36..36`, the 8-4-4-4-12 hex form), for the same
 /// reason.
 const WELL_FORMED_SESSION_ID: &str = "00000000-0000-4000-8000-000000000000";
-
-/// A well-formed `JobId` (`@length 1..36`, no pattern), for the same reason.
-const WELL_FORMED_JOB_ID: &str = "job-000000000000";
 
 /// The media type an event-stream body carries, which is what
 /// `StartMedicalScribeListeningSession` is addressed with.
@@ -169,18 +170,6 @@ fn requests_carrying(domain_id: &str) -> Vec<(&'static str, &'static str, String
                  {WELL_FORMED_SUBSCRIPTION_ID}/session/{WELL_FORMED_SESSION_ID}"
             ),
             None,
-        ),
-        (
-            "GetPatientInsightsJob",
-            "GET",
-            format!("/domain/{domain_id}/patient-insights-job/{WELL_FORMED_JOB_ID}"),
-            None,
-        ),
-        (
-            "StartPatientInsightsJob",
-            "POST",
-            start_path(domain_id),
-            Some(minimal_body()),
         ),
     ]
 }

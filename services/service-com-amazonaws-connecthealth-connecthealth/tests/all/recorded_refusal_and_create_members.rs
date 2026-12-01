@@ -12,13 +12,16 @@
 //!    answered: `Message` for the subscription plane
 //!    (`/domains/{domainId}/subscriptions…`), and `message` — the member name the model
 //!    spells — for the domain plane, the Medical Scribe streaming endpoint, the
-//!    ARN-addressed tagging calls and the patient-insights runtime endpoint, which is also
-//!    what the framework's own envelope writes for a request it refuses before any handler
-//!    runs (`src/ops/types/exception_wire.rs`, and
-//!    `vendor/smithy-server-runtime/src/pre_dispatch.rs`). The rows span the error CLASSES
-//!    this service answers (404, 400 from a handler's bound, 400 from the boundary walk,
-//!    401) across the operations that answer them and across both planes, so the rule is
-//!    not keyed to the two operations the corpus exercises.
+//!    ARN-addressed tagging calls and the patient-insights operations themselves, which is
+//!    also what the framework's own envelope writes for a request it refuses before any
+//!    handler runs (`src/ops/types/exception_wire.rs`, and
+//!    `vendor/smithy-server-runtime/src/pre_dispatch.rs`); one refusal is not one of this
+//!    service's exceptions at all and is keyed by the layer that states it, the
+//!    patient-insights runtime host's authorizer (`src/service/authorizer_refusal.rs`). The
+//!    rows span the error CLASSES this service answers (404, 400 from a handler's bound, 400
+//!    from the boundary walk, that layer's 403) across the operations that answer them and
+//!    across both planes, so the rule is not keyed to the two operations the corpus
+//!    exercises.
 //! 2. `DeleteDomain` refuses every `domainId` it resolves no domain for with its ONE
 //!    modelled error, `ResourceNotFoundException` at HTTP 404
 //!    (`smithy_query(query="operation",operation="DeleteDomain")` lists exactly that one),
@@ -40,9 +43,11 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::{
-    domain_not_found_message, DOMAIN_NOT_AUTHORIZED_MESSAGE,
+use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
+    AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
+    DOMAIN_UNRESOLVABLE_MESSAGE,
 };
+use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::domain_not_found_message;
 
 use crate::arn_resolution_during_domain_deletion::web_app_setup;
 use crate::domain_subscription_lifecycle::{
@@ -333,18 +338,19 @@ async fn every_refusal_reports_its_detail_text_in_the_modelled_member() {
             member: MODEL_MEMBER_DETAIL,
         });
     }
-    // 401 from the patient-insights runtime endpoint, whose refusal is one FIXED sentence
-    // naming nothing read off the request.
+    // The patient-insights runtime host's AUTHORIZATION layer, whose refusal is one FIXED
+    // sentence naming nothing read off the request, under the key that layer writes it at
+    // (`src/service/authorizer_refusal.rs`).
     rows.push(Refusal {
         case: "StartPatientInsightsJob under a domain that does not resolve".to_string(),
         method: "POST",
         path: start_path(&unresolvable_domain_id("dom-", '7', 21)),
         body: Some(minimal_body()),
-        status: 401,
-        code: "AccessDeniedException",
-        opening: DOMAIN_NOT_AUTHORIZED_MESSAGE.to_string(),
+        status: AUTHORIZER_REFUSAL_STATUS,
+        code: AUTHORIZER_REFUSAL_CODE,
+        opening: DOMAIN_UNRESOLVABLE_MESSAGE.to_string(),
         whole: true,
-        member: MODEL_MEMBER_DETAIL,
+        member: AUTHORIZER_DETAIL_KEY,
     });
 
     for row in &rows {

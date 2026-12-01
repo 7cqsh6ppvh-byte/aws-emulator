@@ -4,27 +4,41 @@
 //!
 //! `StartPatientInsightsJob` and `GetPatientInsightsJob` are served by that endpoint
 //! (`smithy_query(query="operation",operation="StartPatientInsightsJob,GetPatientInsightsJob",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`
-//! reports `endpoint.hostPrefix` `runtime.` on both), and its refusals are its own. Three
+//! reports `endpoint.hostPrefix` `runtime.` on both), and its refusals are its own. Five
 //! rules, each asserted over a TABLE of inputs rather than one recorded request:
 //!
-//! 1. A START whose `domainId` resolves to no domain this account holds live in the
-//!    Region is refused by that endpoint's AUTHORIZATION step: HTTP 401
-//!    `AccessDeniedException` (a modelled error of the operation) with the fixed sentence
-//!    `state::error_detail::DOMAIN_NOT_AUTHORIZED_MESSAGE` — carrying nothing read off the
-//!    request, so probing ids through this endpoint tells a caller nothing about which
-//!    ones exist. Every way a `domainId` can fail to resolve is a row: an id this service
-//!    never allocated (both modelled prefixes, both ends of the modelled length), one it
-//!    allocated and no longer holds, a live domain of ANOTHER Region, and one on its way
-//!    out.
-//! 2. A START whose `outputDataConfig.s3OutputPath` falls outside the rules its own shape
-//!    declares is the modelled 400 `ValidationException` with that endpoint's fixed
-//!    request-validation sentence (`state::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE`),
-//!    and it PERSISTS nothing: no job, so an identical retry is refused again rather than
-//!    answered with one. A path the shape DOES allow is accepted at the same time, so the
-//!    rule is not asserted only on its refusing side.
-//! 3. A `jobId` that resolves to no job under a domain that DOES resolve stays the
+//! 1. That host resolves the domain a request addresses BEFORE the request's own values are
+//!    judged, and refuses a caller it cannot resolve one for with its own AUTHORIZATION
+//!    refusal: HTTP `AUTHORIZER_REFUSAL_STATUS` and one of two FIXED sentences, carrying
+//!    nothing read off the request — `DOMAIN_NOT_VALID_MESSAGE` for a value that is not a
+//!    domain id at all (outside what `DomainId` declares), and
+//!    `DOMAIN_UNRESOLVABLE_MESSAGE` for one that is and resolves to no domain this account
+//!    holds live in the Region. Every way each can happen is a row, for BOTH operations of
+//!    the endpoint: a value of a foreign prefix, below and above the modelled length, with
+//!    characters outside the modelled class; and an id this service never allocated (both
+//!    modelled prefixes, both ends of the modelled length), one it allocated and no longer
+//!    holds, one on its way out, and a live domain of ANOTHER Region.
+//! 2. Once the domain is authorized, a value the request carries in its URI outside the
+//!    rules its own shape declares is the modelled 400 `ValidationException` stating the
+//!    standard constraint clause — the member path and the requirement it failed — and NOT
+//!    the value: the rows span lengths past `JobId`'s modelled maximum, and the maximum
+//!    itself is accepted into the lookup behind the door.
+//! 3. A value the request carries in its BODY outside the rules its own shape declares is
+//!    the modelled 400 `ValidationException` with that endpoint's one fixed
+//!    request-validation sentence (`error_detail::REQUEST_VALIDATION_FAILED_MESSAGE`), which
+//!    names neither the member nor the value, whenever the member at fault is one the model
+//!    marks `@sensitive` — the clinical free text — or is the output location the handler
+//!    behind the door judges itself; and it PERSISTS nothing: no job, so an identical retry
+//!    is refused again rather than answered with one. The values each shape DOES allow are
+//!    accepted at the same time, so the rule is not asserted only on its refusing side, and a
+//!    body that names no sensitive member keeps the wording every other request of this
+//!    service is refused with.
+//! 4. A `jobId` that resolves to no job under a domain that DOES resolve stays the
 //!    modelled 404 `ResourceNotFoundException`, and names the job by the ARN this service
 //!    would hold it under: `Job <jobArn> does not exist.`
+//! 5. Every sentence this endpoint fixes is the one AWS states, character for character,
+//!    terminal period included — pinned against literals here, because the TEXT is the
+//!    requirement a client matches on.
 //!
 //! The harness (`Emulator`, `error_code`, `string_at`), the two routes, the reader, the
 //! minimal request body and the web-app setup that keeps a domain in `DELETING` are the
@@ -35,19 +49,23 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::{
-    DOMAIN_NOT_AUTHORIZED_MESSAGE, REQUEST_VALIDATION_FAILED_MESSAGE,
+use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
+    AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
+    DOMAIN_NOT_VALID_MESSAGE, DOMAIN_UNRESOLVABLE_MESSAGE,
 };
-use service_com_amazonaws_connecthealth_connecthealth::state::{self, MAX_S3_URI_LEN};
+use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE;
+use service_com_amazonaws_connecthealth_connecthealth::state::{
+    self, DATASTORE_NOT_FOUND_MESSAGE, MAX_S3_URI_LEN,
+};
 
 use crate::arn_resolution_during_domain_deletion::web_app_setup;
 use crate::domain_subscription_lifecycle::{error_code, string_at, Emulator};
 use crate::patient_insights_job_lifecycle::{job_path, minimal_body, start_path};
 
-/// The refusal the runtime endpoint's authorization step answers
-/// (`smithy_query(query="operation",operation="StartPatientInsightsJob")`:
-/// `AccessDeniedException`, `httpError` 401).
-const NOT_AUTHORIZED: (u16, &str) = (401, "AccessDeniedException");
+/// The refusal the runtime host's authorization layer answers: the status and the wire code
+/// of the layer in front of the operations (`src/service/authorizer_refusal.rs`), which
+/// this model declares on no shape at all.
+const NOT_AUTHORIZED: (u16, &str) = (AUTHORIZER_REFUSAL_STATUS, AUTHORIZER_REFUSAL_CODE);
 
 /// The refusal a value of the request outside its shape earns
 /// (`smithy_query(query="operation",operation="StartPatientInsightsJob")`:
@@ -59,14 +77,27 @@ const INVALID_REQUEST: (u16, &str) = (400, "ValidationException");
 /// `ResourceNotFoundException`, `httpError` 404).
 const NOT_FOUND: (u16, &str) = (404, "ResourceNotFoundException");
 
+/// The MODELLED length bound of `JobId`, both ends
+/// (`smithy_query(query="shape",shape="JobId")`: `@length 1..36`), so a row can sit at the
+/// maximum and past it.
+const MAX_JOB_ID_LEN: usize = 36;
+
+/// The MODELLED length bound of `PatientInsightsEncounterContext$encounterReason`
+/// (`smithy_query(query="shape",shape="PatientInsightsEncounterContext")`: `@length 1..256`
+/// with pattern `^[a-zA-Z0-9 .,-]+$`, targeting the `@sensitive` `SensitiveNonEmptyString`).
+const MAX_ENCOUNTER_REASON_LEN: usize = 256;
+
+/// A `JobId` inside the modelled bound, for a row whose fault is its domain id alone.
+const WELL_FORMED_JOB_ID: &str = "job-000000000000";
+
 /// How long [`poll_until_unheld`] keeps looking: many times over the span
 /// `state::DOMAIN_DELETION_SPAN` owes, so a loaded host has room while a fast one never
 /// waits at all.
 const PURGE_DEADLINE: Duration = Duration::from_secs(30);
 
-/// Look at `GET /domain/{domainId}` until this Region holds no record under it — the
-/// purge the clock owes a deleted domain, materialised by whichever call reads the store
-/// next — or fail once [`PURGE_DEADLINE`] has passed.
+/// Look at `GET /domain/{domainId}` until this Region holds no record under it — the purge
+/// the clock owes a deleted domain, materialised by whichever call reads the store next —
+/// or fail once [`PURGE_DEADLINE`] has passed.
 ///
 /// The CONDITION is what is waited for, not an interval: the transition is owed at an
 /// instant, so looking again is how a caller observes it, and a fixed wait would make the
@@ -89,11 +120,28 @@ async fn poll_until_unheld(emulator: &Emulator, domain_id: &str) {
     }
 }
 
-/// The `message` member of a response body, which an error body must carry.
+/// The `message` member of a response body, which an error body this SERVICE answers must
+/// carry — the key the model spells for the one member its exception shapes declare.
 fn detail(case: &str, body: &Value) -> String {
     body.get("message")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case:?}: the error body must carry a message, got {body}"))
+        .to_string()
+}
+
+/// The detail text of the AUTHORIZATION layer's refusal, under the key that layer writes it
+/// at — and under no other, so a client never has to read two keys for one answer.
+fn authorizer_detail(case: &str, body: &Value) -> String {
+    assert!(
+        body.get("message").is_none(),
+        "case {case:?}: the layer states its sentence once, under {AUTHORIZER_DETAIL_KEY}, \
+         got {body}"
+    );
+    body.get(AUTHORIZER_DETAIL_KEY)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the refusal must carry a {AUTHORIZER_DETAIL_KEY}, got {body}")
+        })
         .to_string()
 }
 
@@ -133,15 +181,40 @@ fn stored_jobs(emulator: &Emulator) -> BTreeSet<String> {
     lines
 }
 
+/// The two calls this endpoint serves, each addressed at `domain_id`: the operation, its
+/// method, its path and the body it carries.
+///
+/// Both routes come from the model
+/// (`smithy_query(query="digest")`: `GET /domain/{domainId}/patient-insights-job/{jobId}`
+/// and `POST /domain/{domainId}/patient-insights-job`), through the sibling suite's
+/// helpers. Every companion value is well formed, so the domain id is the only fault in the
+/// request.
+fn runtime_calls(domain_id: &str) -> Vec<(&'static str, &'static str, String, Option<Value>)> {
+    vec![
+        (
+            "GetPatientInsightsJob",
+            "GET",
+            job_path(domain_id, WELL_FORMED_JOB_ID),
+            None,
+        ),
+        (
+            "StartPatientInsightsJob",
+            "POST",
+            start_path(domain_id),
+            Some(minimal_body()),
+        ),
+    ]
+}
+
 #[tokio::test]
-async fn a_start_whose_domain_does_not_resolve_is_refused_by_the_endpoints_authorizer() {
+async fn the_runtime_hosts_authorizer_refuses_every_domain_it_cannot_resolve() {
     let home = "us-west-2";
     let elsewhere = "eu-central-1";
     let emulator = Emulator::new(home);
 
     // The positive control: a live domain in the signed Region, whose start is accepted.
     // Every refusal below is therefore answered by a service that does hold domains and
-    // does serve this operation.
+    // does serve these operations.
     let live = emulator
         .create_domain(&json!({ "name": "clinic-runtime-live" }))
         .await;
@@ -154,6 +227,7 @@ async fn a_start_whose_domain_does_not_resolve_is_refused_by_the_endpoints_autho
         "the control start must be accepted, got {status} with {started}"
     );
     let control_job = string_at(&started, "jobId");
+    let held_before = stored_jobs(&emulator);
 
     // An id this service allocated and no longer holds: created, deleted, and purged once
     // the deletion the clock owed fell due.
@@ -199,72 +273,121 @@ async fn a_start_whose_domain_does_not_resolve_is_refused_by_the_endpoints_autho
     // passes on one machine and fails on a loaded or a faster one.
     poll_until_unheld(&emulator, &purged).await;
 
-    // One row per way a `domainId` can fail to resolve to a live domain of this Region.
-    let rows: Vec<(String, String)> = vec![
+    // One row per way the authorization layer can fail to resolve a domain, with the
+    // sentence it states for that question. The first group is not a domain id at all —
+    // outside `DomainId`'s own `@pattern` or `@length`, at each published bound and one past
+    // each; the second IS one and resolves to nothing for this account in this Region.
+    let rows: Vec<(String, String, &str)> = vec![
+        (
+            "a foreign prefix at a length inside the bound".to_string(),
+            format!("res-{}", "0".repeat(17)),
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "one character below the shortest modelled length".to_string(),
+            format!("dom-{}", "a".repeat(15)),
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "one character above the longest modelled length".to_string(),
+            format!("hai-{}", "b".repeat(22)),
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "uppercase characters outside the pattern's class".to_string(),
+            format!("dom-{}", "A".repeat(18)),
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "a bare token, failing the length and the pattern at once".to_string(),
+            "nope".to_string(),
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
         (
             "a never-allocated id at the shortest modelled length".to_string(),
             unallocated_domain_id("dom-", 'a', 20),
+            DOMAIN_UNRESOLVABLE_MESSAGE,
         ),
         (
             "a never-allocated id at the longest modelled length".to_string(),
             unallocated_domain_id("dom-", 'z', 25),
+            DOMAIN_UNRESOLVABLE_MESSAGE,
         ),
         (
             "a never-allocated id of the other modelled prefix".to_string(),
             unallocated_domain_id("hai-", '0', 21),
+            DOMAIN_UNRESOLVABLE_MESSAGE,
         ),
         (
             "a never-allocated id of digits".to_string(),
             unallocated_domain_id("dom-", '3', 24),
+            DOMAIN_UNRESOLVABLE_MESSAGE,
         ),
         (
             "an id this service allocated and no longer holds".to_string(),
             purged.clone(),
+            DOMAIN_UNRESOLVABLE_MESSAGE,
         ),
         (
             "a domain on its way out".to_string(),
             deleting.clone(),
+            DOMAIN_UNRESOLVABLE_MESSAGE,
         ),
         (
             "a live domain of another Region".to_string(),
             other_region.clone(),
+            DOMAIN_UNRESOLVABLE_MESSAGE,
         ),
     ];
 
-    for (case, domain_id) in &rows {
-        let (status, refused) = emulator
-            .send("POST", &start_path(domain_id), Some(&minimal_body()))
-            .await;
-        assert_eq!(
-            (status, error_code(&refused).as_str()),
-            NOT_AUTHORIZED,
-            "case {case:?} ({domain_id}): expected {NOT_AUTHORIZED:?}, got {status} with \
-             {refused}"
-        );
-        let stated = detail(case, &refused);
-        assert_eq!(
-            stated, DOMAIN_NOT_AUTHORIZED_MESSAGE,
-            "case {case:?}: expected the endpoint's fixed sentence \
-             {DOMAIN_NOT_AUTHORIZED_MESSAGE:?}, got {stated:?}"
-        );
-        // Nothing read off the request may appear anywhere in the body: a sentence that
-        // named the requested id would tell an unauthorized caller which ids exist.
-        let rendered = refused.to_string();
-        for (member, value) in [
-            ("domainId", domain_id.as_str()),
-            ("patientId", "patient-0001"),
-            ("s3OutputPath", "s3://clinic-output/insights/"),
-        ] {
-            assert!(
-                !rendered.contains(value),
-                "case {case:?}: the refusal must not echo the request's {member}, got \
-                 {rendered}"
+    for (row, domain_id, sentence) in &rows {
+        for (operation, method, path, body) in runtime_calls(domain_id) {
+            let case = format!("{operation}: {row} ({domain_id})");
+            let (status, refused) = emulator.send(method, &path, body.as_ref()).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                NOT_AUTHORIZED,
+                "case {case:?}: expected {NOT_AUTHORIZED:?}, got {status} with {refused}"
             );
+            let stated = authorizer_detail(&case, &refused);
+            assert_eq!(
+                stated, *sentence,
+                "case {case:?}: expected the layer's fixed sentence {sentence:?}, got \
+                 {stated:?}"
+            );
+            // Nothing read off the request may appear anywhere in the body: a sentence that
+            // named the requested id would tell an unauthorized caller which ids exist, and
+            // a diagnostic tail would make the sentence unmatchable.
+            let rendered = refused.to_string();
+            for (member, value) in [
+                ("domainId", domain_id.as_str()),
+                ("jobId", WELL_FORMED_JOB_ID),
+                ("patientId", "patient-0001"),
+                ("s3OutputPath", "s3://clinic-output/insights/"),
+            ] {
+                assert!(
+                    !rendered.contains(value),
+                    "case {case:?}: the refusal must not echo the request's {member}, got \
+                     {rendered}"
+                );
+            }
+            for tail in ["(Service:", "Status Code:", "Request ID:", "SDK Attempt Count"] {
+                assert!(
+                    !rendered.contains(tail),
+                    "case {case:?}: the refusal must carry no SDK diagnostic tail, got \
+                     {rendered}"
+                );
+            }
         }
     }
 
-    // The control job is untouched by any of it: the refusals above neither served nor
-    // disturbed a resource of the domain that does resolve.
+    // None of those requests reached a handler: no job was written, and the control job is
+    // untouched by any of it.
+    let held_after = stored_jobs(&emulator);
+    assert_eq!(
+        held_after, held_before,
+        "a refused call must persist no job, expected {held_before:?}, got {held_after:?}"
+    );
     let (status, fetched) = emulator
         .send("GET", &job_path(&live_domain, &control_job), None)
         .await;
@@ -272,6 +395,81 @@ async fn a_start_whose_domain_does_not_resolve_is_refused_by_the_endpoints_autho
         (status, string_at(&fetched, "jobId").as_str()),
         (200, control_job.as_str()),
         "the control job must still be readable, got {status} with {fetched}"
+    );
+}
+
+#[tokio::test]
+async fn a_uri_value_outside_its_shape_is_refused_without_the_value() {
+    let emulator = Emulator::new("us-east-2");
+    let domain_id = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-runtime-labels" }))
+            .await,
+        "domainId",
+    );
+
+    // The clause this endpoint states: the framework's own envelope and requirement, with
+    // the member named and the VALUE withheld. Written out here rather than rendered
+    // through the service's own helper, so the suite pins the text a client matches on.
+    let expected = format!(
+        "1 validation error detected: Value at 'jobId' failed to satisfy constraint: \
+         Member must have length less than or equal to {MAX_JOB_ID_LEN}"
+    );
+
+    // One row per way a `jobId` can be longer than the modelled maximum: one character
+    // past it, the form the corpus recorded, and a caller-sized value.
+    let rows: Vec<(String, String)> = vec![
+        (
+            "one character past the modelled maximum".to_string(),
+            "j".repeat(MAX_JOB_ID_LEN + 1),
+        ),
+        (
+            "a named id past the modelled maximum".to_string(),
+            format!("sim2real-probe-job-{}", "a".repeat(18)),
+        ),
+        (
+            "a caller-sized value".to_string(),
+            "9".repeat(32 * MAX_JOB_ID_LEN),
+        ),
+    ];
+
+    for (case, job_id) in &rows {
+        let (status, refused) = emulator
+            .send("GET", &job_path(&domain_id, job_id), None)
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            INVALID_REQUEST,
+            "case {case:?}: expected {INVALID_REQUEST:?}, got {status} with {refused}"
+        );
+        let stated = detail(case, &refused);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+        assert!(
+            !stated.contains(job_id.as_str()),
+            "case {case:?}: the rejected value must be withheld, got {stated:?}"
+        );
+        // The response's size is fixed by the service rather than by the request.
+        assert!(
+            refused.to_string().len() <= 2 * expected.len(),
+            "case {case:?}: the refusal must not be sized by the request, got {} bytes",
+            refused.to_string().len()
+        );
+    }
+
+    // The other side of the same bound: a `jobId` AT the modelled maximum passes the
+    // endpoint's judgement and reaches the lookup behind it, which answers for the resource.
+    let at_the_bound = "k".repeat(MAX_JOB_ID_LEN);
+    let (status, answered) = emulator
+        .send("GET", &job_path(&domain_id, &at_the_bound), None)
+        .await;
+    assert_eq!(
+        (status, error_code(&answered).as_str()),
+        NOT_FOUND,
+        "case \"a jobId at the modelled maximum\": expected the lookup's own answer \
+         {NOT_FOUND:?}, got {status} with {answered}"
     );
 }
 
@@ -296,7 +494,7 @@ fn s3_uri_of_length(len: usize) -> String {
 }
 
 #[tokio::test]
-async fn an_output_location_outside_its_shape_is_refused_and_persists_nothing() {
+async fn a_body_value_outside_its_shape_is_refused_with_one_fixed_sentence() {
     let emulator = Emulator::new("eu-west-1");
     let domain_id = string_at(
         &emulator
@@ -320,55 +518,88 @@ async fn an_output_location_outside_its_shape_is_refused_and_persists_nothing() 
     );
     let before = stored_jobs(&emulator);
 
-    // The rows come from `S3Uri`'s own rules
+    // The rows span the MEMBERS of the body a value can be refused at and the ways it can
+    // be refused, so the one sentence is asserted over the class rather than over one
+    // member. The output-location rows come from `S3Uri`'s own rules
     // (`smithy_query(query="shape",shape="S3Uri,OutputDataConfig")`: `@length max 1024`,
     // pattern `^s3://[a-z0-9][\.\-a-z0-9]{1,61}[a-z0-9](/.*)?$` — an `s3://` scheme and a
     // bucket of 3 to 63 characters of lowercase letters and digits, which dots and hyphens
-    // may appear inside but not at either end), one row per way a value can fall outside
-    // them, including each published bound and one character past it.
-    let refused_rows: Vec<(String, String)> = vec![
-        ("not a URI at all".to_string(), "not-an-s3-uri".to_string()),
+    // may appear inside but not at either end), including each published bound and one
+    // character past it; the `encounterReason` rows come from that member's own
+    // (`@length 1..256`, pattern `^[a-zA-Z0-9 .,-]+$`, on the `@sensitive`
+    // `SensitiveNonEmptyString`), likewise at its bound and past it.
+    let mut refused_rows: Vec<(String, Value)> = vec![
+        ("not a URI at all".to_string(), body_with_output("not-an-s3-uri", "token-refused")),
         (
             "another scheme".to_string(),
-            "https://clinic-output/insights/".to_string(),
+            body_with_output("https://clinic-output/insights/", "token-refused"),
         ),
-        ("the scheme alone".to_string(), "s3://".to_string()),
+        (
+            "the scheme alone".to_string(),
+            body_with_output("s3://", "token-refused"),
+        ),
         (
             "a bucket one character short of the published minimum".to_string(),
-            "s3://ab".to_string(),
+            body_with_output("s3://ab", "token-refused"),
         ),
         (
             "a bucket one character past the published maximum".to_string(),
-            format!("s3://{}", "b".repeat(64)),
+            body_with_output(&format!("s3://{}", "b".repeat(64)), "token-refused"),
         ),
         (
             "an uppercase bucket".to_string(),
-            "s3://Clinic-Output/insights/".to_string(),
+            body_with_output("s3://Clinic-Output/insights/", "token-refused"),
         ),
         (
             "a bucket ending in a separator character".to_string(),
-            "s3://clinic-output./insights/".to_string(),
+            body_with_output("s3://clinic-output./insights/", "token-refused"),
         ),
         (
             "one character past the modelled length bound".to_string(),
-            s3_uri_of_length(MAX_S3_URI_LEN + 1),
+            body_with_output(&s3_uri_of_length(MAX_S3_URI_LEN + 1), "token-refused"),
         ),
         (
             "an empty output location".to_string(),
-            String::new(),
+            body_with_output("", "token-refused"),
         ),
     ];
+    for (case, reason) in [
+        (
+            "a sensitive encounter reason one character past its modelled maximum",
+            "a".repeat(MAX_ENCOUNTER_REASON_LEN + 1),
+        ),
+        (
+            "a sensitive encounter reason far past its modelled maximum",
+            format!("Chief complaint {}", "x".repeat(4 * MAX_ENCOUNTER_REASON_LEN)),
+        ),
+        (
+            "a sensitive encounter reason short of its modelled minimum",
+            String::new(),
+        ),
+    ] {
+        let mut body = minimal_body();
+        body["encounterContext"] = json!({ "encounterReason": reason });
+        refused_rows.push((case.to_string(), body));
+    }
+    // The other side of the collapse rule: a body that names NO sensitive member is not
+    // this endpoint's to word, so a `@required` member left out keeps the wording every
+    // other request of this service is refused with — the framework's own absent-member
+    // clause, which names the member so a caller can fix the request.
+    let mut left_to_the_service: Vec<(String, Value)> = Vec::new();
+    for member in ["inputDataConfig", "userContext", "outputDataConfig"] {
+        let mut body = minimal_body();
+        body.as_object_mut()
+            .expect("a JSON object body")
+            .remove(member);
+        left_to_the_service.push((member.to_string(), body));
+    }
 
-    for (case, path) in &refused_rows {
-        // Twice with the SAME token: a refused request binds nothing, so the retry is
+    for (case, body) in &refused_rows {
+        // Twice with the SAME body: a refused request binds nothing, so the retry is
         // refused in exactly the same words rather than answered with a job.
         for attempt in ["first attempt", "retry of the same request"] {
             let (status, refused) = emulator
-                .send(
-                    "POST",
-                    &start_path(&domain_id),
-                    Some(&body_with_output(path, "token-refused")),
-                )
+                .send("POST", &start_path(&domain_id), Some(body))
                 .await;
             assert_eq!(
                 (status, error_code(&refused).as_str()),
@@ -382,7 +613,48 @@ async fn an_output_location_outside_its_shape_is_refused_and_persists_nothing() 
                 "case {case:?} ({attempt}): expected the endpoint's fixed sentence \
                  {REQUEST_VALIDATION_FAILED_MESSAGE:?}, got {stated:?}"
             );
+            // Neither the member that was at fault nor the value it held: the body of this
+            // endpoint carries the model's `@sensitive` clinical free text.
+            let rendered = refused.to_string();
+            for member in [
+                "encounterReason",
+                "encounterContext",
+                "s3OutputPath",
+                "patientId",
+                "userId",
+            ] {
+                assert!(
+                    !rendered.contains(member),
+                    "case {case:?} ({attempt}): the refusal must name no member of the \
+                     body, got {rendered}"
+                );
+            }
         }
+        let after = stored_jobs(&emulator);
+        assert_eq!(
+            after, before,
+            "case {case:?}: a refused start must persist no job, expected {before:?}, \
+             got {after:?}"
+        );
+    }
+
+    for (member, body) in &left_to_the_service {
+        let case = format!("the required {member} left out");
+        let (status, refused) = emulator
+            .send("POST", &start_path(&domain_id), Some(body))
+            .await;
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            INVALID_REQUEST,
+            "case {case:?}: expected {INVALID_REQUEST:?}, got {status} with {refused}"
+        );
+        let stated = detail(&case, &refused);
+        assert_eq!(
+            stated,
+            ::aws_smithy_schema_server::missing_member_message(member),
+            "case {case:?}: expected the framework's own absent-member clause, got \
+             {stated:?}"
+        );
         let after = stored_jobs(&emulator);
         assert_eq!(
             after, before,
@@ -415,60 +687,84 @@ async fn an_output_location_outside_its_shape_is_refused_and_persists_nothing() 
         "the job that request started must be readable, got {status} with {fetched}"
     );
 
-    // The other side of the same rule: every output location the shape DOES allow is
-    // accepted — the published bucket-name bounds, the characters allowed inside a bucket
-    // name, a bare bucket with no key, and a URI at exactly the modelled length bound.
-    let accepted_rows: Vec<(String, String)> = vec![
+    // The other side of the same rules: every value the shapes DO allow is accepted — the
+    // published bucket-name bounds, the characters allowed inside a bucket name, a bare
+    // bucket with no key, a URI at exactly the modelled length bound, and an encounter
+    // reason at each end of its own bound.
+    let mut accepted_rows: Vec<(String, Value)> = vec![
         (
             "a bucket at the published minimum".to_string(),
-            "s3://abc".to_string(),
+            body_with_output("s3://abc", "token-accepted-min"),
         ),
         (
             "a bucket at the published maximum".to_string(),
-            format!("s3://{}", "b".repeat(63)),
+            body_with_output(&format!("s3://{}", "b".repeat(63)), "token-accepted-max"),
         ),
         (
             "dots and hyphens inside the bucket name".to_string(),
-            "s3://clinic.out-put9/insights/".to_string(),
+            body_with_output("s3://clinic.out-put9/insights/", "token-accepted-dots"),
         ),
         (
             "a key path of several segments".to_string(),
-            "s3://clinic-output/2026/01/insights/run.json".to_string(),
+            body_with_output(
+                "s3://clinic-output/2026/01/insights/run.json",
+                "token-accepted-key",
+            ),
         ),
         (
             "exactly the modelled length bound".to_string(),
-            s3_uri_of_length(MAX_S3_URI_LEN),
+            body_with_output(&s3_uri_of_length(MAX_S3_URI_LEN), "token-accepted-len"),
         ),
     ];
+    for (case, reason) in [
+        (
+            "an encounter reason at its modelled minimum",
+            "a".to_string(),
+        ),
+        (
+            "an encounter reason at its modelled maximum",
+            "b".repeat(MAX_ENCOUNTER_REASON_LEN),
+        ),
+        (
+            "an encounter reason of every character class the pattern admits",
+            "Annual check-up, fasting 12h. Patient 42".to_string(),
+        ),
+    ] {
+        let mut body = minimal_body();
+        body["encounterContext"] = json!({ "encounterReason": reason });
+        accepted_rows.push((case.to_string(), body));
+    }
 
-    for (index, (case, path)) in accepted_rows.iter().enumerate() {
+    for (case, body) in &accepted_rows {
         let (status, started) = emulator
+            .send("POST", &start_path(&domain_id), Some(body))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a value every shape allows must be accepted, got {status} \
+             with {started}"
+        );
+        let (status, read_back) = emulator
             .send(
-                "POST",
-                &start_path(&domain_id),
-                Some(&body_with_output(path, &format!("token-accepted-{index}"))),
+                "GET",
+                &job_path(&domain_id, &string_at(&started, "jobId")),
+                None,
             )
             .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: an output location the shape allows must be accepted, got \
-             {status} with {started}"
-        );
-        let configured = string_at(
-            &emulator
-                .send(
-                    "GET",
-                    &job_path(&domain_id, &string_at(&started, "jobId")),
-                    None,
-                )
-                .await
-                .1["outputDataConfig"],
-            "s3OutputPath",
+            "case {case:?}: the job that request started must be readable, got {status} \
+             with {read_back}"
         );
         assert_eq!(
-            &configured, path,
+            read_back["encounterContext"], body["encounterContext"],
+            "case {case:?}: the stored job must report the encounter context the request \
+             carried, got {read_back}"
+        );
+        assert_eq!(
+            read_back["outputDataConfig"], body["outputDataConfig"],
             "case {case:?}: the stored job must report the configured location, got \
-             {configured:?}"
+             {read_back}"
         );
     }
 }
@@ -509,7 +805,7 @@ async fn a_job_that_resolves_to_nothing_is_named_by_the_arn_it_would_hold() {
         ("a one-character jobId".to_string(), "x".to_string()),
         (
             "a jobId at the longest modelled length".to_string(),
-            "0".repeat(36),
+            "0".repeat(MAX_JOB_ID_LEN),
         ),
         (
             "a named jobId nothing minted".to_string(),
@@ -551,4 +847,42 @@ async fn a_job_that_resolves_to_nothing_is_named_by_the_arn_it_would_hold() {
         (200, job_id.as_str()),
         "the real job must stay readable, got {status} with {fetched}"
     );
+}
+
+/// RULE: every sentence this endpoint fixes is AWS's own, character for character — the
+/// TEXT is what a client matches on, so each is pinned here against a literal rather than
+/// only against the constant the service builds it from.
+///
+/// Source: the sentences the corpus recorded for this endpoint. A terminal period is part
+/// of a sentence that has one and absent from one that does not, which is the whole of the
+/// difference a client sees.
+#[test]
+fn the_endpoints_fixed_sentences_are_the_ones_aws_states() {
+    for (case, stated, expected) in [
+        (
+            "a value that is not a domain id",
+            DOMAIN_NOT_VALID_MESSAGE,
+            "Domain is not valid.",
+        ),
+        (
+            "a domain id that resolves to nothing for this account",
+            DOMAIN_UNRESOLVABLE_MESSAGE,
+            "Domain cannot be found for this account.",
+        ),
+        (
+            "a value of the request body outside its shape",
+            REQUEST_VALIDATION_FAILED_MESSAGE,
+            "Request validation failed",
+        ),
+        (
+            "a FHIR endpoint naming a data store that does not exist",
+            DATASTORE_NOT_FOUND_MESSAGE,
+            "HealthLake datastore not found.",
+        ),
+    ] {
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+    }
 }

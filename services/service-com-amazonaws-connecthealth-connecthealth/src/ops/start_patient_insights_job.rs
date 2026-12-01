@@ -122,19 +122,24 @@
 //! `jobArn`, and is neither refused nor answered with the first job.
 //!
 //! This operation is served by the patient-insights RUNTIME endpoint (`hostPrefix
-//! runtime.`), whose front door states two refusals in its own words rather than the
-//! control plane's:
+//! runtime.`), whose front door answers two classes of refusal before this handler runs at
+//! all (`crate::service::authorizer_refusal`):
 //!
-//! * a `domainId` that resolves to no domain this account holds live in the Region is an
-//!   AUTHORIZATION failure — HTTP 401 `AccessDeniedException` with the fixed
-//!   `crate::service::error_detail::DOMAIN_NOT_AUTHORIZED_MESSAGE`, which carries nothing
-//!   read off the request, so probing ids here tells a caller nothing about which exist;
-//! * a value of the request outside the rules its own shape declares is the modelled
+//! * a `domainId` that is not a domain id, or that resolves to no domain this account holds
+//!   live in the Region, is refused by that endpoint's AUTHORIZATION layer — HTTP 403 with
+//!   one of its two fixed sentences, neither of which carries anything read off the request,
+//!   so probing ids here tells a caller nothing about which exist;
+//! * a value of the request BODY outside the rules its own shape declares is the modelled
 //!   `ValidationException` with the fixed
-//!   `crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE` — which is why
-//!   `OutputDataConfig$s3OutputPath` carries `skip_validation` (see
-//!   `super::types::shared_types`) and is judged here, after the domain is authorized
-//!   and before anything is written.
+//!   `crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE`.
+//!
+//! What is left to this handler is what only state can answer. `OutputDataConfig$s3OutputPath`
+//! carries `skip_validation` (see `super::types::shared_types`) and is judged here, after
+//! the domain is resolved and before anything is written, with that same fixed sentence — the
+//! door and the handler state one sentence for one class. A domain that stopped resolving
+//! between the door and this handler is the modelled `ResourceNotFoundException` naming the
+//! requested id, exactly as every other resource this service cannot resolve is answered:
+//! the request HAS been authorized by then, so what is left to say is about the resource.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -255,52 +260,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // has fallen due.
             store.materialise_due(now);
 
-            // The domain is AUTHORIZED before anything about the request itself is judged
-            // and before anything is written: this operation is served by the
-            // patient-insights runtime endpoint, whose front door resolves the `domainId`
-            // the request addresses and refuses a caller it cannot resolve one for — an id
-            // no domain of this account is held under, a domain of another Region, or one
-            // already on its way out — with its own authorization failure rather than with
-            // a statement about the resource. The sentence is FIXED
-            // (`crate::service::error_detail::DOMAIN_NOT_AUTHORIZED_MESSAGE`): it names
-            // nothing read off the request, so probing ids through this endpoint tells a
-            // caller nothing about which ones exist. The modelled 404 stays what a resource
-            // addressed INSIDE a domain that does resolve is answered with
-            // (`GetPatientInsightsJob`).
+            // The domain is resolved before anything about the request itself is judged and
+            // before anything is written. The endpoint's own front door has already
+            // authorized it (`crate::service::authorizer_refusal`), which is where an id
+            // that names no domain of this account is refused; this resolution is what the
+            // handler needs the record FOR, and its miss is the window between the two — the
+            // domain was authorized and then stopped resolving. That is a statement about
+            // the resource, so it is the modelled `ResourceNotFoundException` naming the
+            // requested id, worded in the one place this service words it
+            // (`crate::service::error_detail::domain_not_found_message`).
             let Some(domain) = store.live_domain(&region, &input.domain_id) else {
-                return Err(StartPatientInsightsJobErrorModeled::AccessDeniedException(
-                    AccessDeniedException {
-                        message: Some(
-                            crate::service::error_detail::DOMAIN_NOT_AUTHORIZED_MESSAGE
-                                .to_string(),
-                        ),
-                        ..Default::default()
-                    },
-                )
-                .into());
+                return Err(domain_not_found(&input.domain_id));
             };
 
-            // With the domain authorized, the request's own values are judged — the output
-            // location against the rules its shape declares
-            // (`crate::state::output_location_within_shape`), which this handler enforces
-            // rather than the boundary walk (`skip_validation` on `OutputDataConfig`)
-            // because this endpoint states a refusal of the request with ONE fixed sentence
-            // instead of the control plane's per-member clause. Nothing has been written
-            // yet, so a request refused here leaves no job behind, and an identical retry
-            // is refused again.
+            // With the domain resolved, the one value of the request this handler judges
+            // itself is judged: the output location, against the rules its own shape
+            // declares (`crate::state::output_location_within_shape`), which the boundary
+            // walk does not see (`skip_validation` on `OutputDataConfig`) because this
+            // endpoint states such a refusal with ONE fixed sentence instead of the control
+            // plane's per-member clause — the same sentence the door in front of this
+            // handler states for the members that walk DOES judge
+            // (`crate::service::authorizer_refusal::body_refusal`). Nothing has been written
+            // yet, so a request refused here leaves no job behind, and an identical retry is
+            // refused again.
             if !crate::state::output_location_within_shape(
                 &input.output_data_config.s3_output_path,
             ) {
-                return Err(StartPatientInsightsJobErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(
-                            crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE
-                                .to_string(),
-                        ),
-                        ..Default::default()
-                    },
-                )
-                .into());
+                return Err(request_validation_failed());
             }
 
             // Bound the store BEFORE minting, so a refused request advances nothing. The
@@ -378,19 +364,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let job_id = store.mint_patient_insights_job_id(&input.domain_id);
         let Some(domain) = store.live_domain_mut(&region, &input.domain_id) else {
-            // The same authorization failure the resolution above answers, for the same
-            // reason: a caller may not learn from this endpoint whether an id names
-            // anything, which is as true of a domain deleted while the patient was being
-            // resolved as of one that never existed.
-            return Err(StartPatientInsightsJobErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: Some(
-                        crate::service::error_detail::DOMAIN_NOT_AUTHORIZED_MESSAGE.to_string(),
-                    ),
-                    ..Default::default()
-                },
-            )
-            .into());
+            // The same answer the resolution above gives, for the same reason and in the
+            // same window: the domain was authorized by this endpoint's front door and has
+            // stopped resolving since — here, while the patient was being resolved against
+            // the FHIR server.
+            return Err(domain_not_found(&input.domain_id));
         };
         let mut job = crate::state::PatientInsightsJob {
             job_id: job_id.clone(),
@@ -427,6 +405,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: Some(crate::state::to_timestamp(stored.created_at)),
         })
     }
+}
+
+/// The refusal a value of the request's own BODY outside the rules its shape declares
+/// earns, stated once so the handler and the door in front of it cannot word it
+/// differently.
+///
+/// This endpoint states such a refusal as ONE fixed sentence, naming neither the member nor
+/// the value (`crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE`), which is
+/// also what that door answers for the members the boundary walk DOES judge
+/// (`crate::service::authorizer_refusal::body_refusal`).
+fn request_validation_failed() -> StartPatientInsightsJobError {
+    StartPatientInsightsJobErrorModeled::ValidationException(ValidationException {
+        message: Some(
+            crate::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE.to_string(),
+        ),
+        ..Default::default()
+    })
+    .into()
+}
+
+/// The refusal a start whose domain stopped resolving between this endpoint's front door
+/// and this handler earns, stated once so the two places this handler resolves the domain
+/// cannot word it differently.
+///
+/// The modelled `ResourceNotFoundException` naming the requested id, through the one
+/// sentence this service words a domain it cannot resolve with
+/// (`crate::service::error_detail::domain_not_found_message`) — the same answer
+/// `GetPatientInsightsJob` gives in the same window. The 403 an id that names no domain of
+/// this account earns is the DOOR's (`crate::service::authorizer_refusal`), and is answered
+/// before this handler runs.
+fn domain_not_found(domain_id: &str) -> StartPatientInsightsJobError {
+    StartPatientInsightsJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::service::error_detail::domain_not_found_message(
+            domain_id,
+        )),
+        ..Default::default()
+    })
+    .into()
 }
 
 /// The refusal a start past the per-domain job ceiling earns, stated once so the two

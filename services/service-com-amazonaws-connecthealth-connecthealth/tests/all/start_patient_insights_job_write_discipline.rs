@@ -11,9 +11,11 @@
 //!    through another Region's endpoint, a domain on its way out, or a request the model
 //!    rejects — the store's jobs are exactly the records, with exactly the identifiers,
 //!    creation instants and parameters, that they were before the call. Which refusal each
-//!    earns is the patient-insights runtime endpoint's: a `domainId` it cannot resolve a
-//!    live domain for is its authorization failure (401 `AccessDeniedException`), and a
-//!    value of the request outside its shape is the modelled 400 `ValidationException`.
+//!    earns is the patient-insights RUNTIME host's: a `domainId` it cannot resolve a live
+//!    domain for — or cannot read as a domain id at all — is its authorization layer's
+//!    refusal (403 `AccessDeniedException`, `src/service/authorizer_refusal.rs`), and a
+//!    value of the request body outside its shape is the modelled 400
+//!    `ValidationException`.
 //! 2. A start is NOT deduplicated on `clientToken` at any point of a job's life: a second
 //!    start carrying a token already used mints a job of its own, and leaves the job the
 //!    first call stored exactly as the clock has taken it — identifiers, creation instant,
@@ -147,14 +149,16 @@ async fn a_refused_start_writes_no_job_record() {
 
     // The rows differ along what refuses the start: which identifier fails to resolve,
     // which Region the request is signed for, the domain's own lifecycle state, and the
-    // modelled shape of the request.
+    // modelled shape of the request. The first four are refused by the runtime host's
+    // authorization layer or its body validator, before this operation's handler runs at
+    // all — which is exactly why a refused start can have written nothing.
     let rows: Vec<(&str, &str, String, Value, u16, &str)> = vec![
         (
             "a domainId no domain holds",
             home,
             "dom-0123456789abcdef0".to_string(),
             job_request(),
-            401,
+            403,
             "AccessDeniedException",
         ),
         (
@@ -162,7 +166,7 @@ async fn a_refused_start_writes_no_job_record() {
             elsewhere,
             domain_id.clone(),
             job_request(),
-            401,
+            403,
             "AccessDeniedException",
         ),
         (
@@ -170,7 +174,7 @@ async fn a_refused_start_writes_no_job_record() {
             home,
             deleting.clone(),
             job_request(),
-            401,
+            403,
             "AccessDeniedException",
         ),
         (
@@ -178,8 +182,8 @@ async fn a_refused_start_writes_no_job_record() {
             home,
             "clinic-not-an-id-0000".to_string(),
             job_request(),
-            400,
-            "ValidationException",
+            403,
+            "AccessDeniedException",
         ),
         (
             "a request missing a required member",
@@ -197,7 +201,7 @@ async fn a_refused_start_writes_no_job_record() {
             .await;
         assert_eq!(
             status, expected_status,
-            "case {case:?}: expected the modelled {expected_status}, got {status} with {refused}"
+            "case {case:?}: expected {expected_status}, got {status} with {refused}"
         );
         assert_eq!(
             error_code(&refused),

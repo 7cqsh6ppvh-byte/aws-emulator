@@ -585,20 +585,14 @@ async fn a_job_is_readable_only_under_its_own_domain() {
         "the job must be readable under its own domain, got {fetched}"
     );
 
-    // Every other (domainId, jobId) pair is the modelled 404: a sibling domain, a
-    // jobId nothing minted, and a domainId no domain holds.
+    // Every other (domainId, jobId) pair UNDER A DOMAIN THAT RESOLVES is the modelled 404:
+    // a sibling domain, and a jobId nothing minted at either end of the modelled bound.
     let unknown_job = "0".repeat(JOB_ID_LEN.1);
     let unknown_domain = "dom-0123456789abcdef0";
     for (case, domain, job, expected_in_message) in [
         ("a sibling domain", other.as_str(), job_id.as_str(), job_id.as_str()),
         ("a jobId nothing minted", home.as_str(), unknown_job.as_str(), unknown_job.as_str()),
         ("a jobId one character long", home.as_str(), "x", "x"),
-        (
-            "a domainId no domain holds",
-            unknown_domain,
-            job_id.as_str(),
-            unknown_domain,
-        ),
     ] {
         let (status, body) = emulator.send("GET", &job_path(domain, job), None).await;
         assert_eq!(
@@ -618,19 +612,41 @@ async fn a_job_is_readable_only_under_its_own_domain() {
         );
     }
 
-    // And a domain on its way out holds nothing readable either.
+    // A `domainId` no domain holds never reaches that lookup at all: this operation is
+    // served by the patient-insights RUNTIME host, whose authorization layer resolves the
+    // domain first and refuses a caller it cannot resolve one for — the rule the runtime
+    // refusals suite states (`tests/all/patient_insights_runtime_refusals.rs`), asserted
+    // here only as far as this suite's own rule needs: a job is readable under its own
+    // domain and nowhere else.
+    let (status, body) = emulator
+        .send("GET", &job_path(unknown_domain, &job_id), None)
+        .await;
+    assert_eq!(
+        status, 403,
+        "case \"a domainId no domain holds\": the runtime host's authorization layer \
+         refuses it, got {status} with {body}"
+    );
+    assert!(
+        !body.to_string().contains(unknown_domain),
+        "case \"a domainId no domain holds\": that refusal names nothing from the request, \
+         got {body}"
+    );
+
+    // And a domain on its way out holds nothing readable either: it resolves to no live
+    // domain, so the same authorization layer answers.
     let (status, deleted) = emulator
         .send("DELETE", &format!("/domain/{home}"), None)
         .await;
     assert_eq!(status, 200, "DeleteDomain got {status} with {deleted}");
     let (status, body) = emulator.send("GET", &job_path(&home, &job_id), None).await;
     assert_eq!(
-        status, 404,
-        "a job under a deleted domain must answer the modelled 404, got {status} with {body}"
+        status, 403,
+        "a job under a deleted domain must answer that layer's refusal, got {status} with \
+         {body}"
     );
     assert_eq!(
         error_code(&body),
-        "ResourceNotFoundException",
+        "AccessDeniedException",
         "a job under a deleted domain got {body}"
     );
 }

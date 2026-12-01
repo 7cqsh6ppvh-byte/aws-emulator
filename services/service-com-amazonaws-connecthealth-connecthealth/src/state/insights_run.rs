@@ -122,8 +122,10 @@ pub const PATIENT_NOT_IN_DATASTORE_MESSAGE: &str = "Patient could not be found i
 /// RECORDED behaviour, and the sibling of [`PATIENT_NOT_IN_DATASTORE_MESSAGE`]: the
 /// endpoint member must name a data store that exists, and one that does not is refused
 /// with this fixed text rather than with a statement about the patient, which nothing
-/// could have been resolved against.
-pub const DATASTORE_NOT_FOUND_MESSAGE: &str = "HealthLake datastore not found";
+/// could have been resolved against. A complete sentence, its terminal period included, as
+/// the sibling above is — the text is a requirement, so a client comparing the refusal to
+/// AWS's own sentence matches it character for character.
+pub const DATASTORE_NOT_FOUND_MESSAGE: &str = "HealthLake datastore not found.";
 
 /// The most bytes of a FHIR answer this service reads.
 ///

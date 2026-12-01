@@ -12,9 +12,9 @@
 //! resources, resolves only its own identifiers — answering the modelled
 //! `ResourceNotFoundException` (404) for one belonging to another Region, whether the
 //! call would read, mutate or delete it, except on the patient-insights runtime endpoint,
-//! where a START whose `domainId` resolves to no live domain of the Region is refused by
-//! that endpoint's own authorization step (401 `AccessDeniedException`) — and counts
-//! quotas over its own resources alone.
+//! where a call whose `domainId` resolves to no live domain of the Region is refused by
+//! that endpoint's own authorization layer (403, a fixed account-scoped sentence) — and
+//! counts quotas over its own resources alone.
 //!
 //! Every case drives ONE emulator (one shared store) and varies only the Region the
 //! request is signed for, which is the only way the scope can be observed at all: two
@@ -36,9 +36,11 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
+    AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS, DOMAIN_UNRESOLVABLE_MESSAGE,
+};
 use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::{
     domain_not_found_message, resource_not_found_message, subscription_not_found_message,
-    DOMAIN_NOT_AUTHORIZED_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::state::{
     MAX_DOMAINS_HELD, MAX_DOMAINS_PER_ACCOUNT, MAX_DOMAIN_REGIONS,
@@ -68,12 +70,12 @@ const UNUSABLE_REGION_SCOPE: &str = "US_WEST_2";
 /// `ResourceNotFoundException`, `httpError` 404).
 const NOT_FOUND: (u16, &str) = (404, "ResourceNotFoundException");
 
-/// What the patient-insights RUNTIME endpoint answers instead when the `domainId` a START
-/// addresses resolves to no domain this Region holds live: its own authorization failure
-/// (`smithy_query(query="operation", operation="StartPatientInsightsJob")`:
-/// `AccessDeniedException`, `httpError` 401), whose sentence names nothing read off the
+/// What the patient-insights RUNTIME endpoint answers instead when the `domainId` a call
+/// addresses resolves to no domain this Region holds live: the authorization refusal of the
+/// layer that host puts in front of the operations
+/// (`src/service/authorizer_refusal.rs`), whose sentence names nothing read off the
 /// request.
-const NOT_AUTHORIZED: (u16, &str) = (401, "AccessDeniedException");
+const NOT_AUTHORIZED: (u16, &str) = (AUTHORIZER_REFUSAL_STATUS, AUTHORIZER_REFUSAL_CODE);
 
 /// One row of the cross-Region table below: the operation, the method and path it is
 /// addressed with, the body it carries, the detail text it must answer with, and the
@@ -284,10 +286,10 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
     // One row per operation that resolves a `domainId` or a resource ARN, reporting and
     // mutating alike, with the refusal and the detail text each answers for the identifier
     // it could not resolve. `DeleteDomain` is included: a Region that does not hold the
-    // domain must not be able to delete it either. Every row but one answers the modelled
-    // 404 naming the identifier; `StartPatientInsightsJob` is served by the patient-insights
-    // RUNTIME endpoint, which refuses a `domainId` it cannot resolve a live domain for with
-    // its own authorization failure and a sentence that names nothing from the request — a
+    // domain must not be able to delete it either. Every row but two answers the modelled
+    // 404 naming the identifier; the two patient-insights operations are served by the
+    // RUNTIME host, which refuses a `domainId` it cannot resolve a live domain for with its
+    // own authorization refusal and a sentence that names nothing from the request — a
     // domain of another Region being one such id.
     let rows: Vec<CrossRegionRow> = vec![
         (
@@ -343,7 +345,7 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
             "POST",
             format!("/domain/{domain_id}/patient-insights-job"),
             Some(start_job_body()),
-            DOMAIN_NOT_AUTHORIZED_MESSAGE.to_string(),
+            DOMAIN_UNRESOLVABLE_MESSAGE.to_string(),
             NOT_AUTHORIZED,
         ),
         (
@@ -351,8 +353,8 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
             "GET",
             format!("/domain/{domain_id}/patient-insights-job/{job_id}"),
             None,
-            domain_not_found_message(&domain_id),
-            NOT_FOUND,
+            DOMAIN_UNRESOLVABLE_MESSAGE.to_string(),
+            NOT_AUTHORIZED,
         ),
         (
             "GetMedicalScribeListeningSession",

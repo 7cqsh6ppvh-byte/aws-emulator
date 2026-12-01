@@ -474,9 +474,13 @@ async fn a_recorded_domain_deletion_stops_the_transitions_of_what_it_contains() 
             let (status, missing) = emulator
                 .send("GET", &job_path(&fixture.dying_domain, job_id), None)
                 .await;
+            // Readable through no route: the patient-insights runtime host resolves the
+            // domain before the request reaches the reader, and a domain that is no longer
+            // live resolves to nothing for the account — that layer's own refusal
+            // (`src/service/authorizer_refusal.rs`).
             assert_eq!(
                 (status, error_code(&missing).as_str()),
-                (404, "ResourceNotFoundException"),
+                (403, "AccessDeniedException"),
                 "case {case:?}: a job under a domain that is no longer live resolves \
                  nowhere, got {status} with {missing}"
             );

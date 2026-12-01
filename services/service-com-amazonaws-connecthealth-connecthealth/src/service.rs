@@ -54,7 +54,17 @@
 //! A second seam is taken: `override_refusal` words the ONE framework-level refusal this
 //! service does not state as the framework does — a `domainId` outside what `DomainId`
 //! declares, which it refuses with its own domain-id sentence ([`domain_id_refusal`]).
+//!
+//! `override_operation` is taken a THIRD time, for the two operations the model does not
+//! serve on this service's regional control-plane host at all: `GetPatientInsightsJob` and
+//! `StartPatientInsightsJob` carry `endpoint.hostPrefix "runtime."`, and that host resolves
+//! the domain a request addresses BEFORE the request's own values are judged. Each is
+//! therefore served behind that endpoint's authorization layer
+//! ([`authorizer_refusal::serve`]), which is the only place such an order — and the status
+//! that layer refuses with, which this model declares on no shape — can be stated: the
+//! wording seams above are reached only after the boundary has already refused the request.
 
+pub mod authorizer_refusal;
 pub mod domain_id_refusal;
 pub mod error_detail;
 pub mod required_query_route;
@@ -72,13 +82,15 @@ pub mod tag_bounds;
 #[path = "ops/types/exception_wire.rs"]
 pub mod exception_wire;
 
+use crate::ops::get_patient_insights_job::GetPatientInsightsJob;
 use crate::ops::start_medical_scribe_listening_session::{
     self, StartMedicalScribeListeningSession,
 };
+use crate::ops::start_patient_insights_job::StartPatientInsightsJob;
 use service_common::event_stream::EventStreamRoute;
 use service_common::request_path;
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -99,6 +111,14 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// sessions, because that state lives in the shared engine rather than on the
     /// operation.
     start_medical_scribe_listening_session: EventStreamRoute<StartMedicalScribeListeningSession<Eng>>,
+    /// The two operations the model binds to the patient-insights RUNTIME host, each held
+    /// behind that host's authorization layer ([`authorizer_refusal`]) and keyed by the
+    /// routing key the protocol resolves — the same key the generated table holds them
+    /// under, which [`EmulatedService::override_operation`] is consulted ahead of. Built
+    /// from the SAME shared engine, so the layer and the operation behind it read the one
+    /// store. Held on the service because `override_operation` hands back a borrow of
+    /// `self`.
+    patient_insights_runtime: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -106,11 +126,27 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // The patient-insights runtime pair, and only that pair: the other operations this
+        // model binds to the same `hostPrefix` have no recorded answer from that host, so
+        // they stay with the generated table and their handlers' modelled refusals (see
+        // [`authorizer_refusal`]).
+        let mut patient_insights_runtime = OperationRoutingTable::new();
+        authorizer_refusal::serve(
+            &mut patient_insights_runtime,
+            Arc::clone(&engine),
+            GetPatientInsightsJob::new(Arc::clone(&engine)),
+        );
+        authorizer_refusal::serve(
+            &mut patient_insights_runtime,
+            Arc::clone(&engine),
+            StartPatientInsightsJob::new(Arc::clone(&engine)),
+        );
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             start_medical_scribe_listening_session: EventStreamRoute(
                 StartMedicalScribeListeningSession::new(engine),
             ),
+            patient_insights_runtime,
         }
     }
 }
@@ -156,6 +192,24 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // nobody has implemented the operation (see [`required_query_route`]).
         if let Some(addressed) = required_query_route::addressed_operation(&self.entry, req) {
             return Some(addressed);
+        }
+        // A THIRD class, and NOT a re-route: the key is the one the generated table's own
+        // protocol resolves, and for a patient-insights runtime key the operation it names is
+        // the one served — behind the authorization layer that host puts in front of it, so
+        // the domain a request addresses is resolved before the request's own values are
+        // judged (see [`authorizer_refusal`]). The layer declares the wrapped operation's own
+        // auth schemes, so serving it this way cannot change which schemes sign it.
+        //
+        // This service declares one protocol (restJson1), so the entry's request-independent
+        // codec is the codec every request of it is served in.
+        if let Some(served) = self
+            .entry
+            .protocol()
+            .routing_key(req)
+            .ok()
+            .and_then(|key| self.patient_insights_runtime.get(key))
+        {
+            return Some(served);
         }
         // Every other request resolves through the generated routing table.
         None

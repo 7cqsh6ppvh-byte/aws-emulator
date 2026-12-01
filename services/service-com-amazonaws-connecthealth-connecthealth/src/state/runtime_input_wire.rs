@@ -11,9 +11,15 @@
 //! constraint traits the walk can see is refused BEFORE any handler runs, in the
 //! framework's words — so the output-location member carries `skip_validation`, which keeps
 //! its `@length` and `@pattern` off the member schema the walk reads, and the handler
-//! judges the same rules itself ([`crate::state::output_location_within_shape`]) after it
-//! has authorized the domain. The ORDER is the point: that endpoint authorizes the domain a
-//! request addresses before it says anything about the request's own values.
+//! judges the same rules itself ([`crate::state::output_location_within_shape`]) after the
+//! endpoint's own front door has resolved the domain the request addresses
+//! ([`crate::service::authorizer_refusal`]). The ORDER is the point: that endpoint resolves
+//! the domain before it says anything about the request's own values.
+//!
+//! The members the walk DOES judge are refused at the boundary, and the door this operation
+//! is served behind words that refusal as this endpoint words it
+//! ([`crate::service::authorizer_refusal::body_refusal`]), so the sentence is the same
+//! wherever the rule was applied.
 //!
 //! Everything else about these shapes is the MODEL's, captured by the same derive the
 //! generated copies use: the shape ids, the member names, the HTTP bindings and every other

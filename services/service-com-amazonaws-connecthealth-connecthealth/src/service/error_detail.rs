@@ -37,11 +37,13 @@
 //! names and [`crate::state`] for the cursor it decodes and the credential-scope region it
 //! files a record under, and a refusal built here is held to it in the same way.
 //!
-//! The two FIXED sentences of the patient-insights runtime endpoint
-//! ([`DOMAIN_NOT_AUTHORIZED_MESSAGE`], [`REQUEST_VALIDATION_FAILED_MESSAGE`]) are
-//! `const`s rather than constructors for the opposite reason: that endpoint states them
-//! with nothing read off the request at all, so there is no value to name and none to
-//! bound.
+//! The ONE FIXED sentence of the patient-insights runtime endpoint stated here
+//! ([`REQUEST_VALIDATION_FAILED_MESSAGE`]) is a `const` rather than a constructor for the
+//! opposite reason: that endpoint states it with nothing read off the request at all, so
+//! there is no value to name and none to bound. The two sentences its authorization layer
+//! states are fixed in the same way and live with that layer
+//! ([`crate::service::authorizer_refusal`]), because the status and the wire key they travel
+//! under are that layer's too.
 
 use std::borrow::Cow;
 
@@ -181,26 +183,16 @@ pub fn dataset_not_found_message(dataset_id: &str) -> String {
     format!("Dataset not found: {}", echoed(dataset_id))
 }
 
-/// The detail text of the `AccessDeniedException` the patient-insights runtime endpoint
-/// answers when the `domainId` a request names resolves to no domain this account holds
-/// live in the Region.
-///
-/// RECORDED behaviour: that endpoint authorizes the domain the request addresses BEFORE
-/// it confirms or denies anything about the resource, so the refusal is an
-/// authorization failure (HTTP 401) rather than the modelled 404 — and its whole text is
-/// FIXED. Nothing read off the request appears in it, deliberately: a sentence that named
-/// the requested id would tell an unauthorized caller which ids exist, which is exactly
-/// what authorizing the resource ARN before resolving it withholds. A `const` rather than
-/// a constructor, because there is no value to build it from.
-pub const DOMAIN_NOT_AUTHORIZED_MESSAGE: &str = "Domain is not valid.";
-
 /// The detail text of the `ValidationException` the patient-insights runtime endpoint
 /// answers when a value of the request itself fails the rules its shape declares.
 ///
 /// RECORDED behaviour: that endpoint states such a refusal as this one fixed sentence —
 /// it names neither the member nor the value, unlike the per-member clause the control
 /// plane's boundary walk renders ([`range_violation_message`]) — so a caller reads one
-/// sentence whichever member of the request was at fault.
+/// sentence whichever member of the request was at fault. It is what the door that endpoint
+/// is served behind answers for the whole request BODY
+/// ([`crate::service::authorizer_refusal::body_refusal`]) and what the handler behind that
+/// door answers for the one member it judges itself.
 pub const REQUEST_VALIDATION_FAILED_MESSAGE: &str = "Request validation failed";
 
 /// The detail text of the `ResourceNotFoundException` answered when a subscription cannot

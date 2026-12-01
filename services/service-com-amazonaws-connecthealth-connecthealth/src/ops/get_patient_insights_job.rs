@@ -106,13 +106,19 @@
 //! (A second read arriving while the first still holds that delivery is answered the
 //! status the clock applied, whose object the first read is in the middle of writing.)
 //!
-//! A `domainId` that names no live domain, and a `jobId` that names no job under it, are
-//! both the modelled `ResourceNotFoundException`: a job started in one domain is not
-//! readable through another. The two are worded differently, because they name different
-//! resources: the domain by the requested `domainId`
-//! (`crate::service::error_detail::domain_not_found_message`), and a job under a domain
-//! that DOES resolve by the ARN this service would hold it under
-//! (`crate::service::error_detail::patient_insights_job_not_found_message`).
+//! A `domainId` that is not a domain id at all, and one that resolves to no domain this
+//! account holds live in the Region, are refused by this endpoint's AUTHORIZATION layer
+//! before this handler runs — HTTP 403 with one of that layer's two fixed sentences
+//! (`crate::service::authorizer_refusal`) — and so is a `jobId` outside what `JobId`
+//! declares, with the member and the bound named and the value withheld.
+//!
+//! What is left to this handler is the resource: a `jobId` that names no job under a domain
+//! that DOES resolve is the modelled `ResourceNotFoundException`, named by the ARN this
+//! service would hold that job under
+//! (`crate::service::error_detail::job_not_found_message`), and so is a domain that stopped
+//! resolving between the door and this read, named by the requested `domainId`
+//! (`crate::service::error_detail::domain_not_found_message`). A job started in one domain
+//! is not readable through another.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -249,6 +255,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .live_domain(&region, &input.domain_id)
             .map(|domain| domain.arn.clone())
         else {
+            // The window between this endpoint's front door and this read: the domain was
+            // authorized there (`crate::service::authorizer_refusal`, which is where an id
+            // that names no domain of this account is refused 403) and has stopped
+            // resolving since. The request HAS been authorized, so what is left to say is
+            // about the resource — the modelled 404 naming the requested id.
             return Err(not_found(
                 crate::service::error_detail::domain_not_found_message(&input.domain_id),
             ));
