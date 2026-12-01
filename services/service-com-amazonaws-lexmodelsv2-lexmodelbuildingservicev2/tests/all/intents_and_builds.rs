@@ -24,7 +24,12 @@
 //!   which is what `lastBuildSubmittedDateTime` reports, and the `Built` the clock owes
 //!   is materialised once the span has elapsed;
 //! * a listing is built from the stored intents of the one locale the URI names: filtered,
-//!   ordered by the attribute the request asks for, and paged through an opaque token.
+//!   ordered by the attribute the request asks for, and paged through an opaque token;
+//! * every entry of a listing reports the stored definition of an intent of that locale
+//!   and reads back under the `intentId` it carries, no page holds more than the page size
+//!   asked for, paging walks the listing once in the order asked for, a page size outside
+//!   the published range is refused rather than clamped, and a listing leaves the store as
+//!   it found it.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -884,4 +889,411 @@ async fn a_listing_reports_the_stored_intents_filtered_ordered_and_paged() {
             "case {case:?}: expected the listing to be refused, got {status} {refused:?}"
         );
     }
+}
+
+/// `ListIntents` is a POST on `CreateIntent`'s URI; `body` carries the sort, filter and
+/// paging members of the listing.
+async fn list_intents(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    locale_id: &str,
+    body: Value,
+) -> (u16, Value) {
+    call(
+        router,
+        "POST",
+        &intents_uri(bot_id, "DRAFT", locale_id),
+        Some(body),
+    )
+    .await
+}
+
+/// The `intentName`s a listing reported, in the order it put them in.
+fn listed_names(listed: &Value) -> Vec<String> {
+    member(listed, "intentSummaries")
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| text(entry, "intentName"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `intentId`s a listing reported.
+fn listed_ids(listed: &Value) -> BTreeSet<String> {
+    member(listed, "intentSummaries")
+        .as_array()
+        .map(|entries| entries.iter().map(|entry| text(entry, "intentId")).collect())
+        .unwrap_or_default()
+}
+
+/// The one summary of a listing carrying that `intentName`, or `Value::Null` when the
+/// listing reported none — which is itself a divergence wherever it is asserted on.
+fn summary_named(listed: &Value, intent_name: &str) -> Value {
+    member(listed, "intentSummaries")
+        .as_array()
+        .and_then(|entries| {
+            entries
+                .iter()
+                .find(|entry| text(entry, "intentName") == intent_name)
+                .cloned()
+        })
+        .unwrap_or(Value::Null)
+}
+
+/// The intent definitions every summary assertion runs over: rows differ in which of the
+/// members a summary carries the create supplied — the display name, the description, the
+/// built-in intent an intent is based on, and the two context lists
+/// (`smithy_query(query="shape",shape="IntentSummary")`).
+fn summarised_intents() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "only the required member",
+            intent_body("Alpha_Intent", json!({})),
+        ),
+        (
+            "a description and a display name",
+            intent_body(
+                "Beta_Intent",
+                json!({
+                    "description": "what the caller asked for",
+                    "intentDisplayName": "Beta",
+                }),
+            ),
+        ),
+        (
+            "an intent based on a built-in intent",
+            intent_body(
+                "Gamma_Intent",
+                json!({ "parentIntentSignature": "AMAZON.HelpIntent" }),
+            ),
+        ),
+        (
+            "the contexts that gate the intent and the ones it activates",
+            intent_body(
+                "Delta_Intent",
+                json!({
+                    "inputContexts": [{ "name": "OrderStarted" }],
+                    "outputContexts": [{
+                        "name": "OrderPlaced",
+                        "timeToLiveInSeconds": 60,
+                        "turnsToLive": 2,
+                    }],
+                }),
+            ),
+        ),
+    ]
+}
+
+/// Every entry of a listing reports the stored definition of an intent of the one bot and
+/// locale the URI names, and its `intentId` is the id that intent reads back under — so a
+/// listed entry is a stored record rather than something the listing made up.
+///
+/// A second bot holds the SAME locale under the SAME intent names, which is what makes the
+/// scoping observable: the two listings report the same names and no shared id.
+#[tokio::test]
+async fn every_summary_reports_the_stored_definition_of_an_intent_of_the_listed_locale() {
+    let router = emulator();
+    let bot_id = host_locale(&router, "SummarisedIntentBot", "en_US").await;
+    let other_bot = host_locale(&router, "OtherSummarisedIntentBot", "en_US").await;
+    for (_, body) in summarised_intents() {
+        create_intent(&router, &bot_id, "en_US", &body).await;
+        create_intent(&router, &other_bot, "en_US", &body).await;
+    }
+
+    let (status, listed) = list_intents(&router, &bot_id, "en_US", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "expected ListIntents to answer 200, got {status} {listed:?}"
+    );
+
+    for (case, body) in summarised_intents() {
+        let intent_name = text(&body, "intentName");
+        let summary = summary_named(&listed, &intent_name);
+        // A member the create did not supply has no value anywhere, so comparing the
+        // summary against the request body covers both what is reported and what is not.
+        for field in [
+            "intentDisplayName",
+            "description",
+            "parentIntentSignature",
+            "inputContexts",
+            "outputContexts",
+        ] {
+            assert_eq!(
+                member(&summary, field),
+                member(&body, field),
+                "case {case:?}: the summary must report the stored {field}, got {summary:?}"
+            );
+        }
+        assert!(
+            member(&summary, "lastUpdatedDateTime").as_f64().is_some(),
+            "case {case:?}: the summary must report when the intent was last updated, got {summary:?}"
+        );
+
+        let intent_id = text(&summary, "intentId");
+        let (status, described) = call(
+            &router,
+            "GET",
+            &intent_uri(&bot_id, "DRAFT", "en_US", &intent_id),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, text(&described, "intentName")),
+            (200, intent_name.clone()),
+            "case {case:?}: a listed intentId must read back as that intent, got {status} {described:?}"
+        );
+    }
+
+    let (_, other_listed) = list_intents(&router, &other_bot, "en_US", json!({})).await;
+    assert_eq!(
+        listed_names(&listed).into_iter().collect::<BTreeSet<_>>(),
+        listed_names(&other_listed)
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        "both bots hold the same intent names, got {listed:?} and {other_listed:?}"
+    );
+    let shared: Vec<String> = listed_ids(&listed)
+        .intersection(&listed_ids(&other_listed))
+        .cloned()
+        .collect();
+    assert!(
+        shared.is_empty(),
+        "an intent of another bot must not be listed, shared ids {shared:?}"
+    );
+}
+
+/// Paging walks the listing ONCE, in the order the request asked for, whatever the page
+/// size: rows differ in the page size — one entry per page, a few, exactly what the locale
+/// holds and more than that — and in the attribute and the direction the order is taken
+/// from, which is what makes the total order the token resumes against observable.
+#[tokio::test]
+async fn paging_walks_the_listing_once_whatever_the_page_size() {
+    let router = emulator();
+    let bot_id = host_locale(&router, "PagedIntentListingBot", "en_US").await;
+    for index in 0..6 {
+        create_intent(
+            &router,
+            &bot_id,
+            "en_US",
+            &intent_body(&format!("Intent_{index}"), json!({})),
+        )
+        .await;
+    }
+    // The locale was created with the fallback intent Amazon Lex adds to it, so that is
+    // one more than the intents created here.
+    let held = 7_usize;
+
+    let orders: [(&str, Value); 4] = [
+        (
+            "by name, ascending",
+            json!({ "attribute": "IntentName", "order": "Ascending" }),
+        ),
+        (
+            "by name, descending",
+            json!({ "attribute": "IntentName", "order": "Descending" }),
+        ),
+        (
+            "by last update, ascending",
+            json!({ "attribute": "LastUpdatedDateTime", "order": "Ascending" }),
+        ),
+        (
+            "by last update, descending",
+            json!({ "attribute": "LastUpdatedDateTime", "order": "Descending" }),
+        ),
+    ];
+
+    for (order_case, sort_by) in &orders {
+        let (status, whole) = list_intents(
+            &router,
+            &bot_id,
+            "en_US",
+            json!({ "sortBy": sort_by.clone() }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {order_case:?}: expected 200, got {status} {whole:?}"
+        );
+        let expected = listed_names(&whole);
+        assert_eq!(
+            expected.len(),
+            held,
+            "case {order_case:?}: the locale holds {held} intents, got {expected:?}"
+        );
+
+        for page_size in [1_usize, 2, 3, held, held + 5] {
+            let case = format!("{order_case} in pages of {page_size}");
+            let mut walked: Vec<String> = Vec::new();
+            let mut token: Option<String> = None;
+            let mut pages = 0_usize;
+            loop {
+                let mut body = json!({ "maxResults": page_size, "sortBy": sort_by.clone() });
+                if let Some(token) = &token {
+                    body["nextToken"] = json!(token);
+                }
+                let (status, page) = list_intents(&router, &bot_id, "en_US", body).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected 200, got {status} {page:?}"
+                );
+                let names = listed_names(&page);
+                assert!(
+                    names.len() <= page_size,
+                    "case {case:?}: a page holds at most {page_size} entries, got {names:?}"
+                );
+                walked.extend(names);
+                pages += 1;
+                assert!(
+                    pages <= held + 1,
+                    "case {case:?}: paging must terminate, walked {walked:?}"
+                );
+                match member(&page, "nextToken").as_str() {
+                    Some(next) => token = Some(next.to_string()),
+                    None => break,
+                }
+            }
+            assert_eq!(
+                walked, expected,
+                "case {case:?}: paging must walk the listing once, in order, got {walked:?}"
+            );
+        }
+    }
+}
+
+/// A page size is served at each published bound of the modelled `maxResults` range
+/// (`MaxResults`, range 1..1000) and refused outside it rather than clamped, and a token
+/// is handed back only when the page left a remainder.
+#[tokio::test]
+async fn a_page_size_is_served_at_each_published_bound_and_refused_outside_it() {
+    let router = emulator();
+    let bot_id = host_locale(&router, "BoundedIntentListingBot", "en_US").await;
+    for index in 0..3 {
+        create_intent(
+            &router,
+            &bot_id,
+            "en_US",
+            &intent_body(&format!("Bounded_{index}"), json!({})),
+        )
+        .await;
+    }
+    // Those three plus the fallback intent the locale was created with.
+    let held = 4_usize;
+
+    // (case, the page size asked for, how many entries that page holds)
+    let served: [(&str, usize, usize); 3] = [
+        ("the published minimum", 1, 1),
+        ("a size the whole listing fits in", held, held),
+        ("the published maximum", 1_000, held),
+    ];
+    for (case, page_size, expected) in served {
+        let (status, page) = list_intents(
+            &router,
+            &bot_id,
+            "en_US",
+            json!({ "maxResults": page_size }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status} {page:?}"
+        );
+        assert_eq!(
+            listed_names(&page).len(),
+            expected,
+            "case {case:?}: expected {expected} entries, got {page:?}"
+        );
+        assert_eq!(
+            member(&page, "nextToken").is_string(),
+            expected < held,
+            "case {case:?}: a token is handed back only for a remainder, got {page:?}"
+        );
+    }
+
+    for (case, page_size) in [
+        ("one below the published minimum", 0),
+        ("one above the published maximum", 1_001),
+    ] {
+        let (status, refused) = list_intents(
+            &router,
+            &bot_id,
+            "en_US",
+            json!({ "maxResults": page_size }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&refused)),
+            (400, "ValidationException"),
+            "case {case:?}: a page size outside the published range must be refused, got {status} {refused:?}"
+        );
+    }
+}
+
+/// A listing REPORTS: it leaves the store as it found it, so what a later caller sees —
+/// the listing itself and the count the locale reports — does not depend on how many
+/// listings ran, nor on whether one of them was refused, nor on how often a token is used.
+#[tokio::test]
+async fn listing_the_intents_does_not_change_what_a_later_caller_sees() {
+    let router = emulator();
+    let bot_id = host_locale(&router, "ReportingIntentListingBot", "en_US").await;
+    for name in ["Alpha_Intent", "Beta_Intent", "Gamma_Intent"] {
+        create_intent(&router, &bot_id, "en_US", &intent_body(name, json!({}))).await;
+    }
+    let by_name = json!({ "sortBy": { "attribute": "IntentName", "order": "Ascending" } });
+    let (_, before) = list_intents(&router, &bot_id, "en_US", by_name.clone()).await;
+    let count_before = locale_count(&router, &bot_id, "en_US", "intentsCount").await;
+
+    // Rows differ in what the listing was asked for, a refused request included.
+    let requests: [(&str, Value); 4] = [
+        ("the whole listing", json!({})),
+        ("one page of it", json!({ "maxResults": 1 })),
+        (
+            "a filtered listing",
+            json!({
+                "filters": [{ "name": "IntentName", "values": ["Alpha_Intent"], "operator": "EQ" }],
+            }),
+        ),
+        ("a refused listing", json!({ "nextToken": "not-a-token" })),
+    ];
+    for (case, request) in requests {
+        let (_, answered) = list_intents(&router, &bot_id, "en_US", request).await;
+        let (_, after) = list_intents(&router, &bot_id, "en_US", by_name.clone()).await;
+        assert_eq!(
+            member(&after, "intentSummaries"),
+            member(&before, "intentSummaries"),
+            "case {case:?}: the listing must leave the stored intents as they were, got {after:?} after {answered:?}"
+        );
+        assert_eq!(
+            locale_count(&router, &bot_id, "en_US", "intentsCount").await,
+            count_before,
+            "case {case:?}: the listing must not change the count the locale reports"
+        );
+    }
+
+    // The same token resumes the same page however often it is used.
+    let paged = json!({
+        "maxResults": 2,
+        "sortBy": { "attribute": "IntentName", "order": "Ascending" },
+    });
+    let (_, first) = list_intents(&router, &bot_id, "en_US", paged).await;
+    let token = member(&first, "nextToken")
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            panic!("a page that left a remainder must hand back a token, got {first:?}")
+        });
+    let resumed = json!({
+        "maxResults": 2,
+        "sortBy": { "attribute": "IntentName", "order": "Ascending" },
+        "nextToken": token,
+    });
+    let (_, once) = list_intents(&router, &bot_id, "en_US", resumed.clone()).await;
+    let (_, twice) = list_intents(&router, &bot_id, "en_US", resumed).await;
+    assert_eq!(
+        member(&once, "intentSummaries"),
+        member(&twice, "intentSummaries"),
+        "a token must resume the same page each time it is used, got {once:?} then {twice:?}"
+    );
 }
