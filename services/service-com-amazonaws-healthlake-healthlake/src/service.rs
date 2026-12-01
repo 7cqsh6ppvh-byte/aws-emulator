@@ -74,7 +74,7 @@
 //! every modelled operation, which asks the framework's OWN constraint walk
 //! (`aws_smithy_schema_server::validate`, the same call the centralized sequence makes)
 //! what the request violates and renders those violations with the framework's own
-//! `envelope` — the `N validation error(s) detected: Value '…' at '…' failed to satisfy
+//! `envelope` — the `N validation error(s) detected: … at '…' failed to satisfy
 //! constraint: …` sentence AWS itself returns — into the modelled `Message`, and into
 //! the framework's lowercase `message` beside it, which is the key this service's
 //! data-transformation endpoint carries that same sentence under. Any request
@@ -223,12 +223,13 @@ pub(crate) fn validation_envelope(violations: &[Violation]) -> String {
 ///   rejected, and what the caller needs is the pattern, stated as the member
 ///   declares it but WITHOUT the `^`/`$` anchors, which say where the pattern is
 ///   applied rather than what it admits; and
-/// * a COLLECTION outside its `@length` — a list or a map is not rendered as a
-///   value at all ([`is_collection_size`]), so what the caller needs is the member
-///   and the bound.
+/// * a value outside a member's `@length` — whichever bound it broke, and whether the
+///   member holds a scalar, a collection or an element nested inside one: what the
+///   caller needs is the member and the bound, which is all this service's refusals
+///   state. Every length clause reads the same way as a result, so the member's KIND
+///   cannot change the sentence.
 ///
-/// Every other class (a scalar's length, range, uniqueness, absence) keeps the
-/// framework's own clause, which quotes the offending value as AWS does.
+/// Every other class (range, uniqueness, absence) keeps the framework's own clause.
 fn clause_for(violation: &Violation) -> String {
     match &violation.kind {
         ViolationKind::EnumValue(allowed) => format!(
@@ -242,7 +243,7 @@ fn clause_for(violation: &Violation) -> String {
             violation.path,
             unanchored(pattern)
         ),
-        _ if is_collection_size(violation) => format!(
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => format!(
             "Value at '{}' failed to satisfy constraint: {}",
             violation.path,
             length_requirement(&violation.kind)
@@ -254,41 +255,12 @@ fn clause_for(violation: &Violation) -> String {
     }
 }
 
-/// Whether this violation's value is the framework's stand-in for a COLLECTION's
-/// SIZE rather than anything the caller sent.
-///
-/// A `@length` failure on a list or a map carries `"<n> items"` / `"<n> entries"`
-/// as its value, because the collection itself is never rendered. That phrase is in
-/// no request, so a clause states the member and the bound without it rather than
-/// quoting a value the caller never submitted — which is also what keeps a
-/// `@sensitive` collection's size out of the response. Only a `@length` failure can
-/// carry such a stand-in, so no other violation's value is second-guessed.
-fn is_collection_size(violation: &Violation) -> bool {
-    if length_requirement(&violation.kind).is_empty() {
-        return false;
-    }
-    let Some(value) = violation.value.as_deref() else {
-        // A length violation this crate's own non-RPC surfaces raise for a
-        // collection carries no value at all, for the reason they say: a
-        // collection is as long as the caller chose, so echoing it would amplify
-        // the request. A `@sensitive` member is not this case — the framework
-        // already words that one without a value.
-        return !violation.sensitive;
-    };
-    let Some((count, unit)) = value.split_once(' ') else {
-        return false;
-    };
-    matches!(unit, "items" | "entries")
-        && !count.is_empty()
-        && count.bytes().all(|byte| byte.is_ascii_digit())
-}
-
 /// The requirement a `@length` violation states, or `""` for a violation of any
 /// other class.
 ///
 /// The bound is the one the framework recorded on the violation, worded as the
-/// framework words it, so a length clause this file states and one it leaves to
-/// [`Violation::message`] cannot drift apart.
+/// framework words it, so the clause this file states for a length violation and the
+/// clause the framework states for every other class cannot drift apart.
 fn length_requirement(kind: &ViolationKind) -> String {
     match kind {
         ViolationKind::MinLength(min) => {

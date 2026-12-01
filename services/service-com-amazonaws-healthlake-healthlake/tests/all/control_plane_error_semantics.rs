@@ -290,8 +290,8 @@ async fn an_enum_refusal_names_the_member_and_the_set_but_not_the_rejected_value
     }
 
     // A positive control, and the boundary of the rule: `R4` is accepted, and a
-    // constraint class that is NOT an enum keeps the AWS framing that quotes the
-    // (length-capped) value — here `DatastoreId`'s modelled 1..32 maximum.
+    // `@length` violation — here `DatastoreId`'s modelled 1..32 maximum — states the
+    // member and the bound it broke, quoting no value either.
     let (id, _) = service
         .create(&json!({ "DatastoreTypeVersion": "R4", "DatastoreName": "accepted" }))
         .await;
@@ -306,11 +306,13 @@ async fn an_enum_refusal_names_the_member_and_the_set_but_not_the_rejected_value
     let message = error_message(&payload);
     assert_eq!(
         message,
-        format!(
-            "1 validation error detected: Value '{too_long}' at 'datastoreId' failed to satisfy \
-             constraint: Member must have length less than or equal to 32"
-        ),
-        "a length violation keeps the framing that quotes the value, got {message:?}"
+        "1 validation error detected: Value at 'datastoreId' failed to satisfy constraint: \
+         Member must have length less than or equal to 32",
+        "a length violation states the member and the bound, got {message:?}"
+    );
+    assert!(
+        !message.contains(&too_long),
+        "a length violation must not echo the rejected value, got {message:?}"
     );
 
     // None of the refused creates minted anything: the accepted one is the only

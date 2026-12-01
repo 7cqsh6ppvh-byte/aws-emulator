@@ -239,8 +239,8 @@ struct ConstraintCase {
     member_path: &'static str,
     /// The requirement clause the `Message` must state.
     requirement: &'static str,
-    /// A prefix of the rejected value the clause must echo, or `None` where the
-    /// constraint class echoes no value at all.
+    /// The rejected value the clause of this row's class must quote, or `None` where
+    /// that class quotes no value at all.
     echoed: Option<String>,
 }
 
@@ -249,15 +249,17 @@ struct ConstraintCase {
 /// the constraint it failed.
 ///
 /// The rows differ along the CONSTRAINT CLASS the model can declare — an enum value
-/// set, a `@pattern`, each end of a `@length`, a `@required` member absent, and a
-/// constraint on an element nested inside a list — across several operations and
-/// members, so the rule is not keyed to the recorded request's shape. Each expected
-/// member path is the lowerCamel spelling of the Smithy member name, as the framework's
-/// own violation paths are built.
+/// set, a `@pattern`, each end of a `@length`, a `@range` maximum, a `@required` member
+/// absent, and a constraint on an element nested inside a list — across several
+/// operations and members, so the rule is not keyed to the recorded request's shape.
+/// Each expected member path is the lowerCamel spelling of the Smithy member name, as
+/// the framework's own violation paths are built.
 ///
-/// The last column is the other half of the rule: the clause ECHOES the rejected value
-/// for every class where the value is the diagnostic, and does NOT for an enum, where
-/// the permitted set is, nor for a `@pattern`, where the pattern is.
+/// The last column is the other half of the rule: a `@length` clause, an enum clause
+/// and a `@pattern` clause quote NO rejected value — the member and the bound, the
+/// permitted set and the pattern are what the caller needs — while a class whose clause
+/// this service does not word itself (a `@range`) keeps the framework's own, which
+/// quotes the value.
 #[tokio::test]
 async fn a_constraint_refusal_names_the_member_and_the_constraint_in_the_modelled_message() {
     let service = HealthLake::new();
@@ -268,13 +270,9 @@ async fn a_constraint_refusal_names_the_member_and_the_constraint_in_the_modelle
     let over_long_id = "0".repeat(33);
     // A tag key one character past `TagKey`'s modelled `@length` max of 128.
     let over_long_tag_key = "k".repeat(129);
-    // A prefix of the over-long name, short enough to survive the framework's 256-character
-    // elision of an echoed value.
-    let elided_name_prefix = "n".repeat(200);
 
-    // Each row breaks exactly one rule the model declares; `echoed` is a PREFIX of the
-    // rejected value, because the framework elides an echoed value at 256 characters so
-    // a request cannot amplify itself into an arbitrarily long response.
+    // Each row breaks exactly one rule the model declares; `echoed` is the value the
+    // clause of that class quotes, or `None` for the classes that quote none.
     let rows: Vec<ConstraintCase> = vec![
         ConstraintCase {
             case: "an enum value outside the declared set",
@@ -298,7 +296,7 @@ async fn a_constraint_refusal_names_the_member_and_the_constraint_in_the_modelle
             request: json!({ "ResourceARN": "", "Tags": [] }),
             member_path: "resourceARN",
             requirement: "Member must have length greater than or equal to 1",
-            echoed: Some(String::new()),
+            echoed: None,
         },
         ConstraintCase {
             case: "a data store id longer than the declared maximum",
@@ -306,7 +304,7 @@ async fn a_constraint_refusal_names_the_member_and_the_constraint_in_the_modelle
             request: json!({ "DatastoreId": &over_long_id }),
             member_path: "datastoreId",
             requirement: "Member must have length less than or equal to 32",
-            echoed: Some(over_long_id.clone()),
+            echoed: None,
         },
         ConstraintCase {
             case: "a name longer than the declared maximum",
@@ -314,7 +312,7 @@ async fn a_constraint_refusal_names_the_member_and_the_constraint_in_the_modelle
             request: json!({ "DatastoreTypeVersion": "R4", "DatastoreName": &over_long_name }),
             member_path: "datastoreName",
             requirement: "Member must have length less than or equal to 256",
-            echoed: Some(elided_name_prefix),
+            echoed: None,
         },
         ConstraintCase {
             case: "a client token outside its declared pattern",
@@ -333,7 +331,15 @@ async fn a_constraint_refusal_names_the_member_and_the_constraint_in_the_modelle
             }),
             member_path: "tags.1.member.key",
             requirement: "Member must have length less than or equal to 128",
-            echoed: Some(over_long_tag_key.clone()),
+            echoed: None,
+        },
+        ConstraintCase {
+            case: "a page size past the declared range maximum",
+            operation: "ListFHIRDatastores",
+            request: json!({ "MaxResults": 501 }),
+            member_path: "maxResults",
+            requirement: "Member must have value less than or equal to 500",
+            echoed: Some("501".to_string()),
         },
         ConstraintCase {
             case: "a required member of a nested element left out",
