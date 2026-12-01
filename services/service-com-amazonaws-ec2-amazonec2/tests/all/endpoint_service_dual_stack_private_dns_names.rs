@@ -7,19 +7,22 @@
 //! the VPC endpoint service"
 //! (`smithy_query(query="doc",shape="ServiceDetail",member="PrivateDnsNames")`), which is
 //! EVERY default public name the service answers on — not the one
-//! `ServiceDetail$PrivateDnsName` reports read twice. A service of the Region's catalog
-//! answers on two: the host under the domain its own name family names, and the SAME host
+//! `ServiceDetail$PrivateDnsName` reports read twice. One service becomes several names two
+//! ways: the DOMAIN — the host under the domain its own name family names, and the SAME host
 //! under the dual-stack `api.aws` domain Amazon Web Services serves its APIs on over both
-//! address families. A service whose name family is already the `api.aws` one answers on that
-//! host once, there being no second domain for it, and a service that publishes no default
-//! public name at all — a gateway-only service, or one published with no private DNS —
-//! reports neither member.
+//! address families, a service whose family is already the `api.aws` one having the one domain
+//! — and the FIPS endpoint, which a service answers at `<service>-fips.<region>.<domain>`
+//! beside its plain name, on each of those domains, unless its own name IS that endpoint's
+//! already. A service that publishes no default public name at all — a gateway-only service,
+//! or one published with no private DNS — reports neither member.
 //!
 //! The rows span what the rule generalises over: a plain label, a DOTTED label whose host form
-//! is its components reversed, a label reachable both through a gateway and through an
-//! interface endpoint, a gateway-only one, one published with no private DNS at all, and the
-//! two families named under the `aws.api` / `api.aws` labels — each asked about in two Regions
-//! of different naming, so nothing about the answer is tied to one Region or one service.
+//! is its components reversed (and whose FIPS name carries `-fips` on the service component
+//! next to the Region), a label reachable both through a gateway and through an interface
+//! endpoint, a gateway-only one, one published with no private DNS at all, a label that is
+//! itself a FIPS endpoint's, and the two families named under the `aws.api` / `api.aws` labels
+//! — each asked about in two Regions of different naming, so nothing about the answer is tied
+//! to one Region or one service.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -43,22 +46,27 @@ struct Case {
     /// The DNS host form of its label — the label's dotted components in reverse order — or
     /// `None` for a service that publishes no default public name at all.
     dns_host: Option<&'static str>,
+    /// The host form of its FIPS endpoint, or `None` when the host above IS that endpoint's.
+    fips_host: Option<&'static str>,
     /// The domain its own name family names.
     family_domain: &'static str,
 }
 
 /// The services under test.
-const CASES: [Case; 7] = [
+const CASES: [Case; 8] = [
     Case {
         service_name: "com.amazonaws.{region}.logs",
         dns_host: Some("logs"),
+        fips_host: Some("logs-fips"),
         family_domain: SERVICE_DOMAIN,
     },
     // A dotted label: `com.amazonaws.<region>.ecr.dkr` is the service reached at
-    // `dkr.ecr.<region>.…`.
+    // `dkr.ecr.<region>.…`, and its FIPS endpoint at `dkr.ecr-fips.<region>.…` — the suffix
+    // goes on the SERVICE component, the one next to the Region.
     Case {
         service_name: "com.amazonaws.{region}.ecr.dkr",
         dns_host: Some("dkr.ecr"),
+        fips_host: Some("dkr.ecr-fips"),
         family_domain: SERVICE_DOMAIN,
     },
     // Reachable both ways: only the INTERFACE endpoint service of the label has a private
@@ -66,28 +74,42 @@ const CASES: [Case; 7] = [
     Case {
         service_name: "com.amazonaws.{region}.s3",
         dns_host: Some("s3"),
+        fips_host: Some("s3-fips"),
         family_domain: SERVICE_DOMAIN,
     },
     // Gateway only: reached through a prefix list in a route table, with no name to assign.
     Case {
         service_name: "com.amazonaws.{region}.dynamodb",
         dns_host: None,
+        fips_host: None,
         family_domain: SERVICE_DOMAIN,
     },
     // An interface service published with NO private DNS at all.
     Case {
         service_name: "com.amazonaws.{region}.iot.data",
         dns_host: None,
+        fips_host: None,
+        family_domain: SERVICE_DOMAIN,
+    },
+    // A label that is itself a FIPS endpoint's: there is no `-fips-fips` name beside it.
+    Case {
+        service_name: "com.amazonaws.{region}.kms-fips",
+        dns_host: Some("kms-fips"),
+        fips_host: None,
         family_domain: SERVICE_DOMAIN,
     },
     Case {
         service_name: "api.aws.{region}.cassandra-streams",
         dns_host: Some("cassandra-streams"),
+        fips_host: Some("cassandra-streams-fips"),
         family_domain: DUAL_STACK_DOMAIN,
     },
     Case {
         service_name: "aws.api.{region}.emr-service-cell01",
         dns_host: Some("emr-service-cell01"),
+        // The Amazon EMR session service cell answers no FIPS endpoint, so the one name is
+        // the one it publishes.
+        fips_host: None,
         family_domain: DUAL_STACK_DOMAIN,
     },
 ];
@@ -95,14 +117,22 @@ const CASES: [Case; 7] = [
 /// The Regions the table is driven in.
 const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
-/// The names the service of `case` must report as assigned to it, in order.
+/// The names the service of `case` must report as assigned to it, in order: each host's own
+/// family domain ahead of its dual-stack one, and the plain host's names ahead of the FIPS
+/// endpoint's.
 fn expected_names(case: Case, region: &str) -> Vec<String> {
     let Some(host) = case.dns_host else {
         return Vec::new();
     };
-    let mut names = vec![format!("{host}.{region}.{}", case.family_domain)];
+    let mut domains = vec![case.family_domain];
     if case.family_domain != DUAL_STACK_DOMAIN {
-        names.push(format!("{host}.{region}.{DUAL_STACK_DOMAIN}"));
+        domains.push(DUAL_STACK_DOMAIN);
+    }
+    let mut names = Vec::new();
+    for host in [Some(host), case.fips_host].into_iter().flatten() {
+        for domain in &domains {
+            names.push(format!("{host}.{region}.{domain}"));
+        }
     }
     names
 }

@@ -411,13 +411,13 @@ async fn the_subnets_an_endpoint_serves_follow_the_additions_and_removals() {
         );
         // "(Interface endpoint) The DNS entries for the endpoint" (`DnsEntries`): the
         // endpoint's regional name plus one per zone it is served in, and the service's own
-        // default public names beside them — its public regional name and that name's
-        // dual-stack `api.aws` sibling — for the private hosted zones this endpoint
-        // associates.
+        // default public names beside them — its public regional name, that name's dual-stack
+        // `api.aws` sibling and the two names its FIPS endpoint answers on — for the private
+        // hosted zones this endpoint associates.
         let dns_names = set_members(case, &described, "dnsEntrySet", "dnsName");
         assert_eq!(
             dns_names.len(),
-            expected.len() + 3,
+            expected.len() + 5,
             "case {case:?}: expected the service's names, the regional name and one per zone, \
              got {dns_names:?}"
         );
@@ -426,7 +426,9 @@ async fn the_subnets_an_endpoint_serves_follow_the_additions_and_removals() {
                 .iter()
                 .all(|name| name.starts_with(&format!("{endpoint_id}-"))
                     || name == &format!("logs.{REGION}.amazonaws.com")
-                    || name == &format!("logs.{REGION}.api.aws")),
+                    || name == &format!("logs.{REGION}.api.aws")
+                    || name == &format!("logs-fips.{REGION}.amazonaws.com")
+                    || name == &format!("logs-fips.{REGION}.api.aws")),
             "case {case:?}: expected every name to be the endpoint's own or the service's, \
              got {dns_names:?}"
         );

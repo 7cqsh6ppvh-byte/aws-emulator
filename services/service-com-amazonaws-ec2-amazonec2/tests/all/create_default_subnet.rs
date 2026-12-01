@@ -445,7 +445,8 @@ async fn each_zone_gets_its_own_block_back() {
 // ---------------------------------------------------------------------------
 
 /// The rule: "you can have only one default subnet per Availability Zone", so a zone that still
-/// has its own is refused and nothing is written — whether or not anything had read that
+/// has its own is refused — with the id of the subnet that owns the zone and the zone's name —
+/// and no subnet of the request's own is written, whether or not anything had read that
 /// Region's network before, because the network has been owed since the account existed rather
 /// than since the first read.
 ///
@@ -501,28 +502,55 @@ async fn create_default_subnet_refuses_a_zone_that_already_has_one() {
             DEFAULT_SUBNET_ALREADY_EXISTS,
             "case {case:?}: expected {DEFAULT_SUBNET_ALREADY_EXISTS}, got {body}"
         );
+
+        // The default subnet the refusal was about is the one the zone reports: the Region's
+        // ambient network is the one the account has been owed since it existed, and that
+        // network has a default subnet in this zone.
+        let vpc_id = default_vpc(case, &router, region, &engine).await;
+        let held = default_subnet_of_zone(case, &router, region, &vpc_id, &zone.0).await;
+        let (subnet_id, _) = held.unwrap_or_else(|| {
+            panic!("case {case:?}: the zone the refusal named must hold its default subnet")
+        });
+        // The refusal names THAT subnet — the id a caller recovers the existing default subnet
+        // from — and the zone it asked about.
         assert_eq!(
             error_message(&body),
-            format!(
-                "A default subnet already exists in availability zone {zone_name}.",
-                zone_name = zone.0
-            ),
-            "case {case:?}: expected the refusal to name the zone it is about, got {body}"
+            format!("'{subnet_id}' is already the default subnet in {zone_name}.", zone_name = zone.0),
+            "case {case:?}: expected the refusal to name the subnet that owns the zone, got \
+             {body}"
+        );
+
+        // A refused create writes no subnet of its own. All it may materialise is the ambient
+        // default network the account has held in the Region since it existed, which the reads
+        // above materialise too — so once that network is there, refusing again writes
+        // nothing at all and answers the same sentence.
+        let materialised = held_subnets(&engine);
+        assert!(
+            materialised >= before,
+            "case {case:?}: the ambient network cannot shrink, it held {before} subnets and \
+             now holds {materialised}"
+        );
+        let (status, again) = call(
+            &router,
+            region,
+            "CreateDefaultSubnet",
+            &zone_param(by, &zone),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 again, got {status} with body {again}"
+        );
+        assert_eq!(
+            error_message(&again),
+            error_message(&body),
+            "case {case:?}: the refusal is the same sentence however often it is asked for, \
+             got {again}"
         );
         assert_eq!(
             held_subnets(&engine),
-            before,
-            "case {case:?}: a refused create must write nothing, it held {before} subnets"
-        );
-
-        // And the default subnet the refusal was about is the one the zone reports: a read of
-        // the Region materialises the network the account has been owed, and that network has
-        // a default subnet in this zone.
-        let vpc_id = default_vpc(case, &router, region, &engine).await;
-        let held = default_subnet_of_zone(case, &router, region, &vpc_id, &zone.0).await;
-        assert!(
-            held.is_some(),
-            "case {case:?}: the zone the refusal named must hold its default subnet"
+            materialised,
+            "case {case:?}: a refused create must write nothing, it held {materialised} subnets"
         );
     }
 }

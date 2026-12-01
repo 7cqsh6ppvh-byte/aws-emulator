@@ -2853,13 +2853,16 @@ pub(super) struct EndpointServiceOffering {
     pub(super) policy: bool,
     /// Whether the service publishes a default public DNS name.
     pub(super) private_dns: bool,
+    /// Whether the service answers a FIPS endpoint beside its plain one, which is a name it
+    /// publishes ([`published_private_dns_names`]).
+    pub(super) fips: bool,
 }
 
-/// What a published service offers unless the catalogue says otherwise: an endpoint policy and
-/// a default public DNS name, which is what the PrivateLink guide describes for the services it
-/// lists.
+/// What a published service offers unless the catalogue says otherwise: an endpoint policy, a
+/// default public DNS name and a FIPS endpoint, which is what the PrivateLink guide describes
+/// for the services it lists.
 pub(super) const OFFERS_POLICY_AND_PRIVATE_DNS: EndpointServiceOffering =
-    EndpointServiceOffering { policy: true, private_dns: true };
+    EndpointServiceOffering { policy: true, private_dns: true, fips: true };
 
 /// The published services whose offering is NOT [`OFFERS_POLICY_AND_PRIVATE_DNS`], by the label
 /// they sit under in a Region ([`AwsEndpointService::label`]).
@@ -2871,16 +2874,23 @@ pub(super) const OFFERS_POLICY_AND_PRIVATE_DNS: EndpointServiceOffering =
 /// service is another: a recorded `DescribeVpcEndpointServices` reports it with
 /// `VpcEndpointPolicySupported` false — the streaming data plane carries sessions rather than
 /// API calls, so there is no request for a policy to allow or deny — which is why a custom
-/// endpoint policy on an endpoint to it is refused. A label this table does not name keeps the
-/// default, so this is the one place a service's offering differs from it.
+/// endpoint policy on an endpoint to it is refused. The Amazon EMR session service cell is a
+/// third: a recorded `DescribeVpcEndpointServices` reports it with the ONE private DNS name it
+/// publishes, there being no FIPS endpoint of that cell to answer a second one. A label this
+/// table does not name keeps the default, so this is the one place a service's offering differs
+/// from it.
 pub(super) const ENDPOINT_SERVICE_OFFERINGS: &[(&str, EndpointServiceOffering)] = &[
     (
         "appstream.streaming",
-        EndpointServiceOffering { policy: false, private_dns: true },
+        EndpointServiceOffering { policy: false, private_dns: true, fips: true },
+    ),
+    (
+        "emr-service-cell01",
+        EndpointServiceOffering { policy: true, private_dns: true, fips: false },
     ),
     (
         "iot.data",
-        EndpointServiceOffering { policy: false, private_dns: false },
+        EndpointServiceOffering { policy: false, private_dns: false, fips: false },
     ),
 ];
 
@@ -3172,6 +3182,11 @@ pub struct EndpointServiceRecord {
     /// "The private DNS name for the service" (`ServiceDetail$PrivateDnsName`), or `None` for
     /// a service that has none.
     pub private_dns_name: Option<String>,
+    /// "The private DNS names assigned to the VPC endpoint service"
+    /// (`ServiceDetail$PrivateDnsNames`) — every name the service answers its API on, which is
+    /// the set [`published_private_dns_names`] derives for the name above; empty for a service
+    /// that publishes none.
+    pub private_dns_names: Vec<String>,
     /// "Indicates whether the service supports endpoint policies"
     /// (`ServiceDetail$VpcEndpointPolicySupported`).
     pub vpc_endpoint_policy_supported: bool,
@@ -3233,16 +3248,14 @@ impl EndpointServiceRecord {
             base_endpoint_dns_names: Some(self.base_endpoint_dns_names.clone()),
             private_dns_name: self.private_dns_name.clone(),
             // "The private DNS names assigned to the VPC endpoint service"
-            // (`ServiceDetail$PrivateDnsNames`): every name the service publishes for the one
-            // default public DNS name above ([`published_private_dns_names`]) — a service
-            // under `<host>.<region>.amazonaws.com` answers the same API on its dual-stack
-            // `<host>.<region>.api.aws` name — so a service with none reports neither rather
+            // (`ServiceDetail$PrivateDnsNames`): every name this service answers its API on,
+            // which the record carries — so a service with none reports neither member rather
             // than an empty list beside an absent name.
-            private_dns_names: self.private_dns_name.as_deref().map(|private_dns_name| {
-                published_private_dns_names(private_dns_name)
-                    .into_iter()
+            private_dns_names: (!self.private_dns_names.is_empty()).then(|| {
+                self.private_dns_names
+                    .iter()
                     .map(|private_dns_name| PrivateDnsDetails {
-                        private_dns_name: Some(private_dns_name),
+                        private_dns_name: Some(private_dns_name.clone()),
                     })
                     .collect()
             }),
@@ -3313,6 +3326,25 @@ pub fn endpoint_services_in_region(region: &str) -> Vec<EndpointServiceRecord> {
         // is a different member (`ServiceDetail$PrivateDnsName`), so it is reported there and
         // not here.
         let base_endpoint_dns_names = vec![format!("{dns_label}.{region}.{ENDPOINT_DNS_SUFFIX}")];
+        // "The default public DNS name for the service for the Region (for example,
+        // kinesis.us-east-1.amazonaws.com)" (`CreateVpcEndpointRequest$PrivateDnsEnabled`),
+        // which is the name a private hosted zone resolves inside the VPC — so only an
+        // interface endpoint has one, a private hosted zone being an interface endpoint's
+        // option. Its host sits under the service's own SCOPE, the one its NAME carries, a
+        // service name being the reverse-domain spelling of the host it answers on: a service
+        // Amazon Web Services answers from a single global estate
+        // ([`GLOBAL_ENDPOINT_SERVICE_SCOPE`]) publishes that one name rather than a name per
+        // Region.
+        let private_dns_name = (interface && offering.private_dns)
+            .then(|| format!("{dns_label}.{scope}.{public_dns_suffix}"));
+        // Every name that one default public name is answered on
+        // ([`published_private_dns_names`]), which is what the service is reported as having
+        // assigned and what an endpoint to it intercepts.
+        let private_dns_names = private_dns_name
+            .as_deref()
+            .map_or_else(Vec::new, |private_dns_name| {
+                published_private_dns_names(private_dns_name, offering.fips)
+            });
         EndpointServiceRecord {
             service_id: endpoint_service_id(&service_name, service_type),
             service_name,
@@ -3325,13 +3357,8 @@ pub fn endpoint_services_in_region(region: &str) -> Vec<EndpointServiceRecord> {
                 .collect(),
             availability_zone_ids: zones.iter().map(|zone| zone.zone_id.clone()).collect(),
             base_endpoint_dns_names,
-            // "The default public DNS name for the service for the Region (for example,
-            // kinesis.us-east-1.amazonaws.com)" (`CreateVpcEndpointRequest$PrivateDnsEnabled`),
-            // which is the name a private hosted zone resolves inside the VPC — so only an
-            // interface endpoint has one, a private hosted zone being an interface
-            // endpoint's option.
-            private_dns_name: (interface && offering.private_dns)
-                .then(|| format!("{dns_label}.{region}.{public_dns_suffix}")),
+            private_dns_name,
+            private_dns_names,
             // "(Interface and gateway endpoints) A policy to attach to the endpoint that
             // controls access to the service" (`CreateVpcEndpointRequest$PolicyDocument`):
             // both kinds of endpoint to a service of this catalog take one, unless the service
@@ -3701,45 +3728,114 @@ pub fn endpoint_service_private_dns_name(
 /// resolves inside the VPC, in the order an endpoint to it reports them.
 ///
 /// "The private hosted zone contains a record set for the default public DNS name for the
-/// service for the Region" (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — the name
-/// [`endpoint_service_private_dns_name`] reports — and a service Amazon Web Services publishes
-/// under `<host>.<region>.amazonaws.com` answers the same API on its dual-stack name
-/// `<host>.<region>.api.aws` ([`API_SERVICE_DNS_SUFFIX`], the domain this workspace serves such
-/// a host under), so private DNS for that service intercepts both and an endpoint to it reports
-/// a DNS entry for each. A service whose name is already under that domain, and one whose
-/// private name is its OWNER's rather than Amazon Web Services' own, publishes the one name it
-/// publishes.
+/// service for the Region" (`CreateVpcEndpointRequest$PrivateDnsEnabled`) — and a service
+/// answers that API on every name it publishes ([`published_private_dns_names`]), so private
+/// DNS for it intercepts each and an endpoint to it reports a DNS entry per name. Read off the
+/// endpoint service's own record ([`EndpointServiceRecord::private_dns_names`]), from the same
+/// two sources and in the same order as [`endpoint_service_private_dns_name`], so the names an
+/// endpoint intercepts are the ones `DescribeVpcEndpointServices` reports for that service.
 ///
 /// Empty for a service that publishes no private DNS name at all, which is what makes
-/// `PrivateDnsEnabled` unavailable for it.
+/// `PrivateDnsEnabled` unavailable for it, and for a name this service holds no catalogue entry
+/// for.
 pub fn endpoint_service_private_dns_names(
     store: &ComAmazonawsEc2Amazonec2State,
     service_name: &str,
 ) -> Vec<String> {
-    let Some(private_dns_name) = endpoint_service_private_dns_name(store, service_name) else {
+    let Some(parsed) = parse_endpoint_service_name(service_name) else {
         return Vec::new();
     };
-    published_private_dns_names(&private_dns_name)
+    if let Some(service) = store
+        .vpc_endpoint_services
+        .values()
+        .filter_map(account_endpoint_service_record)
+        .find(|service| service.service_name == service_name)
+    {
+        return service.private_dns_names;
+    }
+    endpoint_services_in_region(&parsed.region)
+        .into_iter()
+        .filter(|service| service.service_name == service_name)
+        .find(|service| !service.private_dns_names.is_empty())
+        .map_or_else(Vec::new, |service| service.private_dns_names)
 }
+
+/// What Amazon Web Services appends to the SERVICE component of a host to name that service's
+/// FIPS endpoint: a service that has one answers it at `<service>-fips.<region>.<domain>`
+/// beside `<service>.<region>.<domain>` (Amazon Web Services General Reference, "FIPS
+/// endpoints"), the pair of names one service publishes.
+pub const FIPS_ENDPOINT_LABEL_SUFFIX: &str = "-fips";
 
 /// Every name private DNS resolves for a service whose default public DNS name is
 /// `private_dns_name`, in the order an endpoint to it and the service catalog both report
 /// them.
 ///
-/// A service Amazon Web Services publishes under `<host>.<region>.amazonaws.com` answers the
-/// same API on its dual-stack name `<host>.<region>.api.aws`
-/// ([`API_SERVICE_DNS_SUFFIX`]), so BOTH names are the service's own: the catalog reports
-/// them under `ServiceDetail$PrivateDnsNames` and an endpoint with private DNS on intercepts
-/// each. A name already under that domain, or one an OWNER published for a service of its
-/// own, is the one name there is. The ONE derivation of that set, so the service catalog and
-/// the endpoint cannot disagree about which names a service publishes.
-pub fn published_private_dns_names(private_dns_name: &str) -> Vec<String> {
-    let dual_stack = private_dns_name
-        .strip_suffix(SERVICE_DNS_SUFFIX)
-        .map(|host| format!("{host}{API_SERVICE_DNS_SUFFIX}"));
-    ::std::iter::once(private_dns_name.to_string())
-        .chain(dual_stack)
-        .collect()
+/// A service Amazon Web Services publishes answers the same API on every name it publishes,
+/// and there are two ways one name becomes several:
+///
+/// * the DOMAIN — a service under `<host>.<scope>.amazonaws.com` answers it on its dual-stack
+///   name `<host>.<scope>.api.aws` ([`API_SERVICE_DNS_SUFFIX`]) too, while a service whose own
+///   name is already under that domain has the one domain;
+/// * the FIPS endpoint — a service that answers one answers it at
+///   `<service>-fips.<scope>.<domain>` ([`FIPS_ENDPOINT_LABEL_SUFFIX`]) beside its plain name,
+///   on each domain above. `fips_endpoint` is whether the service has one
+///   ([`EndpointServiceOffering`]), and a name that IS such an endpoint's publishes no second
+///   one.
+///
+/// So the set is every (name, domain) pair, the plain name's domains first and each name's own
+/// domain ahead of its dual-stack one. The catalog reports them under
+/// `ServiceDetail$PrivateDnsNames` and an endpoint with private DNS on intercepts each — this
+/// is the ONE derivation of that set, so the service catalog and the endpoint cannot disagree
+/// about which names a service publishes.
+///
+/// A name an OWNER published for a service of its own sits under neither domain, and is the one
+/// name there is: nothing here says what else that owner serves.
+pub fn published_private_dns_names(private_dns_name: &str, fips_endpoint: bool) -> Vec<String> {
+    // The name read as the host-and-scope part it opens with and the Amazon Web Services
+    // domain it sits under, which is what decides both of the questions above.
+    let Some((host, suffix)) = [SERVICE_DNS_SUFFIX, API_SERVICE_DNS_SUFFIX]
+        .into_iter()
+        .find_map(|suffix| {
+            private_dns_name
+                .strip_suffix(suffix)
+                .and_then(|head| head.strip_suffix('.'))
+                .map(|head| (head, suffix))
+        })
+    else {
+        return vec![private_dns_name.to_string()];
+    };
+    let domains: &[&str] = if suffix == SERVICE_DNS_SUFFIX {
+        &[SERVICE_DNS_SUFFIX, API_SERVICE_DNS_SUFFIX]
+    } else {
+        &[API_SERVICE_DNS_SUFFIX]
+    };
+    let fips = fips_endpoint.then(|| fips_endpoint_host(host)).flatten();
+    let mut names = Vec::with_capacity(domains.len() * 2);
+    for host in ::std::iter::once(host.to_string()).chain(fips) {
+        for domain in domains {
+            names.push(format!("{host}.{domain}"));
+        }
+    }
+    names
+}
+
+/// The host-and-scope part of the FIPS endpoint of the service `host` names, or `None` when
+/// `host` already names that endpoint.
+///
+/// `host` is `<service>.<scope>`, the service component being the one NEXT TO the scope:
+/// `-fips` is appended to that component, so `dkr.ecr.<region>` — the host form of
+/// `com.amazonaws.<region>.ecr.dkr` ([`endpoint_service_dns_label`]) — names its FIPS endpoint
+/// at `dkr.ecr-fips.<region>`, which is how Amazon Web Services spells the FIPS endpoint of a
+/// service whose host carries a label ahead of it.
+fn fips_endpoint_host(host: &str) -> Option<String> {
+    let labels: Vec<&str> = host.split('.').collect();
+    let service = labels.len().checked_sub(2)?;
+    if labels[service].ends_with(FIPS_ENDPOINT_LABEL_SUFFIX) {
+        return None;
+    }
+    let mut fips: Vec<String> = labels.iter().map(|label| (*label).to_string()).collect();
+    fips[service].push_str(FIPS_ENDPOINT_LABEL_SUFFIX);
+    Some(fips.join("."))
 }
 
 /// Whether an endpoint to the service called `service_name` takes an endpoint POLICY, or `None`
@@ -3954,6 +4050,14 @@ pub fn account_endpoint_service_record(
             .clone()
             .unwrap_or_default(),
         private_dns_name: configuration.private_dns_name.clone(),
+        // The name an OWNER assigned its own service is the one name it publishes: nothing
+        // here says what else that owner serves ([`published_private_dns_names`]).
+        private_dns_names: configuration
+            .private_dns_name
+            .as_deref()
+            .map_or_else(Vec::new, |private_dns_name| {
+                published_private_dns_names(private_dns_name, false)
+            }),
         // "You can create an endpoint policy for interface endpoints to Amazon Web Services
         // services" (the PrivateLink User Guide's endpoint policies): a service another account
         // offers is not one of them, so an endpoint to it carries no policy.

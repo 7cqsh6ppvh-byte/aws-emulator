@@ -88,17 +88,19 @@ pub fn invalid_availability_zone<E>(
 pub const DEFAULT_SUBNET_ALREADY_EXISTS: &str = "DefaultSubnetAlreadyExistsInAvailabilityZone";
 
 /// Refuse a second default subnet in one Availability Zone: HTTP 400
-/// [`DEFAULT_SUBNET_ALREADY_EXISTS`].
+/// [`DEFAULT_SUBNET_ALREADY_EXISTS`], naming the subnet that already owns the zone and the
+/// zone itself.
 ///
 /// "You can have only one default subnet per Availability Zone" (`CreateDefaultSubnet`), so
-/// the second request for one is refused rather than served another subnet. The sentence names
-/// the zone the request asked about — the one value the caller has to change — and not the
-/// subnet already there, which is state of the account the caller did not ask about.
-pub fn default_subnet_already_exists<E>(zone_name: &str) -> Scaffolded<E> {
+/// the second request for one is refused rather than served another subnet. The sentence
+/// quotes the id of the subnet already marked `DefaultForAz` in that zone — read from this
+/// service's own subnet state, which is how a caller recovers the existing default subnet from
+/// the refusal — followed by the zone the request named.
+pub fn default_subnet_already_exists<E>(subnet_id: &str, zone_name: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         DEFAULT_SUBNET_ALREADY_EXISTS,
         400,
-        format!("A default subnet already exists in availability zone {zone_name}."),
+        format!("'{subnet_id}' is already the default subnet in {zone_name}."),
     )
 }
 

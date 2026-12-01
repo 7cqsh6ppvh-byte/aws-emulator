@@ -360,15 +360,18 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
                 );
                 // "The private DNS names assigned to the VPC endpoint service"
                 // (`ServiceDetail$PrivateDnsNames`) carries every name the service answers the
-                // API on: the default public one above, and — a name under
-                // `<host>.<region>.amazonaws.com` answering the same API on its dual-stack
-                // name — `<host>.<region>.api.aws` beside it.
+                // API on: the default public one above, the dual-stack `<host>.<region>.api.aws`
+                // name of a service under `<host>.<region>.amazonaws.com`, and the name the
+                // service's FIPS endpoint answers on (`<service>-fips`) in each of those
+                // domains.
                 let expected_published: Vec<String> = expected_private
                     .iter()
                     .flat_map(|private| {
                         vec![
                             private.clone(),
                             format!("{}.{region}.api.aws", row.dns_host),
+                            format!("{}-fips.{region}.amazonaws.com", row.dns_host),
+                            format!("{}-fips.{region}.api.aws", row.dns_host),
                         ]
                     })
                     .collect();

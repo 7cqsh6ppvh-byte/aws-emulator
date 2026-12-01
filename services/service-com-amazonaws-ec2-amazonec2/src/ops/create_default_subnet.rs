@@ -234,20 +234,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "You can have only one default subnet per Availability Zone"
         // (`CreateDefaultSubnet`), so a zone that still has its own is refused rather than
-        // given a second subnet. A Region whose ambient network has not been MATERIALISED yet
-        // owes every one of its zones a default subnet — "when we create a default VPC, we
-        // create a default subnet in each Availability Zone in the Region" (Amazon VPC User
-        // Guide, "Default VPCs"), and the account has held that network since it existed — so
-        // the question is answered off the Region's index rather than by writing the network
-        // first: every refusal here writes nothing.
+        // given a second subnet — and the refusal names that subnet, which is the account's
+        // own state and therefore has to exist before it can be named. A Region whose ambient
+        // network has not been MATERIALISED yet owes every one of its zones a default subnet —
+        // "when we create a default VPC, we create a default subnet in each Availability Zone
+        // in the Region" (Amazon VPC User Guide, "Default VPCs"), and the account has held
+        // that network since it existed — so it is materialised here, exactly as a read of the
+        // Region's subnets materialises it, before the zone is looked at. Nothing BEYOND that
+        // owed network is written on any path that refuses below.
+        store.ensure_default_network(&region);
         let Some(vpc_id) = store.default_vpc_id(&region) else {
-            return Err(state::default_subnet_already_exists(&zone.zone_name));
+            return Err(state::subnet_limit_exceeded());
         };
-        if store
-            .default_subnet_in_zone(&vpc_id, &zone.zone_name)
-            .is_some()
-        {
-            return Err(state::default_subnet_already_exists(&zone.zone_name));
+        if let Some(existing) = store.default_subnet_in_zone(&vpc_id, &zone.zone_name) {
+            return Err(state::default_subnet_already_exists(
+                &existing,
+                &zone.zone_name,
+            ));
         }
 
         // "A default subnet with a size /20 IPv4 CIDR block in the specified Availability

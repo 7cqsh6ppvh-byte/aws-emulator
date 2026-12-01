@@ -343,14 +343,15 @@ async fn each_endpoint_type_is_created_persisted_and_read_back() {
         );
         // "(Interface endpoint) The DNS entries for the endpoint" (`DnsEntries`): the
         // regional name plus one per zone, the service's own default public names beside them
-        // — its public regional name and that name's dual-stack `api.aws` sibling — when the
-        // endpoint associates a private hosted zone for them, which an interface endpoint to a
-        // service that publishes them does by default, and nothing at all for the other types.
+        // — its public regional name, that name's dual-stack `api.aws` sibling and the two
+        // names its FIPS endpoint answers on — when the endpoint associates a private hosted
+        // zone for them, which an interface endpoint to a service that publishes them does by
+        // default, and nothing at all for the other types.
         let dns_names = set_members(case, &body, "dnsEntrySet", "dnsName");
         let publishes_private_name = row.service_name.starts_with("com.amazonaws.")
             && !row.service_name.starts_with("com.amazonaws.vpce.");
         let expected_names = if row.reported_type == "Interface" {
-            subnets.len() + 1 + if publishes_private_name { 2 } else { 0 }
+            subnets.len() + 1 + if publishes_private_name { 4 } else { 0 }
         } else {
             0
         };
@@ -1221,16 +1222,18 @@ struct DnsCase {
     /// The names the SERVICE publishes, which the endpoint's private hosted zones answer:
     /// empty for a service that publishes none, so such an endpoint answers only on its own
     /// names. Each row's names are the ones `DescribeVpcEndpointServices` reports for that
-    /// service (`ServiceDetail$PrivateDnsName`) plus, for a name under `amazonaws.com`, that
-    /// name's dual-stack `api.aws` sibling.
+    /// service (`ServiceDetail$PrivateDnsNames`): its default public name
+    /// (`ServiceDetail$PrivateDnsName`), that name's dual-stack `api.aws` sibling for a name
+    /// under `amazonaws.com`, and the name the service's FIPS endpoint answers on in each of
+    /// those domains.
     private_dns_names: &'static [&'static str],
 }
 
 /// The rows: a one-component service label, a two-component one (whose host form reverses
 /// it), a service published under the `api.aws` label — whose public name is already in that
-/// domain, so it publishes the one name — and a service that publishes no private DNS name at
-/// all. Two of them are served in one zone and one in two, since the zonal names are one per
-/// zone.
+/// domain, so it publishes names in the one domain — and a service that publishes no private
+/// DNS name at all. Two of them are served in one zone and one in two, since the zonal names
+/// are one per zone.
 fn dns_cases() -> Vec<DnsCase> {
     vec![
         DnsCase {
@@ -1238,7 +1241,12 @@ fn dns_cases() -> Vec<DnsCase> {
             service_name: "com.amazonaws.us-east-1.logs",
             dns_host: "logs",
             subnets: 1,
-            private_dns_names: &["logs.us-east-1.amazonaws.com", "logs.us-east-1.api.aws"],
+            private_dns_names: &[
+                "logs.us-east-1.amazonaws.com",
+                "logs.us-east-1.api.aws",
+                "logs-fips.us-east-1.amazonaws.com",
+                "logs-fips.us-east-1.api.aws",
+            ],
         },
         DnsCase {
             case: "a two-component service label in two subnets",
@@ -1248,6 +1256,8 @@ fn dns_cases() -> Vec<DnsCase> {
             private_dns_names: &[
                 "dkr.ecr.us-east-1.amazonaws.com",
                 "dkr.ecr.us-east-1.api.aws",
+                "dkr.ecr-fips.us-east-1.amazonaws.com",
+                "dkr.ecr-fips.us-east-1.api.aws",
             ],
         },
         DnsCase {
@@ -1255,7 +1265,10 @@ fn dns_cases() -> Vec<DnsCase> {
             service_name: "api.aws.us-east-1.cassandra-streams",
             dns_host: "cassandra-streams",
             subnets: 1,
-            private_dns_names: &["cassandra-streams.us-east-1.api.aws"],
+            private_dns_names: &[
+                "cassandra-streams.us-east-1.api.aws",
+                "cassandra-streams-fips.us-east-1.api.aws",
+            ],
         },
         DnsCase {
             case: "a service that publishes no private DNS name",
