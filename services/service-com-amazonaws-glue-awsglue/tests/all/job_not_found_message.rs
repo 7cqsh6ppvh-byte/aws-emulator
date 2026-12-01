@@ -17,14 +17,17 @@
 //! The recorded case — one `GetJob` for a name whose job a `DeleteJob` had just removed —
 //! is ONE row of the tables below. The rows differ along the requested name's value,
 //! length, casing and character set, along WHICH operation resolves the name (a read, an
-//! update, a run listing, a batch's per-run detail and a trigger's action), and along HOW
+//! update, a run listing and a trigger's action), and along HOW
 //! the name came to hold no job (never created, created then deleted, or held only by
 //! another Region's endpoint).
 //!
-//! `GetJobRun` is the one job operation that does NOT report this sentence: it addresses a
-//! RUN by the (job name, run id) pair, so an absent job is its RUN miss, which
+//! `GetJobRun` and `BatchStopJobRun` are the job operations that do NOT report this
+//! sentence: both address a RUN by the (job name, run id) pair, so an absent job leaves the
+//! pair unresolved and each reports its own run miss — the read's refusal, which
 //! [`a_run_read_of_an_absent_job_is_the_run_miss`] pins here and
-//! [`crate::job_run_miss_message`] pins for a job that exists. The bookmark surface
+//! [`crate::job_run_miss_message`] pins for a job that exists, and the batch's per-entry
+//! sentence, which [`a_batch_stop_of_an_absent_job_is_the_batch_run_miss`] pins here beside
+//! [`crate::batch_entry_refusal_wording`]. The bookmark surface
 //! (`GetJobBookmark`, `ResetJobBookmark`) is outside this rule for the same reason: it
 //! addresses a job's CONTINUATION point rather than the definition, so a name holding no
 //! job is its continuation miss, pinned in [`crate::job_bookmarks`].
@@ -37,7 +40,10 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::JOB_RUN_ID_PREFIX;
 
-use crate::error_messages::{assert_refusal, assert_withholds, JOB_RUN_NOT_FOUND_MESSAGE};
+use crate::error_messages::{
+    assert_refusal, assert_withholds, BATCH_STOP_JOB_RUN_NOT_FOUND_MESSAGE,
+    JOB_RUN_NOT_FOUND_MESSAGE,
+};
 use crate::wire::{call, call_in_region, emulator, error_code, error_message, ok, ERROR_DETAIL_TAG};
 
 /// The refusal every job-definition miss answers with: fixed text, trailing period
@@ -281,17 +287,20 @@ async fn the_sentence_is_the_same_however_the_name_misses() {
     );
 }
 
-/// The same sentence is what a job miss reads as where it is NOT the top-level error: the
-/// per-run `ErrorDetail` of a batch stop addressed to a job nothing holds, and the
-/// `EntityNotFoundException` of a trigger create whose action would run such a job.
+/// A batch stop addressed to a job nothing holds reports the BATCH's own run miss per named
+/// run, not the job-definition sentence: the stop addresses runs by the (job name, run id)
+/// pair, so an absent job leaves every named pair unresolved — the same absence an id the
+/// job holds no run under leaves ([`crate::batch_entry_refusal_wording`]).
+///
+/// The rows differ along how many runs the batch names, both bounds of `JobRunIds`
+/// (length 1..25) included, so nothing here depends on the batch's size.
 #[tokio::test]
-async fn a_job_miss_reported_inside_an_output_carries_the_same_sentence() {
+async fn a_batch_stop_of_an_absent_job_is_the_batch_run_miss() {
     let router = emulator();
     let absent = "absent-etl-job";
 
     // `BatchStopJobRun` models no entity-not-found error of its own, so the miss is
-    // reported once per named run. Both bounds of `JobRunIds` (length 1..25) are named, so
-    // nothing here depends on the batch's size.
+    // reported once per named run.
     for named in [1usize, 25] {
         let run_ids: Vec<String> = (0..named)
             .map(|nonce| format!("{JOB_RUN_ID_PREFIX}{nonce:064x}"))
@@ -328,8 +337,14 @@ async fn a_job_miss_reported_inside_an_output_carries_the_same_sentence() {
             );
             assert_eq!(
                 detail.get("ErrorMessage").and_then(Value::as_str),
+                Some(BATCH_STOP_JOB_RUN_NOT_FOUND_MESSAGE),
+                "case {case}: expected the batch's own run miss, got {detail}"
+            );
+            assert_ne!(
+                detail.get("ErrorMessage").and_then(Value::as_str),
                 Some(JOB_NOT_FOUND),
-                "case {case}: expected ErrorMessage {JOB_NOT_FOUND:?}, got {detail}"
+                "case {case}: a stop addresses runs, so it must not report the job \
+                 definition's own miss, got {detail}"
             );
             // The `ErrorMessage` discloses nothing, even though the entry AROUND it names
             // the job the request addressed (`BatchStopJobRunError$JobName`).
@@ -343,10 +358,18 @@ async fn a_job_miss_reported_inside_an_output_carries_the_same_sentence() {
             );
         }
     }
+}
 
-    // A trigger whose action names a job nothing holds is NOT refused: that reference is
-    // late-bound — it is resolved when the trigger fires — so the job-miss sentence is not
-    // what a trigger write answers ([`crate::trigger_job_late_binding`]).
+/// A job miss reported where it is NOT the top-level error keeps the job-definition
+/// sentence: a trigger create whose action would run a job nothing holds is not refused at
+/// all, because that reference is late-bound — it is resolved when the trigger fires — so
+/// the job-miss sentence is not what a trigger write answers
+/// ([`crate::trigger_job_late_binding`]).
+#[tokio::test]
+async fn a_trigger_action_naming_an_absent_job_is_not_refused() {
+    let router = emulator();
+    let absent = "absent-etl-job";
+
     let trigger_request = json!({
         "Name": "trigger-of-an-absent-job",
         "Type": "ON_DEMAND",

@@ -74,6 +74,7 @@ use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdHeaderOperation, RequestIdReportedOperation,
     RequestIdReportingOperation,
 };
+use service_common::validation::SubmittedEcho;
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
     Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
@@ -929,6 +930,20 @@ fn glue_input_validation_table<Eng: Send + Sync + 'static>(
     register_input_validation::<
         crate::ops::check_schema_version_validity::CheckSchemaVersionValidity<Eng>,
     >(&mut refusals);
+    // The operations one of whose members they judge themselves and word with NOTHING
+    // ([`UNWORDED_REQUIRED_MEMBERS`]).
+    register_input_validation::<crate::ops::batch_stop_job_run::BatchStopJobRun<Eng>>(
+        &mut refusals,
+    );
+    register_input_validation::<crate::ops::cancel_ml_task_run::CancelMLTaskRun<Eng>>(
+        &mut refusals,
+    );
+    // Judges no member of its own: wrapped so a clause about its BATCH member quotes the
+    // collection the request carried ([`as_submitted`]), which the refusal seam cannot state
+    // because it is handed the violations and not the request.
+    register_input_validation::<crate::ops::batch_delete_partition::BatchDeletePartition<Eng>>(
+        &mut refusals,
+    );
     refusals
 }
 
@@ -996,20 +1011,25 @@ impl<Op: Operation> ErasedOperation for GlueInputValidation<Op> {
                 // every service that words its own pre-handler refusal uses — the
                 // protocol's deserializer plus `constraints::validate` over the built
                 // input — so this cannot find a different violation set from the sequence
-                // that follows it. It additionally restores each clause's echoed value to
-                // the bytes the caller sent, which only this side of the walk can do: the
-                // framework's own rendering elides a long value, and AWS quotes it whole.
-                let violations =
-                    ::service_common::validation::refusing_violations::<Op>(protocol, req);
-                match stated_refusal::<Op>(&violations) {
+                // that follows it. It additionally hands back how a clause can state each
+                // violation's value, which only this side of the walk can do: the framework
+                // elides a long value and summarises a COLLECTION as how many elements it
+                // held, and AWS quotes the value the request carried ([`as_submitted`]).
+                let echoed =
+                    ::service_common::validation::refusing_violations_with_echoes::<Op>(
+                        protocol, req,
+                    );
+                match stated_refusal::<Op>(&echoed) {
                     // Glue's own refusal, in the operation's own modelled error: a member
                     // it was given no value for, or — for an operation that reports every
                     // refusal of its input that way — the constraint envelope inside that
-                    // operation's JSON envelope.
+                    // operation's JSON envelope. The `Message` member carries the sentence
+                    // the API states for the check, and nothing where the API states none
+                    // ([`UNWORDED_REQUIRED_MEMBERS`]).
                     Some(StatedRefusal::Modelled(message)) => serialized_refusal::<Op>(
                         protocol,
                         &crate::ops::types::InvalidInputException {
-                            message: Some(message),
+                            message,
                             from_federation_source: None,
                         },
                         &crate::ops::types::SCHEMA_INVALID_INPUT_EXCEPTION,
@@ -1098,16 +1118,51 @@ fn serialized_refusal<Op: Operation>(
 /// boundary, which answers it in the constraint envelope the recordings show the validator
 /// answering.
 fn supplies_no_value_message(operation: &str, violations: &[Violation]) -> Option<String> {
-    // Every violation of the set has to be one of these, so a request that ALSO broke a
-    // constraint the validator answers keeps the validator's envelope rather than losing
-    // that clause to this sentence. The first one states the refusal, as a service that
-    // checks its members one at a time states it.
-    if violations.is_empty() || !violations.iter().all(supplies_no_value) {
+    if !supplies_no_value_only(violations) {
         return None;
     }
+    // The first violation states the refusal, as a service that checks its members one at a
+    // time states it.
     violations
         .iter()
         .find_map(|violation| required_member_message(operation, &violation.path))
+}
+
+/// Whether the whole refusal says the request supplied NO VALUE for one or more members
+/// ([`supplies_no_value`]) — the one condition the layering above turns on.
+///
+/// EVERY violation of the set has to be one of those, so a request that ALSO broke a
+/// constraint the validator answers keeps the validator's envelope rather than losing that
+/// clause to a sentence about an omission.
+fn supplies_no_value_only(violations: &[Violation]) -> bool {
+    !violations.is_empty() && violations.iter().all(supplies_no_value)
+}
+
+/// The members whose requirement Glue states itself but words with NOTHING: a request that
+/// supplies no value for one is refused in the reading operation's own modelled
+/// `InvalidInputException` (HTTP 400) and states no message at all, so the error CLASS is the
+/// whole refusal and a client reading the typed error its modelled union carries sees
+/// everything the service said.
+///
+/// Keyed by MEMBER, as the sentences above are, because that is what the recordings show: a
+/// value-less member of ONE operation is answered in its own modelled error — the member
+/// NAMING THE RESOURCE the call addresses, which this service resolves before anything else
+/// — while another member of that same operation keeps the constraint validator's
+/// `ValidationException`, so the layering cannot be read off the operation.
+const UNWORDED_REQUIRED_MEMBERS: [(&str, &str); 2] = [
+    ("BatchStopJobRun", "jobName"),
+    ("CancelMLTaskRun", "transformId"),
+];
+
+/// Whether `operation` judges the member at `path` itself and words that check with nothing
+/// ([`UNWORDED_REQUIRED_MEMBERS`]).
+///
+/// The member paths are the ones the model declares, spelled as the framework spells a
+/// violation path, exactly as [`required_member_message`] spells them.
+fn judged_without_a_message(operation: &str, path: &str) -> bool {
+    UNWORDED_REQUIRED_MEMBERS
+        .iter()
+        .any(|(named, member)| *named == operation && *member == path)
 }
 
 /// The operations that state every refusal the PRE-HANDLER walk words for them in their own
@@ -1133,8 +1188,9 @@ fn json_enveloped(text: &str) -> String {
 /// How this service states ONE pre-handler refusal: in which error, and with what text.
 enum StatedRefusal {
     /// The operation's own modelled `InvalidInputException` (HTTP 400, prose in the
-    /// `Message` member the model declares).
-    Modelled(String),
+    /// `Message` member the model declares) — carrying no `Message` at all for an operation
+    /// whose API states none ([`UNWORDED_REQUIRED_MEMBERS`]).
+    Modelled(Option<String>),
     /// The constraint validator's envelope, under the error code the shared renderer states
     /// for it.
     Constraint { code: String, message: String },
@@ -1145,35 +1201,85 @@ enum StatedRefusal {
 ///
 /// The one place the two layers are chosen between, so a wrapped operation cannot word one
 /// of them differently from another: Glue's own requirement sentence when the request
-/// supplied no value for a member Glue states one for, then the schema registry's own
+/// supplied no value for a member Glue states one for, then the modelled error WITHOUT a
+/// sentence for a member Glue judges and words with nothing
+/// ([`UNWORDED_REQUIRED_MEMBERS`]), then the schema registry's own
 /// sentence for a member whose value is outside the bound that registry states itself
 /// ([`schema_registry_bound_message`]), else the constraint envelope; and,
 /// for an operation that reports every refusal of its input as its own error
 /// ([`JSON_ENVELOPE_OPERATIONS`]), either of those inside that operation's JSON envelope.
-fn stated_refusal<Op: Operation>(violations: &[Violation]) -> Option<StatedRefusal> {
-    let own = supplies_no_value_message(Op::NAME, violations)
-        .or_else(|| schema_registry_bound_message(Op::NAME, violations));
+///
+/// The layer is chosen from the violations as the framework's walk recorded them — a
+/// collection supplied EMPTY is the walk's own `0 items` summary, which is how an omission is
+/// told from a value — and only the constraint clause then quotes the value the request
+/// carried ([`as_submitted`]).
+fn stated_refusal<Op: Operation>(echoed: &[(Violation, SubmittedEcho)]) -> Option<StatedRefusal> {
+    let violations: Vec<Violation> = echoed
+        .iter()
+        .map(|(violation, _)| violation.clone())
+        .collect();
+    let own = supplies_no_value_message(Op::NAME, &violations)
+        .or_else(|| schema_registry_bound_message(Op::NAME, &violations));
     if JSON_ENVELOPE_OPERATIONS.contains(&Op::NAME) {
         let text = match own {
             Some(sentence) => sentence,
             // The value half is dropped: this surface's recorded constraint clauses name
             // the member and the requirement and quote no value at all.
             None => {
-                glue_constraint_refusal_withholding(Op::INPUT_SCHEMA, violations)?.message
+                glue_constraint_refusal_withholding(Op::INPUT_SCHEMA, &violations)?.message
             }
         };
-        return Some(StatedRefusal::Modelled(json_enveloped(&text)));
+        return Some(StatedRefusal::Modelled(Some(json_enveloped(&text))));
     }
     match own {
-        Some(sentence) => Some(StatedRefusal::Modelled(sentence)),
+        Some(sentence) => Some(StatedRefusal::Modelled(Some(sentence))),
+        // The same layering over a member this service judges and words with nothing: one
+        // member of the set is enough to state the refusal, as a service that checks its
+        // members one at a time states it, and that refusal is the error class alone.
+        None if supplies_no_value_only(&violations)
+            && violations
+                .iter()
+                .any(|violation| judged_without_a_message(Op::NAME, &violation.path)) =>
+        {
+            Some(StatedRefusal::Modelled(None))
+        }
         None => {
-            let stated = glue_constraint_refusal_of(Op::INPUT_SCHEMA, violations)?;
+            let stated = glue_constraint_refusal_of(Op::INPUT_SCHEMA, &as_submitted(echoed))?;
             Some(StatedRefusal::Constraint {
                 code: stated.code,
                 message: stated.message,
             })
         }
     }
+}
+
+/// Every clause's value half as the request carried it: the WHOLE value where the framework's
+/// walk stored its own elision of one, and the COLLECTION itself where that walk stored only
+/// how many elements the collection held.
+///
+/// A constraint message is the only place the server reports the offending input back, and
+/// AWS quotes it whichever shape it had — a list as its bracketed elements, a structure as
+/// `<Shape>(<member>=<value>, …)` — so a clause about a LIST member states the list and not
+/// the walk's `<n> items` summary, which no caller sent and which the shared renderer
+/// therefore drops. Both restorings are the shared ones
+/// (`service_common::validation_message::quoting_the_whole_submitted_value` and
+/// `quoting_the_submitted_collection`), so nothing of how a value is rendered lives here; a
+/// value the echo walk could not render keeps what the framework stored, which leaves the
+/// clause as it is rather than losing it.
+fn as_submitted(echoed: &[(Violation, SubmittedEcho)]) -> Vec<Violation> {
+    echoed
+        .iter()
+        .map(|(violation, echo)| {
+            let whole = ::service_common::validation_message::quoting_the_whole_submitted_value(
+                violation.clone(),
+                echo,
+            );
+            ::service_common::validation_message::quoting_the_submitted_collection(
+                whole,
+                echo.clone(),
+            )
+        })
+        .collect()
 }
 
 /// Whether this violation says the request supplied NO value for the member: it carried

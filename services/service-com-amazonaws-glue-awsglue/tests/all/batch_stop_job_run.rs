@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_glue_awsglue::state::messages::{JOB_NOT_FOUND, JOB_RUN_CANNOT_BE_STOPPED};
+use service_com_amazonaws_glue_awsglue::state::messages::JOB_RUN_CANNOT_BE_STOPPED;
 use service_com_amazonaws_glue_awsglue::state::{
     ComAmazonawsGlueAwsglueState, JOB_RUN_ID_PREFIX, JOB_RUN_STATE_ERROR, JOB_RUN_STATE_EXPIRED,
     JOB_RUN_STATE_FAILED, JOB_RUN_STATE_RUNNING, JOB_RUN_STATE_STARTING, JOB_RUN_STATE_STOPPED,
@@ -537,12 +537,15 @@ async fn a_run_the_stop_cannot_reach_is_reported_per_run() {
                 code, ENTITY_NOT_FOUND_CODE,
                 "case {unknown_job:?}: expected {ENTITY_NOT_FOUND_CODE}, got {answer}"
             );
-            // The job-definition miss is a fixed sentence that discloses no name: the
-            // entry AROUND the detail is what names the job and the run.
-            // `job_not_found_message.rs` pins that wording.
+            // A job this endpoint does not hold leaves the (job name, run id) pair this
+            // surface resolves a run by unresolved, which is the same absence an unminted
+            // id leaves: the batch's own run-miss sentence, fixed and disclosing no name —
+            // the entry AROUND the detail is what names the job and the run.
+            // `batch_entry_refusal_wording.rs` pins that wording for both halves.
             assert_eq!(
-                message, JOB_NOT_FOUND,
-                "case {unknown_job:?}: expected the job-miss sentence, got {message:?}"
+                message, BATCH_STOP_JOB_RUN_NOT_FOUND_MESSAGE,
+                "case {unknown_job:?}: expected the batch's job-run miss sentence, got \
+                 {message:?}"
             );
         }
     }

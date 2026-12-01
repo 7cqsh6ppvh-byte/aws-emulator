@@ -568,11 +568,14 @@ pub fn predicate_logical_required(conditions: usize) -> String {
 }
 
 /// Any operation whose `JobName`/`Name` names no job definition of the Region it is
-/// served in — a read or a write that addresses a job (`GetJob`, `UpdateJob`,
-/// `GetJobRun`, `GetJobRuns`, `BatchStopJobRun`), and the job an action of a trigger
-/// would run. NOT the bookmark surface, which addresses a job's CONTINUATION point
-/// rather than its definition and reports its own miss for every name that resolves
-/// none ([`job_continuation_not_found`]).
+/// served in — a read or a write that addresses the DEFINITION (`GetJob`, `UpdateJob`,
+/// `GetJobRuns`), and the job an action of a trigger would run. NOT the surfaces that
+/// address a job's RUNS by the (job name, run id) pair (`GetJobRun`,
+/// `BatchStopJobRun`), which report an unresolved pair as their own run miss
+/// ([`JOB_RUN_NOT_FOUND`], [`BATCH_STOP_JOB_RUN_NOT_FOUND`]) whichever half of it the
+/// endpoint does not hold; and NOT the bookmark surface, which addresses a job's
+/// CONTINUATION point rather than its definition and reports its own miss for every name
+/// that resolves none ([`job_continuation_not_found`]).
 ///
 /// Recorded constant: the job-definition miss is FIXED text, trailing period
 /// included, and has no variable part — the refusal names neither the requested job,
@@ -725,9 +728,9 @@ pub fn dynamodb_target_grant_missing(table: &str) -> String {
 /// carries.
 pub const JOB_RUN_NOT_FOUND: &str = "Job run not found for the given job name and runId.";
 
-/// The per-entry wording a BATCH stop (`BatchStopJobRun`) reports a run id the named job
-/// holds no run under with, in the `ErrorMessage` of that entry's `ErrorDetail` beside
-/// `ErrorCode` `EntityNotFoundException`.
+/// The per-entry wording a BATCH stop (`BatchStopJobRun`) reports a run it could not resolve
+/// with, in the `ErrorMessage` of that entry's `ErrorDetail` beside `ErrorCode`
+/// `EntityNotFoundException`.
 ///
 /// Recorded CONSTANT, and the whole message: the sentence is fixed and echoes nothing back —
 /// the entry around the detail is what names the job and the run id
@@ -735,6 +738,12 @@ pub const JOB_RUN_NOT_FOUND: &str = "Job run not found for the given job name an
 /// single-run READ answers the same absence with ([`JOB_RUN_NOT_FOUND`]), recorded on its own
 /// surface, so a client can tell a per-entry rejection of a batch from a refusal of a read
 /// and neither may be reused for the other.
+///
+/// It is the sentence for EITHER half of the (job name, run id) pair being unknown to the
+/// batch, as the read's is for its own pair: a stop addresses runs, so a job this endpoint
+/// holds no definition for leaves every named pair unresolved and each entry reports that —
+/// never the job definition's own miss ([`JOB_NOT_FOUND`]), which belongs to the operations
+/// that address the DEFINITION.
 pub const BATCH_STOP_JOB_RUN_NOT_FOUND: &str = "Job Run not found.";
 
 /// Each `BatchStopJobRun` entry for a run the named job DOES hold but whose current

@@ -211,18 +211,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
-            // A job this account does not hold holds none of the named runs either, so
+            // A job this endpoint does not hold holds none of the named runs either, so
             // every entry of the request fails the same way. The miss is reported per
             // run rather than as the whole call failing, because this operation models
             // no entity-not-found error of its own and `Errors` is where the runs it
             // could not stop are reported.
+            //
+            // And it is reported as the RUN miss this surface words, not as the job
+            // definition's own miss ([`crate::state::messages::JOB_NOT_FOUND`]): a stop
+            // addresses a run by the (job name, run id) PAIR, exactly as the single-run
+            // read does ([`crate::ops::get_job_run`]), so an absent job leaves the pair
+            // unresolved and that is the one absence this surface has a sentence for —
+            // whichever half of the pair the endpoint does not hold.
             None => {
                 for run_id in &input.job_run_ids {
                     errors.push(stop_error(
                         &input.job_name,
                         run_id,
                         ENTITY_NOT_FOUND_CODE,
-                        crate::state::messages::JOB_NOT_FOUND.to_string(),
+                        crate::state::messages::BATCH_STOP_JOB_RUN_NOT_FOUND.to_string(),
                     ));
                 }
             }

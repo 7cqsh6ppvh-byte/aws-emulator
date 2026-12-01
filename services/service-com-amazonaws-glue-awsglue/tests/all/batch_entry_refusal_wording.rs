@@ -335,8 +335,76 @@ async fn a_batch_stop_entry_is_worded_apart_from_the_job_run_read_refusal() {
     }
 }
 
-/// Both per-entry sentences are worded as Glue words them, written out here as literals so
-/// this suite pins the wording rather than restating the service's constants.
+/// The batch's own sentence covers EITHER half of the pair a stop addresses a run by: a run
+/// id the job holds no run under, and a `JobName` this endpoint holds no job definition
+/// under, are one absence to this surface, so both report the one sentence — never the job
+/// definition's own miss, which belongs to the operations that address the DEFINITION
+/// ([`crate::job_not_found_message`]).
+///
+/// The rows differ along which half of the pair the endpoint does not hold and how many runs
+/// the batch names.
+#[tokio::test]
+async fn either_half_of_the_pair_reports_the_batchs_own_sentence() {
+    let (router, engine) = emulator_with_engine();
+    let held = "batch-stop-pair-halves";
+    create_and_start(
+        &router,
+        held,
+        json!({ "ExecutionProperty": { "MaxConcurrentRuns": 10 } }),
+    )
+    .await;
+    set_due_instant(&engine, held, far_future());
+    let unminted = format!("{JOB_RUN_ID_PREFIX}{:064x}", 7u64);
+
+    // (case, the job the stop addresses, how many runs it names)
+    let rows: Vec<(&str, &str, usize)> = vec![
+        ("the job is held and the run id is not", held, 1),
+        ("the job is held and several run ids are not", held, 5),
+        ("the endpoint holds no such job", "no-such-etl-job", 1),
+        (
+            "the endpoint holds no such job, several runs named",
+            "no-such-etl-job",
+            5,
+        ),
+    ];
+
+    for (case, job, named) in rows {
+        let run_ids: Vec<String> = (0..named).map(|n| format!("{unminted}{n}")).collect();
+        let answer = ok(
+            &router,
+            "BatchStopJobRun",
+            &json!({ "JobName": job, "JobRunIds": run_ids }),
+        )
+        .await;
+        let reported = errors(case, &answer);
+        assert_eq!(
+            reported.len(),
+            named,
+            "case {case:?}: every run the stop could not reach is reported, got {answer}"
+        );
+        for entry in reported {
+            let (code, message) = entry_detail(case, entry);
+            assert_eq!(
+                code, ENTITY_NOT_FOUND,
+                "case {case:?}: expected {ENTITY_NOT_FOUND} for the entry, got {answer}"
+            );
+            assert_eq!(
+                message,
+                messages::BATCH_STOP_JOB_RUN_NOT_FOUND,
+                "case {case:?}: expected the batch's own sentence, got {message:?}"
+            );
+            assert_ne!(
+                message,
+                messages::JOB_NOT_FOUND,
+                "case {case:?}: a stop addresses runs, so it must not report the job \
+                 definition's own miss"
+            );
+        }
+    }
+}
+
+/// Both suites' per-entry sentences are worded as Glue words them, written out here as
+/// literals so this suite pins the wording rather than restating the service's constants.
 #[test]
 fn the_per_entry_sentences_are_worded_as_glue_words_them() {
     assert_eq!(
