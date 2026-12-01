@@ -640,6 +640,17 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // (X-Ray's own Smithy model) — the same bound a sampling rule's name carries, and
         // one a generated name is already inside the characters of but far longer than.
         XRAY_GROUP => rules(32, Characters::AsGenerated),
+        // Amazon Location Service `CreateGeofenceCollection.CollectionName`,
+        // `CreateMap.MapName`, `CreatePlaceIndex.IndexName`,
+        // `CreateRouteCalculator.CalculatorName`, `CreateTracker.TrackerName` and
+        // `CreateKey.KeyName`: every one of them the `ResourceName` shape,
+        // `@length(min: 1, max: 100)` with pattern `^[-._\w]+$` (that service's own Smithy
+        // model), which a generated name is already inside — letters, digits and the hyphen
+        // are all admitted — but may be longer than.
+        LOCATION_GEOFENCE_COLLECTION | LOCATION_MAP | LOCATION_PLACE_INDEX
+        | LOCATION_ROUTE_CALCULATOR | LOCATION_TRACKER | LOCATION_API_KEY => {
+            rules(100, Characters::AsGenerated)
+        }
         // Neptune Analytics `CreateGraph.graphName` (`GraphName`) and
         // `CreateGraphSnapshot.snapshotName` (`SnapshotName`): each `@length(min: 1, max: 63)`
         // with pattern `^(?!g-)[a-z][a-z0-9]*(-[a-z0-9]+)*$` / `^(?!gs-)…` (that service's own
@@ -1076,6 +1087,21 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // Amazon Location Service spells each resource's name member with the resource's own
+        // noun rather than with the CloudFormation type's last segment: `CreatePlaceIndex`
+        // takes an `IndexName`, `CreateRouteCalculator` a `CalculatorName`,
+        // `CreateGeofenceCollection` a `CollectionName` and `CreateKey` a `KeyName` — each
+        // `@required`, each the handle every later call of that service takes, and each what
+        // its type's `Ref` returns. The types' last segments are `PlaceIndex`,
+        // `RouteCalculator`, `GeofenceCollection` and `APIKey`, so neither `PlaceIndexName`
+        // nor `Name` finds any of them, and a generated `<stack>-<logical id>-<unique id>`
+        // would name no resource the declaration asked for. (A MAP's `MapName` and a
+        // TRACKER's `TrackerName` ARE the convention, their last segments being `Map` and
+        // `Tracker`.)
+        LOCATION_PLACE_INDEX => Some("IndexName"),
+        LOCATION_ROUTE_CALCULATOR => Some("CalculatorName"),
+        LOCATION_GEOFENCE_COLLECTION => Some("CollectionName"),
+        LOCATION_API_KEY => Some("KeyName"),
         // Amazon Bedrock Data Automation's `CreateDataAutomationProject` takes a `projectName`
         // and `CreateDataAutomationLibrary` a `libraryName`, so each type takes `ProjectName` /
         // `LibraryName`, where the types' last segments are `DataAutomationProject` and

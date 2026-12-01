@@ -1202,6 +1202,16 @@ impl Provisioner {
             Self::PersonalizeResource(kind) => {
                 describe_personalize_resource(ctx, region, kind, physical_resource_id).await
             }
+            // Amazon Location's own read of each NAMED resource a stack declares in it, by
+            // the name it was created under — the one handle each of those reads takes.
+            Self::LocationResource(kind) => {
+                describe_location_resource(ctx, region, kind, physical_resource_id).await
+            }
+            // That service publishes no read of ONE association, so the association is read
+            // out of the consumers it reports for the tracker the declaration names.
+            Self::LocationTrackerConsumer => {
+                describe_tracker_consumer(ctx, region, resource).await
+            }
         }
     }
 }

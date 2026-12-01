@@ -400,6 +400,12 @@ service-com-amazonaws-appintegrations-amazonappintegrationservice = { workspace 
 # a resource ENCRYPTED with a key the same template declares needs that key to resolve in the
 # service that owns it, which is where the owning service of the encrypted resource looks it up.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# Amazon Location Service, for the geofence collection, map, place index, route calculator,
+# tracker, API key and tracker consumer a stack really creates there
+# (`state::provisioner::location_resources`): a suite that deploys one must have its owning
+# service mounted beside CloudFormation, or the create is refused and the stack fails — and each
+# resource the stack published is read back through that service's own wire.
+service-com-amazonaws-location-locationservice = { workspace = true }
 # Mints the real self-signed CA certificates the CA certificates bundle of an
 # `AWS::ElasticLoadBalancingV2::TrustStore` is staged from: Elastic Load Balancing counts the
 # certificates it can PARSE out of that Amazon S3 object, so the suite that deploys a trust store

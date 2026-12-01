@@ -56,7 +56,6 @@ use aws_smithy_schema::traits::TimestampFormat;
 use aws_smithy_schema::{Schema, ShapeId, ShapeType};
 use aws_smithy_schema_server::protocol::{ProtocolError, ServerProtocol};
 use aws_smithy_schema_server::RestJsonServerProtocol;
-use aws_smithy_types::date_time::Format;
 use aws_smithy_types::{BigDecimal, BigInteger, Blob, DateTime, Document};
 
 /// This model's one timestamp shape, carrying the `@timestampFormat` the model declares
@@ -76,13 +75,26 @@ static DATE_TIME_TIMESTAMP: Schema = Schema::new(
 .with_timestamp_format(TimestampFormat::DateTime);
 
 /// The date-time text an instant is reported as: RFC 3339 in UTC, which is what Smithy's
-/// `date-time` format is and what [`Format::DateTime`] renders.
+/// `date-time` format is — the tree's one canonical rendering of an instant
+/// ([`::service_common::date_time_json::date_time_text`]), so this service's answers carry
+/// the width every other service on that seam carries.
 ///
 /// An instant with no date-time rendering at all (one outside the range the formatter can
 /// express) keeps the protocol's own number rather than being given a fake string — see
 /// [`DateTimeWriter::write_timestamp`].
 fn date_time_text(value: &DateTime) -> Option<String> {
-    value.fmt(Format::DateTime).ok()
+    ::service_common::date_time_json::date_time_text(value)
+}
+
+/// The instant a `date-time` STRING names, which is the tree's one reading of one
+/// ([`::service_common::date_time_json::date_time_of`]): the `Z` form the library parses, and
+/// the numeric UTC OFFSET RFC 3339 also admits — what a client rendering an instant with
+/// `datetime.isoformat()` sends — shifted to the instant it names.
+///
+/// `None` for text that is no date-time in either reading, which the caller refuses as the
+/// protocol refuses any unreadable value.
+fn date_time_of(text: &str) -> Option<DateTime> {
+    ::service_common::date_time_json::date_time_of(text)
 }
 
 // =================================================================================
@@ -205,10 +217,28 @@ impl<D: InnerDeserializer> ShapeDeserializer for DateTimeReader<D> {
     /// The one rewrite on the way in: a member whose schema reports no timestamp format
     /// is read with this model's own `date-time` format instead of the protocol default.
     /// A member that declares a format keeps it.
+    ///
+    /// The value is taken as the JSON value it IS rather than through the codec's own
+    /// timestamp parse, so a date-time STRING carrying a numeric UTC offset is read as the
+    /// instant it names ([`date_time_of`]) where that parse refuses one; a NUMBER keeps the
+    /// protocol's own epoch-seconds reading, and anything else is the refusal the codec
+    /// answers for a value that is no timestamp.
     fn read_timestamp(&mut self, schema: &Schema) -> Result<DateTime, SerdeError> {
-        match schema.timestamp_format() {
-            Some(_) => self.0.get().read_timestamp(schema),
-            None => self.0.get().read_timestamp(&DATE_TIME_TIMESTAMP),
+        if schema.timestamp_format().is_some() {
+            return self.0.get().read_timestamp(schema);
+        }
+        match self.0.get().read_document(&DATE_TIME_TIMESTAMP)? {
+            Document::String(text) => date_time_of(&text).ok_or_else(|| {
+                // The caller's own value is never quoted back: the refusal says which form
+                // the member takes, and the framework words the member it was about.
+                SerdeError::custom(
+                    "invalid timestamp: expected an RFC 3339 date-time".to_string(),
+                )
+            }),
+            Document::Number(number) => Ok(DateTime::from_secs_f64(number.to_f64_lossy())),
+            other => Err(SerdeError::custom(format!(
+                "expected timestamp, got {other:?}"
+            ))),
         }
     }
 
@@ -454,12 +484,16 @@ impl ServerProtocol for DateTimeRestJson {
 
 #[cfg(test)]
 mod tests {
-    use super::date_time_text;
+    use super::{date_time_of, date_time_text};
     use aws_smithy_types::DateTime;
 
-    /// RULE: an instant is reported as an RFC 3339 UTC date-time string. The rows span
-    /// what the rendering generalises over: the epoch itself, a whole second, an instant
-    /// carrying sub-second digits, and one before the epoch.
+    /// RULE: an instant is reported as an RFC 3339 UTC date-time string, which is what this
+    /// model's `date-time` form is. The rows span what the rendering generalises over: the
+    /// epoch itself, a whole second, an instant carrying sub-second digits, and one before
+    /// the epoch.
+    ///
+    /// The rendering itself belongs to the shared seam this delegates to, whose own tests
+    /// hold it; what these rows hold is that THIS service answers that form.
     #[test]
     fn an_instant_renders_as_an_rfc3339_date_time() {
         let rows: [(f64, &str); 4] = [
@@ -474,6 +508,33 @@ mod tests {
                 rendered.as_deref(),
                 Some(expected),
                 "case {seconds}: expected {expected:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a `date-time` string this service reads names the instant RFC 3339 says it does,
+    /// including the numeric UTC OFFSET the library's own reader refuses — the reading being
+    /// the shared one, whose own tests span every zone form.
+    #[test]
+    fn a_date_time_string_carrying_an_offset_is_read_as_its_instant() {
+        let rows: [(&str, &str, Option<i64>); 3] = [
+            (
+                "the Z form",
+                "2024-01-01T00:00:00Z",
+                Some(1_704_067_200_000),
+            ),
+            (
+                "an offset in the hh:mm form",
+                "2024-01-01T05:30:00+05:30",
+                Some(1_704_067_200_000),
+            ),
+            ("text that is no date-time at all", "not-a-timestamp", None),
+        ];
+        for (case, text, expected) in rows {
+            let read = date_time_of(text).and_then(|instant| instant.to_millis().ok());
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?} from {text:?}, got {read:?}"
             );
         }
     }

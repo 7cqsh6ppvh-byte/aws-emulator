@@ -1484,6 +1484,19 @@ impl Provisioner {
             Self::PersonalizeResource(kind) => {
                 create_personalize_resource(ctx, region, kind, resource, propagated).await
             }
+            // Every NAMED Amazon Location type publishes `Tags`, which each create takes as
+            // the tag MAP its own `Tags` member is, so a collection, a map, an index, a
+            // calculator, a tracker or an API key a stack creates carries the tags
+            // CloudFormation gives it beside the ones its declaration asks for.
+            Self::LocationResource(kind) => {
+                create_location_resource(ctx, region, kind, resource, propagated).await
+            }
+            // An ASSOCIATION is no taggable resource: `AWS::Location::TrackerConsumer`
+            // publishes no `Tags` property and `AssociateTrackerConsumer` takes none, so no
+            // tags are propagated to one.
+            Self::LocationTrackerConsumer => {
+                associate_tracker_consumer(ctx, region, resource).await
+            }
         }
     }
 
@@ -1708,6 +1721,12 @@ impl Provisioner {
                 // validation makes — so each of those resources carries the stack's own tags
                 // without the three.
                 | Self::MediaPackageV2Resource(_)
+                // Amazon Location Service refuses a tag key in the reserved namespace on every
+                // call that takes tags — the `Tags` map of each of its creates and
+                // `TagResource` alike, in the one check its own crate's tag validation makes
+                // ("Cannot use `aws:` as a prefix for a key") — so each of those resources
+                // carries the stack's own tags without the three.
+                | Self::LocationResource(_)
         );
         // ...and a type whose registry SCHEMA states that it does not take CloudFormation's own
         // system tags is in the same position for a different reason: a resource type's schema

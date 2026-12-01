@@ -385,6 +385,15 @@ pub fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>)
     router.register_service(
         service_com_amazonaws_kms_trentservice::EmulatedService::new(Arc::clone(&engine)),
     );
+    // Amazon Location Service, for the geofence collection, map, place index, route
+    // calculator, tracker, API key and tracker consumer a stack really creates there, so a
+    // suite that deploys one reads each resource back through that service's own wire by the
+    // name the stack publishes — and so a declaration that service REFUSES (an unsupported
+    // data provider, a `KmsKeyId` naming no key) fails the resource rather than being accepted
+    // by nobody.
+    router.register_service(
+        service_com_amazonaws_location_locationservice::EmulatedService::new(Arc::clone(&engine)),
+    );
     // CloudWatch Application Signals, for the
     // `AWS::ApplicationSignals::ServiceLevelObjective`, the
     // `AWS::ApplicationSignals::GroupingConfiguration` and the

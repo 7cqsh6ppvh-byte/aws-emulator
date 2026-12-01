@@ -2131,6 +2131,11 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         }
         CODEPIPELINE_CUSTOM_ACTION_TYPE => CODEPIPELINE_ACTION_TYPE_IDENTITY,
         S3TABLES_NAMESPACE => S3TABLES_NAMESPACE_IDENTITY,
+        // An `AWS::Location::TrackerConsumer` is `<TrackerName>|<ConsumerArn>`: the
+        // association is no resource of Amazon Location's own — that service mints no
+        // identifier for one, every call on it naming the tracker and the geofence collection
+        // it binds — and the type declares no name of its own.
+        LOCATION_TRACKER_CONSUMER => LOCATION_TRACKER_CONSUMER_IDENTITY,
         // An `AWS::EMR::StudioSessionMapping` is `<StudioId>|<IdentityType>|<IdentityName>`,
         // the triple `CreateStudioSessionMapping`, `GetStudioSessionMapping` and
         // `DeleteStudioSessionMapping` each address one mapping by — Amazon EMR mints no

@@ -144,6 +144,10 @@ fn field_validation_failed(member: &str, why: String) -> CreateGeofenceCollectio
     )
 }
 
+/// The member a refusal about the requested encryption key names, as the model spells it on
+/// `CreateGeofenceCollectionRequest`.
+const KMS_KEY_ID_MEMBER: &str = "KmsKeyId";
+
 /// The `CreateGeofenceCollection` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -198,6 +202,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(|why| field_validation_failed(crate::state::TAGS_MEMBER, why))?;
 
         let region = crate::state::request_region(ctx.parts());
+        // `KmsKeyId` names a customer managed key this collection would be encrypted
+        // under, so the identifier is resolved against the service that owns keys before
+        // anything is stored, and the refusal it answers is relayed as this create's own
+        // ([`crate::state::kms_key_refusal`]).
+        if let Some(why) =
+            crate::state::kms_key_refusal(ctx, &region, input.kms_key_id.as_deref()).await
+        {
+            return Err(field_validation_failed(KMS_KEY_ID_MEMBER, why).into());
+        }
         let now = crate::state::now_millis();
         let mut store = state.lock();
 

@@ -3088,3 +3088,43 @@ pub(super) const MEDIAPACKAGEV2_CHANNEL_GROUP_ATTRIBUTES: &[&str] =
 pub(super) const MEDIAPACKAGEV2_CHANNEL_ATTRIBUTES: &[&str] = &["Arn", "CreatedAt", "ModifiedAt"];
 pub(super) const MEDIAPACKAGEV2_ORIGIN_ENDPOINT_ATTRIBUTES: &[&str] =
     &["Arn", "CreatedAt", "ModifiedAt"];
+
+/// The `AWS::<cloudFormationName>::<Resource>` types of the AMAZON LOCATION SERVICE resources
+/// a template declares: the geofence collection geofences are held in, the map a client
+/// renders, the place index it geocodes against, the route calculator it routes with, the
+/// tracker device positions are written to, and the API KEY a browser client presents instead
+/// of signing its calls.
+///
+/// Every one of these has a CLIENT-SUPPLIED, `@required` name — `CollectionName`, `MapName`,
+/// `IndexName`, `CalculatorName`, `TrackerName`, `KeyName`, each the handle every later call
+/// of that service takes — and "Ref returns the <resource> name", so the name the declaration
+/// states IS the resource's physical id: [`identity_is_service_assigned`] names none of them,
+/// and the property each is named by is registered in [`declared_name_property`] for the four
+/// whose name property is neither the type's last segment plus `Name` nor plain `Name`.
+///
+/// What these types publish beside that name — the ARN that service built for the resource and
+/// the two instants it keeps — is NOT catalogued here: the uniform convention already answers
+/// an `Arn`/`<Type>Arn` read ([`super::conventional_attributes`]), and the arm that provisions
+/// one re-points it to the ARN Amazon Location answered beside the instants it reported
+/// ([`crate::state::provisioner::location_resources`]), so what a stack publishes for one is
+/// what that service holds rather than a value computed here.
+pub const LOCATION_GEOFENCE_COLLECTION: &str = "AWS::Location::GeofenceCollection";
+pub const LOCATION_MAP: &str = "AWS::Location::Map";
+pub const LOCATION_PLACE_INDEX: &str = "AWS::Location::PlaceIndex";
+pub const LOCATION_ROUTE_CALCULATOR: &str = "AWS::Location::RouteCalculator";
+pub const LOCATION_TRACKER: &str = "AWS::Location::Tracker";
+pub const LOCATION_API_KEY: &str = "AWS::Location::APIKey";
+
+/// The `AWS::Location::TrackerConsumer` type: the ASSOCIATION between a tracker and the
+/// geofence collection that evaluates the positions written to it, which that service's own
+/// `AssociateTrackerConsumer` makes and `DisassociateTrackerConsumer` removes.
+///
+/// It declares no resource of its own and no name: what identifies one is the PAIR it binds,
+/// which is its primary identifier and what its `Ref` returns
+/// ([`LOCATION_TRACKER_CONSUMER_IDENTITY`], read by [`composite_identity_properties`]) — the
+/// two properties `AssociateTrackerConsumer` itself takes.
+pub const LOCATION_TRACKER_CONSUMER: &str = "AWS::Location::TrackerConsumer";
+
+/// See [`LOCATION_TRACKER_CONSUMER`]: the pair an association's identity is composed of, in
+/// the order they are joined in.
+pub const LOCATION_TRACKER_CONSUMER_IDENTITY: &[&str] = &["TrackerName", "ConsumerArn"];

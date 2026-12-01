@@ -539,6 +539,9 @@ use super::template::{
     KINESIS_STREAM,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
     KMS_ALIAS, KMS_KEY,
+    LOCATION_API_KEY, LOCATION_GEOFENCE_COLLECTION, LOCATION_MAP, LOCATION_PLACE_INDEX,
+    LOCATION_ROUTE_CALCULATOR, LOCATION_TRACKER, LOCATION_TRACKER_CONSUMER,
+    LOCATION_TRACKER_CONSUMER_IDENTITY,
     MASTER_USER_SECRET_ARN_ATTRIBUTE,
     MEDIACONVERT_CERTIFICATE_ASSOCIATION,
     MQ_BROKER, MQ_CONFIGURATION, MSK_CLUSTER, MSK_CONFIGURATION,
@@ -1981,6 +1984,22 @@ pub(super) enum Provisioner {
     /// answered is the resource's physical id. Which of the four the declaration is travels
     /// with the variant, the four sharing one set of arms ([`personalize_resources::Entity`]).
     PersonalizeResource(personalize_resources::Entity),
+    /// One of the six NAMED Amazon Location Service resources [`location_resources`] creates
+    /// in that service's control plane: the geofence collection, the map, the place index, the
+    /// route calculator, the tracker and the API key. Each is made by that service's own
+    /// `Create…` under the name the declaration states — which is the resource's physical id
+    /// and what every later call of that service takes — and removed by its own `Delete…`;
+    /// what the create ANSWERS is the ARN that service built and the instant it recorded the
+    /// resource at, which reach the resource as its attributes. Which of the six the
+    /// declaration is travels with the variant, the six sharing one set of arms
+    /// ([`location_resources::Resource`]).
+    LocationResource(location_resources::Resource),
+    /// `AWS::Location::TrackerConsumer`: the ASSOCIATION between a tracker and a geofence
+    /// collection, which that service's own `AssociateTrackerConsumer` makes and
+    /// `DisassociateTrackerConsumer` removes. It declares no resource of its own, so its
+    /// identity is the pair it binds and nothing of the call's answer replaces it
+    /// ([`location_resources::associate_tracker_consumer`]).
+    LocationTrackerConsumer,
 }
 
 /// The provisioner that owns a template resource type, or `None` for a type this emulator
@@ -2346,6 +2365,10 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         VPCLATTICE_ACCESS_LOG_SUBSCRIPTION => {
             Some(Provisioner::VpcLatticeAccessLogSubscription)
         }
+        // The one Amazon Location type that declares no resource of its own: the association
+        // between a tracker and a geofence collection, whose arms are the two calls that make
+        // and remove it ([`location_resources`]).
+        LOCATION_TRACKER_CONSUMER => Some(Provisioner::LocationTrackerConsumer),
         // The Amazon Bedrock AgentCore family's entries are catalogued beside that family's
         // own type names and arms ([`type_registry`]), so adding one of its types is a change
         // to that file alone; the Amazon VPC Lattice family's are catalogued beside its own
@@ -2378,6 +2401,12 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
             .or_else(|| {
                 bedrock_data_automation_provisioner_for(resource_type)
                     .map(Provisioner::BedrockDataAutomation)
+            })
+            // The six NAMED Amazon Location types are catalogued beside their own arms
+            // ([`location_resources`]), so adding one of them is a change to that file alone.
+            .or_else(|| {
+                location_resources::resource_of(resource_type)
+                    .map(Provisioner::LocationResource)
             }),
     }
 }
@@ -3575,6 +3604,17 @@ impl Provisioner {
             Self::PersonalizeResource(kind) => {
                 delete_personalize_resource(ctx, region, kind, physical_resource_id).await
             }
+            // Every NAMED Amazon Location delete addresses its resource by the name it was
+            // created under, which is this resource's physical id and the one handle each of
+            // those calls binds as its URI label.
+            Self::LocationResource(kind) => {
+                delete_location_resource(ctx, region, kind, physical_resource_id).await
+            }
+            // The association is unbound by the PAIR it binds, which its own declaration
+            // states and this resource's identity is composed of.
+            Self::LocationTrackerConsumer => {
+                disassociate_tracker_consumer(ctx, region, resource).await
+            }
         }
     }
 
@@ -4233,6 +4273,17 @@ use access_analyzer::{
     access_analyzer_provisioner_for, create_access_analyzer_resource,
     delete_access_analyzer_resource, describe_access_analyzer_resource,
     retag_access_analyzer_resource, update_access_analyzer_resource,
+};
+
+/// The Amazon Location Service family — the geofence collection, the map, the place index, the
+/// route calculator, the tracker, the API key and the tracker-to-collection association a
+/// template declares — whose arms are [`location_resources`]'s. Visible to the rest of this
+/// service's state because that module names the seven types it serves, which the catalogue of
+/// declarable types, the naming rules and the identity catalogue each key an entry by.
+pub(in crate::state) mod location_resources;
+use location_resources::{
+    associate_tracker_consumer, create_location_resource, delete_location_resource,
+    describe_location_resource, describe_tracker_consumer, disassociate_tracker_consumer,
 };
 
 /// What the owning service says about a resource's LIFECYCLE PROGRESS — whether a created

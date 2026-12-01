@@ -12833,6 +12833,7 @@ dependencies = [
  "service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice",
  "service-com-amazonaws-kms-trentservice",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-location-locationservice",
  "service-com-amazonaws-memorydb-amazonmemorydb",
  "service-com-amazonaws-neptunegraph-amazonneptunegraph",
  "service-com-amazonaws-networksecuritymanager-piccolocustomerapiservice",

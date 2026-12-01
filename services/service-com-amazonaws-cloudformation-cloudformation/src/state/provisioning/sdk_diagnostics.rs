@@ -449,6 +449,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "CloudWatchLogs",
         SdkDiagnostic::EnvelopeOnRefusedRequest,
     ),
+    // Amazon Location Service's SDK names it `Location` — that model's own `sdkId`, which is
+    // also the `cloudFormationName` the type names of its resources carry
+    // (`smithy_query(query="service_info")` on that service's model: `sdkId: "Location"`,
+    // `cloudFormationName: Location`), so the name is neither the signing name (`geo`) nor
+    // that name initial-capped. The shape is the ATTEMPT-counting one, as the recorded
+    // `ResourceStatusReason` of an `AWS::Location::RouteCalculator` whose declared
+    // `DataSource` is outside the providers that member admits carries it (in the behavioral
+    // corpus `simparity-behavioral-aws-v1`, check `cloudformation__location.deploy-location-\
+    // routecalculator-unsupported-data-source-rejected-and-rolled-back`, whose reason reads
+    // `Resource handler returned message: "Invalid request provided: <the service's sentence>
+    // (Service: Location, Status Code: 400, Request ID: …) (SDK Attempt Count: …)"
+    // (RequestToken: …, HandlerErrorCode: InvalidRequest)`). The seven resource types this
+    // emulator provisions over this signing name are all that service's
+    // ([`crate::state::provisioner::location_resources`]).
+    (
+        crate::state::provisioner::location_resources::LOCATION_SIGNING_NAME,
+        "Location",
+        SdkDiagnostic::Attempts,
+    ),
     // AWS Elemental MediaConvert's SDK names it by that model's own `sdkId`
     // (`MediaConvert`, `smithy_query(query="service_info")` on that service's model), which
     // is also the `cloudFormationName` the type names of its resources carry, and words its

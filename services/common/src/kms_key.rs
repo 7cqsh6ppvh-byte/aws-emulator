@@ -22,7 +22,10 @@
 //! Two questions are answered here, because both are the same reading of the same identifier:
 //! whether a key EXISTS ([`key_is_absent`]) and whether the key an identifier names is one KMS
 //! would still perform a cryptographic operation with ([`key_use_refusal`]) — the question a
-//! service asks before it stores an encryption configuration it will have to encrypt under.
+//! service asks before it stores an encryption configuration it will have to encrypt under. A
+//! caller whose own refusal relays the failed CALL rather than its sentence asks the third
+//! ([`key_lookup_refusal`]), which answers the same judgement with the facts of the answer it
+//! came in.
 //!
 //! Ahead of both sits the question that needs no lookup: whether the identifier names anything
 //! KMS has or could ever have had ([`could_name_a_key`]), which a service whose own member
@@ -273,21 +276,88 @@ pub async fn key_use_refusal(
     Some(key_state_sentence(key_arn, state))
 }
 
-/// What a `DescribeKey` KMS REFUSED says about the key: the sentence it stated, for the two
+/// What a `DescribeKey` KMS REFUSED said ABOUT THE KEY: the error class it answered under, the
+/// sentence it worded, the HTTP status that answer carried and the identifier of that answer.
+///
+/// The four travel together because a caller that relays the refused CALL — rather than the
+/// sentence alone — states all of them, and a message pairing one answer's status with
+/// another's id describes a call that was never made. What a caller RENDERS them as is its
+/// own: the SDK a service's backend calls KMS with decides the wording, and two generations of
+/// SDK word a failed call differently ([`crate::relayed_refusal`]).
+#[derive(Debug, Clone)]
+pub struct RefusedKeyLookup {
+    /// The error class KMS answered under (`NotFoundException`, `InvalidArnException`).
+    pub code: String,
+    /// The sentence KMS worded, relayed verbatim.
+    pub message: String,
+    /// The HTTP status that answer carried.
+    pub status: u16,
+    /// The identifier of that answer, or one of the same form where it carried none.
+    pub request_id: String,
+}
+
+/// The refusal KMS answered about the key `identifier`, with the facts of the answer it came
+/// in — and `None` where nothing KMS answered says the key is not there.
+///
+/// The same reading, in the same Region, as every other question this module puts to KMS
+/// ([`endpoint_holding`]): the empty identifier, a key of another account and a Region that
+/// would name an authority the caller chose are all `None`, and a key named by an ARN is
+/// resolved in the Region THAT ARN names. Only the two answers that are about the KEY are
+/// reported ([`refused_lookup`]); everything else establishes nothing.
+///
+/// What a caller asks this instead of [`key_use_refusal`] for is the whole ANSWER rather than
+/// its sentence: a service whose own refusal relays the failed call states the class, the
+/// status and the call's id inside its message.
+///
+/// A READ: it asks and judges, and changes nothing in KMS.
+pub async fn key_lookup_refusal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    request_region: &str,
+    identifier: &str,
+) -> Option<RefusedKeyLookup> {
+    let client = endpoint_holding(ctx, request_region, identifier)?;
+    match client.describe_key().key_id(identifier).send().await {
+        Ok(_) => None,
+        Err(error) => refused_lookup(identifier, &error),
+    }
+}
+
+/// The status a refusal about the key itself carries when its answer carried none to read:
+/// KMS models both `NotFoundException` and `InvalidArnException` as HTTP 400.
+const REFUSED_KEY_STATUS: u16 = 400;
+
+/// What a `DescribeKey` KMS REFUSED says about the key: the facts of the answer, for the two
 /// answers that are about the key rather than about KMS — there is no such key, and the
 /// identifier is not one KMS can resolve at all.
-fn relayed_refusal(
+///
+/// The ONE filter, so every question this module puts to KMS treats the same answers as being
+/// about the key, and the one place an unreadable answer is reported to an operator.
+fn refused_lookup(
     identifier: &str,
     error: &::aws_sdk_kms::error::SdkError<
         ::aws_sdk_kms::operation::describe_key::DescribeKeyError,
-        impl ::std::fmt::Debug,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
     >,
-) -> Option<String> {
+) -> Option<RefusedKeyLookup> {
     let answered = error
         .as_service_error()
         .filter(|refusal| refusal.is_not_found_exception() || refusal.is_invalid_arn_exception());
-    if let Some(sentence) = answered.and_then(::aws_sdk_kms::error::ProvideErrorMetadata::message) {
-        return Some(sentence.to_string());
+    let stated = answered.and_then(|refusal| {
+        let metadata = ::aws_sdk_kms::error::ProvideErrorMetadata::meta(refusal);
+        Some((metadata.code()?.to_string(), metadata.message()?.to_string()))
+    });
+    if let Some((code, message)) = stated {
+        return Some(RefusedKeyLookup {
+            code,
+            message,
+            status: error
+                .raw_response()
+                .map_or(REFUSED_KEY_STATUS, |answer| answer.status().as_u16()),
+            request_id: error.raw_response().map_or_else(
+                crate::query_error_envelope::new_request_id,
+                |answer| crate::relayed_refusal::answered_request_id(answer.headers()),
+            ),
+        });
     }
     // Visible to an operator: an answer nothing can be read from refuses nothing, so without this
     // line it would be indistinguishable from a key KMS reported as usable. The caller's own value
@@ -299,6 +369,19 @@ fn relayed_refusal(
         "KMS stated no fact about the key this request names, so nothing is refused on it"
     );
     None
+}
+
+/// What a `DescribeKey` KMS REFUSED says about the key: the sentence it stated, for the two
+/// answers that are about the key rather than about KMS — there is no such key, and the
+/// identifier is not one KMS can resolve at all.
+fn relayed_refusal(
+    identifier: &str,
+    error: &::aws_sdk_kms::error::SdkError<
+        ::aws_sdk_kms::operation::describe_key::DescribeKeyError,
+        ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
+    >,
+) -> Option<String> {
+    Some(refused_lookup(identifier, error)?.message)
 }
 
 /// How KMS words a refusal caused by the key's own key state: the key's ARN, then the state as

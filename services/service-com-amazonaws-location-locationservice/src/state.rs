@@ -97,6 +97,20 @@ pub use position_filtering::{
 mod value_sets;
 pub use value_sets::{documented_value_set_refusal, validate_documented_value_set};
 
+/// The API key resources of this account, kept beside this module because the three key
+/// operations all reach the same per-account map and report a key the same way.
+mod api_keys;
+pub use api_keys::{
+    api_key_arn, mint_api_key_value, ApiKey, API_KEY_ARN_PATH, API_KEY_RESOURCE, MAX_API_KEYS,
+    NO_EXPIRY_INSTANT,
+};
+
+/// Whether the customer managed KMS key a create names is one KMS resolves, kept beside
+/// this module because every create of this service that takes a `KmsKeyId` asks it and
+/// relays the same answer.
+mod kms_reference;
+pub use kms_reference::refusal as kms_key_refusal;
+
 /// The map styles a map resource can carry and the data provider each is sourced
 /// from, kept beside this module because a map write checks the style and every map
 /// read reports its provider.
@@ -191,6 +205,9 @@ pub struct ComAmazonawsLocationLocationserviceState {
     /// Place index resources by `IndexName`, ordered for the same reason as
     /// [`Self::trackers`].
     pub place_indexes: BTreeMap<String, PlaceIndex>,
+    /// API key resources by `KeyName`, ordered for the same reason as
+    /// [`Self::trackers`].
+    pub api_keys: BTreeMap<String, ApiKey>,
 }
 
 /// One place index resource: the members a place index read reports for it, with

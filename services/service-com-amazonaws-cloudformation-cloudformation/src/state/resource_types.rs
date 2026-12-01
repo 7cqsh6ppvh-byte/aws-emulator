@@ -135,6 +135,8 @@ use super::template::{
     IVS_ENCODER_CONFIGURATION, IVS_INGEST_CONFIGURATION, IVS_PUBLIC_KEY, IVS_STAGE,
     IVS_STORAGE_CONFIGURATION,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
+    LOCATION_API_KEY, LOCATION_GEOFENCE_COLLECTION, LOCATION_MAP, LOCATION_PLACE_INDEX,
+    LOCATION_ROUTE_CALCULATOR, LOCATION_TRACKER, LOCATION_TRACKER_CONSUMER,
     MEDIAPACKAGEV2_CHANNEL, MEDIAPACKAGEV2_CHANNEL_GROUP, MEDIAPACKAGEV2_CHANNEL_POLICY,
     MEDIAPACKAGEV2_ORIGIN_ENDPOINT, MEDIAPACKAGEV2_ORIGIN_ENDPOINT_POLICY,
     MWAA_ENVIRONMENT, NEPTUNE_GRAPH_GRAPH,
@@ -896,12 +898,18 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Lex::BotAlias",
     "AWS::Lex::BotVersion",
     "AWS::Lex::ResourcePolicy",
-    // Amazon Location Service
-    "AWS::Location::GeofenceCollection",
-    "AWS::Location::Map",
-    "AWS::Location::PlaceIndex",
-    "AWS::Location::RouteCalculator",
-    "AWS::Location::Tracker",
+    // Amazon Location Service. Every one of these is created in the owning service
+    // (`super::provisioner::location_resources`), which keys a resource by the name its
+    // declaration states; the API KEY is the credential a browser client presents instead of
+    // signing its calls, and the TRACKER CONSUMER is the association between a tracker and the
+    // geofence collection that evaluates the positions written to it.
+    LOCATION_API_KEY,
+    LOCATION_GEOFENCE_COLLECTION,
+    LOCATION_MAP,
+    LOCATION_PLACE_INDEX,
+    LOCATION_ROUTE_CALCULATOR,
+    LOCATION_TRACKER,
+    LOCATION_TRACKER_CONSUMER,
     // Amazon CloudWatch Logs
     "AWS::Logs::Destination",
     "AWS::Logs::LogGroup",

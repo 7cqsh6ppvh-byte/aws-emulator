@@ -67,6 +67,13 @@
 //! that service serves, and applies to every date-time member it writes — reading is
 //! unaffected either way, since a date-time is parsed at whatever precision it was sent with.
 //!
+//! # Which forms a service READS
+//!
+//! RFC 3339 admits a numeric UTC offset as well as `Z`, and that is what a client rendering
+//! an instant with `datetime.isoformat()` sends, so the instant a `date-time` string names is
+//! read through [`date_time_of`] rather than through the `Z`-only reader the library offers.
+//! A service reading an instant outside a modelled member reaches the same reading.
+//!
 //! Nothing else about either walk changes: a member's wire name, its order and its schema
 //! stay the ones the model gave it, and no other member kind is touched. The wrappers add
 //! one stack frame per nesting level and nothing else — no buffer, no copy of the document
@@ -164,6 +171,39 @@ fn millisecond_text(value: &DateTime) -> Option<String> {
     let stem = stem.strip_suffix('Z')?;
     let millis = value.subsec_nanos() / 1_000_000;
     Some(format!("{stem}.{millis:03}Z"))
+}
+
+/// The instant a `date-time` STRING names.
+///
+/// RFC 3339 admits a numeric UTC OFFSET as well as `Z`
+/// (`2031-01-02T03:04:05.678901+00:00`, which is what `datetime.isoformat()` writes, so a
+/// real client sends it), and the reader the codecs use ([`Format::DateTime`]) accepts the
+/// `Z` form alone. So a value it refuses is read again through the tree's one reading of
+/// that offset ([`crate::rfc3339::split_utc_offset`]): the CIVIL part as UTC, shifted by the
+/// offset the text declares. The calendar conversion stays the library's — only the constant
+/// shift is applied here, in MILLISECONDS, so the instant a text names is not moved by the
+/// rounding a seconds-as-float shift would introduce.
+///
+/// `None` for text that is no date-time in either reading, which a caller refuses as the
+/// protocol refuses any unreadable value.
+///
+/// Public for the same reason the renderers are: a service reading an instant outside a
+/// modelled member — one its model targets at a plain string shape — reads it the way its
+/// members are read, and that is one call.
+#[must_use]
+pub fn date_time_of(text: &str) -> Option<DateTime> {
+    if let Ok(parsed) = DateTime::from_str(text, Format::DateTime) {
+        return Some(parsed);
+    }
+    let (civil, offset) = crate::rfc3339::split_utc_offset(text)?;
+    let utc = DateTime::from_str(&format!("{civil}Z"), Format::DateTime).ok()?;
+    // `offset` is bounded by the suffix forms that reading admits (under a day), so neither
+    // step can overflow for an instant the formatter accepted.
+    let millis = utc
+        .to_millis()
+        .ok()?
+        .checked_sub(offset.checked_mul(1_000)?)?;
+    Some(DateTime::from_millis(millis))
 }
 
 /// Which of a model's format-less timestamp members the declared `date-time` form is
@@ -785,7 +825,9 @@ impl ServerProtocol for DateTimeAwsJson {
 
 #[cfg(test)]
 mod tests {
-    use super::{date_time_text, date_time_text_with, DateTimeMembers, FractionalSeconds};
+    use super::{
+        date_time_of, date_time_text, date_time_text_with, DateTimeMembers, FractionalSeconds,
+    };
     use aws_smithy_schema::{Schema, ShapeId, ShapeType};
     use aws_smithy_types::DateTime;
 
@@ -919,5 +961,55 @@ mod tests {
             "case \"a microsecond instant\": the canonical selection renders what the canonical \
              renderer does, got {canonical:?}"
         );
+    }
+
+    /// RULE: a `date-time` string names the instant RFC 3339 says it does, whichever zone
+    /// form it carries — so the same instant written several ways reads as one value, and
+    /// text that is no date-time in any reading is refused.
+    ///
+    /// The rows span what the reading generalises over: the `Z` form the library parses, a
+    /// zero offset, a positive and a negative offset in the `±hh:mm` form, the compact
+    /// `±hhmm` and `±hh` forms, sub-second digits beside an offset, and text no form admits.
+    #[test]
+    fn a_date_time_string_names_one_instant_in_every_zone_form() {
+        // 2024-01-01T00:00:00Z in epoch milliseconds, which every row below names.
+        let instant = 1_704_067_200_000_i64;
+        let rows: [(&str, &str, Option<i64>); 8] = [
+            ("the Z form", "2024-01-01T00:00:00Z", Some(instant)),
+            ("a zero offset", "2024-01-01T00:00:00+00:00", Some(instant)),
+            (
+                "a positive offset in the hh:mm form",
+                "2024-01-01T05:30:00+05:30",
+                Some(instant),
+            ),
+            (
+                "a negative offset in the hh:mm form",
+                "2023-12-31T19:00:00-05:00",
+                Some(instant),
+            ),
+            (
+                "a positive offset in the hhmm form",
+                "2024-01-01T05:30:00+0530",
+                Some(instant),
+            ),
+            (
+                "a negative offset in the hh form",
+                "2023-12-31T23:00:00-01",
+                Some(instant),
+            ),
+            (
+                "sub-second digits beside an offset",
+                "2024-01-01T00:00:00.250+00:00",
+                Some(instant + 250),
+            ),
+            ("text that is no date-time at all", "not-a-timestamp", None),
+        ];
+        for (case, text, expected) in rows {
+            let read = date_time_of(text).and_then(|instant| instant.to_millis().ok());
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?} from {text:?}, got {read:?}"
+            );
+        }
     }
 }

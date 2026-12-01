@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateKey
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateKey`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateKey::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: creates and persists an API key resource in
+//! [`crate::state::ComAmazonawsLocationLocationserviceState::api_keys`], keyed by
+//! `KeyName`, and answers with the stored name, the generated ARN, the minted key value
+//! and the stored creation timestamp. A name that already exists is a `ConflictException`;
+//! a request that names no expiry creates a key that never expires. This is the ONLY file
+//! to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -143,6 +140,15 @@ impl From<CreateKeyErrorModeled> for CreateKeyError {
     }
 }
 
+/// This operation's channel for a member the request got wrong: the shape comes from
+/// [`crate::state::field_validation_exception`], which every operation shares; only the
+/// lift into this operation's own error enum is local.
+fn field_validation_failed(member: &str, why: String) -> CreateKeyErrorModeled {
+    CreateKeyErrorModeled::ValidationException(crate::state::field_validation_exception(
+        member, why,
+    ))
+}
+
 /// The `CreateKey` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -179,18 +185,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateKey` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateKeyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateKey"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateKeyErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // The `Tags` member doc: 'Cannot use "aws:" as a prefix for a key.' The
+        // modelled key pattern admits `:`, so the reservation is this service's check,
+        // and every write of a tag map makes it.
+        crate::state::validate_tag_keys(input.tags.iter().flatten().map(|(key, _)| key.as_str()))
+            .map_err(|why| field_validation_failed(crate::state::TAGS_MEMBER, why))?;
+
+        // The key VALUE is a secret, so it is cut from one the emulator's credential
+        // store minted rather than composed here ([`crate::state::mint_api_key_value`]).
+        let key_value =
+            crate::state::mint_api_key_value(ctx.credential_store()).ok_or_else(|| {
+                CreateKeyErrorModeled::InternalServerException(InternalServerException {
+                    message: "no key value could be minted for the API key".to_string(),
+                })
+            })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = crate::state::now_millis();
+        let mut store = state.lock();
+
+        // A key name is unique within an account, so creating one that already exists
+        // is a conflict rather than a silent overwrite.
+        if store.api_keys.contains_key(&input.key_name) {
+            return Err(CreateKeyErrorModeled::ConflictException(ConflictException {
+                message: crate::state::resource_already_exists(
+                    crate::state::API_KEY_RESOURCE,
+                    &input.key_name,
+                ),
+            })
+            .into());
+        }
+
+        // Bound the store: refuse past the emulator's ceiling with the modelled quota
+        // error rather than growing without limit.
+        if store.api_keys.len() >= crate::state::MAX_API_KEYS {
+            return Err(CreateKeyErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: format!(
+                        "The maximum number of API key resources ({}) has been reached.",
+                        crate::state::MAX_API_KEYS
+                    ),
+                },
+            )
+            .into());
+        }
+
+        let key = crate::state::ApiKey {
+            name: input.key_name.clone(),
+            arn: crate::state::api_key_arn(&region, &input.key_name),
+            key: key_value,
+            description: input.description,
+            restrictions: input.restrictions,
+            // A request that asked for no expiry stores none, and so does one that named
+            // no expiry at all: such a key never stops authorizing calls. (The member docs
+            // state "One of NoExpiry or ExpireTime must be set", but a recorded deployment
+            // of an `AWS::Location::APIKey` declaring neither is SERVED, so stating neither
+            // is not refused here.) Otherwise the instant the request named, in the
+            // millisecond resolution this service's timestamps carry.
+            expire_time: match input.no_expiry.unwrap_or(false) {
+                true => None,
+                false => input.expire_time.as_ref().map(crate::state::from_date_time),
+            },
+            tags: input.tags.unwrap_or_default().into_iter().collect(),
+            create_time: now,
+            update_time: now,
+        };
+
+        let output = CreateKeyOutput {
+            key_name: key.name.clone(),
+            key_arn: key.arn.clone(),
+            key: key.key.clone(),
+            create_time: crate::state::to_date_time(key.create_time),
+        };
+        store.api_keys.insert(key.name.clone(), key);
+        Ok(output)
     }
 }

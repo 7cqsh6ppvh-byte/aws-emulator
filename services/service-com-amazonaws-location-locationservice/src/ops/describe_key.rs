@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeKey
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeKey`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeKey::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the API key resource stored under the requested `KeyName` —
+//! its ARN, its key value, the restrictions and description it was created with, its
+//! tags and the instants it keeps. A name no key is stored under is a
+//! `ResourceNotFoundException`. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +161,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeKey` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeKeyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeKey"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DescribeKeyErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+        let _ = ctx;
+        let store = state.lock();
+        let key = store.api_keys.get(&input.key_name).ok_or_else(|| {
+            DescribeKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::resource_not_found(
+                    crate::state::API_KEY_RESOURCE,
+                    &input.key_name,
+                ),
+            })
+        })?;
+        Ok(DescribeKeyOutput {
+            key_name: key.name.clone(),
+            key_arn: key.arn.clone(),
+            key: key.key.clone(),
+            restrictions: key.restrictions.clone(),
+            description: key.description.clone(),
+            tags: key.projected_tags(),
+            create_time: crate::state::to_date_time(key.create_time),
+            expire_time: crate::state::to_date_time(key.reported_expire_time()),
+            update_time: crate::state::to_date_time(key.update_time),
+        })
     }
 }

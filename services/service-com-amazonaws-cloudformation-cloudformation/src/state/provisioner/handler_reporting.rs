@@ -54,6 +54,23 @@ impl Provisioner {
             // is any other type of this service here, no recorded reason of one showing the
             // plugin's wording: which of the two a type is, is its provider's.
             | Self::AutoScalingWarmPool
+            // Every `AWS::Location::*` provider is written against that plugin too, so an
+            // invalid-request refusal of Amazon Location's reaches the reason as `Invalid
+            // request provided: <the service's message>` — as the recorded
+            // `ResourceStatusReason` of an `AWS::Location::RouteCalculator` whose declared
+            // `DataSource` is outside the providers that member admits, and of an
+            // `AWS::Location::GeofenceCollection` whose `KmsKeyId` names no key, each carry it
+            // (in the behavioral corpus `simparity-behavioral-aws-v1`, checks
+            // `cloudformation__location.deploy-location-routecalculator-unsupported-data-\
+            // source-rejected-and-rolled-back` and `cloudformation__location.deploy-location-\
+            // geofencecollection-nonexistent-kms-key-rejected-and-rolled-back`, whose reasons
+            // read `Resource handler returned message: "Invalid request provided: <the
+            // service's sentence> (Service: Location, Status Code: 400, Request ID: …) (SDK
+            // Attempt Count: …)" (RequestToken: …, HandlerErrorCode: InvalidRequest)`). Every
+            // refusal of one of these types that falls in that class is worded this way,
+            // whichever call made it, and a refusal of any other class is reported as it came.
+            | Self::LocationResource(_)
+            | Self::LocationTrackerConsumer
         );
         if plugin_worded && class == super::provisioning::HANDLER_ERROR_INVALID_REQUEST {
             return format!("{INVALID_REQUEST_PROVIDED}{message}");
