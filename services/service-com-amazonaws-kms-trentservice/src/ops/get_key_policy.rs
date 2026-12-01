@@ -216,13 +216,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // A key holds a policy under one name only, so any other name asks for a
-        // policy the key does not have — the same judgement `PutKeyPolicy` makes.
+        // A key holds a policy under ONE name only, and the member's own documentation
+        // says so ("The only valid name is default"), so any other name is a value this
+        // request may not carry rather than a policy that is missing — the same
+        // judgement, worded by the same constant, that `PutKeyPolicy` makes.
         if policy_name != crate::state::KEY_POLICY_NAME_DEFAULT {
-            return Err(GetKeyPolicyErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::policy_not_found_message(key, &policy_name)),
-            })
-            .into());
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::INVALID_POLICY_NAME,
+            ));
         }
 
         Ok(GetKeyPolicyOutput {

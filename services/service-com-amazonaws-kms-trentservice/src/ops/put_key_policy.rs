@@ -274,15 +274,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::authorization::authorize_key_administration`).
         crate::state::authorization::check_key_administration(&caller, key, Self::NAME)?;
 
-        // A key holds a policy under one name only, so any other name asks for a
-        // policy the key does not have. This precedence is deliberate: the name is
-        // about WHICH resource the request addresses, so it is judged before the key
-        // state, which is about whether this call may change that resource.
+        // A key holds a policy under ONE name only, and the member's own documentation
+        // says so ("The only valid value is default"), so any other name is a value this
+        // request may not carry rather than a resource that is missing: KMS refuses it as
+        // a MALFORMED request — the synthetic 400 `ValidationException`, this operation
+        // modelling no client-input error — with the service's own fixed sentence, which
+        // states nothing of the request. The precedence is deliberate: the name is about
+        // WHICH resource the request addresses, so it is judged before the key state,
+        // which is about whether this call may change that resource.
         if policy_name != crate::state::KEY_POLICY_NAME_DEFAULT {
-            return Err(PutKeyPolicyErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::policy_not_found_message(key, &policy_name)),
-            })
-            .into());
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::INVALID_POLICY_NAME,
+            ));
         }
 
         // A key scheduled for deletion is not in a key state this operation accepts:

@@ -491,8 +491,9 @@ fn data_key_in_force(
 /// Idempotent against the key in force: a start inside the reuse period re-uses the data
 /// key already minted and leaves the instant the period is counted from where it is, so
 /// the period is a bound on the key's life rather than on the gap between two starts.
-/// Call it with the store locked, where the execution is admitted: a start that is refused
-/// mints nothing.
+/// Call it with the store locked, for a start that was ADMITTED: a start that is refused
+/// mints nothing. The KMS call the mint is — and the record of it — is
+/// [`mint_execution_data_key`], which is what reaches this once that call was made.
 pub fn mint_data_key(
     store: &mut super::ComAmazonawsSfnAwsstepfunctionsState,
     arn: &str,
@@ -511,6 +512,194 @@ pub fn mint_data_key(
             minted: at,
         },
     );
+}
+
+/// The `eventSource` of the service a cryptographic call is made TO, in CloudTrail's
+/// `<endpoint-prefix>.amazonaws.com` form: a record of such a call belongs to the service
+/// that was CALLED, whoever made it.
+const KMS_EVENT_SOURCE: &str = "kms.amazonaws.com";
+
+/// The data key spec this service asks for: a 256-bit symmetric key. `KeySpec`'s own value
+/// set is `AES_128 | AES_256` (KMS `GenerateDataKeyRequest$KeySpec`).
+const DATA_KEY_SPEC: &str = "AES_256";
+
+/// How many bytes that spec is: 256 bits.
+const DATA_KEY_BYTES: usize = 32;
+
+/// A cryptographic operation on a KMS key USES the key without changing it or anything
+/// else the account holds, which is what CloudTrail records as the event's `readOnly` —
+/// the same kind KMS's own serving layer files such a call under.
+const KMS_CRYPTOGRAPHIC_CALL_IS_READ_ONLY: bool = true;
+
+/// The type CloudTrail names a KMS key by in an event's `Resources`, which is what a
+/// lookup by `ResourceType` or `ResourceName` selects such a record on.
+const KMS_KEY_RESOURCE_TYPE: &str = "AWS::KMS::Key";
+
+/// Mint the data key the executions of the state machine `state_machine_arn` are sealed
+/// under, as the KMS call that mint IS — and record that call in the account's event
+/// history.
+///
+/// "When the period expires, Step Functions will call `GenerateDataKey`"
+/// (`kmsDataKeyReusePeriodSeconds`), so a start that finds a data key in force makes no
+/// call at all and nothing is recorded for it; a start that has to acquire one makes
+/// exactly one `GenerateDataKey` on the key the state machine's configuration names,
+/// bound to that state machine's own encryption context
+/// ([`STATE_MACHINE_CONTEXT_ENTRY`]) — which is the entry a key policy or a grant scoped
+/// to one workflow is conditioned on.
+///
+/// The call is made ON THE CALLER'S BEHALF: the client called `StartExecution`, and the
+/// `GenerateDataKey` that start needed was made by Step Functions for it. CloudTrail
+/// records it as a call of the service that was CALLED — `eventSource`
+/// [`KMS_EVENT_SOURCE`], `eventName` [`GENERATE_DATA_KEY_OPERATION`] — carrying the
+/// caller's own `userIdentity` with `invokedBy` naming this service's principal, which is
+/// how an auditor tells the two apart. The ONE builder of such a record is shared
+/// ([`::service_common::on_behalf_of_calls`]); what is stated here is the call.
+///
+/// No record carries key material, exactly as CloudTrail carries none for a cryptographic
+/// operation, and this store keeps none either: the data key is drawn from the key's own
+/// material and dropped with the call that drew it, and what is kept is the FACT of the
+/// mint ([`mint_data_key`]), which is all the reuse period is counted from.
+///
+/// Best effort, like every recorder in this tree: an engine carrying no event history
+/// records nothing and the start is served exactly as it would be otherwise. Call it with
+/// no store of this service locked, for a start that was ADMITTED.
+pub fn mint_execution_data_key<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    state_machine_arn: &str,
+    now: ::std::time::SystemTime,
+) {
+    let Some(state) = super::service_state(engine) else {
+        return;
+    };
+    // Which key, and whether this start has to acquire a data key at all — read under one
+    // guard and then released, so KMS is never asked anything while this service's own
+    // store is held.
+    let used = {
+        let store = state.lock();
+        let Some(used) = state_machine_key(&store, state_machine_arn) else {
+            // An Amazon Web Services owned key mints no data key of the account's, so
+            // there is no call of the account's to make or to record.
+            return;
+        };
+        if data_key_in_force(&store, state_machine_arn, &used, now) {
+            return;
+        }
+        used
+    };
+    generate_data_key(engine, ctx, region, state_machine_arn, &used, now);
+    // The mint this start made, as the store holds it: the next start inside the reuse
+    // period re-uses this data key and makes no call.
+    let mut store = state.lock();
+    mint_data_key(&mut store, state_machine_arn, now);
+}
+
+/// Ask KMS for the data key `used` names the key of, and record the call.
+///
+/// The data key is drawn and sealed by KMS's OWN state — the same material a
+/// `kms:GenerateDataKey` call would draw it from and seal it under — so the key is used,
+/// and recorded as used, exactly as that call records it: the account's event history
+/// names the call ([`mint_execution_data_key`]) and the key reports it as its last use,
+/// both under the one request id, which is how `GetKeyLastUsage` and a lookup of event
+/// history name one request.
+///
+/// Nothing is refused here: whether the caller may have the key used at all, and whether
+/// the key can serve a cryptographic operation, were decided before this ran
+/// ([`start_denied`]). A key this engine cannot draw a data key from — no KMS service
+/// mounted beside this one, an identifier naming no key KMS holds, material no data key
+/// can be wrapped with — makes no call, so nothing is recorded for one.
+fn generate_data_key<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    state_machine_arn: &str,
+    used: &KeyUse,
+    now: ::std::time::SystemTime,
+) {
+    let Some(kms) = kms_store::service_state(engine) else {
+        return;
+    };
+    // The key as KMS resolved it: the ARN a record names the key by, whichever form the
+    // configuration spelled it in, and the key id its usage record is written against.
+    // The guard is released before the record is written.
+    let resolved = {
+        let store = kms.lock();
+        let kms_store::KeyRef::Found(found) = store.resolve(region, &used.key) else {
+            return;
+        };
+        // The data key itself: drawn from the key's own material and sealed under it,
+        // bound to this resource's encryption context as the additional authenticated
+        // data, which is the operation the record below is about. Neither copy outlives
+        // this call — this service holds no key material.
+        let drawn = kms_store::random_bytes(DATA_KEY_BYTES)
+            .and_then(|plaintext| kms_store::seal(found, &plaintext, Some(&used.context)))
+            .is_some();
+        drawn.then(|| (found.key_id.clone(), found.arn.clone()))
+    };
+    let Some((key_id, key_arn)) = resolved else {
+        // Not silent: a configured key that cannot wrap a data key is a configuration
+        // nothing could have applied, and the start goes on being served.
+        ::tracing::warn!(
+            key = used.key,
+            state_machine_arn,
+            "no data key could be drawn from the state machine's key"
+        );
+        return;
+    };
+    // One id for the call this service made to KMS: the record of it in event history and
+    // the key's own usage record name the same request.
+    let answered_as = ::service_common::query_error_envelope::new_request_id();
+    let recorded_as = ::service_common::on_behalf_of_calls::record_on_behalf_of_answered(
+        engine,
+        ctx.parts(),
+        ::service_common::on_behalf_of_calls::OnBehalfOfCall {
+            event_name: GENERATE_DATA_KEY_OPERATION.to_string(),
+            event_source: KMS_EVENT_SOURCE.to_string(),
+            invoked_by: crate::service::management_events::EVENT_SOURCE.to_string(),
+            aws_region: region.to_string(),
+            read_only: KMS_CRYPTOGRAPHIC_CALL_IS_READ_ONLY,
+            request_parameters: ::serde_json::json!({
+                "keyId": key_arn,
+                "keySpec": DATA_KEY_SPEC,
+                "encryptionContext": encryption_context(used),
+            }),
+            // A cryptographic operation answers with key material, which no record
+            // carries.
+            response_elements: None,
+            // The key KMS itself resolved a moment ago, so the record names a resource
+            // that was resolved rather than one this service invented.
+            resources: vec![::service_common::management_events::AuditedResource::new(
+                KMS_KEY_RESOURCE_TYPE,
+                &key_arn,
+            )],
+            // The call was SERVED: the data key was generated.
+            answered_as: None,
+        },
+        now,
+        answered_as.clone(),
+    );
+    // The key was used in a successful cryptographic operation, which is what
+    // `GetKeyLastUsage` reports for it.
+    kms.lock().record_last_usage_of_service_call(
+        region,
+        &key_id,
+        GENERATE_DATA_KEY_OPERATION,
+        answered_as,
+        recorded_as,
+    );
+}
+
+/// The encryption context a call about this resource is made under, as a record's
+/// `requestParameters` carries it: the entries [`KeyUse`] already holds, in key order so
+/// one call's context renders one way.
+fn encryption_context(used: &KeyUse) -> ::serde_json::Value {
+    let entries: ::std::collections::BTreeMap<&str, &str> = used
+        .context
+        .iter()
+        .map(|(entry, value)| (entry.as_str(), value.as_str()))
+        .collect();
+    ::serde_json::json!(entries)
 }
 
 /// The one resolution behind the READ above: the key the execution's data lives

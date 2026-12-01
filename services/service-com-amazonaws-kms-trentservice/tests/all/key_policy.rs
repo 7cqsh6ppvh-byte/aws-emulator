@@ -18,8 +18,9 @@
 //!   "the `PutKeyPolicy` API request succeeds, even though the policy statement is
 //!   ineffective"
 //!   (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="Policy")`).
-//! * **R3** — `default` is the only key policy name a key has a policy under, so any
-//!   other name is a `NotFoundException` on both the read and the write.
+//! * **R3** — `default` is the only key policy name KMS serves a policy under, so a
+//!   request naming any other is refused as malformed (`ValidationException`) on both the
+//!   read and the write.
 //! * **R4** — a stored key policy is bounded by KMS's key policy document quota
 //!   (32 KB), past which the write is refused with `LimitExceededException`.
 //! * **R5** — both operations resolve a `KeyId` in every form KMS accepts, and a
@@ -37,6 +38,11 @@ use super::harness::{
 /// Key Management Service Developer Guide) — mirrored from
 /// `crate::state::MAX_KEY_POLICY_BYTES`, which is what the service enforces.
 const MAX_KEY_POLICY_BYTES: usize = 32 * 1024;
+
+/// The sentence KMS refuses a `PolicyName` it does not serve with, spelled out here
+/// rather than imported so this assertion cannot follow the implementation if it drifts.
+/// Entirely fixed: it states no value of the request.
+const INVALID_POLICY_NAME: &str = "Invalid policy name";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -568,13 +574,17 @@ async fn a_malformed_key_policy_is_refused_and_changes_nothing() {
 // R3: the policy name
 // ---------------------------------------------------------------------------
 
-/// R3: `default` is the only name a key has a policy under, so every other name is a
-/// `NotFoundException` — on the read and on the write alike, and a refused write leaves
+/// R3: `default` is the only name KMS serves a key policy under, so a request carrying
+/// any other name is MALFORMED: it is refused `ValidationException` with the service's
+/// own fixed sentence — on the read and on the write alike — and a refused write leaves
 /// the stored document alone.
 ///
-/// The rows are names the modelled `PolicyNameType` (`^[\w]+$`, length 1..128) allows:
-/// another spelling of the default, a one-character name, a name with digits and an
-/// underscore, and a name at the modelled maximum length.
+/// The rows are names the modelled `PolicyNameType` (`^[\w]+$`, length 1..128) allows, so
+/// each reaches the handler rather than the boundary: another spelling of the default
+/// (which differs only in case, the one way a name can be nearly right), a
+/// one-character name, a name with digits and an underscore, and a name at the modelled
+/// maximum length. The sentence states NOTHING of the request, so every row is refused
+/// with the very same message.
 #[tokio::test]
 async fn only_the_default_key_policy_name_exists() {
     let router = router();
@@ -613,15 +623,12 @@ async fn only_the_default_key_policy_name_exists() {
             ),
         ] {
             let case = format!("{operation} with PolicyName {name:?}");
-            let (status, code) = failure(&router, operation, &request).await;
+            let (status, code, message) = refused(&router, REGION, operation, &request).await;
             assert_eq!(
-                status, 400,
-                "case {case:?}: expected HTTP 400 for a policy that does not exist, got \
-                 {status} ({code})"
-            );
-            assert_eq!(
-                code, "NotFoundException",
-                "case {case:?}: expected NotFoundException, got {code:?}"
+                (status, code.as_str(), message.as_str()),
+                (400, "ValidationException", INVALID_POLICY_NAME),
+                "case {case:?}: expected a 400 ValidationException stating \
+                 {INVALID_POLICY_NAME:?}, got {status} {code:?} with {message:?}"
             );
         }
         let served = get_policy(&router, name, &key_id).await;
@@ -631,6 +638,76 @@ async fn only_the_default_key_policy_name_exists() {
             "case {name:?}: a refused write must leave the stored policy alone, got {served:?}"
         );
     }
+}
+
+/// R3, the other half: the name is judged for ITSELF rather than against the document
+/// the key holds — so the same sentence answers every key the request may address, and a
+/// key whose policy a write would otherwise be accepted for keeps it.
+///
+/// The rows differ along the FORM the request names the key by and along the key state it
+/// is in, which is what a refusal taken on the name alone reports nothing about.
+#[tokio::test]
+async fn a_name_kms_does_not_serve_is_refused_whatever_key_it_addresses() {
+    let router = router();
+    let account = engine::emulator_account_id();
+    let root = format!("arn:aws:iam::{account}:root");
+    let kept = policy(json!([statement(
+        "Kept",
+        json!({"AWS": root}),
+        json!("kms:*"),
+        json!("*")
+    )]));
+    let metadata = create_key(&router, &json!({"Description": "names, not documents"})).await;
+    let key_id = text("setup", &metadata, "KeyId");
+    let key_arn = text("setup", &metadata, "Arn");
+    put_policy(&router, "setup", &key_id, &kept, None).await;
+
+    let pending_metadata =
+        create_key(&router, &json!({"Description": "pending deletion"})).await;
+    let pending = text("setup", &pending_metadata, "KeyId");
+    put_policy(&router, "setup", &pending, &kept, None).await;
+    ok(
+        &router,
+        "ScheduleKeyDeletion",
+        &json!({"KeyId": pending, "PendingWindowInDays": 7}),
+    )
+    .await;
+
+    // (case, the identifier the request carries)
+    let keys = [
+        ("a key named by its key id", key_id.clone()),
+        ("a key named by its key ARN", key_arn.clone()),
+        ("a key whose deletion is scheduled", pending.clone()),
+    ];
+
+    for (case, key) in keys {
+        for (operation, request) in [
+            (
+                "GetKeyPolicy",
+                json!({"KeyId": key, "PolicyName": "workflow"}),
+            ),
+            (
+                "PutKeyPolicy",
+                json!({"KeyId": key, "PolicyName": "workflow", "Policy": kept}),
+            ),
+        ] {
+            let case = format!("{operation} on {case}");
+            let (status, code, message) = refused(&router, REGION, operation, &request).await;
+            assert_eq!(
+                (status, code.as_str(), message.as_str()),
+                (400, "ValidationException", INVALID_POLICY_NAME),
+                "case {case:?}: expected a 400 ValidationException stating \
+                 {INVALID_POLICY_NAME:?}, got {status} {code:?} with {message:?}"
+            );
+        }
+    }
+
+    let served = get_policy(&router, "after the refusals", &key_id).await;
+    assert_eq!(
+        served,
+        reported_policy(&kept),
+        "case a refused write: the stored policy must be left alone, got {served:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------

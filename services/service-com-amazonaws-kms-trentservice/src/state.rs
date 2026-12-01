@@ -4716,19 +4716,14 @@ fn is_non_empty_principal(value: &::serde_json::Value) -> bool {
 
 /// How a request naming a key policy other than the one KMS serves is refused.
 ///
-/// `GetKeyPolicy` and `PutKeyPolicy` both take a `PolicyName`, and the only name a
-/// key has a policy under is [`KEY_POLICY_NAME_DEFAULT`], so any other name asks for
-/// a policy that does not exist on the key — a `NotFoundException` ("the specified
-/// entity or resource could not be found"), naming the key by its ARN as every other
-/// refusal in this service does. One function for both operations, so a reader and a
-/// writer cannot judge the same name differently.
-pub fn policy_not_found_message(key: &Cmk, policy_name: &str) -> String {
-    format!(
-        "No such policy exists: {policy_name}. The only valid key policy name for {} is \
-         \"{KEY_POLICY_NAME_DEFAULT}\".",
-        key.arn
-    )
-}
+/// `GetKeyPolicy` and `PutKeyPolicy` both take a `PolicyName` whose "only valid value is
+/// default" (`smithy_query(query="doc",shape="PutKeyPolicyRequest",member="PolicyName")`),
+/// so a name other than [`KEY_POLICY_NAME_DEFAULT`] is a value the member does not admit:
+/// the request is MALFORMED rather than addressed to a resource that is missing, and KMS
+/// refuses it as a validation fault with this ENTIRELY FIXED sentence — no key, no name
+/// and no other value of the request appears in it. One constant for both operations, so a
+/// reader and a writer cannot judge the same name differently.
+pub const INVALID_POLICY_NAME: &str = "Invalid policy name";
 
 /// Render an instant the way KMS renders `CreationDate` / `DeletionDate`.
 pub fn date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {

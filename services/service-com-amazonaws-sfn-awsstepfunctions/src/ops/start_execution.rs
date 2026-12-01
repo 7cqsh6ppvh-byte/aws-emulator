@@ -717,11 +717,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             store.insert_execution(candidate);
-            // This execution's data is sealed under the state machine's data key, so the
-            // mint the start made where none was in force is recorded with it: the next
-            // start inside `kmsDataKeyReusePeriodSeconds` re-uses this one, and the one
-            // after the period has expired mints again.
-            crate::state::encryption::mint_data_key(&mut store, &machine_arn, started);
             // Every Distributed Map state the walk entered started a Map Run, which
             // `ListMapRuns` reports for this execution and `DescribeMapRun` by its own
             // ARN.
@@ -745,6 +740,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // Every guard on this service's store is released with the block above, which
         // is what lets the writes below reach another service's store.
+        //
+        // This execution's data is sealed under the state machine's data key, so a start
+        // that found none in force acquires one HERE — the `GenerateDataKey` the service
+        // makes on that state machine's key, recorded in the account's event history as
+        // this caller's own call of `kms.amazonaws.com` with Step Functions as the
+        // invoker. The next start inside `kmsDataKeyReusePeriodSeconds` re-uses the data
+        // key this one minted and makes no call; the first one after the period has
+        // expired mints again. A start that was REFUSED never reaches this, so it mints
+        // nothing and records nothing.
+        crate::state::encryption::mint_execution_data_key(
+            &*self.engine,
+            ctx,
+            &region,
+            &machine_arn,
+            started,
+        );
         if watching {
             crate::state::run_a_job::watch(
                 std::sync::Arc::clone(&self.engine),
