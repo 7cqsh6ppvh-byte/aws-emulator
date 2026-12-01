@@ -205,16 +205,28 @@ pub struct InstanceDetail {
     pub instance_initiated_shutdown_behavior: &'static str,
     /// `CapacityReservationSpecificationResponse$CapacityReservationPreference`.
     pub capacity_reservation_preference: &'static str,
-    /// The Capacity Reservation this instance was launched INTO
-    /// (`Instance$CapacityReservationId`), or `None` for an instance whose launch targeted
-    /// none.
+    /// The Capacity Reservation this instance RUNS IN
+    /// (`Instance$CapacityReservationId`), or `None` for an instance that runs in none.
     ///
-    /// The id the launch TARGETED, already resolved against the reservation store by the
-    /// handler that served the launch — so an instance never reports a reservation the
-    /// account does not hold. Fixed-size: the value is an id of the form
-    /// [`super::capacity_reservation_id_is_well_formed`] admits rather than text the caller
-    /// chose the length of.
+    /// The reservation the launch TARGETED, already resolved against the reservation store by
+    /// the handler that served the launch — or, for a launch that targeted none and whose
+    /// preference is `open`, the matching `open` reservation the store placed it in
+    /// ([`ComAmazonawsEc2Amazonec2State::open_capacity_reservation_for_launch`]) — so an
+    /// instance never reports a reservation the account does not hold. Fixed-size: the value
+    /// is an id of the form [`super::capacity_reservation_id_is_well_formed`] admits rather
+    /// than text the caller chose the length of.
     pub capacity_reservation_id: Option<String>,
+    /// The Capacity Reservation the launch EXPLICITLY TARGETED
+    /// (`CapacityReservationSpecificationResponse$CapacityReservationTarget`), or `None` for
+    /// one that targeted none.
+    ///
+    /// Held apart from [`Self::capacity_reservation_id`] because the two are different facts:
+    /// "the action returns the `capacityReservationTarget` response element if the instance
+    /// explicitly targets a specific Capacity Reservation" (that shape's own doc), while an
+    /// instance whose preference is `open` "can run in any `open` Capacity Reservation that
+    /// has matching attributes" (`CapacityReservationPreference`) without naming one — so it
+    /// reports the reservation it runs in and no target at all.
+    pub capacity_reservation_target_id: Option<String>,
     /// `InstanceMaintenanceOptions$AutoRecovery`.
     pub auto_recovery: &'static str,
     /// `InstanceMaintenanceOptions$RebootMigration` — the reboot-migration behaviour the
@@ -302,6 +314,7 @@ impl Default for InstanceDetail {
             instance_initiated_shutdown_behavior: DEFAULT_SHUTDOWN_BEHAVIOR,
             capacity_reservation_preference: CAPACITY_RESERVATION_PREFERENCE_OPEN,
             capacity_reservation_id: None,
+            capacity_reservation_target_id: None,
             auto_recovery: AUTO_RECOVERY_DEFAULT,
             reboot_migration: REBOOT_MIGRATION_DEFAULT,
             bandwidth_weighting: BANDWIDTH_WEIGHTING_DEFAULT,
@@ -432,7 +445,13 @@ impl InstanceDetail {
                 CAPACITY_RESERVATION_PREFERENCE_VALUES,
             )?
             .unwrap_or(CAPACITY_RESERVATION_PREFERENCE_OPEN),
+            // A launch that TARGETS a reservation runs in that reservation, so the two
+            // facts start out as the one id the request named; a launch that targeted none
+            // reports no target, and the reservation it runs in is the matching `open` one
+            // the store places it in when it enters the store
+            // ([`ComAmazonawsEc2Amazonec2State::open_capacity_reservation_for_launch`]).
             capacity_reservation_id: spec.capacity_reservation_id.map(str::to_string),
+            capacity_reservation_target_id: spec.capacity_reservation_id.map(str::to_string),
             auto_recovery: requested_word(
                 "AutoRecovery",
                 spec.maintenance_options
@@ -1207,11 +1226,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 .ena_support
                 .unwrap_or_else(|| image.and_then(|image| image.ena_support).unwrap_or(true)),
         );
-        view.platform_details = Some(
-            image
-                .and_then(|image| image.platform_details.clone())
-                .unwrap_or(defaults.platform_details),
-        );
+        view.platform_details = Some(self.instance_platform_details(instance.image_id.as_deref()));
         view.usage_operation = Some(
             image
                 .and_then(|image| image.usage_operation.clone())
@@ -1325,7 +1340,7 @@ impl ComAmazonawsEc2Amazonec2State {
             // Reservation group" (`CapacityReservationSpecificationResponse`), so an
             // instance whose launch targeted one reports it and one that targeted none
             // reports the preference alone.
-            capacity_reservation_target: detail.capacity_reservation_id.as_ref().map(|id| {
+            capacity_reservation_target: detail.capacity_reservation_target_id.as_ref().map(|id| {
                 CapacityReservationTargetResponse {
                     capacity_reservation_id: Some(id.clone()),
                     capacity_reservation_resource_group_arn: None,
@@ -1333,7 +1348,8 @@ impl ComAmazonawsEc2Amazonec2State {
             }),
         });
         // "The ID of the Capacity Reservation" (`Instance$CapacityReservationId`): the
-        // reservation the instance RUNS IN, which is the one its launch targeted.
+        // reservation the instance RUNS IN — the one its launch targeted, or the matching
+        // `open` reservation an untargeted launch was placed in.
         view.capacity_reservation_id = detail.capacity_reservation_id.clone();
         // "This setting only applies to supported instances that have a scheduled reboot
         // event" (`InstanceMaintenanceOptions$RebootMigration`), and the setting itself is a

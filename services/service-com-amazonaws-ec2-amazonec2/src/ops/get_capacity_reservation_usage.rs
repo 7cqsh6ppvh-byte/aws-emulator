@@ -209,12 +209,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         let total = record.view.total_instance_count.unwrap_or_default();
-        let available = record.available_instance_count();
         // "The Capacity Reservation's state changes to `expired` when it reaches its end
         // date and time" (`CapacityReservation$EndDate`): the state is read off that date
         // rather than out of the stored word, so this read reports what the clock has
         // reached without writing it.
-        let view = record.view_at(::std::time::SystemTime::now());
+        let now = ::std::time::SystemTime::now();
+        let holds_capacity = record.holds_capacity_at(now);
+        let view = record.view_at(now);
+        // The remaining capacity is read off that same projection, so this report and
+        // `DescribeCapacityReservations` have ONE source for it: a cancelled or expired
+        // reservation released what it reserved, so all of it is remaining again
+        // ([`crate::state::CapacityReservationRecord::available_instance_count_at`]).
+        let available = view.available_instance_count.unwrap_or_default();
 
         // "If the Capacity Reservation is shared, it shows usage information for the
         // Capacity Reservation owner and each Amazon Web Services account that is currently
@@ -224,7 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Capacity Reservation" (`InstanceUsage$UsedInstanceCount`) counts INSTANCES.
         //
         // So the usage is counted off the INSTANCES that are running in this reservation —
-        // the ones whose launch targeted it ([`crate::state::ComAmazonawsEc2Amazonec2State::
+        // the ones placed in it, by targeting it or by matching its `open` criteria
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::
         // instances_in_capacity_reservation`]) — rather than derived from
         // `TotalInstanceCount - AvailableInstanceCount`, which would be wrong: capacity moved
         // into an interruptible reservation lowers the available count without any instance
@@ -232,10 +239,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Every instance of this emulator belongs to the account that launched it, so the one
         // account with usage to report is this reservation's owner, and a reservation nothing
-        // runs in reports an empty set.
-        let used_instance_count = store.instances_in_capacity_reservation(
-            &input.capacity_reservation_id,
-        );
+        // runs in reports an empty set — as does one that no longer holds the capacity it
+        // reserved, whose instances occupy no seat of it to report.
+        let used_instance_count = if holds_capacity {
+            store.instances_in_capacity_reservation(&input.capacity_reservation_id)
+        } else {
+            0
+        };
         let usages: Vec<InstanceUsage> = if used_instance_count > 0 {
             vec![InstanceUsage {
                 account_id: view.owner_id.clone(),

@@ -1177,7 +1177,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )?;
                 let reserved_instance_type = reservation.view.instance_type.clone();
                 let reserved_zone = reservation.view.availability_zone.clone();
-                let available = reservation.available_instance_count();
+                // What this launch may take out of the reservation: a reservation that has
+                // released the capacity it reserved — cancelled, or expired at its end date
+                // — has none to give, whatever its stored count says
+                // ([`crate::state::CapacityReservationRecord::launchable_instance_count_at`]).
+                let available = reservation
+                    .launchable_instance_count_at(::std::time::SystemTime::now());
                 if reserved_instance_type
                     .as_deref()
                     .is_some_and(|reserved| reserved != instance_type)

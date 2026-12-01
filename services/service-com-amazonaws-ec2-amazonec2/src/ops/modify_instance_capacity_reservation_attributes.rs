@@ -234,7 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 state::require_capacity_reservation_by_id_shape(&store, capacity_reservation_id)?;
             let reserved_instance_type = reservation.view.instance_type.clone();
             let reserved_zone = reservation.view.availability_zone.clone();
-            let available = reservation.available_instance_count();
+            // What this instance may take out of the reservation, on the same terms a launch
+            // takes it ([`crate::state::CapacityReservationRecord::launchable_instance_count_at`]):
+            // a reservation that has released the capacity it reserved has none to give.
+            let available =
+                reservation.launchable_instance_count_at(::std::time::SystemTime::now());
             if reserved_instance_type
                 .as_deref()
                 .is_some_and(|reserved| reserved != instance_type)
@@ -285,6 +289,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 CAPACITY_RESERVATION_PREFERENCE_ONLY;
         }
         instance.detail.capacity_reservation_id = resulting_reservation.clone();
+        // The TARGET the instance carries follows the same call: one that names a target has
+        // the instance "explicitly target a specific Capacity Reservation"
+        // (`CapacityReservationSpecificationResponse$CapacityReservationTarget`), and one
+        // that names a preference instead leaves it targeting none — `open` lets it run in
+        // any matching reservation and `none` keeps it out of every one, neither of which
+        // names one.
+        instance.detail.capacity_reservation_target_id = match (targeted, preference) {
+            (Some(capacity_reservation_id), _) => Some(capacity_reservation_id.to_string()),
+            (None, Some(_)) => None,
+            (None, None) => instance.detail.capacity_reservation_target_id.clone(),
+        };
 
         // The capacity moves with the instance: the reservation it leaves can be launched
         // into again, and the one it joins has that much less available — written through the

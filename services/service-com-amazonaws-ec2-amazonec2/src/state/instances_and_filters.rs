@@ -288,9 +288,35 @@ impl ComAmazonawsEc2Amazonec2State {
     /// without the resources that come with it.
     pub fn insert_launched_instance(
         &mut self,
-        record: InstanceRecord,
+        mut record: InstanceRecord,
         interfaces: &[LaunchedInterface],
     ) -> bool {
+        // Which Capacity Reservation the instance RUNS IN, for a launch that targeted none:
+        // "`open` - The instance can run in any `open` Capacity Reservation that has matching
+        // attributes (instance type, platform, Availability Zone, and tenancy)"
+        // (`CapacityReservationPreference`), so the matching reservation is chosen HERE —
+        // the one place a launched instance enters this store, so every launch path (a
+        // caller's own, a fleet's, an Auto Scaling group's) places its instances by the same
+        // rule. A launch that found none runs as an On-Demand Instance, in no reservation.
+        //
+        // A Spot Instance is not On-Demand capacity, so no Capacity Reservation holds
+        // capacity for one: "Capacity Reservations … reserve capacity for your On-Demand
+        // Instances" (the `CapacityReservation` doc's own terms), and a Spot launch is left
+        // in none.
+        if record.detail.capacity_reservation_id.is_none()
+            && record.detail.capacity_reservation_preference
+                == CAPACITY_RESERVATION_PREFERENCE_OPEN
+            && record.spot_instance_request_id.is_none()
+        {
+            let platform = self.instance_platform_details(record.image_id.as_deref());
+            record.detail.capacity_reservation_id = self.open_capacity_reservation_for_launch(
+                &record.instance_type,
+                &record.placement_az,
+                record.detail.tenancy,
+                &platform,
+                SystemTime::now(),
+            );
+        }
         if let Some(reservation) = self.reservations.get_mut(&record.reservation_id) {
             reservation.instance_ids.push(record.instance_id.clone());
         }
@@ -304,7 +330,8 @@ impl ComAmazonawsEc2Amazonec2State {
         // An instance launched INTO a Capacity Reservation takes that much of its capacity:
         // recorded here, where the instance enters the store — so no launch path can place an
         // instance in a reservation without the reservation reporting it — and AFTER the
-        // insert, so the usage it publishes counts the instance just stored.
+        // insert, so the usage it publishes counts the instance just stored. The reservation
+        // is the one the launch targeted, or the matching `open` one chosen above.
         if let Some(capacity_reservation_id) = ran_in_reservation {
             self.take_capacity_reservation_capacity(&capacity_reservation_id);
         }
@@ -320,8 +347,8 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 
     /// How many instances of the account are RUNNING IN the Capacity Reservation
-    /// `capacity_reservation_id` names: the instances whose launch targeted it that have not
-    /// started terminating.
+    /// `capacity_reservation_id` names: the instances placed in it — by targeting it, or by
+    /// matching its `open` criteria — that have not started terminating.
     ///
     /// "The number of instances the Amazon Web Services account currently has in the Capacity
     /// Reservation" (`InstanceUsage$UsedInstanceCount`), read off the instances themselves —

@@ -166,6 +166,74 @@ impl ComAmazonawsEc2Amazonec2State {
         Some(capacity_reservation_id)
     }
 
+    /// The `open` Capacity Reservation a launch with the `open` preference RUNS IN, chosen
+    /// from the reservations this account holds at `now`, or `None` when none of them matches.
+    ///
+    /// "`open` - The instance can run in any `open` Capacity Reservation that has matching
+    /// attributes (instance type, platform, Availability Zone, and tenancy). If capacity
+    /// isn't available, the instance runs as an On-Demand Instance"
+    /// (`CapacityReservationPreference`), and that reservation's own side of the bargain is
+    /// "`open` - The Capacity Reservation accepts all instances that have matching attributes
+    /// … Instances that have matching attributes launch into the Capacity Reservation
+    /// automatically without specifying any additional parameters", against "`targeted` - The
+    /// Capacity Reservation only accepts instances that … explicitly target the Capacity
+    /// Reservation" (`CapacityReservation$InstanceMatchCriteria`) — so a `targeted`
+    /// reservation is never chosen here, however well its attributes match.
+    ///
+    /// The capacity has to be there to take: only a reservation still holding capacity with a
+    /// seat left is chosen ([`CapacityReservationRecord::launchable_instance_count_at`]), and
+    /// a launch that finds none runs as an On-Demand Instance, which is an instance in no
+    /// reservation at all. The choice is the first match in reservation-id order, so two
+    /// launches of one account cannot be handed the same seat and the choice does not depend
+    /// on iteration luck.
+    ///
+    /// `platform` is the instance's own, which is the AMI's `PlatformDetails`
+    /// ([`Self::instance_platform_details`]) — the value a reservation reserves capacity under
+    /// (`CapacityReservation$InstancePlatform`).
+    ///
+    /// One pass over the reservation store, which [`MAX_STORED_CAPACITY_RESERVATIONS`]
+    /// bounds, so a launch cannot make this grow without limit.
+    pub fn open_capacity_reservation_for_launch(
+        &self,
+        instance_type: &str,
+        availability_zone: &str,
+        tenancy: &str,
+        platform: &str,
+        now: SystemTime,
+    ) -> Option<String> {
+        self.capacity_reservations
+            .iter()
+            .find(|(_, record)| {
+                let view = &record.view;
+                view.instance_match_criteria.as_deref() == Some(INSTANCE_MATCH_CRITERIA_OPEN)
+                    && view.instance_type.as_deref() == Some(instance_type)
+                    && view.availability_zone.as_deref() == Some(availability_zone)
+                    && view.tenancy.as_deref() == Some(tenancy)
+                    && view.instance_platform.as_deref() == Some(platform)
+                    && record.launchable_instance_count_at(now) > 0
+            })
+            .map(|(capacity_reservation_id, _)| capacity_reservation_id.clone())
+    }
+
+    /// The `Image$PlatformDetails` an instance launched from `image_id` runs under — "the
+    /// platform details associated with the billing code of the AMI" — which is also the
+    /// value a Capacity Reservation reserves capacity under
+    /// (`CapacityReservation$InstancePlatform`).
+    ///
+    /// The ONE reading of that fact: the platform `DescribeInstances` reports for an instance
+    /// ([`ComAmazonawsEc2Amazonec2State::report_instance_detail`]'s `PlatformDetails`) and the
+    /// platform an instance is matched to a reservation by
+    /// ([`Self::open_capacity_reservation_for_launch`]) are the same value, so the two cannot
+    /// drift. An instance launched from an AMI this store does not hold reports the platform
+    /// of the EBS-backed Linux image this crate publishes by default ([`ImageSpec::default`]),
+    /// the same fallback the instance's other AMI-derived facts take.
+    pub fn instance_platform_details(&self, image_id: Option<&str>) -> String {
+        image_id
+            .and_then(|image_id| self.images.get(image_id))
+            .and_then(|image| image.platform_details.clone())
+            .unwrap_or_else(|| ImageSpec::default().platform_details)
+    }
+
     /// Record that one more instance now RUNS IN the Capacity Reservation
     /// `capacity_reservation_id` names: that much of its capacity is no longer available, and
     /// the usage it reports counts the instance.

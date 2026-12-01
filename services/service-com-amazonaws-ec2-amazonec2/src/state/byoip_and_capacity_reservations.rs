@@ -2330,9 +2330,22 @@ pub fn capacity_reservation_instance_platform_refusal_message(value: &str) -> St
 /// Services accounts" (`CapacityReservation$Tenancy`).
 pub const DEFAULT_CAPACITY_RESERVATION_TENANCY: &str = "default";
 
+/// The `open` member of the modelled `InstanceMatchCriteria` enum
+/// (`smithy_query(query="shape",shape="InstanceMatchCriteria")`): "`open` - The Capacity
+/// Reservation accepts all instances that have matching attributes (instance type, platform,
+/// and Availability Zone). Instances that have matching attributes launch into the Capacity
+/// Reservation automatically without specifying any additional parameters"
+/// (`CapacityReservation$InstanceMatchCriteria`).
+///
+/// Named apart from [`DEFAULT_INSTANCE_MATCH_CRITERIA`] below, which happens to be this
+/// value: a reader asking WHICH criteria a reservation accepts implicit launches under asks
+/// for this one ([`ComAmazonawsEc2Amazonec2State::open_capacity_reservation_for_launch`]), and
+/// that question does not change if the default ever does.
+pub const INSTANCE_MATCH_CRITERIA_OPEN: &str = "open";
+
 /// The match criteria a Capacity Reservation gets when the request names none: "Default:
 /// `open`" (`CreateCapacityReservationRequest$InstanceMatchCriteria`).
-pub const DEFAULT_INSTANCE_MATCH_CRITERIA: &str = "open";
+pub const DEFAULT_INSTANCE_MATCH_CRITERIA: &str = INSTANCE_MATCH_CRITERIA_OPEN;
 
 /// "`unlimited` - The Capacity Reservation remains active until you explicitly cancel it"
 /// (`CapacityReservation$EndDateType`), the end type of a reservation with no end date.
@@ -2577,10 +2590,22 @@ impl CapacityReservationRecord {
 
     /// This reservation as of `now`: the stored view with the state the clock has reached.
     /// A read observes the expiry the clock already owed without writing anything.
+    ///
+    /// The capacity it reports follows the state: a reservation that has released what it
+    /// reserved ([`Self::holds_capacity_at`]) reports all of it as remaining and no
+    /// allocation at all, the instances that were running in it holding none of its capacity
+    /// any more.
     pub fn view_at(&self, now: SystemTime) -> CapacityReservation {
         let mut view = self.view.clone();
         view.state = Some(self.state_at(now).to_string());
         view.interruptible_capacity_allocation = self.interruptible_capacity_allocation_at(now);
+        if !self.holds_capacity_at(now) {
+            view.available_instance_count = Some(self.available_instance_count_at(now));
+            // "Information about instance capacity usage"
+            // (`CapacityReservation$CapacityAllocations`): a reservation holding no capacity
+            // has none in use.
+            view.capacity_allocations = Some(Vec::new());
+        }
         view
     }
 
@@ -2638,7 +2663,64 @@ impl CapacityReservationRecord {
     pub fn available_instance_count(&self) -> i32 {
         self.view.available_instance_count.unwrap_or_default()
     }
+
+    /// Whether this reservation still HOLDS the capacity it reserved as of `now`.
+    ///
+    /// `cancelled` is "the Capacity Reservation was canceled. The reserved capacity is no
+    /// longer available for your use" and `expired` says exactly that of one that "expired
+    /// automatically at the date and time specified in your reservation request"
+    /// (`CapacityReservation$State`) — and a cancel "releases the reserved capacity"
+    /// (`CancelCapacityReservation`). So a reservation in either state holds nothing: no
+    /// instance occupies a seat of it any more and nothing can be launched into it, however
+    /// many instances were running in it when it stopped holding capacity. Read off
+    /// [`Self::state_at`], so the expiry the clock already owed is answered without writing
+    /// it.
+    ///
+    /// Every other state either holds the capacity (`active`) or is a reservation on its way
+    /// to holding it, whose own counts say how much of it is left.
+    pub fn holds_capacity_at(&self, now: SystemTime) -> bool {
+        !RELEASED_CAPACITY_RESERVATION_STATES.contains(&self.state_at(now))
+    }
+
+    /// "The remaining capacity. Indicates the number of instances that can be launched in
+    /// the Capacity Reservation" (`CapacityReservation$AvailableInstanceCount`) as a READER
+    /// reports it at `now`: all of the capacity that was reserved once the reservation holds
+    /// none of it ([`Self::holds_capacity_at`]), because the instances that were running in
+    /// it took no seat of it any more, and the count a writer last left otherwise.
+    pub fn available_instance_count_at(&self, now: SystemTime) -> i32 {
+        if !self.holds_capacity_at(now) {
+            return self.view.total_instance_count.unwrap_or_default();
+        }
+        self.available_instance_count()
+    }
+
+    /// How much of this reservation's capacity a LAUNCH may take at `now`: none at all once
+    /// the reservation stopped holding the capacity it reserved
+    /// ([`Self::holds_capacity_at`]) — the capacity is "no longer available for your use"
+    /// (`CapacityReservation$State`) — and the remaining capacity a writer left otherwise.
+    ///
+    /// The counterpart of [`Self::available_instance_count_at`]: what a cancelled or expired
+    /// reservation REPORTS as remaining is all of what it reserved, and what a launch can
+    /// take out of it is nothing.
+    pub fn launchable_instance_count_at(&self, now: SystemTime) -> i32 {
+        if !self.holds_capacity_at(now) {
+            return 0;
+        }
+        self.available_instance_count()
+    }
 }
+
+/// The `CapacityReservationState`s in which a reservation has RELEASED the capacity it
+/// reserved: "the reserved capacity is no longer available for your use"
+/// (`CapacityReservation$State`, said of both of them).
+///
+/// The other terminal states — `failed`, `payment-failed`, `unsupported` — are requests
+/// whose capacity was never reserved at all, so there is nothing for them to release and
+/// the counts they were stored with stand.
+const RELEASED_CAPACITY_RESERVATION_STATES: [&str; 2] = [
+    CAPACITY_RESERVATION_STATE_CANCELLED,
+    CAPACITY_RESERVATION_STATE_EXPIRED,
+];
 
 /// What one stored Capacity Reservation is created with, for
 /// [`ComAmazonawsEc2Amazonec2State::insert_capacity_reservation`].
