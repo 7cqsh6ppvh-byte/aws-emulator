@@ -1309,6 +1309,31 @@ fn published_names_as_members(document: &[u8]) -> Option<Vec<u8>> {
 /// shape, re-derived from the model by `tests/all/zzz_batch_probe.rs`.
 pub const XML_OBJECT_KEY_DOCUMENT_ELEMENTS: &[&str] = &["Key"];
 
+/// Every ELEMENT a request document of this service carries a caller-chosen IDENTIFIER in,
+/// under the name restXml writes it with.
+///
+/// The same reading as [`XML_OBJECT_KEY_DOCUMENT_ELEMENTS`], for the same reason: such a value
+/// is an opaque string the CALLER chose, which the service stores, reports back and matches
+/// verbatim, so the whitespace at either end of the element's text is part of the identifier
+/// rather than layout around it. The framework's codec reads an element's text TRIMMED, which
+/// would make two identifiers that differ only in that whitespace one identifier — and a
+/// configuration that names both would then be refused as naming one twice, as
+/// `PutBucketLifecycleConfiguration` is recorded accepting two such rule identifiers.
+///
+/// `ID` is the one element name the four such members of this service's request documents
+/// arrive in, so keeping it keeps the rule for all four: `LifecycleRule$ID` ("unique identifier
+/// for the rule"), `ReplicationRule$ID` and `CORSRule$ID` (each "a unique identifier for the
+/// rule", each bounded in length and required to be unique within its configuration), and the
+/// canonical user id an ACL's `Grantee$ID` and `Owner$ID` name a grantee by
+/// (`smithy_query(query="shape",shape="LifecycleRule,ReplicationRule,CORSRule,Grantee")`
+/// reports no `xmlName` on any of them, so each is spelled by its own declared name).
+pub const XML_VERBATIM_IDENTIFIER_DOCUMENT_ELEMENTS: &[&str] = &["ID"];
+
+/// Every element whose text is kept VERBATIM — the two catalogs above as the one list a
+/// document is scanned against and walked with, so the fold is one pass whatever a document
+/// carries.
+pub const XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS: &[&str] = &["Key", "ID"];
+
 /// The XML character reference for each whitespace character an element's text may begin or end
 /// with — the form that states that character where the codec's trim cannot take it away, and
 /// which the codec then decodes back to the character itself.
@@ -1321,20 +1346,20 @@ const XML_WHITESPACE_REFERENCES: [(char, &str); 4] = [
     ('\n', "&#10;"),
 ];
 
-/// `document` with the leading and trailing whitespace of every object-key element re-spelled
-/// as the character references that state it ([`XML_WHITESPACE_REFERENCES`]), or `None` when no
-/// such element's text has any (in which case nothing is rewritten and the original bytes are
-/// used).
+/// `document` with the leading and trailing whitespace of every element whose text is kept
+/// verbatim re-spelled as the character references that state it
+/// ([`XML_WHITESPACE_REFERENCES`]), or `None` when no such element's text has any (in which case
+/// nothing is rewritten and the original bytes are used).
 ///
 /// Only the whitespace AT THE ENDS is re-spelled, and only inside an element of
-/// [`XML_OBJECT_KEY_DOCUMENT_ELEMENTS`]: the text between those ends is written back exactly as
-/// it arrived — a reference the client itself sent included, because the text is handed on
-/// pre-escaped and so is decoded exactly once, the way
-/// [`attributes_as_elements`] hands on an attribute's value.
+/// [`XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS`]: the text between those ends is written back
+/// exactly as it arrived — a reference the client itself sent included, because the text is
+/// handed on pre-escaped and so is decoded exactly once, the way [`attributes_as_elements`]
+/// hands on an attribute's value.
 fn verbatim_text_folded(document: &[u8]) -> Option<Vec<u8>> {
     fold_element_text(
         document,
-        XML_OBJECT_KEY_DOCUMENT_ELEMENTS,
+        XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS,
         &end_whitespace_as_references,
     )
 }
@@ -1760,24 +1785,42 @@ pub(super) fn request_query(uri: &str) -> &str {
 /// The request headers whose VALUE S3 reads as a MODE NAME rather than as a case-sensitive
 /// identifier, each with the spelling the model gives that mode.
 ///
-/// `x-amz-checksum-mode` is the one such header this service binds: it asks for the checksum
-/// the object was stored with ("to retrieve the checksum, this parameter must be enabled",
-/// `ChecksumMode`'s own documentation) and its target enum has exactly ONE permitted value, so
-/// a case-insensitive match cannot be ambiguous. S3 serves the header however a client spells
-/// it — the AWS CLI's own `s3 cp` download path sends `enabled` and AWS answers 200 with the
-/// object's checksum, where refusing it answers `InvalidArgument` for a request AWS accepts.
-/// No other value is accepted: a mode the model does not list is still refused, because only
-/// the CASE is folded here.
+/// `x-amz-checksum-mode` asks for the checksum the object was stored with ("to retrieve the
+/// checksum, this parameter must be enabled", `ChecksumMode`'s own documentation) and its
+/// target enum has exactly ONE permitted value, so a case-insensitive match cannot be
+/// ambiguous. S3 serves the header however a client spells it — the AWS CLI's own `s3 cp`
+/// download path sends `enabled` and AWS answers 200 with the object's checksum, where
+/// refusing it answers `InvalidArgument` for a request AWS accepts.
 ///
-/// Source: the permitted spellings are the GENERATED value set the model's own enum produced
-/// ([`crate::ops::types::CHECKSUM_MODE_VALUES`], `["ENABLED"]`), so a value the enum gains
-/// cannot drift from this fold; the header name is the `@httpHeader` the three operations that
-/// bind the member carry (`GetObject`, `HeadObject`, `GetObjectAnnotation`), and the fold below
-/// is applied only where the operation's own input binds it.
-const MODE_HEADER_VALUES: &[(&str, &[&str])] = &[(
-    "x-amz-checksum-mode",
-    crate::ops::types::CHECKSUM_MODE_VALUES,
-)];
+/// `x-amz-transition-default-minimum-object-size` names which of two BEHAVIOURS a lifecycle
+/// configuration is applied under ("indicates which default minimum object size behavior is
+/// applied to the lifecycle configuration",
+/// `PutBucketLifecycleConfigurationRequest$TransitionDefaultMinimumObjectSize`), and the two
+/// spellings that member publishes differ in more than case, so folding the case cannot turn
+/// one behaviour into the other. S3 applies the behaviour its own documentation names however a
+/// client cases it, where refusing the cased spelling answers `InvalidRequest` for a documented
+/// value.
+///
+/// No other value is accepted either way: a mode the model does not list is still refused,
+/// because only the CASE is folded here.
+///
+/// Source: the permitted spellings are the GENERATED value sets the model's own enums produced
+/// ([`crate::ops::types::CHECKSUM_MODE_VALUES`], `["ENABLED"]`, and
+/// [`crate::ops::types::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES`]), so a value an enum
+/// gains cannot drift from this fold; each header name is the `@httpHeader` the operations that
+/// bind the member carry (`GetObject`, `HeadObject` and `GetObjectAnnotation` for the first,
+/// `PutBucketLifecycleConfiguration` for the second), and the fold below is applied only where
+/// the operation's own input binds it.
+const MODE_HEADER_VALUES: &[(&str, &[&str])] = &[
+    (
+        "x-amz-checksum-mode",
+        crate::ops::types::CHECKSUM_MODE_VALUES,
+    ),
+    (
+        "x-amz-transition-default-minimum-object-size",
+        crate::ops::types::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_VALUES,
+    ),
+];
 
 /// `request`'s headers with every [`MODE_HEADER_VALUES`] value the request spells in another
 /// case folded to the model's spelling — or `None` when there is nothing to fold, which is
@@ -3900,13 +3943,13 @@ impl ServerProtocol for UnwrappedXmlRestXml {
                     normalized = Some(document);
                 }
             }
-            // And a FIFTH, for the whitespace an OBJECT KEY's element begins or ends with:
-            // the codec reads an element's text trimmed, and a key's whitespace is part of the
-            // key, so it is re-spelled as the character references that state it
-            // ([`verbatim_text_folded`]). The byte scan comes first, so only a document that
-            // carries such an element at all is walked.
+            // And a FIFTH, for the whitespace an OBJECT KEY's or an IDENTIFIER's element begins
+            // or ends with: the codec reads an element's text trimmed, and that whitespace is
+            // part of the key or the identifier, so it is re-spelled as the character
+            // references that state it ([`verbatim_text_folded`]). The byte scan comes first,
+            // so only a document that carries such an element at all is walked.
             let current: &[u8] = normalized.as_deref().unwrap_or(body);
-            if XML_OBJECT_KEY_DOCUMENT_ELEMENTS
+            if XML_VERBATIM_TEXT_DOCUMENT_ELEMENTS
                 .iter()
                 .any(|element| holds(current, format!("<{element}>").as_bytes()))
             {

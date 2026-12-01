@@ -1633,7 +1633,7 @@ impl ComAmazonawsS3Amazons3State {
         &mut self,
         bucket: &str,
         mut rules: Vec<crate::ops::types::LifecycleRule>,
-        transition_default_minimum_object_size: String,
+        transition_default_minimum_object_size: Option<String>,
     ) -> Option<()> {
         if !self.buckets.contains_key(bucket) {
             return None;

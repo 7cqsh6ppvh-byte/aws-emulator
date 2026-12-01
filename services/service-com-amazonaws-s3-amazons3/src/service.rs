@@ -1067,6 +1067,33 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
                 format!("Invalid target Storage class for {action} action"),
             )
         }
+        // `PutBucketIntelligentTieringConfiguration`'s container: a tag predicate's KEY is the
+        // one member of it the model can refuse by itself (`Tag$Key` targets `ObjectKey`,
+        // `length {min 1}`, and is itself `@required`), and a key of no characters — the
+        // element spelled empty, or left out of a predicate that names its value — names no
+        // tag an object could carry. S3 reports it against the TAG, under the code it answers
+        // a tag that does not pass input validation with
+        // ([`crate::state::INVALID_TAG_CODE`]) and this family's own sentence for a key that
+        // states nothing ([`crate::state::NULL_OR_EMPTY_TAG_KEY_MESSAGE`]), rather than as a
+        // document whose shape is wrong: the document validates as a document and it is the key
+        // that is not one.
+        //
+        // Nothing else in the container is refused here: every other rule it breaks is one the
+        // model cannot state, which the handler refuses itself (the tiering day ranges, the id,
+        // and the filter's own shape).
+        "intelligentTieringConfiguration" => {
+            if !matches!(
+                violation.kind,
+                ViolationKind::MinLength(_) | ViolationKind::MissingRequiredMember
+            ) || !violation.path.split('.').any(|segment| segment == "key")
+            {
+                return None;
+            }
+            (
+                crate::state::INVALID_TAG_CODE,
+                crate::state::NULL_OR_EMPTY_TAG_KEY_MESSAGE.to_string(),
+            )
+        }
         // `PutBucketReplication`'s container: a tag predicate's KEY is the one member of it
         // the model can refuse by itself (`Tag$Key` targets `ObjectKey`, `length {min 1}`, and
         // is itself `@required`), and a key of no characters is a key the predicate cannot

@@ -1704,8 +1704,9 @@ fn must_be_positive(member: &str, action: &str) -> String {
 /// The rows differ along WHICH member carries the count (the two expirations, the two
 /// transitions, the abort action and the retained-version count), the FLOOR that member
 /// publishes — a transition's day count "can be `0` or any positive integer"
-/// (`Transition$Days`), while every other count must be "a non-zero positive integer" — and
-/// the value sent (zero, minus one and counts further below the floor).
+/// (`Transition$Days`), and the noncurrent transition's publishes no floor at all, while
+/// every other count must be "a non-zero positive integer" — and the value sent (zero, minus
+/// one and counts further below the floor).
 fn day_count_rows() -> Vec<DayCountRow> {
     vec![
         DayCountRow {
@@ -1760,15 +1761,17 @@ fn day_count_rows() -> Vec<DayCountRow> {
             message: must_be_positive("NoncurrentDays", "NoncurrentVersionExpiration"),
         },
         DayCountRow {
-            case: "a noncurrent transition on the day the version became noncurrent",
-            body: "<ID>zero-noncurrent-transition</ID><Status>Enabled</Status>\
+            case: "a noncurrent transition before the version became noncurrent",
+            body: "<ID>negative-noncurrent-transition</ID><Status>Enabled</Status>\
                    <Filter><Prefix>tiered/</Prefix></Filter>\
-                   <NoncurrentVersionTransition><NoncurrentDays>0</NoncurrentDays>\
+                   <NoncurrentVersionTransition><NoncurrentDays>-1</NoncurrentDays>\
                    <StorageClass>GLACIER</StorageClass></NoncurrentVersionTransition>"
                 .to_string(),
             argument: "NoncurrentDays",
-            value: "0",
-            message: must_be_positive("NoncurrentDays", "NoncurrentVersionTransition"),
+            value: "-1",
+            message: "'NoncurrentDays' in NoncurrentVersionTransition action must be \
+                      nonnegative"
+                .to_string(),
         },
         DayCountRow {
             case: "an abort action on the day the upload is initiated",
@@ -1791,7 +1794,14 @@ fn day_count_rows() -> Vec<DayCountRow> {
                 .to_string(),
             argument: "NewerNoncurrentVersions",
             value: "0",
-            message: must_be_positive("NewerNoncurrentVersions", "NoncurrentVersionExpiration"),
+            // The member's own published RANGE, which a count at either end of is refused by:
+            // "you can specify up to 100 noncurrent versions to retain"
+            // (`NoncurrentVersionExpiration$NewerNoncurrentVersions`), of which there is at
+            // least one.
+            message: format!(
+                "'NewerNoncurrentVersions' for NoncurrentVersionExpiration action must be a \
+                 positive integer and not exceed {MAX_NEWER_NONCURRENT_VERSIONS}"
+            ),
         },
     ]
 }

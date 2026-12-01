@@ -1564,6 +1564,24 @@ pub const NO_SUCH_LIFECYCLE_CONFIGURATION_CODE: &str = "NoSuchLifecycleConfigura
 /// See [`NO_SUCH_LIFECYCLE_CONFIGURATION_CODE`] — the text that same documentation
 /// publishes for it.
 pub const NO_SUCH_LIFECYCLE_CONFIGURATION_MESSAGE: &str = "The lifecycle configuration does not exist";
+/// See [`NO_SUCH_LIFECYCLE_CONFIGURATION_CODE`] — the text a DIRECTORY bucket's lifecycle
+/// surface publishes for the same code, which names the bucket's configuration where the
+/// general purpose sentence above names the configuration alone.
+///
+/// The two bucket kinds are served by two endpoints with their own published wording for one
+/// code, which is why the read chooses between them by the kind of bucket it answers for
+/// ([`no_such_lifecycle_configuration_message`]) rather than wording it once.
+pub const NO_SUCH_DIRECTORY_BUCKET_LIFECYCLE_CONFIGURATION_MESSAGE: &str =
+    "The bucket lifecycle configuration does not exist";
+/// The sentence [`NO_SUCH_LIFECYCLE_CONFIGURATION_CODE`] goes out with for a bucket of this
+/// kind: `directory_bucket` says which of the two endpoints answers.
+#[must_use]
+pub fn no_such_lifecycle_configuration_message(directory_bucket: bool) -> &'static str {
+    match directory_bucket {
+        true => NO_SUCH_DIRECTORY_BUCKET_LIFECYCLE_CONFIGURATION_MESSAGE,
+        false => NO_SUCH_LIFECYCLE_CONFIGURATION_MESSAGE,
+    }
+}
 /// The HTTP status [`NO_SUCH_LIFECYCLE_CONFIGURATION_CODE`] is rendered with: 404, from the
 /// same documentation.
 pub const NO_SUCH_LIFECYCLE_CONFIGURATION_STATUS: u16 = 404;

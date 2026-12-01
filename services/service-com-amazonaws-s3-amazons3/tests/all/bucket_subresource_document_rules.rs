@@ -780,9 +780,10 @@ async fn a_lifecycle_rule_s3_refuses_is_refused_in_aws_words() {
 /// its member publishes, and a value outside them names none the service could apply — which
 /// S3 reports as an `InvalidRequest` echoing the value it was handed.
 ///
-/// The rows differ along the value: each published behaviour, and values outside the set
-/// spanning what one can be (a storage-class name, another case of a published value, and
-/// the empty string).
+/// The rows differ along the value: each published behaviour — as the model spells it and in
+/// another case, both of which name that behaviour — and values outside the set, spanning what
+/// one can be (a storage-class name, a published value with its separators changed, and the
+/// empty string).
 #[tokio::test]
 async fn an_undefined_transition_default_minimum_object_size_is_refused_with_its_value() {
     let router = router();
@@ -794,19 +795,26 @@ async fn an_undefined_transition_default_minimum_object_size_is_refused_with_its
          <Expiration><Days>30</Days></Expiration>",
     )]);
     // The two values `TransitionDefaultMinimumObjectSize` publishes
-    // (`smithy_query(query="shape",shape="TransitionDefaultMinimumObjectSize")`).
-    for published in ["all_storage_classes_128K", "varies_by_storage_class"] {
+    // (`smithy_query(query="shape",shape="TransitionDefaultMinimumObjectSize")`), each sent as
+    // the model spells it and in another case: the header names a BEHAVIOUR, so the applied
+    // one is the same either way.
+    for (sent, published) in [
+        ("all_storage_classes_128K", "all_storage_classes_128K"),
+        ("varies_by_storage_class", "varies_by_storage_class"),
+        ("ALL_STORAGE_CLASSES_128K", "all_storage_classes_128K"),
+        ("VARIES_BY_STORAGE_CLASS", "varies_by_storage_class"),
+    ] {
         let answer = put_lifecycle(
             &router,
             name,
-            &[("x-amz-transition-default-minimum-object-size", published)],
+            &[("x-amz-transition-default-minimum-object-size", sent)],
             &document,
         )
         .await;
         assert_eq!(
             answer.status,
             200,
-            "case {published:?}: a published behaviour must be applied, got {} ({})",
+            "case {sent:?}: a published behaviour must be applied, got {} ({})",
             answer.status,
             text(&answer)
         );
@@ -815,13 +823,13 @@ async fn an_undefined_transition_default_minimum_object_size_is_refused_with_its
                 .header("x-amz-transition-default-minimum-object-size")
                 .as_deref(),
             Some(published),
-            "case {published:?}: the applied behaviour must be reported back"
+            "case {sent:?}: the applied behaviour must be reported back"
         );
     }
 
     for value in [
         "nonexistent_storage_class",
-        "ALL_STORAGE_CLASSES_128K",
+        "all-storage-classes-128K",
         "varies-by-storage-class",
     ] {
         let refused = put_lifecycle(

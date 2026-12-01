@@ -1168,6 +1168,17 @@ pub const BAD_REQUEST_CODE: &str = "BadRequest";
 /// validation" (`PutBucketTagging`'s own list of special errors), HTTP 400.
 pub const INVALID_TAG_CODE: &str = "InvalidTag";
 
+/// The sentence S3 answers [`INVALID_TAG_CODE`] with for a tag predicate whose KEY states
+/// nothing: the element left out of the predicate, or spelled out and left empty.
+///
+/// FIXED text, naming the member and the two ways it can state nothing, with nothing of the
+/// request in it. It is the sentence the S3 Intelligent-Tiering family states that refusal in;
+/// the other configuration families that take a tag predicate each publish their own
+/// ([`EMPTY_TAG_KEY_MESSAGE`] for replication, [`tag_key_bounds_message`] where the refusal is
+/// against the published bounds on a key), which is why each names its own rather than
+/// sharing one.
+pub const NULL_OR_EMPTY_TAG_KEY_MESSAGE: &str = "Tag Key cannot be null or empty.";
+
 /// The HTTP status both tag-set codes are rendered with: 400, from that same list.
 pub const TAG_REJECTION_STATUS: u16 = 400;
 
@@ -4579,6 +4590,8 @@ mod lifecycle;
 // The schema a lifecycle configuration document has to validate against before any of it is
 // read.
 mod lifecycle_document;
+// Which of a lifecycle configuration's members a DIRECTORY bucket's lifecycle surface serves.
+mod lifecycle_directory_bucket;
 // Where a metadata configuration's tables are really created: the S3 Tables store that owns
 // them.
 pub mod metadata_table_provisioning;
@@ -4639,6 +4652,7 @@ pub use document_schema::*;
 pub use configuration_tokens::*;
 pub use inline_tagging::*;
 pub use lifecycle::*;
+pub use lifecycle_directory_bucket::*;
 pub use lifecycle_document::*;
 pub use metadata_table_provisioning::{
     managing_service_principal, ManagedTableBucket, MetadataTableIdentity,

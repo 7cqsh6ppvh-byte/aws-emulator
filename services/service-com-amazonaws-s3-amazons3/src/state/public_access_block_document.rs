@@ -52,10 +52,12 @@ pub const PUBLIC_ACCESS_BLOCK_DOCUMENT_SCHEMA: &[(&str, &[&str])] = &[(
 /// It REQUIRES no child: "you can enable the configuration options in any combination"
 /// (`PublicAccessBlockConfiguration`'s own documentation), and the model marks none of the
 /// four members `@required`, so a container naming only some of them — or none — is a
-/// container the published schema admits.
+/// container the published schema admits. Each of the four is a single member of the
+/// container, so none of them REPEATS.
 const PUBLIC_ACCESS_BLOCK_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: PUBLIC_ACCESS_BLOCK_DOCUMENT_SCHEMA,
     required: &[],
+    repeatable: &[],
 };
 
 /// Whether S3 would refuse the Block Public Access `document` for its SHAPE: an element the

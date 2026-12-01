@@ -255,11 +255,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that rather than reporting whatever is wrong with a configuration the bucket
         // could never have carried (the order `PutBucketReplication` keeps).
         let mut store = state.lock();
-        if store.bucket(&input.bucket).is_none() {
+        let Some(addressed) = store.bucket(&input.bucket) else {
             return Err(
                 PutBucketLifecycleConfigurationErrorModeled::NoSuchBucket(NoSuchBucket {}).into(),
             );
-        }
+        };
+        // Which lifecycle surface the addressed bucket serves: "lifecyle configurations for
+        // directory buckets only support expiring objects and cancelling multipart uploads"
+        // (this operation's own documentation), so a put on one is judged against that
+        // narrower surface as well ([`crate::state::directory_bucket_lifecycle_refusal`]).
+        let directory_bucket = addressed.is_directory();
 
         // "You specify the lifecycle configuration in your request body": a request that
         // carries none names no configuration to apply, which S3 answers with
@@ -281,15 +286,63 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal(&rejection));
         }
 
+        // Then the narrower surface a DIRECTORY bucket's lifecycle serves: a member such a
+        // bucket does not have asks it for a behaviour its kind cannot carry out, which is
+        // refused with the sentence this service names a feature a directory bucket lacks in
+        // ([`crate::state::directory_bucket_lifecycle_message`]) under the code S3 answers a
+        // request implying functionality it does not implement for the resource addressed.
+        // Judged after the rules every configuration is judged by, so a document that is wrong
+        // for every bucket is refused for that rather than for the bucket's kind.
+        if directory_bucket {
+            // The members of a RULE such a bucket does not serve: the refusal names the
+            // feature the bucket does not have, in the sentence this service names one in.
+            if let Some((_, feature)) =
+                crate::state::directory_bucket_lifecycle_refusal(&configuration.rules)
+            {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::NOT_IMPLEMENTED_CODE,
+                    crate::state::NOT_IMPLEMENTED_STATUS,
+                    crate::state::directory_bucket_lifecycle_message(feature),
+                ));
+            }
+            // And the one that arrives on a HEADER, which such a bucket's endpoint implements
+            // nothing for: a header is a member of the REQUEST, so the refusal names the
+            // header class and the header that asked, the way every other call of this
+            // service refuses a member one kind of bucket alone serves
+            // ([`crate::scaffolded::Scaffolded::not_implemented_header`]).
+            if crate::state::directory_bucket_lifecycle_header_refusal(
+                input.transition_default_minimum_object_size.is_some(),
+            )
+            .is_some()
+            {
+                return Err(crate::scaffolded::Scaffolded::not_implemented_header(
+                    crate::state::TRANSITION_DEFAULT_MINIMUM_OBJECT_SIZE_HEADER,
+                ));
+            }
+        }
+
         // "Indicates which default minimum object size behavior is applied to the lifecycle
         // configuration": the request's value when it names one, and otherwise the
         // behaviour that applies by default — objects smaller than 128 KB do not transition
         // ([`crate::state::DEFAULT_TRANSITION_MINIMUM_OBJECT_SIZE`]). The applied value is
         // what this response reports and what a later read reports, so it is recorded with
         // the configuration rather than re-derived.
-        let applied_minimum_object_size = input
-            .transition_default_minimum_object_size
-            .unwrap_or_else(|| crate::state::DEFAULT_TRANSITION_MINIMUM_OBJECT_SIZE.to_string());
+        //
+        // A DIRECTORY bucket's configuration has NO such behaviour: the member "applies to
+        // general purpose buckets only. It is not supported for directory bucket lifecycle
+        // configurations", and a bucket that serves no transition at all has no minimum size
+        // for one — so nothing is recorded and neither this response nor a later read reports
+        // one.
+        let applied_minimum_object_size = match directory_bucket {
+            true => None,
+            false => Some(
+                input
+                    .transition_default_minimum_object_size
+                    .unwrap_or_else(|| {
+                        crate::state::DEFAULT_TRANSITION_MINIMUM_OBJECT_SIZE.to_string()
+                    }),
+            ),
+        };
 
         // `ChecksumAlgorithm` is NOT verified here, for the reason `PutBucketReplication`
         // gives for `ContentMD5`: by the time this handler runs the payload is the
@@ -309,7 +362,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         Ok(PutBucketLifecycleConfigurationOutput {
-            transition_default_minimum_object_size: Some(applied_minimum_object_size),
+            transition_default_minimum_object_size: applied_minimum_object_size,
         })
     }
 }

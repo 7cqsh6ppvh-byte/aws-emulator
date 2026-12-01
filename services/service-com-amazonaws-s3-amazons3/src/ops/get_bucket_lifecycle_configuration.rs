@@ -213,12 +213,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // A bucket with no configuration has nothing to report, and this read's output
         // document IS the rules, so there is no 200 that could say so: the operation's own
-        // documentation publishes `NoSuchLifecycleConfiguration` (404) for exactly this.
+        // documentation publishes `NoSuchLifecycleConfiguration` (404) for exactly this, in
+        // the wording the endpoint serving this kind of bucket states
+        // ([`crate::state::no_such_lifecycle_configuration_message`]).
+        let directory_bucket = bucket.is_directory();
         let Some(lifecycle) = bucket.lifecycle() else {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
                 crate::state::NO_SUCH_LIFECYCLE_CONFIGURATION_CODE,
                 crate::state::NO_SUCH_LIFECYCLE_CONFIGURATION_STATUS,
-                crate::state::NO_SUCH_LIFECYCLE_CONFIGURATION_MESSAGE,
+                crate::state::no_such_lifecycle_configuration_message(directory_bucket),
             ));
         };
 
@@ -227,9 +230,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reads of an unchanged configuration report the same identifiers.
         Ok(GetBucketLifecycleConfigurationOutput {
             rules: Some(lifecycle.rules.clone()),
-            transition_default_minimum_object_size: Some(
-                lifecycle.transition_default_minimum_object_size.clone(),
-            ),
+            transition_default_minimum_object_size: lifecycle
+                .transition_default_minimum_object_size
+                .clone(),
         })
     }
 }

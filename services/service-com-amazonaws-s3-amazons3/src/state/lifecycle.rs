@@ -22,6 +22,53 @@ pub const MAX_LIFECYCLE_RULE_ID_CHARS: usize = 255;
 /// (`NoncurrentVersionExpiration$NewerNoncurrentVersions`'s own documentation).
 pub const MAX_NEWER_NONCURRENT_VERSIONS: i32 = 100;
 
+/// The longest key prefix a lifecycle rule may apply to, in BYTES.
+///
+/// A prefix identifies "one or more objects to which the rule applies" (`LifecycleRule$Prefix`
+/// and `LifecycleRuleFilter$Prefix`), so what bounds it is what bounds an object key: "the
+/// name for a key is a sequence of Unicode characters whose UTF-8 encoding is at most 1,024
+/// bytes long" (Amazon S3 User Guide, *Creating object key names*). Neither member carries a
+/// `@length`, so nothing refuses a longer one before the lifecycle validator does.
+pub const MAX_LIFECYCLE_PREFIX_BYTES: usize = 1_024;
+
+/// The elements the lifecycle API serves only in its CURRENT version, each as the document
+/// spells it.
+///
+/// A configuration is written against one version of the API or the other: the rule-level
+/// `Prefix` is the form "supported for backward compatibility"
+/// (`PutBucketLifecycleConfiguration`'s own documentation), and `Filter` is what replaced it —
+/// "we recommend using `Filter` instead of `Prefix` for new PUTs" (`LifecycleRule$Prefix`).
+/// The members reachable only through a `Filter` therefore belong to the current version too,
+/// and `NewerNoncurrentVersions` is the one of them a rule states outside the filter, so a
+/// legacy rule naming it asks for a member that version of the API does not serve
+/// ([`LifecycleConfigurationRejection::V1RuleNamesV2Element`]).
+pub const LIFECYCLE_V2_ONLY_ELEMENTS: &[&str] = &[FILTER_ELEMENT, NEWER_NONCURRENT_VERSIONS_ARGUMENT];
+
+/// The element a rule's filter arrives in: `LifecycleRule$Filter`, under its own declared
+/// name.
+pub const FILTER_ELEMENT: &str = "Filter";
+
+/// The sentence S3 refuses a configuration that names `element` where the version of the API
+/// it is written against does not serve it with.
+///
+/// FIXED text around the element the document named, which is the only part of it a caller can
+/// act on; the two refusals that state it — a configuration mixing the two rule forms and a
+/// legacy rule naming a current-version member — name the same thing to the caller, so they
+/// cannot word it two ways.
+pub fn lifecycle_v2_only_element_message(element: &str) -> String {
+    format!("{element} element can only be used in Lifecycle V2.")
+}
+
+/// The TAG predicate of a filter, as the API publishes it in a refusal naming an action that
+/// cannot be scoped by one ([`LifecycleConfigurationRejection::UnscopableAction`]): the plural
+/// S3's own sentence names the predicate class with, since a conjunction may carry several.
+pub const TAG_PREDICATE: &str = "Tags";
+
+/// The OBJECT-SIZE predicates of a filter, as the two members the API publishes them under
+/// (`LifecycleRuleFilter$ObjectSizeGreaterThan` and `$ObjectSizeLessThan`) — either of them
+/// scopes a rule by size, so the refusal names both.
+pub const OBJECT_SIZE_PREDICATE: &str = "ObjectSizeGreaterThan or ObjectSizeLessThan";
+
 /// The action a current-version transition is named by in a refusal, and the member of it
 /// that carries the day count — the two names S3's transition refusals are built from.
 ///
@@ -36,6 +83,32 @@ pub const TRANSITION_ACTION: (&str, &str) = ("Transition", "Days");
 /// (`smithy_query(query="shape",shape="NoncurrentVersionTransition")`).
 pub const NONCURRENT_VERSION_TRANSITION_ACTION: (&str, &str) =
     ("NoncurrentVersionTransition", "NoncurrentDays");
+
+/// The action that cancels an upload still in progress, as the API publishes it
+/// (`LifecycleRule$AbortIncompleteMultipartUpload`) — how a refusal names it.
+pub const ABORT_INCOMPLETE_MULTIPART_UPLOAD_ACTION: &str = "AbortIncompleteMultipartUpload";
+
+/// The action that removes a delete marker with no noncurrent versions, as the API publishes
+/// it (`LifecycleExpiration$ExpiredObjectDeleteMarker`).
+pub const EXPIRED_OBJECT_DELETE_MARKER_ACTION: &str = "ExpiredObjectDeleteMarker";
+
+/// The action that expires the NONCURRENT versions of an object, as the API publishes it, and
+/// the member of it that carries the day count (`LifecycleRule$NoncurrentVersionExpiration`
+/// and `NoncurrentVersionExpiration$NoncurrentDays`) — the pair a refusal about either is built
+/// from, stated as [`NONCURRENT_VERSION_TRANSITION_ACTION`] states the transition's.
+pub const NONCURRENT_VERSION_EXPIRATION_ACTION: (&str, &str) =
+    ("NoncurrentVersionExpiration", "NoncurrentDays");
+
+/// The two actions a filter PREDICATE cannot scope, each naming the thing it acts on.
+///
+/// `AbortIncompleteMultipartUpload` acts on an upload still in progress, which carries no
+/// object tags and has no object size yet, and `ExpiredObjectDeleteMarker` acts on a delete
+/// marker, which carries neither — so a rule whose filter names a tag or an object-size bound
+/// cannot carry either ([`LifecycleConfigurationRejection::UnscopableAction`]).
+pub const UNSCOPABLE_LIFECYCLE_ACTIONS: [&str; 2] = [
+    ABORT_INCOMPLETE_MULTIPART_UPLOAD_ACTION,
+    EXPIRED_OBJECT_DELETE_MARKER_ACTION,
+];
 
 /// The default minimum-object-size behaviour a lifecycle configuration carries when the
 /// request names no `TransitionDefaultMinimumObjectSize`.
@@ -114,7 +187,13 @@ pub struct BucketLifecycle {
     /// Which default minimum object size behaviour applies to the configuration — the
     /// value the put named, or [`DEFAULT_TRANSITION_MINIMUM_OBJECT_SIZE`] when it named
     /// none. Reported back by both the put and the read.
-    pub transition_default_minimum_object_size: String,
+    ///
+    /// `None` for a configuration carried by a DIRECTORY bucket: the behaviour "applies to
+    /// general purpose buckets only. It is not supported for directory bucket lifecycle
+    /// configurations"
+    /// (`PutBucketLifecycleConfigurationRequest$TransitionDefaultMinimumObjectSize`), so such
+    /// a configuration has none and neither the put nor the read reports one.
+    pub transition_default_minimum_object_size: Option<String>,
 }
 
 /// Why a lifecycle configuration may not be stored on a bucket.
@@ -147,6 +226,18 @@ pub enum LifecycleConfigurationRejection {
         /// The identifier itself, which the refusal names as the argument's value.
         id: String,
     },
+    /// A key prefix longer than [`MAX_LIFECYCLE_PREFIX_BYTES`], wherever the rule states it.
+    PrefixTooLong {
+        /// Which rule carries it, counted from 1 as the document orders them.
+        rule: usize,
+        /// How many bytes it carried.
+        bytes: usize,
+    },
+    /// A `Filter`'s `And` naming several `Prefix` elements: the operator applies a logical AND
+    /// to "two or more predicates" (`LifecycleRuleAndOperator`'s own documentation), and the
+    /// prefix is ONE of them — a conjunction of two prefixes selects the keys that start with
+    /// both, which no key does.
+    AndNamesSeveralPrefixes,
     /// Two rules carrying the same `ID`, which is "unique identifier for the rule".
     DuplicateId {
         /// Which rule repeats an identifier an earlier rule already carries.
@@ -176,6 +267,15 @@ pub enum LifecycleConfigurationRejection {
         prefix_rule: usize,
         /// The first rule naming a `Filter`.
         filter_rule: usize,
+    },
+    /// A rule written in the LEGACY form — one that identifies its objects with the
+    /// rule-level `Prefix` rather than with a `Filter` — naming an element the API serves
+    /// only in the current one ([`LIFECYCLE_V2_ONLY_ELEMENTS`]).
+    V1RuleNamesV2Element {
+        /// Which rule names it.
+        rule: usize,
+        /// The element it names, as the API publishes it.
+        element: &'static str,
     },
     /// A `Filter` naming more than one predicate directly: "A `Filter` must have exactly
     /// one of `Prefix`, `Tag`, `ObjectSizeGreaterThan`, `ObjectSizeLessThan`, or `And`
@@ -217,6 +317,15 @@ pub enum LifecycleConfigurationRejection {
         rule: usize,
         /// How many of the three it named.
         named: usize,
+    },
+    /// An `Expiration` naming NONE of `Days`, `Date` and `ExpiredObjectDeleteMarker`: the
+    /// container is "the expiration for the lifecycle of the object in the form of date, days
+    /// and, whether the object has a delete marker" (`LifecycleRule$Expiration`), so one that
+    /// states none of the three states no expiration and the document it arrived in does not
+    /// validate.
+    ExpirationWithoutPredicate {
+        /// Which rule carries that expiration.
+        rule: usize,
     },
     /// A day count that is not a non-zero positive integer, where the member's own
     /// documentation requires one ("The value must be a non-zero positive integer").
@@ -303,11 +412,13 @@ pub enum LifecycleConfigurationRejection {
         /// How many days apart they have to be.
         minimum: i32,
     },
-    /// A rule asking to retain more noncurrent versions than
-    /// [`MAX_NEWER_NONCURRENT_VERSIONS`].
-    TooManyNewerNoncurrentVersions {
-        /// Which rule carries it.
-        rule: usize,
+    /// A rule asking to retain a number of noncurrent versions outside the published range:
+    /// "You can specify up to 100 noncurrent versions to retain"
+    /// (`NoncurrentVersionExpiration$NewerNoncurrentVersions`), of which there is at least
+    /// one ([`MAX_NEWER_NONCURRENT_VERSIONS`]).
+    NewerNoncurrentVersionsOutsideRange {
+        /// The action the member belongs to, as the API publishes it.
+        action: &'static str,
         /// The count it named.
         count: i32,
     },
@@ -344,14 +455,18 @@ pub enum LifecycleConfigurationRejection {
         /// How long the value is.
         chars: usize,
     },
-    /// An action that acts on something an object TAG does not describe, in a rule whose
-    /// filter names a tag: an incomplete multipart upload carries no object tags yet, and a
-    /// delete marker carries none at all, so neither action can be scoped by them.
-    TagFilteredAction {
+    /// An action that acts on something a filter PREDICATE does not describe, in a rule whose
+    /// filter names one of them: an incomplete multipart upload carries no object tags yet and
+    /// has no object size, and a delete marker carries neither, so neither action can be
+    /// scoped by a tag or by an object-size bound.
+    UnscopableAction {
         /// Which rule carries it.
         rule: usize,
-        /// The action that cannot be tag-scoped.
+        /// The action that cannot be scoped that way.
         action: &'static str,
+        /// The predicate it cannot be scoped by, as the API publishes it
+        /// ([`TAG_PREDICATE`], [`OBJECT_SIZE_PREDICATE`]).
+        predicate: &'static str,
     },
     /// An `Expiration` due no later than the last `Transition` of the same rule, so the
     /// object would be expired before — or on the same day as — a transition that is meant
@@ -384,6 +499,7 @@ impl LifecycleConfigurationRejection {
             | Self::NoPrefixOrFilter { .. }
             | Self::FilterNamesSeveralPredicates { .. }
             | Self::SeveralExpirationPredicates { .. }
+            | Self::ExpirationWithoutPredicate { .. }
             | Self::TransitionWithoutStorageClass { .. }
             | Self::ActionWithoutWhen { .. }
             | Self::AndWithTooFewPredicates { .. } => MALFORMED_XML_CODE,
@@ -399,12 +515,15 @@ impl LifecycleConfigurationRejection {
             | Self::TransitionToWarmerClass { .. }
             | Self::TransitionBeforeMinimumDuration { .. }
             | Self::ExpirationNotAfterTransition { .. }
-            | Self::TooManyNewerNoncurrentVersions { .. } => INVALID_ARGUMENT_CODE,
+            | Self::NewerNoncurrentVersionsOutsideRange { .. } => INVALID_ARGUMENT_CODE,
             Self::MixedPrefixAndFilterRules { .. }
+            | Self::V1RuleNamesV2Element { .. }
+            | Self::PrefixTooLong { .. }
+            | Self::AndNamesSeveralPrefixes
             | Self::ObjectSizeRangeEmpty
             | Self::NoAction { .. }
             | Self::DuplicateTagKey { .. }
-            | Self::TagFilteredAction { .. }
+            | Self::UnscopableAction { .. }
             | Self::DuplicateTransitionStorageClass { .. } => INVALID_REQUEST_CODE,
         }
     }
@@ -448,7 +567,7 @@ impl LifecycleConfigurationRejection {
             Self::NegativeObjectSize { member, bytes, .. } => {
                 Some((member, bytes.to_string()))
             }
-            Self::TooManyNewerNoncurrentVersions { count, .. } => {
+            Self::NewerNoncurrentVersionsOutsideRange { count, .. } => {
                 Some((NEWER_NONCURRENT_VERSIONS_ARGUMENT, count.to_string()))
             }
             _ => None,
@@ -479,6 +598,14 @@ pub const NEWER_NONCURRENT_VERSIONS_ARGUMENT: &str = "NewerNoncurrentVersions";
 pub const INVERTED_OBJECT_SIZE_RANGE_MESSAGE: &str =
     "'ObjectSizeLessThan' has to be a value greater than 'ObjectSizeGreaterThan'.";
 
+/// The `<Message>` S3 refuses a filter `And` naming several `Prefix` elements with.
+///
+/// FIXED text, naming the operator and the member it may state once, with nothing of the
+/// request in it: the two prefixes the conjunction named are not in it, so every such
+/// conjunction is refused with one sentence. The member is spelled as the API publishes it
+/// (`LifecycleRuleAndOperator$Prefix`), in the single quotes S3's own sentence puts it in.
+pub const AND_SEVERAL_PREFIXES_MESSAGE: &str = "An And operator may only contain one 'Prefix'.";
+
 impl std::fmt::Display for LifecycleConfigurationRejection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -505,6 +632,13 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
                 f,
                 "ID length should not exceed allowed limit of {MAX_LIFECYCLE_RULE_ID_CHARS}"
             ),
+            // S3's own wording for the bound, stating the member's published maximum and
+            // nothing of the request: the prefix a rule stated is not in it, so every prefix
+            // past the bound is refused with one sentence.
+            Self::PrefixTooLong { .. } => write!(
+                f,
+                "The maximum size of a prefix is {MAX_LIFECYCLE_PREFIX_BYTES}"
+            ),
             Self::DuplicateId { .. } => write!(
                 f,
                 "Rule ID must be unique. Found same ID for more than one rule"
@@ -519,10 +653,13 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
                 "Rule {rule}: names neither Prefix nor Filter; Filter is required when a \
                  rule carries no Prefix"
             ),
-            Self::MixedPrefixAndFilterRules { .. } => write!(
-                f,
-                "Filter element can only be used in Lifecycle V2."
-            ),
+            Self::MixedPrefixAndFilterRules { .. } => {
+                f.write_str(&lifecycle_v2_only_element_message(FILTER_ELEMENT))
+            }
+            Self::V1RuleNamesV2Element { element, .. } => {
+                f.write_str(&lifecycle_v2_only_element_message(element))
+            }
+            Self::AndNamesSeveralPrefixes => f.write_str(AND_SEVERAL_PREFIXES_MESSAGE),
             Self::FilterNamesSeveralPredicates { rule, named } => write!(
                 f,
                 "Rule {rule}: Filter names {named} of Prefix, Tag, ObjectSizeGreaterThan, \
@@ -542,6 +679,16 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
             Self::NoAction { .. } => write!(
                 f,
                 "At least one action needs to be specified in a rule"
+            ),
+            // The code's own FIXED published text: an `Expiration` that states none of the
+            // three forms the container publishes is a document the published schema does not
+            // validate, and that schema is the same for every document, so this variant's
+            // sentence is never read (see [`LifecycleConfigurationRejection::message`]) and
+            // states the rule only.
+            Self::ExpirationWithoutPredicate { rule } => write!(
+                f,
+                "Rule {rule}: Expiration names none of Days, Date and \
+                 ExpiredObjectDeleteMarker; an expiration names exactly one of them"
             ),
             Self::SeveralExpirationPredicates { rule, named } => write!(
                 f,
@@ -609,10 +756,10 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
                  '{filter}' must be {minimum} days more than 'filter '{filter}'' in the \
                  '{action}' action for StorageClass '{earlier}'"
             ),
-            Self::TooManyNewerNoncurrentVersions { rule, count } => write!(
+            Self::NewerNoncurrentVersionsOutsideRange { action, .. } => write!(
                 f,
-                "Rule {rule}: NewerNoncurrentVersions retains {count} versions, more than \
-                 the {MAX_NEWER_NONCURRENT_VERSIONS} noncurrent versions a rule may retain"
+                "'{NEWER_NONCURRENT_VERSIONS_ARGUMENT}' for {action} action must be a positive \
+                 integer and not exceed {MAX_NEWER_NONCURRENT_VERSIONS}"
             ),
             // The code's own FIXED published text: an `And` of fewer than two predicates is
             // a document the published schema does not validate, and the schema is the same
@@ -631,10 +778,9 @@ impl std::fmt::Display for LifecycleConfigurationRejection {
                 f,
                 "A Tag's Value must be a length between 0 and {MAX_TAG_VALUE_CHARS}."
             ),
-            Self::TagFilteredAction { action, .. } => write!(
-                f,
-                "{action} cannot be specified with Tags."
-            ),
+            Self::UnscopableAction {
+                action, predicate, ..
+            } => write!(f, "{action} cannot be specified with {predicate}."),
             Self::ExpirationNotAfterTransition { filter } => write!(
                 f,
                 "'Days' in the Expiration action for filter '{filter}' must be greater than \
@@ -705,6 +851,18 @@ pub fn validate_lifecycle_configuration(
             });
         }
 
+        // Every prefix the rule states, judged against the published bound on a key prefix.
+        validate_lifecycle_prefixes(position, rule)?;
+        // A rule written in the LEGACY form cannot name a member the current version of the
+        // API introduced: a `Filter` is refused beside the legacy `Prefix` above, and
+        // `NewerNoncurrentVersions` is the other such member ([`LIFECYCLE_V2_ONLY_ELEMENTS`]).
+        if rule.prefix.is_some() && names_newer_noncurrent_versions(rule) {
+            return Err(Rejection::V1RuleNamesV2Element {
+                rule: position,
+                element: NEWER_NONCURRENT_VERSIONS_ARGUMENT,
+            });
+        }
+
         if let Some(filter) = &rule.filter {
             validate_lifecycle_filter(position, filter)?;
         }
@@ -712,6 +870,50 @@ pub fn validate_lifecycle_configuration(
     }
 
     Ok(())
+}
+
+/// Every key prefix one rule states — the legacy `Prefix`, the `Prefix` of its `Filter` and
+/// the `Prefix` inside that filter's `And` — judged against [`MAX_LIFECYCLE_PREFIX_BYTES`].
+///
+/// One reading for all three, because they state the same thing: the keys the rule applies to.
+/// See [`validate_lifecycle_configuration`].
+pub(super) fn validate_lifecycle_prefixes(
+    position: usize,
+    rule: &crate::ops::types::LifecycleRule,
+) -> Result<(), LifecycleConfigurationRejection> {
+    let filter = rule.filter.as_ref();
+    let and = filter.and_then(|filter| filter.and.as_ref());
+    let stated = [
+        rule.prefix.as_deref(),
+        filter.and_then(|filter| filter.prefix.as_deref()),
+        and.and_then(|and| and.prefix.as_deref()),
+    ];
+    for prefix in stated.into_iter().flatten() {
+        // BYTES, the unit the published bound on a key is stated in — a prefix of multi-byte
+        // characters reaches it with fewer characters than bytes.
+        if prefix.len() > MAX_LIFECYCLE_PREFIX_BYTES {
+            return Err(LifecycleConfigurationRejection::PrefixTooLong {
+                rule: position,
+                bytes: prefix.len(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Whether `rule` states `NewerNoncurrentVersions`, in either of the two noncurrent-version
+/// actions that carry the member.
+pub(super) fn names_newer_noncurrent_versions(rule: &crate::ops::types::LifecycleRule) -> bool {
+    let expiration = rule
+        .noncurrent_version_expiration
+        .as_ref()
+        .is_some_and(|expiration| expiration.newer_noncurrent_versions.is_some());
+    let transition = rule
+        .noncurrent_version_transitions
+        .iter()
+        .flatten()
+        .any(|transition| transition.newer_noncurrent_versions.is_some());
+    expiration || transition
 }
 
 /// Whether one rule's `Filter` names a set of objects, reporting the first published rule it
@@ -850,31 +1052,56 @@ pub(super) fn validate_lifecycle_actions(
 ) -> Result<(), LifecycleConfigurationRejection> {
     use LifecycleConfigurationRejection as Rejection;
 
-    // Two actions act on something an object TAG does not describe: an incomplete multipart
-    // upload carries no object tags yet, and a delete marker carries none at all. A rule
-    // whose filter names a tag therefore cannot carry either — the action could never be
-    // scoped the way the filter asks.
-    let tag_filtered = rule
-        .filter
-        .as_ref()
-        .is_some_and(|filter| lifecycle_filter_tags(filter).next().is_some());
-    if tag_filtered {
-        if rule.abort_incomplete_multipart_upload.is_some() {
-            return Err(Rejection::TagFilteredAction {
-                rule: position,
-                action: "AbortIncompleteMultipartUpload",
-            });
+    // Two actions act on something a filter PREDICATE cannot describe: an incomplete
+    // multipart upload carries no object tags yet and has no object size until it completes,
+    // and a delete marker carries neither — it is a placeholder for a versioned object, with
+    // no tag set and no content. A rule whose filter names a tag or an object-size bound
+    // therefore cannot carry either action: it could never be scoped the way the filter asks,
+    // and the refusal names the PREDICATE the filter stated.
+    let scoped_by = |predicate: &'static str| -> bool {
+        rule.filter.as_ref().is_some_and(|filter| {
+            let and = filter.and.as_ref();
+            match predicate {
+                TAG_PREDICATE => lifecycle_filter_tags(filter).next().is_some(),
+                OBJECT_SIZE_PREDICATE => {
+                    filter.object_size_greater_than.is_some()
+                        || filter.object_size_less_than.is_some()
+                        || and.is_some_and(|and| {
+                            and.object_size_greater_than.is_some()
+                                || and.object_size_less_than.is_some()
+                        })
+                }
+                // A predicate nothing above reads is one no filter of this family states, so
+                // no filter names it: a predicate added beside the two cannot be read as the
+                // other one.
+                _ => false,
+            }
+        })
+    };
+    let unscopable = |action: &str| match action {
+        ABORT_INCOMPLETE_MULTIPART_UPLOAD_ACTION => rule.abort_incomplete_multipart_upload.is_some(),
+        EXPIRED_OBJECT_DELETE_MARKER_ACTION => {
+            rule.expiration
+                .as_ref()
+                .and_then(|expiration| expiration.expired_object_delete_marker)
+                == Some(true)
         }
-        if rule
-            .expiration
-            .as_ref()
-            .and_then(|expiration| expiration.expired_object_delete_marker)
-            == Some(true)
-        {
-            return Err(Rejection::TagFilteredAction {
-                rule: position,
-                action: "ExpiredObjectDeleteMarker",
-            });
+        // Likewise: an action this reading does not know is one no rule states here, so a row
+        // added to [`UNSCOPABLE_LIFECYCLE_ACTIONS`] cannot be read as another action's member.
+        _ => false,
+    };
+    for action in UNSCOPABLE_LIFECYCLE_ACTIONS {
+        if !unscopable(action) {
+            continue;
+        }
+        for predicate in [TAG_PREDICATE, OBJECT_SIZE_PREDICATE] {
+            if scoped_by(predicate) {
+                return Err(Rejection::UnscopableAction {
+                    rule: position,
+                    action,
+                    predicate,
+                });
+            }
         }
     }
 
@@ -900,6 +1127,13 @@ pub(super) fn validate_lifecycle_actions(
                 rule: position,
                 named,
             });
+        }
+        // An `Expiration` is "the expiration ... in the form of date, days and, whether the
+        // object has a delete marker" (`LifecycleRule$Expiration`): a container that states
+        // none of the three states no expiration at all, which is a document the published
+        // schema does not validate rather than a rule carrying no action.
+        if named == 0 {
+            return Err(Rejection::ExpirationWithoutPredicate { rule: position });
         }
         actions += named;
 
@@ -985,24 +1219,20 @@ pub(super) fn validate_lifecycle_actions(
         if let Some(days) = expiration.noncurrent_days {
             if days <= 0 {
                 return Err(Rejection::NonPositiveDays {
-                    member: "NoncurrentDays",
-                    action: "NoncurrentVersionExpiration",
+                    member: NONCURRENT_VERSION_EXPIRATION_ACTION.1,
+                    action: NONCURRENT_VERSION_EXPIRATION_ACTION.0,
                     value: i64::from(days),
                 });
             }
             named += 1;
         }
         if let Some(count) = expiration.newer_noncurrent_versions {
-            if count <= 0 {
-                return Err(Rejection::NonPositiveDays {
-                    member: "NewerNoncurrentVersions",
-                    action: "NoncurrentVersionExpiration",
-                    value: i64::from(count),
-                });
-            }
-            if count > MAX_NEWER_NONCURRENT_VERSIONS {
-                return Err(Rejection::TooManyNewerNoncurrentVersions {
-                    rule: position,
+            // ONE range for the member, stated as S3 states it: "you can specify up to 100
+            // noncurrent versions to retain" and at least one, so a count at either end of
+            // the range is refused by the same sentence naming the action that carried it.
+            if !(1..=MAX_NEWER_NONCURRENT_VERSIONS).contains(&count) {
+                return Err(Rejection::NewerNoncurrentVersionsOutsideRange {
+                    action: NONCURRENT_VERSION_EXPIRATION_ACTION.0,
                     count,
                 });
             }
@@ -1020,33 +1250,32 @@ pub(super) fn validate_lifecycle_actions(
         let Some(storage_class) = transition.storage_class.as_deref() else {
             return Err(Rejection::TransitionWithoutStorageClass {
                 rule: position,
-                member: "NoncurrentVersionTransition",
+                member: NONCURRENT_VERSION_TRANSITION_ACTION.0,
             });
         };
         let Some(days) = transition.noncurrent_days else {
             return Err(Rejection::ActionWithoutWhen {
                 rule: position,
-                member: "NoncurrentVersionTransition",
+                member: NONCURRENT_VERSION_TRANSITION_ACTION.0,
             });
         };
-        if days <= 0 {
-            return Err(Rejection::NonPositiveDays {
-                member: "NoncurrentDays",
-                action: "NoncurrentVersionTransition",
+        // NO FLOOR of one day here, unlike the noncurrent EXPIRATION above: that member's own
+        // documentation states one ("the value must be a non-zero positive integer",
+        // `NoncurrentVersionExpiration$NoncurrentDays`) and this one's does not
+        // (`NoncurrentVersionTransition$NoncurrentDays` states only what the count measures),
+        // so a transition of a version that became noncurrent today is a configuration S3
+        // stores. A count below zero is no number of days at all.
+        if days < 0 {
+            return Err(Rejection::NegativeDays {
+                member: NONCURRENT_VERSION_TRANSITION_ACTION.1,
+                action: NONCURRENT_VERSION_TRANSITION_ACTION.0,
                 value: i64::from(days),
             });
         }
         if let Some(count) = transition.newer_noncurrent_versions {
-            if count <= 0 {
-                return Err(Rejection::NonPositiveDays {
-                    member: "NewerNoncurrentVersions",
-                    action: "NoncurrentVersionTransition",
-                    value: i64::from(count),
-                });
-            }
-            if count > MAX_NEWER_NONCURRENT_VERSIONS {
-                return Err(Rejection::TooManyNewerNoncurrentVersions {
-                    rule: position,
+            if !(1..=MAX_NEWER_NONCURRENT_VERSIONS).contains(&count) {
+                return Err(Rejection::NewerNoncurrentVersionsOutsideRange {
+                    action: NONCURRENT_VERSION_TRANSITION_ACTION.0,
                     count,
                 });
             }
@@ -1058,13 +1287,13 @@ pub(super) fn validate_lifecycle_actions(
         let Some(days) = abort.days_after_initiation else {
             return Err(Rejection::ActionWithoutWhen {
                 rule: position,
-                member: "AbortIncompleteMultipartUpload",
+                member: ABORT_INCOMPLETE_MULTIPART_UPLOAD_ACTION,
             });
         };
         if days <= 0 {
             return Err(Rejection::NonPositiveDays {
                 member: "DaysAfterInitiation",
-                action: "AbortIncompleteMultipartUpload",
+                action: ABORT_INCOMPLETE_MULTIPART_UPLOAD_ACTION,
                 value: i64::from(days),
             });
         }

@@ -88,7 +88,17 @@ pub const STORAGE_CLASS_ANALYSIS_ELEMENT: &str = "StorageClassAnalysis";
 const ANALYTICS_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: ANALYTICS_DOCUMENT_SCHEMA,
     required: ANALYTICS_DOCUMENT_REQUIRED_ELEMENTS,
+    repeatable: ANALYTICS_DOCUMENT_REPEATABLE_ELEMENTS,
 };
+
+/// The one child of [`ANALYTICS_DOCUMENT_SCHEMA`] a container may name MORE THAN ONCE.
+///
+/// Source: the same shape closure, whose only LIST member is `AnalyticsAndOperator$Tags` —
+/// spelled `Tag` and `@xmlFlattened`, so each tag predicate of the conjunction is its own
+/// `Tag` element inside `And`. Every other declared child is a single member of the structure
+/// it arrives in, so a document naming one of them twice does not validate against the
+/// published schema.
+const ANALYTICS_DOCUMENT_REPEATABLE_ELEMENTS: &[(&str, &str)] = &[("And", "Tag")];
 
 /// Why S3 would not record the analytics configuration a document describes, and how it
 /// refuses it.

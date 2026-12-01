@@ -3,10 +3,11 @@
 //! Whether a request DOCUMENT validates against the schema the API publishes for it.
 //!
 //! One reading for every XML document this service is handed, because the rule is one rule:
-//! the schema declares, for each container, the elements that may appear INSIDE it and the
-//! ones it must carry, so an element is judged against the container it arrived in and a
-//! container against the children it owes. A document that misspells, misnests or invents an
-//! element, or that leaves out a child the schema requires, does not validate — and a codec
+//! the schema declares, for each container, the elements that may appear INSIDE it, how many
+//! times each may appear, and the ones it must carry, so an element is judged against the
+//! container it arrived in and a container against the children it owes. A document that
+//! misspells, misnests or invents an element, that repeats one the schema declares once, or
+//! that leaves out a child the schema requires, does not validate — and a codec
 //! reads an element it does not know by IGNORING it, so what reaches a handler no longer says
 //! whether the caller spelled one. That is why this reads the BYTES the request carried.
 //!
@@ -28,6 +29,14 @@ pub struct DocumentSchema {
     /// The children each container REQUIRES, one row per child, so a container owing several
     /// names several rows.
     pub required: &'static [(&'static str, &'static str)],
+    /// The children a container may name MORE THAN ONCE, one row per child: the children that
+    /// are a LIST member of that container.
+    ///
+    /// Every other declared child is a single member of the structure it arrives in, which a
+    /// document may state once — restXml writes a single member one element, and a second
+    /// element of that name is a child the published schema does not declare there a second
+    /// time, so such a document does not validate ([`DocumentFault::RepeatedChild`]).
+    pub repeatable: &'static [(&'static str, &'static str)],
 }
 
 impl DocumentSchema {
@@ -70,6 +79,14 @@ impl DocumentSchema {
             .map(|(_, required)| *required)
             .collect()
     }
+
+    /// Whether `child` is a child `container` may name more than once — one of its LIST
+    /// members. See [`DocumentSchema::repeatable`].
+    fn repeats(&self, container: &str, child: &str) -> bool {
+        self.repeatable
+            .iter()
+            .any(|(parent, repeatable)| *parent == container && *repeatable == child)
+    }
 }
 
 /// Why a document does not validate against the schema published for it.
@@ -78,6 +95,13 @@ pub enum DocumentFault {
     /// The document is not a well-formed XML document at all, or it names an element the
     /// schema does not declare in the position it arrived in.
     Undeclared,
+    /// A container named a child the schema declares once inside it SEVERAL times.
+    RepeatedChild {
+        /// The container that named it twice.
+        container: &'static str,
+        /// The child element it repeated.
+        child: &'static str,
+    },
     /// A container named none of a child the schema requires inside it.
     MissingRequiredChild {
         /// The container that owes the child.
@@ -95,14 +119,20 @@ pub enum DocumentFault {
 /// [`DocumentFault::Undeclared`] too: S3 answers both with the one code, whose own sentence
 /// states them together ("not well-formed or did not validate against our published schema").
 ///
+/// A child the schema declares once inside its container and the document names twice is
+/// [`DocumentFault::RepeatedChild`]: the second element is a child the published schema does
+/// not declare there, so the document does not validate for the same reason an undeclared name
+/// does not. Only a LIST member of that container may be named again
+/// ([`DocumentSchema::repeatable`]).
+///
 /// The FIRST fault in document order is what answers, the way every other refusal of this
 /// service names one; a container's missing child is noticed where that container closes.
 #[must_use]
 pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<DocumentFault> {
     let mut reader = ::quick_xml::Reader::from_reader(document);
     // The trail of element names from the root down to the element being read, each with the
-    // children the schema still owes inside it.
-    let mut open: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    // children the schema still owes inside it and the ones it has already named.
+    let mut open: Vec<Open> = Vec::new();
     // Whether the document has a root element at all, which an XML document has by
     // definition and bytes that are not markup do not.
     let mut rooted = false;
@@ -112,16 +142,22 @@ pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<Docume
             // Not well formed.
             Err(_) => return Some(DocumentFault::Undeclared),
         };
-        let parent = open.last().map(|(element, _)| *element);
+        let parent = open.last().map(|open| open.element);
         match event {
             ::quick_xml::events::Event::Start(start) => {
                 let Some(element) = schema.declared(parent, start.name().as_ref()) else {
                     return Some(DocumentFault::Undeclared);
                 };
                 rooted = true;
-                satisfy(&mut open, element);
+                if let Some(fault) = note(schema, &mut open, element) {
+                    return Some(fault);
+                }
                 let owed = schema.required_children(element);
-                open.push((element, owed));
+                open.push(Open {
+                    element,
+                    owed,
+                    seen: Vec::new(),
+                });
             }
             // A self-closing element (`<Condition/>`) is an element with no children at all:
             // the name is judged the same way, and the children it owes are owed still.
@@ -136,13 +172,18 @@ pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<Docume
                     });
                 }
                 rooted = true;
-                satisfy(&mut open, element);
+                if let Some(fault) = note(schema, &mut open, element) {
+                    return Some(fault);
+                }
             }
             ::quick_xml::events::Event::End(_) => match open.pop() {
                 // A container that never named a child the schema requires inside it.
-                Some((container, owed)) => {
-                    if let Some(child) = owed.first() {
-                        return Some(DocumentFault::MissingRequiredChild { container, child });
+                Some(container) => {
+                    if let Some(child) = container.owed.first() {
+                        return Some(DocumentFault::MissingRequiredChild {
+                            container: container.element,
+                            child,
+                        });
                     }
                 }
                 None => return Some(DocumentFault::Undeclared),
@@ -158,12 +199,45 @@ pub fn document_fault(schema: &DocumentSchema, document: &[u8]) -> Option<Docume
     }
 }
 
-/// Note `element` as named inside the container it arrived in, which is what satisfies that
-/// container's requirement for it.
-fn satisfy(open: &mut [(&'static str, Vec<&'static str>)], element: &'static str) {
-    if let Some((_, owed)) = open.last_mut() {
-        owed.retain(|child| *child != element);
+/// One element the walk is INSIDE: its name, the children the schema still owes inside it,
+/// and the ones it has already named.
+struct Open {
+    /// The element's name, as the schema declares it.
+    element: &'static str,
+    /// The children the schema requires inside it that it has not named yet.
+    owed: Vec<&'static str>,
+    /// The DISTINCT children it has named, which is what a REPEAT is judged against.
+    ///
+    /// Each name is recorded once, so this holds at most one entry per child the schema
+    /// declares inside the container (nine, for the largest container of this service's
+    /// schemas) however many elements the document writes: a second occurrence of a name is
+    /// what the repeat test reads, and a third says nothing more. That is what keeps the walk
+    /// linear in the size of the document rather than growing with the elements a caller
+    /// chose to repeat.
+    seen: Vec<&'static str>,
+}
+
+/// Note `element` as named inside the container it arrived in — which is what satisfies that
+/// container's requirement for it — reporting the fault when that container has named it
+/// before and the schema declares it there only once.
+fn note(
+    schema: &DocumentSchema,
+    open: &mut [Open],
+    element: &'static str,
+) -> Option<DocumentFault> {
+    let container = open.last_mut()?;
+    let named_before = container.seen.contains(&element);
+    if named_before && !schema.repeats(container.element, element) {
+        return Some(DocumentFault::RepeatedChild {
+            container: container.element,
+            child: element,
+        });
     }
+    container.owed.retain(|child| *child != element);
+    if !named_before {
+        container.seen.push(element);
+    }
+    None
 }
 
 /// The two words the lexical space of a boolean is written with, which is also what the codec

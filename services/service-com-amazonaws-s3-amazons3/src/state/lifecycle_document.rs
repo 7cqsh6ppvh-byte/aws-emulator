@@ -108,10 +108,35 @@ pub const LIFECYCLE_DOCUMENT_REQUIRED_ELEMENTS: &[(&str, &str)] = &[
     ("Tag", "Value"),
 ];
 
+/// The children of [`LIFECYCLE_DOCUMENT_SCHEMA`] a container may name MORE THAN ONCE, one row
+/// per child.
+///
+/// Source: the same shape closure's four LIST members, which are exactly the members restXml
+/// writes as several elements of one name — `BucketLifecycleConfiguration$Rules` (spelled
+/// `Rule`), `LifecycleRule$Transitions` (`Transition`) and `$NoncurrentVersionTransitions`
+/// (`NoncurrentVersionTransition`), and `LifecycleRuleAndOperator$Tags` (`Tag`), all four
+/// `@xmlFlattened`.
+///
+/// Every other declared child is a single member of the structure it arrives in: a `Filter`
+/// states one `Prefix` and one `Tag`, an `And` one `Prefix`, an `Expiration` one `Days`. A
+/// document naming one of them twice states a child the published schema does not declare
+/// there a second time, so it does not validate — which is what
+/// [`LifecycleConfigurationRejection::MalformedDocument`] reports.
+///
+/// `pub` for the reason [`LIFECYCLE_DOCUMENT_SCHEMA`] is:
+/// `tests/all/bucket_lifecycle_configuration.rs` re-derives the tables from the model itself.
+pub const LIFECYCLE_DOCUMENT_REPEATABLE_ELEMENTS: &[(&str, &str)] = &[
+    ("LifecycleConfiguration", "Rule"),
+    ("Rule", "Transition"),
+    ("Rule", "NoncurrentVersionTransition"),
+    ("And", "Tag"),
+];
+
 /// The two tables above as the one schema a lifecycle document is walked against.
 const LIFECYCLE_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: LIFECYCLE_DOCUMENT_SCHEMA,
     required: LIFECYCLE_DOCUMENT_REQUIRED_ELEMENTS,
+    repeatable: LIFECYCLE_DOCUMENT_REPEATABLE_ELEMENTS,
 };
 
 /// Whether S3 would not store the lifecycle configuration `document` describes, for a document
@@ -123,11 +148,18 @@ const LIFECYCLE_DOCUMENT: DocumentSchema = DocumentSchema {
 /// schema does not declare where it arrived, a container missing a required child, and bytes
 /// no XML reader can walk — is the whole of what a parsed configuration can no longer say.
 ///
-/// A TAG predicate naming no key is the one exception: a tag is "a key value name pair"
+/// A TAG predicate naming no key is one exception: a tag is "a key value name pair"
 /// (`Tag`'s own documentation), so a predicate that names no key names a key of no characters
 /// — which S3 reports against the published bounds on a tag key
 /// ([`tag_key_bounds_message`]), the same refusal it answers a key the document spells empty
 /// with, rather than as a document whose shape is wrong.
+///
+/// A conjunction naming several `Prefix` elements is the other: the `And` operator applies a
+/// logical AND to "two or more predicates" (`LifecycleRuleAndOperator`) and the prefix is ONE of
+/// them, so S3 reports that against the OPERATOR
+/// ([`LifecycleConfigurationRejection::AndNamesSeveralPrefixes`]) rather than as a document
+/// whose shape is wrong — the conjunction is well formed and it is the predicate set that is
+/// not one.
 ///
 /// The FIRST fault in document order is what answers, as it does for every other document of
 /// this service ([`document_fault`]), so a document whose keyless predicate comes first is
@@ -142,6 +174,11 @@ pub fn lifecycle_document_rejection(document: &[u8]) -> Option<LifecycleConfigur
         {
             None
         }
+        DocumentFault::RepeatedChild { container, child }
+            if (container, child) == (AND_ELEMENT, PREFIX_ELEMENT) =>
+        {
+            Some(LifecycleConfigurationRejection::AndNamesSeveralPrefixes)
+        }
         _ => Some(LifecycleConfigurationRejection::MalformedDocument),
     }
 }
@@ -150,3 +187,8 @@ pub fn lifecycle_document_rejection(document: &[u8]) -> Option<LifecycleConfigur
 /// shape and its `Key` member, under their own declared names.
 const TAG_ELEMENT: &str = "Tag";
 const TAG_KEY_ELEMENT: &str = "Key";
+
+/// The element a filter's conjunction arrives in, and the element a key prefix arrives in:
+/// `LifecycleRuleFilter$And` and the `Prefix` of that operator, under their own declared names.
+const AND_ELEMENT: &str = "And";
+const PREFIX_ELEMENT: &str = "Prefix";

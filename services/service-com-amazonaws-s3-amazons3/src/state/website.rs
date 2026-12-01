@@ -701,4 +701,14 @@ pub(super) fn website_document_validates(document: &[u8]) -> bool {
 const WEBSITE_DOCUMENT: DocumentSchema = DocumentSchema {
     elements: WEBSITE_DOCUMENT_SCHEMA,
     required: WEBSITE_DOCUMENT_REQUIRED_ELEMENTS,
+    repeatable: WEBSITE_DOCUMENT_REPEATABLE_ELEMENTS,
 };
+
+/// The one child of [`WEBSITE_DOCUMENT_SCHEMA`] a container may name MORE THAN ONCE.
+///
+/// Source: the same shape closure, whose only LIST member is
+/// `WebsiteConfiguration$RoutingRules` — a `RoutingRules` container of `RoutingRule` entries
+/// ("a list of routing rules", that member's own documentation). Every other declared child is
+/// a single member of the structure it arrives in, so a document naming one of them twice does
+/// not validate against the published schema.
+const WEBSITE_DOCUMENT_REPEATABLE_ELEMENTS: &[(&str, &str)] = &[("RoutingRules", "RoutingRule")];
