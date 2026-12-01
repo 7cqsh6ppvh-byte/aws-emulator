@@ -73,10 +73,11 @@ const SUBNET_ID_REFUSAL_PREFIX: &str = "InvalidSubnetID.";
 ///
 /// The caller must have bounded `subnet_ids` already: it is cloned into the call below, so an
 /// unbounded list would size this work from the request. Every handler that reaches here has
-/// put it through [`super::stored_list_violation`] first, because it is a list the create
-/// would also PERSIST — and that ceiling is well inside the largest page EC2 answers a
-/// `DescribeSubnets` that names its ids with, so the reported set below is never a partial
-/// page.
+/// bounded it first, because it is a list the create would also PERSIST — through
+/// [`super::stored_list_violation`], or through the tighter maximum the member's own
+/// documentation states where it has one ([`super::control_plane_subnet_violation`]) — and
+/// either ceiling is well inside the largest page EC2 answers a `DescribeSubnets` that names
+/// its ids with, so the reported set below is never a partial page.
 pub async fn violation(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -110,8 +111,9 @@ pub async fn violation(
 /// leaves the placement served, exactly as the module docs say of silence.
 ///
 /// Both lists are bounded before they reach here — the request's by
-/// [`super::stored_list_violation`], the cluster's by that same ceiling when it was stored —
-/// so neither hop below is sized by a caller.
+/// [`super::stored_list_violation`], the cluster's by the maximum its own member's
+/// documentation states when it was stored ([`super::control_plane_subnet_violation`]) — so
+/// neither hop below is sized by a caller.
 pub async fn placement_violation(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,

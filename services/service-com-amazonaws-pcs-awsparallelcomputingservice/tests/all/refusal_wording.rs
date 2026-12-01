@@ -65,7 +65,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use service_com_amazonaws_pcs_awsparallelcomputingservice::state::{
-    MAX_STORED_LIST_ENTRIES, STATUS_ACTIVE,
+    MAX_CONTROL_PLANE_SUBNET_IDS, MAX_STORED_LIST_ENTRIES, STATUS_ACTIVE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -193,9 +193,9 @@ struct Violation {
 async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
     let router = emulator();
     let cluster = active_cluster(&router, "wording-cluster").await;
-    // A list longer than the ceiling a stored record admits: the same framing over the
-    // other constraint class.
-    let oversized: Vec<String> = (0..=MAX_STORED_LIST_ENTRIES)
+    // A control-plane subnet list longer than the maximum its member's documentation states:
+    // the same framing over the other constraint class.
+    let oversized: Vec<String> = (0..=MAX_CONTROL_PLANE_SUBNET_IDS)
         .map(|index| format!("subnet-{index:017x}"))
         .collect();
     let length_constraint =
@@ -259,7 +259,10 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
             constraint: RESOURCE_NAME_CONSTRAINT.to_string(),
         },
         Violation {
-            case: "a subnet list past the ceiling a stored cluster admits",
+            // `NetworkingRequest$subnetIds` documents a maximum of 1 subnet, so the number
+            // the clause quotes is that one rather than the generic stored-list ceiling the
+            // row below quotes.
+            case: "a subnet list past the maximum a cluster's control plane documents",
             operation: "CreateCluster",
             request: json!({
                 "clusterName": "oversized-cluster",
@@ -268,10 +271,12 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
                 "networking": {"subnetIds": oversized},
             }),
             member: "networking.subnetIds",
-            constraint: length_constraint.clone(),
+            constraint: format!(
+                "Member must have length less than or equal to {MAX_CONTROL_PLANE_SUBNET_IDS}"
+            ),
         },
         Violation {
-            case: "a security group list past the same ceiling",
+            case: "a security group list past the ceiling a stored cluster admits",
             operation: "CreateCluster",
             request: json!({
                 "clusterName": "oversized-groups",
@@ -285,7 +290,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
                 },
             }),
             member: "networking.securityGroupIds",
-            constraint: length_constraint.clone(),
+            constraint: length_constraint,
         },
     ];
 

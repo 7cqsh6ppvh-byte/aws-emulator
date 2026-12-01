@@ -24,6 +24,14 @@
 //! them. Nothing here reaches into either store: a subnet exists only because EC2 answered
 //! for it.
 //!
+//! HOW MANY subnets a CLUSTER's control plane may name is an earlier question than
+//! existence, decided before any hop is made, and its own suite
+//! (`tests/all/cluster_lifecycle/control_plane_subnet_maximum.rs`): "PCS currently supports
+//! only 1 subnet in this list" (`NetworkingRequest$subnetIds`). So a cluster create naming
+//! several ids is answered with that refusal rather than with the absent sentence, and a
+//! request naming SEVERAL ids is resolved id by id through `CreateComputeNodeGroup`, whose
+//! own `subnetIds` documents no such maximum.
+//!
 //! WHICH VPC a placement has to be in is its own suite, in the submodule below
 //! (`tests/all/subnet_placement/cluster_vpc_placement.rs`): a compute node group's subnets
 //! must be in the same VPC as the cluster it joins, which is a comparison against the
@@ -63,6 +71,20 @@ const REGION: &str = "us-east-1";
 /// What PCS answers a create whose subnets it could not resolve. The whole sentence is
 /// fixed text: it names no subnet id and no count.
 const SUBNETS_ABSENT: &str = "AWS PCS couldn't find 1 or more of the subnets you provided.";
+
+/// What PCS answers a cluster create naming more control-plane subnets than
+/// `NetworkingRequest$subnetIds` documents ("PCS currently supports only 1 subnet in this
+/// list"): the standard constraint sentence this service states every length ceiling in. The
+/// count rule itself is its own suite
+/// (`tests/all/cluster_lifecycle/control_plane_subnet_maximum.rs`); here it is what an
+/// EXISTENCE row naming more than one control-plane subnet is answered with instead.
+fn more_than_one_control_plane_subnet() -> String {
+    format!(
+        "1 validation error(s) detected: Value at 'networking.subnetIds' failed to satisfy \
+         constraint: Member must have length less than or equal to {}",
+        service_com_amazonaws_pcs_awsparallelcomputingservice::state::MAX_CONTROL_PLANE_SUBNET_IDS
+    )
+}
 
 /// The CIDR of the VPC these cases carve their subnets out of.
 const VPC_CIDR: &str = "10.42.0.0/16";
@@ -185,38 +207,40 @@ async fn create_cluster_resolves_every_subnet_it_is_given_against_ec2() {
     let held_two = create_subnet(&ec2, &vpc, "10.42.2.0/24").await;
     let by_default = a_default_subnet(&ec2).await;
 
-    // (case, the subnets the create names, whether the placement resolves)
-    let rows: Vec<(&str, Vec<String>, bool)> = vec![
-        ("one subnet EC2 holds", vec![held_one.clone()], true),
+    // (case, the subnets the create names, the sentence it is refused with or None)
+    let rows: Vec<(&str, Vec<String>, Option<String>)> = vec![
+        ("one subnet EC2 holds", vec![held_one.clone()], None),
         (
             "a default subnet nobody created",
             vec![by_default.clone()],
-            true,
-        ),
-        (
-            "two subnets EC2 holds",
-            vec![held_one.clone(), held_two.clone()],
-            true,
+            None,
         ),
         (
             "one id EC2 holds no subnet for",
             vec![unresolvable_subnet(0)],
-            false,
+            Some(SUBNETS_ABSENT.to_string()),
+        ),
+        (
+            // The documented maximum is the earlier question: a control plane naming two
+            // subnets is refused on the COUNT, whether or not either id resolves.
+            "two subnets EC2 holds",
+            vec![held_one.clone(), held_two.clone()],
+            Some(more_than_one_control_plane_subnet()),
         ),
         (
             "one held subnet and one unresolvable id",
             vec![held_one.clone(), unresolvable_subnet(1)],
-            false,
+            Some(more_than_one_control_plane_subnet()),
         ),
         (
             "an unresolvable id ahead of a held subnet",
             vec![unresolvable_subnet(2), held_two.clone()],
-            false,
+            Some(more_than_one_control_plane_subnet()),
         ),
     ];
 
     let mut accepted = 0_usize;
-    for (index, (case, subnets, resolves)) in rows.iter().enumerate() {
+    for (index, (case, subnets, refusal)) in rows.iter().enumerate() {
         let name = format!("placement-{index}");
         let (status, body) = call(
             &router,
@@ -224,7 +248,31 @@ async fn create_cluster_resolves_every_subnet_it_is_given_against_ec2() {
             &create_cluster(&name, "24.11", subnets),
         )
         .await;
-        if *resolves {
+        if let Some(sentence) = refusal {
+            assert_eq!(
+                status, 400,
+                "case {case}: expected the create to be refused, got {body}"
+            );
+            assert_eq!(
+                body["__type"],
+                json!("ValidationException"),
+                "case {case}: got {body}"
+            );
+            assert_eq!(
+                body["message"],
+                json!(sentence),
+                "case {case}: got {body}"
+            );
+            for id in subnets {
+                assert!(
+                    !body["message"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains(id.as_str()),
+                    "case {case}: the sentence must name no subnet id, got {body}"
+                );
+            }
+        } else {
             accepted += 1;
             assert_eq!(status, 200, "case {case}: expected the create to be served, got {body}");
             // The create answers from the stored record, so the placement reads back.
@@ -241,30 +289,6 @@ async fn create_cluster_resolves_every_subnet_it_is_given_against_ec2() {
                 json!(subnets),
                 "case {case}: expected the stored placement on the read back, got {read}"
             );
-        } else {
-            assert_eq!(
-                status, 400,
-                "case {case}: expected the create to be refused, got {body}"
-            );
-            assert_eq!(
-                body["__type"],
-                json!("ValidationException"),
-                "case {case}: got {body}"
-            );
-            assert_eq!(
-                body["message"],
-                json!(SUBNETS_ABSENT),
-                "case {case}: got {body}"
-            );
-            for id in subnets {
-                assert!(
-                    !body["message"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .contains(id.as_str()),
-                    "case {case}: the sentence must name no subnet id, got {body}"
-                );
-            }
         }
         let held = cluster_names(&router).await;
         assert_eq!(
@@ -368,6 +392,7 @@ async fn compute_node_group_subnets_are_resolved_the_same_way() {
     let (router, ec2) = emulator_with_ec2();
     let vpc = create_vpc(&ec2, VPC_CIDR).await;
     let held = create_subnet(&ec2, &vpc, "10.42.5.0/24").await;
+    let also_held = create_subnet(&ec2, &vpc, "10.42.6.0/24").await;
 
     let (status, created) = call(
         &router,
@@ -392,47 +417,68 @@ async fn compute_node_group_subnets_are_resolved_the_same_way() {
         })
     };
 
-    let (status, refused) = call(
-        &router,
-        "CreateComputeNodeGroup",
-        &group("absent-subnet", &[unresolvable_subnet(7)]),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case an unresolvable group subnet: got {refused}"
-    );
-    assert_eq!(
-        refused["message"],
-        json!(SUBNETS_ABSENT),
-        "case an unresolvable group subnet: got {refused}"
-    );
+    // A group's `subnetIds` documents no maximum, so EVERY id a request names is resolved
+    // however many it names: one unresolvable id anywhere in the list refuses the create.
+    //
+    // (case, the subnets the group names, whether it is served)
+    let rows: Vec<(&str, Vec<String>, bool)> = vec![
+        (
+            "one id EC2 holds no subnet for",
+            vec![unresolvable_subnet(7)],
+            false,
+        ),
+        (
+            "a held subnet and one unresolvable id",
+            vec![held.clone(), unresolvable_subnet(8)],
+            false,
+        ),
+        (
+            "an unresolvable id ahead of a held subnet",
+            vec![unresolvable_subnet(9), also_held.clone()],
+            false,
+        ),
+        ("one subnet EC2 holds", vec![held.clone()], true),
+        (
+            "two subnets EC2 holds",
+            vec![held.clone(), also_held.clone()],
+            true,
+        ),
+    ];
 
-    let (status, listed) = call(
-        &router,
-        "ListComputeNodeGroups",
-        &json!({"clusterIdentifier": "group-host"}),
-    )
-    .await;
-    assert_eq!(status, 200, "case the refused group: got {listed}");
-    assert_eq!(
-        listed["computeNodeGroups"].as_array().map(Vec::len),
-        Some(0),
-        "case the refused group: expected nothing persisted, got {listed}"
-    );
+    let mut served = 0_usize;
+    for (index, (case, subnets, is_served)) in rows.iter().enumerate() {
+        let name = format!("group-{index}");
+        let (status, body) = call(&router, "CreateComputeNodeGroup", &group(&name, subnets)).await;
+        if *is_served {
+            served += 1;
+            assert_eq!(status, 200, "case {case}: expected it served, got {body}");
+            assert_eq!(
+                body["computeNodeGroup"]["subnetIds"],
+                json!(subnets),
+                "case {case}: expected the subnets to persist, got {body}"
+            );
+        } else {
+            assert_eq!(status, 400, "case {case}: expected it refused, got {body}");
+            assert_eq!(
+                body["message"],
+                json!(SUBNETS_ABSENT),
+                "case {case}: got {body}"
+            );
+        }
 
-    let (status, served) = call(
-        &router,
-        "CreateComputeNodeGroup",
-        &group("held-subnet", std::slice::from_ref(&held)),
-    )
-    .await;
-    assert_eq!(status, 200, "case a held group subnet: got {served}");
-    assert_eq!(
-        served["computeNodeGroup"]["subnetIds"],
-        json!(vec![held.clone()]),
-        "case a held group subnet: expected the subnets to persist, got {served}"
-    );
+        let (status, listed) = call(
+            &router,
+            "ListComputeNodeGroups",
+            &json!({"clusterIdentifier": "group-host"}),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case}: ListComputeNodeGroups got {listed}");
+        assert_eq!(
+            listed["computeNodeGroups"].as_array().map(Vec::len),
+            Some(served),
+            "case {case}: expected only the served creates to have persisted, got {listed}"
+        );
+    }
 }
 
 #[tokio::test]

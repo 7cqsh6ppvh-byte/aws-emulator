@@ -33,9 +33,12 @@
 //!   refuses the overflowing call with the modelled `ServiceQuotaExceededException`
 //!   ([`quota_exceeded`]).
 //! * record SIZE — the caller-sized lists a create persists are capped at
-//!   [`MAX_STORED_LIST_ENTRIES`] ([`stored_list_violation`]); the key and value LENGTHS
-//!   of a tag need no check here because `TagKey` is modelled `@length(..128)` and
-//!   `TagValue` `@length(..256)`, both enforced at the boundary before a handler runs.
+//!   [`MAX_STORED_LIST_ENTRIES`] ([`stored_list_violation`]), except where a member's own
+//!   documentation states a tighter maximum the model's traits do not carry, which is the
+//!   bound that member is held to instead ([`documented_list_maximum_violation`]); the key
+//!   and value LENGTHS of a tag need no check here because `TagKey` is modelled
+//!   `@length(..128)` and `TagValue` `@length(..256)`, both enforced at the boundary before
+//!   a handler runs.
 //! * tag COUNT — a resource's stored tag set is capped at [`MAX_TAGS_PER_RESOURCE`]
 //!   ([`tag_quota_exceeded`]) on every path that writes tags, a create carrying `tags`
 //!   as much as a later `TagResource`; both ask [`tag_quota_violation`], the one place
@@ -273,6 +276,16 @@ pub const MAX_STORED_LIST_ENTRIES: usize = 200;
 /// place a group target the unbounded `StringList`, so this is the bound a request carrying
 /// an empty list is refused by ([`length_at_least_constraint`]).
 pub const MIN_SUBNET_IDS: usize = 1;
+
+/// The most subnets a cluster's control plane is placed in: "PCS currently supports only 1
+/// subnet in this list" (`NetworkingRequest$subnetIds`, whose output counterpart is worded in
+/// the singular too — `Networking$subnetIds` is "the ID of the subnet where PCS creates an
+/// Elastic Network Interface (ENI)").
+///
+/// `SubnetIdList` is modelled `@length(min: 1)` with NO maximum, so the boundary cannot
+/// refuse a longer list and this is the bound every path that writes a cluster's
+/// control-plane placement holds it to ([`documented_list_maximum_violation`]).
+pub const MAX_CONTROL_PLANE_SUBNET_IDS: usize = 1;
 
 /// The fewest compute node groups a stored queue assigns jobs to: "You must associate 1 or
 /// more compute node groups with the queue" (`CreateQueue`'s own documentation, which states
@@ -1750,9 +1763,46 @@ pub fn stored_list_violation(entries: usize) -> Option<String> {
 /// unbounded `StringList`: this is the lower bound every path that WRITES that list holds it
 /// to, stated once so a create and an update cannot disagree about it. The cluster's own
 /// `NetworkingRequest$subnetIds` needs no entry here — it targets `SubnetIdList` itself, so
-/// the boundary refuses an empty list before a handler runs.
+/// the boundary refuses an empty list before a handler runs; its UPPER bound is the one its
+/// documentation states ([`control_plane_subnet_violation`]).
 pub fn subnet_list_violation(entries: usize) -> Option<String> {
     (entries < MIN_SUBNET_IDS).then(|| length_at_least_constraint(MIN_SUBNET_IDS))
+}
+
+/// The modelled `ValidationException` a collection carrying more entries than its member's
+/// own DOCUMENTATION says the service supports is refused with, or `None` when the service
+/// accepts the list.
+///
+/// THE RULE: a maximum a member's documentation states is one the service enforces, even
+/// when the member's modelled `@length` declares no upper bound — a documented limit the
+/// traits cannot express is still the service's limit, exactly as a value a `@range` cannot
+/// exclude is still excluded ([`excluded_value_violation`]). Stated once here so every path
+/// that WRITES such a member refuses the same lists in the same words, in the framing every
+/// length ceiling of this service is stated in ([`length_at_most_constraint`]), and refused
+/// before anything is resolved or stored.
+pub fn documented_list_maximum_violation(
+    member: &str,
+    maximum: usize,
+    entries: usize,
+) -> Option<ValidationException> {
+    (entries > maximum).then(|| field_validation(member, length_at_most_constraint(maximum)))
+}
+
+/// How a refusal names the control-plane subnet list a request carried: the path of
+/// `subnetIds` inside the `networking` a `CreateCluster` carries
+/// ([`crate::ops::types::NetworkingRequest`]).
+pub const CONTROL_PLANE_SUBNET_IDS_MEMBER: &str = "networking.subnetIds";
+
+/// The modelled `ValidationException` a cluster's control-plane subnet list is refused with,
+/// or `None` when the service accepts it: [`documented_list_maximum_violation`] for the
+/// maximum that member's documentation states ([`MAX_CONTROL_PLANE_SUBNET_IDS`]), asked by
+/// every path that writes a cluster's control-plane placement.
+pub fn control_plane_subnet_violation(entries: usize) -> Option<ValidationException> {
+    documented_list_maximum_violation(
+        CONTROL_PLANE_SUBNET_IDS_MEMBER,
+        MAX_CONTROL_PLANE_SUBNET_IDS,
+        entries,
+    )
 }
 
 /// How many of `configurations` ASSOCIATE a compute node group: the entries that name one.

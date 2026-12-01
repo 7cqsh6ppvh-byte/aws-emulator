@@ -226,15 +226,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateClusterErrorModeled::ValidationException(refusal).into());
         }
 
+        // The subnets this create would place the cluster's control plane in. "PCS currently
+        // supports only 1 subnet in this list" (`NetworkingRequest$subnetIds`), a maximum
+        // `SubnetIdList` carries no `@length(max:)` for, so the boundary cannot refuse a
+        // longer list and the documented bound is held here, before anything is resolved or
+        // stored ([`crate::state::control_plane_subnet_violation`]). It is the tighter of
+        // the two ceilings this member could be held to, so the generic stored-list ceiling
+        // below has no entry for it.
+        if let Some(refusal) = crate::state::control_plane_subnet_violation(
+            input.networking.subnet_ids.as_ref().map_or(0, Vec::len),
+        ) {
+            return Err(CreateClusterErrorModeled::ValidationException(refusal).into());
+        }
+
         // The caller-sized lists this create would PERSIST. The model bounds none of
         // them, so one request could otherwise size one stored record arbitrarily.
         // `tags` needs no entry: `RequestTagMap` is modelled `@length(min: 1, max: 200)`
         // with bounded keys and values, all enforced at the boundary.
-        let stored_lists: [(&str, usize); 5] = [
-            (
-                "networking.subnetIds",
-                input.networking.subnet_ids.as_ref().map_or(0, Vec::len),
-            ),
+        let stored_lists: [(&str, usize); 4] = [
             (
                 "networking.securityGroupIds",
                 input

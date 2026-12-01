@@ -13,10 +13,14 @@
 //! member, and nothing is stored.
 //!
 //! The rows span what the rule generalises over: EVERY caller-sized list a create of this
-//! service persists — a list of scalars, a list of structures and a list of MAPS, nested
-//! under a configuration member and at the top level — across all three of its creates, a
-//! compute node group's, a cluster's and a queue's. Each list is read at the published
-//! ceiling and one entry past it.
+//! service persists whose ceiling is that one invariant — a list of scalars, a list of
+//! structures and a list of MAPS, nested under a configuration member and at the top level —
+//! across all three of its creates, a compute node group's, a cluster's and a queue's. Each
+//! list is read at the published ceiling and one entry past it.
+//!
+//! A cluster's `networking.subnetIds` is NOT one of them: its own documentation states a
+//! maximum of 1 subnet, the tighter bound that member is held to instead, which is its own
+//! suite (`tests/all/cluster_lifecycle/control_plane_subnet_maximum.rs`).
 //!
 //! Each test builds its own engine, and nothing here waits on the wall clock.
 
@@ -171,17 +175,6 @@ fn rows() -> Vec<ListRow> {
                 )
             },
             reported_at: &["slurmConfiguration", "gresCustomSettings"],
-        },
-        ListRow {
-            case: "the subnets a cluster's control plane is placed in",
-            operation: "CreateCluster",
-            member: "networking.subnetIds",
-            body: |_host, name, entries| {
-                let mut request = create_cluster(name, "SMALL");
-                request["networking"]["subnetIds"] = list(entries, subnet);
-                request
-            },
-            reported_at: &["networking", "subnetIds"],
         },
         ListRow {
             case: "the security groups a cluster's control-plane ENI carries",

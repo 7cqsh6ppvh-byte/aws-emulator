@@ -60,6 +60,12 @@ mod slurm_cluster_secrets;
 #[path = "cluster_lifecycle/created_record_list_ceiling.rs"]
 mod created_record_list_ceiling;
 
+// HOW MANY subnets a cluster's control plane may be placed in — the maximum that member's own
+// documentation states, which its modelled traits do not carry — is its own suite, declared
+// the same way.
+#[path = "cluster_lifecycle/control_plane_subnet_maximum.rs"]
+mod control_plane_subnet_maximum;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use service_com_amazonaws_pcs_awsparallelcomputingservice::state::{
@@ -1150,35 +1156,36 @@ async fn a_persisted_list_is_accepted_at_its_bound_and_refused_past_it() {
     let router = emulator();
 
     // Rows: the published bound and one past it, on a list the model itself does not
-    // bound, so the ceiling is the one `crate::state::MAX_STORED_LIST_ENTRIES` sets.
+    // bound, so the ceiling is the one `crate::state::MAX_STORED_LIST_ENTRIES` sets. The
+    // cluster's `networking.subnetIds` is NOT such a list: its own documentation states a
+    // maximum of 1, which is the tighter bound it is held to instead
+    // (`tests/all/cluster_lifecycle/control_plane_subnet_maximum.rs`).
     let cases: [(usize, u16); 2] = [
         (MAX_STORED_LIST_ENTRIES, 200),
         (MAX_STORED_LIST_ENTRIES + 1, 400),
     ];
     for (entries, expected) in cases {
-        let subnets: Vec<String> = (0..entries)
-            .map(|index| format!("subnet-{index:017}"))
-            .collect();
+        let groups: Vec<String> = (0..entries).map(|index| format!("sg-{index:017x}")).collect();
         let mut request = create_cluster(&format!("list-cluster-{entries}"), "SMALL");
-        request["networking"]["subnetIds"] = json!(subnets);
+        request["networking"]["securityGroupIds"] = json!(groups);
         let (status, body) = call(&router, "CreateCluster", &request).await;
         assert_eq!(
             status, expected,
-            "case {entries} subnetIds: expected {expected}, got {status} {body}"
+            "case {entries} securityGroupIds: expected {expected}, got {status} {body}"
         );
         if expected == 200 {
             assert_eq!(
-                body["cluster"]["networking"]["subnetIds"]
+                body["cluster"]["networking"]["securityGroupIds"]
                     .as_array()
                     .map(Vec::len),
                 Some(entries),
-                "case {entries} subnetIds: expected every entry to be stored, got {body}"
+                "case {entries} securityGroupIds: expected every entry to be stored, got {body}"
             );
         } else {
             assert_eq!(
                 body["__type"],
                 json!("ValidationException"),
-                "case {entries} subnetIds: got {body}"
+                "case {entries} securityGroupIds: got {body}"
             );
         }
     }

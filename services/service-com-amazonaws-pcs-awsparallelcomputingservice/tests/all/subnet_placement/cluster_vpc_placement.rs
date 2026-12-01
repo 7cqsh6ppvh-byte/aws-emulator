@@ -12,12 +12,13 @@
 //! sides of the comparison come from EC2, the owner of the account's subnets.
 //!
 //! The rows span what the rule generalises over: how many subnets a request names, which
-//! VPC each one is in, the ORDER an outside subnet appears in, how many subnets the cluster
-//! itself spans, which cluster (so which VPC) the group is created under or updated under,
-//! and which operation — the create or the update — named them. Existence is the earlier
-//! question, so an id EC2 reports no subnet for is still answered with the absent sentence,
-//! which has no VPC to compare, and a subnet that stops existing stops resolving. And
-//! nothing is assumed from silence: with no EC2 to ask, no placement is refused.
+//! VPC each one is in, the ORDER an outside subnet appears in, whether the cluster's control
+//! plane sits in the subnet a request names or in another of the same VPC, which cluster (so
+//! which VPC) the group is created under or updated under, and which operation — the create
+//! or the update — named them. Existence is the earlier question, so an id EC2 reports no
+//! subnet for is still answered with the absent sentence, which has no VPC to compare, and a
+//! subnet that stops existing stops resolving. And nothing is assumed from silence: with no
+//! EC2 to ask, no placement is refused.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -459,29 +460,28 @@ async fn a_placement_no_ec2_answered_for_is_refused_nothing() {
 }
 
 /// The dimensions this case adds to
-/// [`an_update_cannot_move_a_group_out_of_the_clusters_vpc`] above, which already covers an
-/// update into another VPC on a cluster whose control plane sits in ONE subnet: a cluster
-/// that spans TWO subnets of its VPC, a subnet of that VPC the control plane does not sit
-/// in, three subnets at once, an outside subnet FIRST in the list, an unresolvable id beside
-/// a resolvable one, an update that carries no `subnetIds` at all, and a subnet of the
-/// cluster's own VPC that stops existing.
+/// [`an_update_cannot_move_a_group_out_of_the_clusters_vpc`] above: a subnet of the cluster's
+/// VPC the control plane does not sit in, three subnets at once, an outside subnet FIRST in
+/// the list, an unresolvable id beside a resolvable one, an update that carries no
+/// `subnetIds` at all, and a subnet of the cluster's own VPC that stops existing.
 #[tokio::test]
 async fn an_update_is_judged_against_the_whole_vpc_the_cluster_spans() {
     let (router, ec2) = emulator_with_ec2();
     let cluster_vpc = create_vpc(&ec2, VPC_CIDR).await;
     let control_one = create_subnet(&ec2, &cluster_vpc, "10.42.10.0/24").await;
+    // Another subnet of the cluster's VPC its control plane does NOT sit in: the VPC bounds
+    // the placement, not the one subnet the cluster was created over. ("PCS currently
+    // supports only 1 subnet in this list", `NetworkingRequest$subnetIds`, so a cluster's
+    // control plane is in exactly one of its VPC's subnets.)
     let control_two = create_subnet(&ec2, &cluster_vpc, "10.42.11.0/24").await;
-    // A subnet of the cluster's VPC that its control plane does NOT sit in: the VPC bounds
-    // the placement, not the exact subnet list the cluster was created over.
     let spare = create_subnet(&ec2, &cluster_vpc, "10.42.12.0/24").await;
     let other_vpc = create_vpc(&ec2, OTHER_VPC_CIDR).await;
     let outside = create_subnet(&ec2, &other_vpc, "10.99.10.0/24").await;
 
-    let control_plane = [control_one.clone(), control_two.clone()];
     let (status, created) = call(
         &router,
         "CreateCluster",
-        &create_cluster("span-host", "24.11", &control_plane),
+        &create_cluster("span-host", "24.11", std::slice::from_ref(&control_one)),
     )
     .await;
     assert_eq!(status, 200, "case create the cluster: got {created}");
