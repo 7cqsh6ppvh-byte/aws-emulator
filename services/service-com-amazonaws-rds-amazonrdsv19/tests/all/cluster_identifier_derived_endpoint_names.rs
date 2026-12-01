@@ -16,10 +16,11 @@
 //! name and the one `Port`, and a port glued into the host would appear twice in every DSN it
 //! builds.
 //!
-//! A cluster whose data plane this emulator DOES serve publishes, for both members, the ADDRESS
-//! that plane is answered at instead: a client resolves and dials exactly what the control plane
-//! published, and the only hosts that reach this process are its own. The published pair of such
-//! a cluster is really dialled below, so an address that led nowhere could not pass.
+//! A cluster whose data plane this emulator DOES serve mints the same pair in the zone the host
+//! answering that plane is named by — for a plane answered on an address literal, the zone RFC
+//! 6761 reserves for the loopback interface the core binds its listeners on — so each of its two
+//! names resolves back to that plane. The published pair of such a cluster is really dialled
+//! below, so an address that led nowhere could not pass.
 //!
 //! The rows span what the rule generalises over: the MEMBERSHIP the cluster has (no instance at
 //! all, one member, a writer beside a replica), the engines and wires (Aurora PostgreSQL,
@@ -64,10 +65,10 @@ struct Row {
     /// The wire a client opens a session on, for a row whose engine this emulator serves one
     /// for — `None` for the row it serves none for, which has no plane to dial.
     wire: Option<Wire>,
-    /// The DNS suffix the pair of minted names shares — the endpoint domain of the control
-    /// plane that owns the engine — or `None` for a cluster whose data plane this emulator
-    /// SERVES, which publishes that plane's own address instead of a name.
-    suffix: Option<&'static str>,
+    /// The DNS suffix the pair of minted names shares: the zone the host answering the
+    /// cluster's data plane is named by for a cluster this emulator SERVES one for, and the
+    /// endpoint domain of the control plane that owns the engine for one it serves none for.
+    suffix: &'static str,
     /// How many DB instances the row creates in the cluster.
     members: usize,
     /// What the create sends beyond the identity, the engine, the database and the master user.
@@ -83,7 +84,7 @@ const ROWS: &[Row] = &[
         stored: "emu-cidn-zero-members",
         engine: "aurora-postgresql",
         wire: Some(Wire::Postgres),
-        suffix: None,
+        suffix: "rds.localhost",
         members: 0,
         extra: &[
             ("ServerlessV2ScalingConfiguration.MinCapacity", "0.5"),
@@ -96,7 +97,7 @@ const ROWS: &[Row] = &[
         stored: "emu-cidn-one-member",
         engine: "aurora-mysql",
         wire: Some(Wire::MySql),
-        suffix: None,
+        suffix: "rds.localhost",
         members: 1,
         extra: &[],
     },
@@ -106,7 +107,7 @@ const ROWS: &[Row] = &[
         stored: "emu-cidn-two-members",
         engine: "aurora-postgresql",
         wire: Some(Wire::Postgres),
-        suffix: None,
+        suffix: "rds.localhost",
         members: 2,
         extra: &[],
     },
@@ -116,7 +117,7 @@ const ROWS: &[Row] = &[
         stored: "emu-cidn-multiaz",
         engine: "postgres",
         wire: Some(Wire::Postgres),
-        suffix: None,
+        suffix: "rds.localhost",
         members: 0,
         extra: MULTI_AZ_SETTINGS,
     },
@@ -128,7 +129,7 @@ const ROWS: &[Row] = &[
         stored: "d",
         engine: "aurora-postgresql",
         wire: Some(Wire::Postgres),
-        suffix: None,
+        suffix: "rds.localhost",
         members: 0,
         extra: &[],
     },
@@ -141,7 +142,7 @@ const ROWS: &[Row] = &[
         stored: "emu-cidn-neptune",
         engine: "neptune",
         wire: None,
-        suffix: Some("neptune.amazonaws.com"),
+        suffix: "neptune.amazonaws.com",
         members: 0,
         extra: &[],
     },
@@ -153,7 +154,7 @@ const ROWS: &[Row] = &[
         stored: "e",
         engine: "neptune",
         wire: None,
-        suffix: Some("neptune.amazonaws.com"),
+        suffix: "neptune.amazonaws.com",
         members: 0,
         extra: &[],
     },
@@ -165,7 +166,7 @@ const ROWS: &[Row] = &[
         stored: "emu-cidn-neptune-cluster-with-a-very-long-identifier-0000000001",
         engine: "neptune",
         wire: None,
-        suffix: Some("neptune.amazonaws.com"),
+        suffix: "neptune.amazonaws.com",
         members: 0,
         extra: &[],
     },
@@ -255,12 +256,12 @@ fn assert_published_pair(row: &Row, which: &str, cluster: &str) -> (String, Stri
     );
 
     // What the pair carries: the two names the CLUSTER mints — its stored identifier, the role
-    // label, one shared server-assigned label and one shared suffix — for a cluster with no
-    // plane of this emulator's, and the address that plane is answered at for a cluster it
-    // serves one for. No port in either, whichever it is.
-    match row.suffix {
-        Some(domain) => assert_endpoint_name_pair(&case, row.stored, REGION, domain, &writer, &reader),
-        None => assert_served_endpoint_pair(&case, &writer, &reader),
+    // label, one shared server-assigned label and one shared suffix — whatever plane this
+    // emulator serves for it. No port in either, and for a cluster it serves a plane for the
+    // suffix sits in the zone that plane is answered in, so each name leads back to it.
+    assert_endpoint_name_pair(&case, row.stored, REGION, row.suffix, &writer, &reader);
+    if row.wire.is_some() {
+        assert_served_endpoint_pair(&case, &writer, &reader);
     }
     for (member, name) in [("Endpoint", &writer), ("ReaderEndpoint", &reader)] {
         assert!(

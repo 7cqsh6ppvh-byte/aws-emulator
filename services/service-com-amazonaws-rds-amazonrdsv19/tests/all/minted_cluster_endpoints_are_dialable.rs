@@ -15,8 +15,8 @@
 //! create, the restore of a snapshot, the point-in-time restore of a live cluster, and the
 //! clone that restore makes with `RestoreType=copy-on-write` — and both wires this emulator
 //! speaks. Each minted cluster's published pair is checked against the listener this service
-//! holds for it, and then DIALLED over a real TCP connection with a row round-tripped through
-//! it, so a member naming an address this emulator does not answer on could not pass.
+//! holds for it, resolved, and then DIALLED over a real TCP connection with a row round-tripped
+//! through it, so a member naming an address this emulator does not answer on could not pass.
 //!
 //! The harness (`call`, `emulator_with_engine`, the wire clients and the poll loop) is the one
 //! the sibling suites of this target own.
@@ -136,7 +136,7 @@ async fn available_snapshot(
 }
 
 /// The address the listener this emulator opened for the cluster `identifier` answers on, read
-/// from this service's own store — what the published pair has to be.
+/// from this service's own store — the address the published pair has to lead to.
 fn listener_address(
     engine: &Arc<engine::InMemoryEngine>,
     case: &str,
@@ -179,35 +179,50 @@ async fn assert_dialable(
     let writer = text(&settled, "Endpoint");
     let reader = text(&settled, "ReaderEndpoint");
     let port = text(&settled, "Port");
-    // A pair of names this cluster minted, in the zone this emulator answers its plane in.
+    // The pair the cluster minted from its own identifier, distinct and in a zone of this
+    // emulator's own — never one AWS serves.
     assert_served_endpoint_pair(case, &writer, &reader);
-    // And it leads to THIS cluster's own listener: the published port is the port the core
-    // assigned it, read where that listener lives, and the published name resolves to the
-    // interface it is bound on.
+    for (which, name) in [("writer", &writer), ("reader", &reader)] {
+        assert!(
+            name.starts_with(&format!("{identifier}.cluster-")),
+            "case {case:?}: expected the {which} endpoint to be minted from the cluster's own \
+             identifier, got {name:?}"
+        );
+    }
+    // And the pair LEADS to THIS cluster's own listener, read where that listener lives: the
+    // published port is its port, and both names resolve to the address it is answered at.
     let listener = listener_address(engine, case, identifier);
     assert_eq!(
         port, listener.1,
-        "case {case:?}: expected the port the cluster's own listener answers on ({}), got {port}",
+        "case {case:?}: expected the port the cluster's own listener answers on ({}), got \
+         {port:?}",
         listener.1
     );
-    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((writer.as_str(), 0u16))
-        .await
-        .unwrap_or_else(|error| {
-            panic!("case {case:?}: the published endpoint {writer:?} must resolve, got {error}")
-        })
-        .collect();
-    assert!(
-        !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
-        "case {case:?}: expected the published endpoint to resolve to the interface the \
-         cluster's listener is bound on ({}), got {resolved:?}",
-        listener.0
-    );
-
-    // The pair is an address a session really opens on: a client dials it over TCP, is
-    // admitted, and reads back the row it wrote.
     let dialed_port: u16 = port
         .parse()
         .unwrap_or_else(|_| panic!("case {case:?}: expected a port a client can dial, got {port:?}"));
+    let bound: std::net::IpAddr = listener
+        .0
+        .trim_matches(['[', ']'])
+        .parse()
+        .unwrap_or_else(|_| panic!("case {case:?}: the listener is bound on an address"));
+    for (which, name) in [("writer", &writer), ("reader", &reader)] {
+        let resolved: Vec<std::net::SocketAddr> =
+            tokio::net::lookup_host((name.as_str(), dialed_port))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: the {which} endpoint {name:?} must resolve, got {error}")
+                })
+                .collect();
+        assert!(
+            resolved.contains(&std::net::SocketAddr::new(bound, dialed_port)),
+            "case {case:?}: expected the {which} endpoint {name:?} to resolve to the cluster's \
+             own listener {bound}:{dialed_port}, got {resolved:?}"
+        );
+    }
+
+    // The pair is an address a session really opens on: a client dials it over TCP, is
+    // admitted, and reads back the row it wrote.
     let mut session = login(case, wire, &writer, dialed_port, DATABASE).await;
     // A table of this cluster's own: a cluster restored from another carries the tables that
     // other one held, and what is under test here is the ADDRESS rather than the data.

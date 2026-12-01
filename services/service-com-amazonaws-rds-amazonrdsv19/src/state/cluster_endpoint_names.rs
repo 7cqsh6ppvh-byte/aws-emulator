@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The DNS HOST NAMES a DB cluster MINTS for its endpoints, for the clusters that publish one.
+//! The DNS HOST NAMES a DB cluster MINTS for its endpoints, which is every cluster.
 //!
 //! `DBCluster$Endpoint` is "the connection endpoint for the primary instance of the DB
 //! cluster" and `DBCluster$ReaderEndpoint` "the reader endpoint for the DB cluster … [which]
@@ -12,13 +12,14 @@
 //! A name composed here is minted by the CLUSTER, from its own identifier and the one
 //! server-assigned label it was created with:
 //!
-//! * `<identifier>.cluster-<label>.<region>.<endpoint domain>` for the writer, and
-//! * `<identifier>.cluster-ro-<label>.<region>.<endpoint domain>` for the reader,
+//! * `<identifier>.cluster-<label>.<region>.<suffix>` for the writer, and
+//! * `<identifier>.cluster-ro-<label>.<region>.<suffix>` for the reader,
 //!
-//! over the SAME domain — that of the control plane which owns the cluster's engine
-//! ([`super::endpoint_domain`]). Neither is read off a member instance, so a cluster with no
-//! members at all publishes its own, and the discriminating `cluster-`/`cluster-ro-` label is
-//! what tells a read path from a write path.
+//! over ONE suffix both of them share ([`cluster_endpoint_suffix`]). Neither is read off a
+//! member instance, so a cluster with no members at all publishes its own pair, and the
+//! discriminating `cluster-`/`cluster-ro-` label is the only thing in the response that tells a
+//! read path from a write path — what a connection-pool configuration, a DSN builder or a Route
+//! 53 record keyed on the cluster's endpoints reads.
 //!
 //! WHICH clusters publish a name composed here: every cluster whose endpoints front a database
 //! plane, because the identifier-derived prefix and the role label are the ONLY thing in the

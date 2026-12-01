@@ -384,6 +384,13 @@ async fn every_served_resource_publishes_the_address_its_own_listener_answers_on
             "case {case:?}: <{member}> must publish an address of the interface the core bound \
              its listeners on, or a name in the zone reserved for it, got {host:?}"
         );
+        for aws_zone in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
+            assert!(
+                !host.ends_with(aws_zone),
+                "case {case:?}: <{member}> names no host in a zone AWS serves ({aws_zone}), got \
+                 {host:?}"
+            );
+        }
         // And what it RESOLVES to is the address that resource's own listener is bound on, as
         // the core reports it.
         let bound: IpAddr = listener_host.trim_matches(['[', ']']).parse().unwrap_or_else(|_| {

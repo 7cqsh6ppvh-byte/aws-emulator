@@ -6,13 +6,14 @@
 //! then DIALS, so every such member a cluster whose data plane this emulator SERVES publishes
 //! — `DBCluster$Endpoint` ("the connection endpoint for the primary instance of the DB
 //! cluster") and `DBCluster$ReaderEndpoint` (the member that "load-balances connections across
-//! the Aurora Replicas") — is a host this emulator ANSWERS on: the address the core reports the
-//! cluster's own listener at, the only host of this process's a client of the emulator reaches
-//! that plane at. Neither member sits in a zone AWS serves, which would resolve nowhere near
-//! this process. A cluster this emulator serves no data plane for keeps the published AWS DNS
-//! form for both members, the pair of names the CLUSTER mints from its own identifier under the
-//! `cluster-` and `cluster-ro-` labels, beneath the endpoint domain of the control plane that
-//! owns its engine: there is no local plane for such a cluster to lead a client to.
+//! the Aurora Replicas") — is a name the CLUSTER mints from its own identifier in the zone this
+//! emulator ANSWERS that plane in: the two differ in the `cluster-`/`cluster-ro-` label alone,
+//! share one suffix, and each resolves to the address the core reports the cluster's own
+//! listener at, the only host of this process's a client of the emulator reaches that plane at.
+//! Neither member sits in a zone AWS serves, which would resolve nowhere near this process. A
+//! cluster this emulator serves no data plane for mints the same pair beneath the endpoint
+//! domain of the control plane that owns its engine: there is no local plane for such a cluster
+//! to lead a client to.
 //!
 //! The rows span what the rule generalises over: both engine wires this emulator speaks
 //! (PostgreSQL and MySQL), both cluster types (an Aurora cluster, including a Serverless v2
@@ -46,9 +47,10 @@ struct ClusterRow {
     /// The wire a client opens a session on, for a row whose engine speaks one this suite's
     /// session harness drives — `None` for a row driven by the suite of its own wire.
     wire: Option<Wire>,
-    /// The DNS domain this row's endpoint NAMES sit in, for a cluster that publishes names at
-    /// all: the endpoint domain of the control plane that owns the engine. `None` for a cluster
-    /// whose data plane this emulator serves, which publishes the address it answers it at.
+    /// The DNS domain this row's endpoint NAMES sit in, for a cluster that publishes the AWS
+    /// form: the endpoint domain of the control plane that owns the engine. `None` for a cluster
+    /// whose data plane this emulator serves, which mints its pair in the zone that plane is
+    /// answered in.
     unserved_domain: Option<&'static str>,
     /// The parameters the create adds beyond the identifier, engine, database and master user.
     extra: &'static [(&'static str, &'static str)],
@@ -143,8 +145,8 @@ fn assert_published_hosts(row: &ClusterRow, which: &str, cluster: &str) -> (Stri
             &writer,
             &reader,
         ),
-        // A served cluster publishes, for both members, the address this emulator answers its
-        // data plane at — and no name in a zone of AWS's own.
+        // A served cluster mints its pair in the zone this emulator answers its data plane in,
+        // so each name leads back to that plane — and to no name in a zone of AWS's own.
         None => assert_served_endpoint_pair(&case, &writer, &reader),
     }
     (writer, reader, port)

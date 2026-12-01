@@ -4,11 +4,12 @@
 //!
 //! The rule under test: `DBCluster$Endpoint` and `DBCluster$ReaderEndpoint` are hosts, with
 //! the port reported only in `DBCluster$Port` and the zone in `DBCluster$HostedZoneId`. For a
-//! cluster whose engine wire this emulator SERVES, both are the ADDRESS this emulator answers
-//! that cluster's data plane at — the host the core reports its own listener on — because an
-//! address a service hands a client is one the client resolves and dials, and the only hosts
-//! that reach this process are its own: a name this service announced beneath one of them
-//! resolves to no listener, and a name in a zone AWS serves resolves nowhere near this process.
+//! cluster whose engine wire this emulator SERVES, both are names the CLUSTER mints from its own
+//! identifier — the writer under `cluster-`, the reader under `cluster-ro-` — in the zone this
+//! emulator ANSWERS that cluster's data plane in, which is the zone RFC 6761 reserves for the
+//! interface the core bound its own listener on: an address a service hands a client is one the
+//! client resolves and dials, so each name resolves to that listener, while a name in a zone AWS
+//! serves resolves nowhere near this process.
 //! Neither member is read off a member instance: a cluster with no DB instance in it at all
 //! publishes both.
 //!

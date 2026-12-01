@@ -7,9 +7,11 @@
 //! cluster": the HOST a client dials, because an Amazon Neptune cluster's data plane — the
 //! graph API, restJson1, signing name `neptune-db` — has no regional endpoint of its own and
 //! is addressed at the cluster's connection endpoint and nowhere else. This emulator serves
-//! that API at its OWN endpoint, so the host a Neptune cluster publishes is this process's;
-//! a `*.neptune.amazonaws.com` name resolves nowhere here, and publishing it would leave the
-//! whole 43-operation graph API unreachable.
+//! that API at its OWN endpoint, and the API is claimed by the host a request carries, so the
+//! host such a cluster publishes is this process's and `DBCluster$ReaderEndpoint` is that same
+//! host: a `*.neptune.amazonaws.com` name resolves nowhere here, and a name announced beneath
+//! the front door would reach no handler, either way leaving the whole 43-operation graph API
+//! unreachable.
 //!
 //! `DBCluster$Port` is "the port that the database engine is listening on", which
 //! `CreateDBCluster$Port` CONFIGURES ("Default: 8182") — a stored property of the cluster,
@@ -21,7 +23,7 @@
 //! composes `https://<Endpoint>:<Port>` exactly as a client does and DIALS it with a
 //! neptunedata request: the published address must reach the graph API's own front door and
 //! be answered by it. (The dial goes through the router, which resolves a service from the
-//! signing name rather than from the authority's port, so it is the two comparisons above it
+//! signing name rather than from the authority's port, so it is the comparisons above it
 //! that pin what was published — do not weaken them on the strength of the dial.)
 //!
 //! The rows differ along what the rule generalises over: the address the control-plane
@@ -82,9 +84,10 @@ struct Row {
     /// Request members beyond `DBClusterIdentifier` and `Engine`.
     extra: &'static [(&'static str, &'static str)],
     /// The `host` this emulator is reached at and the `Port` the create configured, which is
-    /// what a cluster whose data plane this emulator serves as the graph API must publish;
-    /// `None` for one whose plane is a WIRE of its own, which publishes the host that wire is
-    /// answered on beside the port its engine was configured with.
+    /// what a cluster whose data plane this emulator serves as the graph API must publish for
+    /// BOTH of its endpoint members; `None` for one whose plane is a WIRE of its own, which
+    /// mints the two names the cluster derives from its identifier beside the port its engine
+    /// was configured with.
     served_at: Option<(&'static str, &'static str)>,
 }
 
@@ -94,7 +97,8 @@ const ROWS: &[Row] = &[
         engine: GRAPH_ENGINE,
         endpoint: "https://127.0.0.1:9297/",
         extra: &[],
-        // `CreateDBClusterMessage$Port` of the Neptune model: "Default: 8182".
+        // The host this emulator is reached at, and `CreateDBClusterMessage$Port` of the
+        // Neptune model: "Default: 8182".
         served_at: Some(("127.0.0.1", "8182")),
     },
     Row {
@@ -262,7 +266,8 @@ fn a_neptune_clusters_published_endpoint_answers_the_graph_api() {
                 };
 
                 // The published pair: a port-less host beside the port, so the client's own
-                // `<Endpoint>:<Port>` composition names exactly one address.
+                // `<Endpoint>:<Port>` composition names exactly one address. One address serves
+                // the whole graph API, so the read path is reported at it too.
                 assert_eq!(
                     endpoint, expected_host,
                     "case {case:?}: expected <Endpoint> {expected_host:?} — the host this \
@@ -333,7 +338,7 @@ fn the_published_endpoint_serves_the_graph_itself_not_only_its_status() {
                 engine: GRAPH_ENGINE,
                 endpoint: "https://127.0.0.1:9297/",
                 extra: &[],
-                served_at: Some(("127.0.0.1", "9297")),
+                served_at: Some(("127.0.0.1", "8182")),
             };
             let case = row.case;
             let (status, created) =

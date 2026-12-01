@@ -57,7 +57,9 @@ struct PortCase {
     /// The endpoint the client is configured with: the address this emulator is reached at,
     /// whose own port is never the cluster's.
     endpoint: &'static str,
-    /// The host of that endpoint, which every endpoint member of the cluster must report.
+    /// The host of that endpoint, which every endpoint member of the cluster must report — a
+    /// cluster whose plane is an AWS API served there is reached at that one address — and
+    /// which a MEMBER instance of it publishes as its own `Endpoint$Address`.
     host: &'static str,
     /// The `Port` the create asks for, or `None` for a create that asks for none.
     requested: Option<i32>,
@@ -150,6 +152,8 @@ async fn a_cluster_reports_the_port_its_create_configured_on_every_read() {
             case: "a create that names no port at all",
             endpoint: "https://127.0.0.1:9297/",
             host: "127.0.0.1",
+            // An address literal names no zone of its own, so the names this emulator announces
+            // sit in the one RFC 6761 reserves for the interface it is bound on.
             requested: None,
             expected: NEPTUNE_DEFAULT_PORT,
         },

@@ -7,9 +7,10 @@
 //! instance of the DB cluster" — the HOST a client reaches the cluster's data plane at. An
 //! Amazon Neptune cluster's data plane is its graph API — restJson1, signing name
 //! `neptune-db`, with no regional endpoint of its own, addressed at the cluster's connection
-//! endpoint and nowhere else — and this emulator serves that API on its OWN endpoint. So
-//! such a cluster, and every member instance of it, publishes that host: a
-//! `*.neptune.amazonaws.com` name resolves nowhere here, so publishing it leaves the whole
+//! endpoint and nowhere else — and this emulator serves that API on its OWN endpoint, which is
+//! claimed by the host a request carries. So such a cluster publishes that host for both of its
+//! endpoint members: a `*.neptune.amazonaws.com` name resolves nowhere here, and a name
+//! announced beneath the front door would reach no handler, so either would leave the whole
 //! graph API unreachable.
 //!
 //! `DBCluster$Port` / `Endpoint$Port` — "the port that the database engine is listening on"
@@ -24,11 +25,11 @@
 //! The table spans what the rule generalises over: the address the client is talking to
 //! (loopback by number and by name, with and without a port), the port the request asks
 //! for (none, the engine default, another value), an engine whose data plane this emulator
-//! serves as a native WIRE instead (which publishes its own listener's port, and so does the
-//! one whose wire is the document protocol), an engine whose data plane it does not serve at
-//! all (which keeps its AWS DNS name and its engine's port), and a request addressed to this
-//! service's own AWS host on an emulator served on no port (which has no host of its own to
-//! publish).
+//! serves as a native WIRE instead (which publishes the names the cluster minted beside its own
+//! listener's port, and so does the one whose wire is the document protocol), an engine whose
+//! data plane it does not serve at all (which keeps its AWS DNS name and its engine's port),
+//! and a request addressed to this service's own AWS host on an emulator served on no port
+//! (which has no host of its own to publish).
 
 use crate::db_clusters::{describe_one, the_cluster};
 use crate::db_instance_engine_endpoint::endpoint_of;
@@ -45,12 +46,12 @@ const CLUSTER_MEMBER_CLASS: &str = "db.r5.large";
 /// What a row expects the cluster to publish.
 #[derive(Debug, PartialEq, Eq)]
 enum Expected {
-    /// The exact host this emulator answers the cluster's data plane on, beside the port the
-    /// create configured the cluster's engine with.
+    /// The exact host this emulator answers the cluster's data plane on, for both of its
+    /// endpoint members, beside the port the create configured the cluster's engine with.
     Address(&'static str, &'static str),
-    /// A listener of the cluster's own: the two DNS names the cluster mints from its
-    /// identifier, in the zone the interface that listener is bound on is named by, with the
-    /// listener's port beside them.
+    /// A listener of the cluster's own: the two names the cluster mints from its identifier, in
+    /// the zone the interface that listener is bound on is named in, with the listener's port
+    /// beside them.
     OwnListener,
     /// The DNS form of the engine's own control plane, with the port given.
     DnsName(&'static str, &'static str),
@@ -126,7 +127,13 @@ const ADDRESS_CASES: &[AddressCase] = &[
 ];
 
 /// Assert one cluster envelope publishes what its row expects.
-fn assert_published_address(case: &str, label: &str, cluster: &str, row: &AddressCase) {
+fn assert_published_address(
+    case: &str,
+    label: &str,
+    identifier: &str,
+    cluster: &str,
+    row: &AddressCase,
+) {
     let case = format!("{case} ({label})");
     let endpoint = text(cluster, "Endpoint");
     let reader = text(cluster, "ReaderEndpoint");
@@ -163,8 +170,8 @@ fn assert_published_address(case: &str, label: &str, cluster: &str, row: &Addres
             );
         }
         Expected::OwnListener => {
-            // A cluster whose own engine listener serves its data plane publishes the address
-            // that listener is answered at, for both of its members.
+            // A cluster whose own engine listener serves its data plane mints its pair in the
+            // zone that listener is reached in, for both of its members.
             crate::db_clusters::assert_served_endpoint_pair(&case, &endpoint, &reader);
             assert!(
                 port.parse::<u16>().is_ok_and(|port| port != 0),
@@ -173,16 +180,15 @@ fn assert_published_address(case: &str, label: &str, cluster: &str, row: &Addres
             );
         }
         Expected::DnsName(domain, expected_port) => {
-            let suffix = format!(".{REGION}.{domain}");
-            assert!(
-                endpoint.contains(".cluster-") && endpoint.ends_with(&suffix),
-                "case {case:?}: expected an <Endpoint> of the form \
-                 <identifier>.cluster-<label>{suffix}, got {endpoint:?}"
-            );
-            assert!(
-                reader.contains(".cluster-ro-") && reader.ends_with(&suffix),
-                "case {case:?}: expected a <ReaderEndpoint> of the form \
-                 <identifier>.cluster-ro-<label>{suffix}, got {reader:?}"
+            // The pair the CLUSTER minted, in that domain: the identifier in front, the
+            // discriminating label, one shared suffix, and no port in either name.
+            crate::db_clusters::assert_endpoint_name_pair(
+                &case,
+                identifier,
+                REGION,
+                domain,
+                &endpoint,
+                &reader,
             );
             assert_eq!(
                 port, expected_port,
@@ -224,14 +230,14 @@ async fn a_cluster_publishes_the_address_its_data_plane_is_served_at() {
                 create_cluster(&router, row.endpoint, &identifier, row).await,
             ),
         );
-        assert_published_address(row.name, "CreateDBCluster", &created, row);
+        assert_published_address(row.name, "CreateDBCluster", &identifier, &created, row);
 
         // ROUND TRIP: the address is PERSISTED on the record, so the describe reports the
         // same one — read here through this service's own AWS host, which is a different
         // request from the one that created the cluster.
         wait_for_settle();
         let read_back = describe_one(&router, row.name, &identifier).await;
-        assert_published_address(row.name, "DescribeDBClusters", &read_back, row);
+        assert_published_address(row.name, "DescribeDBClusters", &identifier, &read_back, row);
     }
 }
 

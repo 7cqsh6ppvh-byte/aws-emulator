@@ -240,9 +240,11 @@ fn output<'a>(case: &str, outputs: &'a BTreeMap<String, String>, key: &str) -> &
         .unwrap_or_else(|| panic!("case {case:?}: expected the output {key:?}, got {outputs:?}"))
 }
 
-/// RULE: an endpoint a stack publishes is an address a client can DIAL — the host the service
-/// that owns the resource answers its data plane on — and never a name in a zone AWS itself
-/// serves, which resolves nowhere near this process.
+/// RULE: an endpoint a stack publishes is an address a client can DIAL — one the service that
+/// owns the resource answers its data plane at, or a name that resolves to it, which for this
+/// emulator is a name under the zone RFC 6761 reserves for the loopback interface the core binds
+/// its listeners on — and never a name in a zone AWS itself serves, which resolves nowhere near
+/// this process.
 fn assert_dialable_host(case: &str, which: &str, host: &str) {
     for aws_zone in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(

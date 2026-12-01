@@ -293,7 +293,7 @@ struct IdentityCase {
     engine: &'static str,
     /// The DNS suffix this row's endpoint NAMES sit in — the endpoint domain of the control
     /// plane that owns the engine — or `None` for an engine whose data plane this emulator
-    /// SERVES, whose cluster publishes the address that plane is answered at instead of a name.
+    /// SERVES, whose cluster mints its pair in the zone that plane is answered in.
     suffix: Option<&'static str>,
     /// The parameters this row adds beyond `DBClusterIdentifier` and `Engine`.
     extra: &'static [(&'static str, &'static str)],
@@ -409,12 +409,11 @@ fn identity_of(case: &str, identifier: &str, suffix: Option<&str>, cluster: &str
         "case {case:?}: expected 26 server-minted characters, got {resource_id:?}"
     );
 
-    // What the two endpoint members carry: a cluster whose data plane this emulator SERVES
-    // publishes, for both of them, the address that plane is answered at, which is the only
-    // host a client of this emulator reaches it at; a cluster it serves no plane for publishes
-    // the names the CLUSTER mints from its own identifier — the writer under `cluster-` and the
-    // reader under `cluster-ro-` — under the endpoint domain of the control plane that owns its
-    // engine, in which the server-assigned label this test reads is visible.
+    // What the two endpoint members carry: the names the CLUSTER mints from its own identifier
+    // — the writer under `cluster-` and the reader under `cluster-ro-`, in which the
+    // server-assigned label this test reads is visible — in the zone this emulator answers the
+    // cluster's data plane in for a cluster it SERVES one for, and under the endpoint domain of
+    // the control plane that owns its engine for a cluster it serves none for.
     let endpoint = text(cluster, "Endpoint");
     let reader = text(cluster, "ReaderEndpoint");
     match suffix {

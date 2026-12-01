@@ -10,11 +10,11 @@
 //!    `DBCluster$Port` ("the port that the database engine is listening on") beside its two
 //!    endpoint members, so neither `Endpoint` nor `ReaderEndpoint` carries a port of its own
 //!    and neither is ever written as a `host:port` authority; a client composes the address
-//!    it dials from an endpoint and that one port. A cluster whose data plane this emulator
-//!    SERVES publishes, for both members, the ADDRESS that plane is answered at; every other
-//!    cluster publishes the documented DNS names the CLUSTER mints from its identifier,
-//!    `<identifier>.cluster-<label>` and `<identifier>.cluster-ro-<label>`, under the endpoint
-//!    domain of the control plane that owns its engine.
+//!    it dials from an endpoint and that one port. Each is one of the documented DNS names the
+//!    CLUSTER mints from its identifier, `<identifier>.cluster-<label>` and
+//!    `<identifier>.cluster-ro-<label>`, over one shared suffix: the zone this emulator answers
+//!    the cluster's data plane in for a cluster it SERVES one for, and the endpoint domain of
+//!    the control plane that owns its engine for every other cluster.
 //!
 //! 2. `DBClusterMember$PromotionTier` is "the order in which an Aurora Replica is promoted
 //!    to the primary instance": a property of the MEMBER instance — the value its request

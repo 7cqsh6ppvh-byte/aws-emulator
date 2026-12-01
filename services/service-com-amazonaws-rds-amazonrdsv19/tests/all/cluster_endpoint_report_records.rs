@@ -387,9 +387,9 @@ async fn every_endpoint_of_a_cluster_publishes_the_address_of_its_own_kind() {
                 }
             }
             Published::ServedAddressWithCustomListener => {
-                // The cluster's own two entries publish the address its engine listener is
-                // answered at, which is the only host a client of this emulator reaches that
-                // plane at.
+                // The cluster's own two entries publish the pair of names it mints in the zone
+                // its engine listener is answered in, which is where a client of this emulator
+                // resolves that plane.
                 crate::db_clusters::assert_served_endpoint_pair(row.case, &writer, &reader);
                 // A CUSTOM endpoint of such a cluster has a LISTENER OF ITS OWN, which is what
                 // routes a session to the members that endpoint selects, so it publishes that

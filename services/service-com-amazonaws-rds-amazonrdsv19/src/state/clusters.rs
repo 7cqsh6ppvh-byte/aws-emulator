@@ -724,8 +724,8 @@ impl DbClusterRecord {
     /// A cluster whose data plane this emulator serves as an AWS API
     /// ([`engine_data_plane_is_an_api`]) has no such listener: that plane is reached at THIS
     /// process's address, which the cluster publishes through its endpoint HOST
-    /// ([`Self::serves_at_its_own_host`]) — the one member that names where the plane is
-    /// answered. The port this process happens to be bound to is a property of the PROCESS
+    /// ([`Self::api_plane_host`]) — the one member that names where the plane is answered. The
+    /// port this process happens to be bound to is a property of the PROCESS
     /// and not of the cluster: it differs between two clusters and between two boots, where
     /// `Port` is the value the create carried and every later read of the cluster reports it
     /// unchanged.

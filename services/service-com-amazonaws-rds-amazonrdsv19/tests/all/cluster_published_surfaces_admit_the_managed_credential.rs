@@ -4,11 +4,13 @@
 //! put in Secrets Manager, through every address that cluster publishes.
 //!
 //! RULE: an endpoint member the control plane publishes for a resource whose data plane this
-//! emulator serves is an ADDRESS, so it names a host this emulator answers that plane on,
-//! beside the port of the listener that serves it — `DBCluster$Endpoint` ("the connection
-//! endpoint for the primary instance of the DB cluster") and `DBCluster$ReaderEndpoint` with
-//! the one `DBCluster$Port` ("the port that the database engine is listening on"), and each
-//! MEMBER instance's `Endpoint$Address` with its own `Endpoint$Port`. A client that does the
+//! emulator serves is an address a client RESOLVES and then dials, so it leads to a host this
+//! emulator answers that plane on, beside the port of the listener that serves it —
+//! `DBCluster$Endpoint` ("the connection endpoint for the primary instance of the DB cluster")
+//! and `DBCluster$ReaderEndpoint`, the two names the CLUSTER mints from its own identifier in
+//! the zone that plane is answered in, with the one `DBCluster$Port` ("the port that the
+//! database engine is listening on"), and each MEMBER instance's `Endpoint$Address` with its own
+//! `Endpoint$Port`. A client that does the
 //! documented thing — read the pair off an available cluster and open a session on it with the
 //! credential the control plane published for that cluster — therefore resolves it, dials it
 //! and is admitted, and the surfaces of one cluster are doors onto ONE volume rather than

@@ -10,7 +10,7 @@
 //! the client composes carries the role label it splits its paths by AND reaches the plane that
 //! serves it, which a name in a zone AWS serves would not.
 //!
-//! A cluster this emulator serves NO data plane for keeps the minted form under the published
+//! A cluster this emulator serves NO data plane for mints the same pair under the published
 //! AWS domain — there is no local plane for such a cluster to lead a client to — which is the
 //! contrast row below.
 //!
@@ -202,6 +202,14 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
             "case {:?}: expected the port the cluster's own listener answers on ({}), got {port}",
             row.case, listener.1
         );
+        for (which, name) in [("writer", &endpoint), ("reader", &reader)] {
+            assert!(
+                name.starts_with(&format!("{}.cluster-", row.identifier)),
+                "case {:?}: expected the {which} endpoint to be minted from the cluster's own \
+                 identifier, got {name:?}",
+                row.case
+            );
+        }
         let resolved: Vec<std::net::SocketAddr> =
             tokio::net::lookup_host((endpoint.as_str(), port))
                 .await

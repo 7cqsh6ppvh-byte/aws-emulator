@@ -362,8 +362,9 @@ async fn every_published_connection_address_is_one_this_emulator_answers_on() {
 async fn a_clusters_reader_endpoint_names_the_interface_its_read_only_listener_is_reached_on() {
     let (router, _engine) = emulator_with_engine();
     // The read path of a cluster whose wire this emulator serves is a listener of the same
-    // plane, so the member a client reads for it carries the address that plane is answered at
-    // — the one host of this process's a client of the emulator reaches it at.
+    // plane, so the member a client reads for it is the name the cluster minted under the
+    // read-only label in the zone that plane is answered in — a name that resolves to the one
+    // interface of this process's a client of the emulator reaches it at.
     let row = &RESOURCES[0];
     let identifier = "emu-pca-reader";
     create_cluster(&router, row, identifier).await;

@@ -371,7 +371,9 @@ pub(crate) fn assert_endpoint_name_pair(
 /// one `Port` member carries it.
 ///
 /// `pub(crate)` so every suite that reads a served cluster's endpoints asserts the one rule
-/// rather than a copy of it.
+/// rather than a copy of it. The cluster's identifier is the leading label of both names, which
+/// the suites that know it assert as well
+/// (`tests/all/cluster_identifier_derived_endpoint_names.rs`).
 pub(crate) fn assert_served_endpoint_pair(case: &str, writer: &str, reader: &str) {
     for (which, host) in [("writer", writer), ("reader", reader)] {
         assert_own_endpoint_host(case, which, host);
@@ -511,10 +513,10 @@ fn assert_reported(case: &str, label: &str, xml: &str, row: &ClusterCase) {
             "case {case:?}: expected <{element}> {expected:?}, got {actual:?} in {xml}"
         );
     }
-    // The cluster's two endpoint members name the address this emulator answers its data plane
-    // at: the host the core reports the cluster's own listener on, which is the only host a
-    // client of this emulator reaches it at. A client dials it with the one `Port` beside them,
-    // so neither carries a port of its own.
+    // The cluster's two endpoint members are the pair of names it mints from its own
+    // identifier, distinct and over one shared suffix in the zone this emulator answers the
+    // cluster's data plane in. A client dials one of them with the one `Port` beside them, so
+    // neither carries a port of its own.
     let endpoint = text(xml, "Endpoint");
     let reader = text(xml, "ReaderEndpoint");
     assert_served_endpoint_pair(&case, &endpoint, &reader);
