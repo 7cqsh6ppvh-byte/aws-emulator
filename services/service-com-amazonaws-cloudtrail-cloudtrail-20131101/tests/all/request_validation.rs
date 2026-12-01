@@ -21,10 +21,11 @@
 //!   for 90 days"), so a `StartTime` further in the past is refused with
 //!   `InvalidParameterException` rather than answered with a shortened series;
 //! * `LookupEvents`' refusals carry CloudTrail's own fixed sentences — an inverted
-//!   window, a marker the service cannot read, an event category outside the categories
-//!   a lookup selects on, a lookup attribute whose key the service cannot read and a
-//!   lookup attribute value outside the domain of its key each have ONE wording, with no
-//!   part of the request interpolated into it;
+//!   window, a marker the service cannot read, a readable marker issued for another
+//!   request, an event category outside the categories a lookup selects on, a lookup
+//!   attribute whose key the service cannot read and a lookup attribute value outside the
+//!   domain of its key each have ONE wording, with no part of the request interpolated
+//!   into it;
 //! * `PutEventConfiguration` judges the request's own parameters BEFORE it resolves the
 //!   resource they are for, so a call that states no configuration is refused on the
 //!   parameters whatever the registry holds.
@@ -73,9 +74,14 @@ const START_TIME_TOO_OLD: &str = "The start time cannot be greater than 90 days 
 /// sentence for `InvalidTimeRangeException`.
 const INVERTED_WINDOW: &str = "The start time precedes the end time.";
 
-/// The refusal text for a `NextToken` CloudTrail cannot read: its fixed sentence for
-/// `InvalidNextTokenException`, which names no part of the request.
+/// The refusal text for a `NextToken` CloudTrail cannot read at all: its fixed sentence
+/// for that `InvalidNextTokenException` class, which names no part of the request.
 const UNREADABLE_MARKER: &str = "Can't decrypt marker";
+
+/// The refusal text for a marker CloudTrail CAN read that was issued for another request:
+/// its fixed sentence for that `InvalidNextTokenException` class, which also names no part
+/// of the request.
+const MISMATCHED_MARKER: &str = "Your pagination token does not match your request";
 
 /// The refusal text for an `EventCategory` outside the categories a lookup selects on:
 /// CloudTrail's fixed sentence for `InvalidEventCategoryException`, which quotes neither
@@ -582,8 +588,8 @@ async fn an_inverted_lookup_window_carries_one_fixed_sentence() {
     }
 }
 
-/// A `NextToken` the service cannot read is refused with ONE fixed sentence, whichever
-/// way it fails to belong to the lookup.
+/// A `NextToken` the service cannot read is refused with ONE fixed sentence; a marker it
+/// CAN read that belongs to another request is refused with the mismatch sentence.
 #[tokio::test]
 async fn an_unreadable_lookup_marker_carries_one_fixed_sentence() {
     let emulator = Emulator::new();
@@ -610,47 +616,53 @@ async fn an_unreadable_lookup_marker_carries_one_fixed_sentence() {
         .to_string();
 
     // (case, the NextToken the request carries, the Region it is replayed in, the rest
-    // of the request)
-    let rows: Vec<(&str, String, &str, Value)> = vec![
+    // of the request, the sentence the refusal must carry)
+    let rows: Vec<(&str, String, &str, Value, &str)> = vec![
         (
             "a token that is not a marker",
             "not-a-marker".to_string(),
             HOME_REGION,
             json!({}),
+            UNREADABLE_MARKER,
         ),
         (
             "a truncated marker",
             issued[..issued.len() / 2].to_string(),
             HOME_REGION,
             json!({}),
+            UNREADABLE_MARKER,
         ),
         (
             "a marker carrying a character a marker cannot carry",
             format!("zz{issued}"),
             HOME_REGION,
             json!({}),
+            UNREADABLE_MARKER,
         ),
         (
             "this lookup's marker replayed in another Region",
             issued.clone(),
             "us-west-2",
             json!({}),
+            MISMATCHED_MARKER,
         ),
         (
             "this lookup's marker replayed with a filter",
             issued.clone(),
             HOME_REGION,
             json!({ "LookupAttributes": [{ "AttributeKey": "EventName", "AttributeValue": "CreateTrail" }] }),
+            MISMATCHED_MARKER,
         ),
         (
             "this lookup's marker replayed with another category",
             issued.clone(),
             HOME_REGION,
             json!({ "EventCategory": "insight" }),
+            MISMATCHED_MARKER,
         ),
     ];
 
-    for (case, token, region, rest) in rows {
+    for (case, token, region, rest, expected) in rows {
         let mut request = json!({ "MaxResults": 1, "NextToken": token });
         if let Some(members) = rest.as_object() {
             for (member, value) in members {
@@ -661,9 +673,9 @@ async fn an_unreadable_lookup_marker_carries_one_fixed_sentence() {
         reply.expect_error(case, REFUSED_STATUS, "InvalidNextTokenException");
         assert_eq!(
             reply.message(),
-            UNREADABLE_MARKER,
-            "case {case:?}: expected CloudTrail's fixed sentence for a marker it cannot \
-             read, got {:?}",
+            expected,
+            "case {case:?}: expected CloudTrail's fixed sentence {expected:?} for this \
+             marker's refusal class, got {:?}",
             reply.body
         );
     }

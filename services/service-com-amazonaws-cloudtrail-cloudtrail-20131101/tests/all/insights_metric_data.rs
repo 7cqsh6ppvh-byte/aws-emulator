@@ -22,9 +22,10 @@
 //!   default — only the periods that measured something, of which this emulator
 //!   records none: it observes no API traffic to generate an Insights event from;
 //! * `MaxResults` bounds the page and `NextToken` continues it, losing and repeating
-//!   no data point;
+//!   no data point; a token this service did not issue is refused;
 //! * `TrailName` is "the Amazon Resource Name(ARN) or name of the trail", resolved
-//!   through the trail registry every other trail operation reads;
+//!   through the trail registry every other trail operation reads — and a `TrailName`
+//!   naming no trail there is refused rather than served an empty series;
 //! * reporting a series writes nothing: a second identical call reports the same.
 
 use serde_json::{json, Value};
@@ -65,6 +66,15 @@ type SeriesRow<'a> = (
 /// `TrailARN` the response is expected to report, and the error code it is expected
 /// to fail with (`""` for a success).
 type TrailRow<'a> = (&'a str, Option<&'a str>, &'a str, Option<&'a str>, &'a str);
+
+/// How CloudTrail words a `TrailName` that names no trail: the fixed text around the
+/// one variable part, the identifier the request sent.
+///
+/// Named here as well as in the handler so a suite asserts the wording a client sees
+/// rather than whatever the handler happens to build.
+fn unresolvable_trail_name(identifier: &str) -> String {
+    format!("The TrailName {identifier} is not a valid trail name or ARN.")
+}
 
 /// The epoch second this test is running at.
 fn now_secs() -> i64 {
@@ -630,7 +640,8 @@ async fn an_end_time_after_the_request_is_bounded_by_the_time_of_request() {
     }
 }
 
-/// A `NextToken` this service did not issue is refused rather than silently ignored.
+/// A `NextToken` this service did not issue is refused rather than silently ignored,
+/// with the fixed text CloudTrail words that class with around the token itself.
 #[tokio::test]
 async fn a_foreign_next_token_is_refused() {
     let emulator = Emulator::new();
@@ -641,7 +652,7 @@ async fn a_foreign_next_token_is_refused() {
     // the epoch second of a data point, which is always on the period grid.
     for token in [" ", "not-a-number", "3.5", "1e9", "90061", "60.0", "0x3c"] {
         let case = format!("NextToken {token:?}");
-        emulator
+        let reply = emulator
             .call(
                 "ListInsightsMetricData",
                 &json!({
@@ -655,8 +666,15 @@ async fn a_foreign_next_token_is_refused() {
                     "NextToken": token,
                 }),
             )
-            .await
-            .expect_error(&case, 400, "InvalidParameterException");
+            .await;
+        reply.expect_error(&case, 400, "InvalidParameterException");
+        let expected = format!("NextToken could not be deserialized: {token}");
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case}: expected {expected:?}, got {:?}",
+            reply.body
+        );
     }
 }
 
@@ -681,7 +699,7 @@ async fn the_trail_named_is_resolved_through_the_registry() {
         .to_string();
 
     // (case, TrailName, Region to call from, expected TrailARN, expected error code)
-    let rows: [TrailRow<'_>; 9] = [
+    let rows: [TrailRow<'_>; 10] = [
         ("no trail named", None, HOME_REGION, None, ""),
         (
             "a bare name",
@@ -706,13 +724,22 @@ async fn the_trail_named_is_resolved_through_the_registry() {
             "",
         ),
         (
-            // No trail of that name, so no Insights events and no ARN to report —
-            // and no modelled not-found error on this operation.
+            // No trail of that name here, so no series to report: the request names a
+            // trail that does not exist and is refused as such.
             "a name no trail carries",
             Some("no-such-trail"),
             HOME_REGION,
             None,
-            "",
+            "InvalidParameterException",
+        ),
+        (
+            // A bare name names a trail in the caller's OWN Region, so the
+            // multi-Region trail above is not reachable by name from another one.
+            "a bare name from another Region",
+            Some("insights-data-trail"),
+            "eu-west-1",
+            None,
+            "InvalidParameterException",
         ),
         (
             "a name shorter than the minimum",
@@ -767,29 +794,19 @@ async fn the_trail_named_is_resolved_through_the_registry() {
             );
         } else {
             reply.expect_error(case, 400, expected_error);
+            if expected_error == "InvalidParameterException" {
+                let expected = unresolvable_trail_name(
+                    trail_name.expect("an unresolvable TrailName row sends one"),
+                );
+                assert_eq!(
+                    reply.message(),
+                    expected,
+                    "case {case}: expected {expected:?}, got {:?}",
+                    reply.body
+                );
+            }
         }
     }
-
-    // A bare name resolves in the Region the call was made in, so the trail is not
-    // reachable by name from another Region — and that is not an error here either.
-    let elsewhere = emulator
-        .call_in(
-            "ListInsightsMetricData",
-            "eu-west-1",
-            &json!({
-                "EventSource": "s3.amazonaws.com",
-                "EventName": "PutObject",
-                "InsightType": "ApiCallRateInsight",
-                "TrailName": "insights-data-trail",
-            }),
-        )
-        .await;
-    let body = elsewhere.expect_ok("a bare name from another Region").clone();
-    assert!(
-        body.get("TrailARN").is_none(),
-        "case a bare name from another Region: a bare name names a trail in the \
-         caller's own Region, got {body:?}"
-    );
 }
 
 /// Reporting a series is a read: it changes nothing a later caller sees.

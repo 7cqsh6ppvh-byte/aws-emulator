@@ -36,7 +36,11 @@
 //!   of 60-second retention can hold) and `NextToken` names the epoch second of the
 //!   data point the next page resumes at.
 //! * `TrailARN` is the ARN of the trail the request named, resolved through the same
-//!   trail registry ([`crate::state`]) every other trail operation reads.
+//!   trail registry ([`crate::state`]) every other trail operation reads. The
+//!   resolution DECIDES the call: a `TrailName` naming no trail in this account and
+//!   Region names no series either, so it is refused with `InvalidParameterException`
+//!   rather than answered with an empty series a caller cannot tell from a trail that
+//!   measured nothing.
 //!
 //! Two of the contract's conditions are NOT applied, and `OperationNotPermittedException`
 //! is therefore never returned: the permissions the doc below lists
@@ -280,6 +284,30 @@ fn request_time() -> i64 {
     ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now()).secs()
 }
 
+/// How CloudTrail words a `TrailName` that names no trail it can report a series for:
+/// the fixed text for that error class around the one variable part, the identifier
+/// copied from the request exactly as it was written.
+///
+/// `TrailName` is "the Amazon Resource Name(ARN) or name of the trail", and a trail name
+/// is scoped to one account and Region, so an identifier naming no trail there names no
+/// trail at all — whichever of the two forms it was written in, and whether the trail was
+/// never created or has since been deleted.
+fn unresolvable_trail_name_message(identifier: &str) -> String {
+    format!("The TrailName {identifier} is not a valid trail name or ARN.")
+}
+
+/// How CloudTrail words a `NextToken` it cannot read back: the fixed text for that error
+/// class around the one variable part, the token copied from the request verbatim.
+///
+/// A pagination token is the service's own to mint, so a token it cannot read back is one
+/// it never issued — forged, altered, or minted for a page this call does not continue —
+/// and the refusal is about the token alone. No other member of the request is part of it:
+/// a token that cannot be read says nothing about the window, the series or the period the
+/// call asked for.
+fn unreadable_next_token_message(token: &str) -> String {
+    format!("NextToken could not be deserialized: {token}")
+}
+
 /// `InvalidParameterException` (HTTP 400): "the request includes a parameter that is
 /// not valid". The text is built from the request, naming the member and the rule it
 /// broke, so a caller can fix the call from it alone.
@@ -425,12 +453,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .parse::<i64>()
                     .ok()
                     .filter(|at| at.rem_euclid(period) == 0)
-                    .ok_or_else(|| {
-                        invalid_parameter(format!(
-                            "NextToken `{token}` was not issued by this service for a \
-                             Period of {requested_period} seconds."
-                        ))
-                    })?,
+                    .ok_or_else(|| invalid_parameter(unreadable_next_token_message(token)))?,
             ),
         };
 
@@ -468,11 +491,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-                // A well-formed identifier naming no trail in this account addresses
-                // no Insights events either: this operation models no not-found
-                // error, so there is no trail ARN to report and the series below is
-                // the empty one.
-                record.map(|record| record.trail_arn.clone())
+                // A well-formed identifier naming no trail here names no series
+                // either, so the request is refused rather than answered with an
+                // empty one a caller cannot tell from a quiet trail.
+                let record = record.ok_or_else(|| {
+                    invalid_parameter(unresolvable_trail_name_message(identifier))
+                })?;
+                Some(record.trail_arn.clone())
             }
         };
 

@@ -247,9 +247,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         );
         let cursor = match input.next_token.as_deref() {
             None => None,
-            Some(token) => Some(read_token(token, &fingerprint).ok_or_else(|| {
+            Some(token) => Some(read_token(token, &fingerprint).map_err(|rejection| {
                 LookupEventsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
-                    message: Some(UNREADABLE_NEXT_TOKEN_MESSAGE.to_string()),
+                    message: Some(rejection.message().to_string()),
                 })
             })?),
         };
@@ -368,15 +368,26 @@ pub(crate) const ABSENT_LOOKUP_ATTRIBUTE_VALUE_MESSAGE: &str =
 /// is.
 pub(crate) const INVALID_LOOKUP_ATTRIBUTE_MESSAGE: &str = "Lookup attribute key is invalid.";
 
-/// How CloudTrail words a `NextToken` it cannot read: the fixed sentence for that
+/// How CloudTrail words a `NextToken` it cannot read AT ALL: the fixed sentence for that
 /// error class, carrying no part of the request.
 ///
 /// A lookup's pagination token is an opaque marker the service itself seals, so a token
-/// it did not issue — one that was altered, one from another lookup's filter, or one
-/// that is not a marker at all — is one it cannot decrypt, and the recorded refusal of
-/// each of those is this one sentence. It names neither the token nor the parameters,
-/// so the wording is the same whichever way the token failed to belong to this lookup.
+/// that is not a marker — one that was altered or truncated, or that was never one — is
+/// one it cannot decrypt, and the recorded refusal of such a token is this one sentence.
+/// It names neither the token nor the parameters, so the wording is the same whichever
+/// way the value failed to be a marker.
 const UNREADABLE_NEXT_TOKEN_MESSAGE: &str = "Can't decrypt marker";
+
+/// How CloudTrail words a marker it CAN read that belongs to another request: the fixed
+/// sentence for that error class, carrying no part of the request.
+///
+/// A token continues the lookup that minted it — "this token must be passed in with the
+/// same parameters that were specified in the original call" — so a readable marker sent
+/// with different parameters is a token/request mismatch rather than an unreadable value,
+/// and the recorded refusal of one states exactly that. Telling the two apart is what
+/// lets a client distinguish a cursor it must restart the scan for (the parameters
+/// changed) from a value that was never a cursor.
+const MISMATCHED_NEXT_TOKEN_MESSAGE: &str = "Your pagination token does not match your request";
 
 /// `MaxResults`'s modelled lower bound (`range 1..50`).
 const MAX_RESULTS_MIN: i32 = 1;
@@ -673,17 +684,63 @@ fn mint_token(fingerprint: &str, cursor: (i64, u64)) -> String {
     ::hex::encode(format!("{TOKEN_VERSION}:{fingerprint}:{millis}:{seq}"))
 }
 
-/// Read a token back, or `None` for one this service did not mint, that was minted for
-/// a different filter, or that is malformed.
-fn read_token(token: &str, fingerprint: &str) -> Option<(i64, u64)> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    let mut fields = decoded.split(':');
-    if fields.next()? != TOKEN_VERSION || fields.next()? != fingerprint {
-        return None;
+/// Why a `NextToken` does not continue this lookup, which is what decides the sentence
+/// the refusal carries.
+///
+/// Both are `InvalidNextTokenException`: what differs is whether the value was a marker
+/// of this service at all, which is the one thing a client can act on — a marker of
+/// another request means the scan restarts under the new parameters, a value that is no
+/// marker means the cursor itself is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextTokenRejection {
+    /// Not a marker this service seals: altered, truncated, or never one.
+    Unreadable,
+    /// A marker of this service, sealed for a different filter than the request states.
+    OtherRequest,
+}
+
+impl NextTokenRejection {
+    /// The refusal text for this rejection: CloudTrail's fixed sentence for its class.
+    fn message(self) -> &'static str {
+        match self {
+            Self::Unreadable => UNREADABLE_NEXT_TOKEN_MESSAGE,
+            Self::OtherRequest => MISMATCHED_NEXT_TOKEN_MESSAGE,
+        }
     }
-    let millis = fields.next()?.parse().ok()?;
-    let seq = fields.next()?.parse().ok()?;
-    fields.next().is_none().then_some((millis, seq))
+}
+
+/// Read a token back, or say why it does not continue the lookup `fingerprint` states.
+///
+/// The marker's STRUCTURE is read first and the filter it is sealed for compared after,
+/// so a value that is no marker is never reported as one belonging to another request.
+fn read_token(token: &str, fingerprint: &str) -> Result<(i64, u64), NextTokenRejection> {
+    let unreadable = || NextTokenRejection::Unreadable;
+    let decoded = ::hex::decode(token)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(unreadable)?;
+    let mut fields = decoded.split(':');
+    if fields.next().ok_or_else(unreadable)? != TOKEN_VERSION {
+        return Err(unreadable());
+    }
+    let sealed_for = fields.next().ok_or_else(unreadable)?;
+    let millis = fields
+        .next()
+        .ok_or_else(unreadable)?
+        .parse()
+        .map_err(|_| unreadable())?;
+    let seq = fields
+        .next()
+        .ok_or_else(unreadable)?
+        .parse()
+        .map_err(|_| unreadable())?;
+    if fields.next().is_some() {
+        return Err(unreadable());
+    }
+    if sealed_for != fingerprint {
+        return Err(NextTokenRejection::OtherRequest);
+    }
+    Ok((millis, seq))
 }
 
 /// The retention window in milliseconds.
