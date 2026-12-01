@@ -28,6 +28,16 @@
 //! `activationKey`), the Environment and the bandwidth the connection carries, and the
 //! gateway it is attached to.
 //!
+//! Nothing here is timed. A new connection is created in a non-terminal state and the
+//! clock carries it along the provisioning progression on its own, so every row looks
+//! again until its connection reports the state at the END of that progression
+//! ([`wait_for_state`]) before it reads the record its refused writes must leave alone:
+//! what a row waits for is the STATE, and the state it waits for owes nothing further, so
+//! no case here can be decided by how far the clock happened to have carried a connection
+//! or by how fast the host ran. The invariant that makes those waits enough — a connection
+//! the clock has finished with answers every read with the same record — is pinned by the
+//! second case below.
+//!
 //! This suite lives here, beside the other suites of the assembled emulator, because the
 //! owning crate roots its integration tests at a hand-declared `tests/all.rs`, which a
 //! fix may not edit; the router's `tests/all/` picks a new suite up with nothing to
@@ -71,9 +81,12 @@ const NEVER_ALLOCATED_ID: &str = "mcc-00000000";
 const NEVER_ISSUED_KEY: &str = "bm8tc3VjaC1wcm9wb3NhbA==";
 
 /// "available: The connection has been fully provisioned between AWS and the Partner" —
-/// the terminal state of the progression a new connection is carried along, and one of
-/// the two the service permits an update from, so a row that asks for a change waits for
-/// it rather than racing the clock.
+/// the terminal state of the progression a new connection is carried along, which owes
+/// nothing further, so a connection that reports it is one only a WRITE can move. EVERY
+/// row waits for it before it reads the record its refused writes must leave alone, so
+/// nothing here is decided by how far the clock happened to have carried a connection by
+/// the time the row was reached. It is also one of the two states the service permits an
+/// update from, so a row that asks for a change is not racing the progression either.
 const PROVISIONED_STATE: &str = "available";
 
 /// "deleting: The connection is being deleted."
@@ -118,6 +131,11 @@ const LOOK_BUDGET: Duration = Duration::from_secs(60);
 /// How often such a wait looks again.
 const LOOK_INTERVAL: Duration = Duration::from_millis(5);
 
+/// How many times the quiescence case below reads a connection the clock has finished
+/// with. More than one, because what it asserts is that repeated reads answer the SAME
+/// record; a count rather than a span, so the case does not depend on the clock at all.
+const READS_AFTER_PROVISIONING: usize = 4;
+
 /// The write a row makes on its connection: every operation of this service that
 /// resolves the record it mutates through the one Region-scoped mutable lookup.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,13 +166,6 @@ impl Mutation {
             Mutation::Teardown => "DeleteConnection",
             Mutation::Acceptance => "AcceptConnectionProposal",
         }
-    }
-
-    /// Whether this write asks the record for a CHANGE an update is only permitted to
-    /// make from the states the service allows one from — so such a row waits for the
-    /// terminal provisioned state before it writes, instead of racing the clock.
-    fn needs_a_provisioned_connection(self) -> bool {
-        matches!(self, Mutation::Rename | Mutation::Rebandwidth)
     }
 
     /// The request that makes this write on `handle`.
@@ -526,6 +537,11 @@ async fn read_back(router: &MultiServiceRouter, row: &Row, identifier: &str) -> 
 }
 
 /// Look until the connection reports `wanted`, answering the record it reported it as.
+///
+/// The suite's poll-until: it looks AGAIN until the condition holds, or until a deadline
+/// generous enough that only a service that never reaches the state can reach it. Nothing
+/// is slept out and no span is assumed to have passed, so a loaded host makes this slower
+/// and never makes it wrong.
 async fn wait_for_state(
     router: &MultiServiceRouter,
     row: &Row,
@@ -640,13 +656,17 @@ async fn every_mutating_connection_call_resolves_in_one_region_scope() {
 
     for (row, handle) in rows.iter().zip(&handles) {
         let case = row.label();
-        // A write that asks the record for a change is only permitted from the states the
-        // service allows an update from, so such a row waits for the terminal provisioned
-        // one: what it waits for is the STATE, never a span.
-        if row.mutation.needs_a_provisioned_connection() {
-            wait_for_state(&router, row, &handle.identifier, PROVISIONED_STATE).await;
-        }
-        let before = read_back(&router, row, &handle.identifier).await;
+        // Every row looks until its connection has reached the TERMINAL state the clock
+        // owes a new connection, and takes THAT record as the one the refused writes must
+        // leave alone. A connection is created in a non-terminal state and the clock
+        // carries it along the provisioning progression on its own, so a record read
+        // mid-progression is one the clock is still moving: the comparison below would
+        // then be deciding whether the clock or a write had moved the state — an answer
+        // that depends on how fast the host got here rather than on the rule under test.
+        // What a row waits for is the STATE, looked for again until it holds, never a
+        // span; and the state it waits for owes nothing further, so from here only a
+        // write can move the record.
+        let before = wait_for_state(&router, row, &handle.identifier, PROVISIONED_STATE).await;
 
         // Every OTHER endpoint holds nothing this handle names: the refusal is the one
         // this very operation answers a handle that was never issued with, status, code
@@ -730,4 +750,43 @@ async fn every_mutating_connection_call_resolves_in_one_region_scope() {
         let persisted = read_back(&router, row, &handle.identifier).await;
         assert_applied(&format!("{case} read back"), row, &handle.identifier, &persisted);
     }
+}
+
+/// RULE: the state at the end of the progression the clock carries a new connection along
+/// owes nothing further, so once a connection reports it, reading the connection again —
+/// however many times — answers the very same record: only a write moves it from there.
+///
+/// That is the invariant the suite above holds a refused write to. Its rows wait for this
+/// state and then assert that the out-of-Region writes left the record alone, which says
+/// something about those writes only because the clock has no move of its own left to
+/// make; so the invariant is pinned here, one row per Region, over a COUNT of reads rather
+/// than any span of time.
+#[tokio::test]
+async fn a_provisioned_connection_answers_every_read_with_the_same_record() {
+    let router = emulator();
+    let rows = table(&router).await;
+    // One connection per Region, counted as the loop goes so a table that stopped
+    // producing them would fail here rather than leave this case asserting nothing at all.
+    let mut pinned = 0usize;
+    for row in rows.iter().filter(|row| row.mutation == Mutation::Rename) {
+        let case = row.label();
+        let created = create(&router, row).await;
+        let identifier = text(&created, "id");
+        let provisioned = wait_for_state(&router, row, &identifier, PROVISIONED_STATE).await;
+        for look in 1..=READS_AFTER_PROVISIONING {
+            let again = read_back(&router, row, &identifier).await;
+            assert_eq!(
+                again, provisioned,
+                "case {case:?} read {look}: expected the provisioned record to read back \
+                 unchanged, got {again:?}"
+            );
+        }
+        pinned += 1;
+    }
+    assert_eq!(
+        pinned,
+        REGIONS.len(),
+        "case \"the quiescence table\": expected one provisioned connection per Region, got \
+         {pinned}"
+    );
 }
