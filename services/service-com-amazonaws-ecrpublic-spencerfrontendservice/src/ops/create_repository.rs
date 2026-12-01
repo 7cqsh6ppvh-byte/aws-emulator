@@ -5,8 +5,8 @@
 //! Inserts a repository into the public registry held in [`crate::state`] and reports
 //! what was inserted. The ARN and `createdAt` are stored, so the `Repository` a later
 //! `DescribeRepositories` reports is the same object, not a recomputed one; its URI is an
-//! address rather than a label, so it is published on the address this emulator answered the
-//! answer's reader at
+//! address rather than a label, so it carries the universal prefix every ECR Public authority
+//! leads with over the address this emulator answered the answer's reader at
 //! ([`crate::state::registry_address`]).
 //!
 //! ## Shape of an operation
@@ -297,9 +297,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // what `crate::service` serves at the `logoUrl` that record carries.
             logo: record.logo,
         };
-        // The repository's URI is the one ADDRESS in the answer, so it is published on the
-        // address this emulator answered this caller at rather than stored with the record: a
-        // client that pushes to the URI it was handed has to arrive back here.
+        // The repository's URI is the one ADDRESS in the answer, so it is composed per answer —
+        // the universal prefix over the address this emulator answered this caller at — rather
+        // than stored with the record: a client that pushes to the URI it was handed has to
+        // arrive back here.
         let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
         let output = CreateRepositoryOutput {
             repository: Some(repository.as_repository(&registry_uri)),
