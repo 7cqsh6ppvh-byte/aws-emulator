@@ -6,6 +6,10 @@
 //!
 //! Every case drives the service through the same router the emulator serves, so
 //! the routes, status codes, protocol envelope and state are all exercised.
+//!
+//! An asset id the space holds no asset for is NOT refused — it retains no
+//! revisions, so it is served the empty listing; that is owned by
+//! `asset_version_listing_of_an_absent_asset`.
 
 use std::io::Write;
 use std::sync::Arc;
@@ -15,7 +19,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_devopsagent_devopsagent::state::{
-    asset_not_found_message, ACCESS_DENIED_MESSAGE, MAX_ASSET_VERSIONS_RETAINED,
+    ACCESS_DENIED_MESSAGE, MAX_ASSET_VERSIONS_RETAINED,
 };
 
 /// A SigV4 credential scope naming this service's signing name (`aidevops`), which
@@ -577,11 +581,11 @@ struct Refusal {
     message: String,
 }
 
-/// RULE: a listing names a reachable asset and, when it resumes, a token this
-/// service issued; a request that does not is refused with the modelled error for
-/// what is wrong, and nothing is listed.
+/// RULE: a listing names an agent space the caller reaches and, when it resumes, a
+/// token this service issued; a request that does not is refused with the modelled
+/// error for what is wrong, and nothing is listed.
 #[tokio::test]
-async fn an_unreachable_asset_or_a_foreign_token_is_refused() {
+async fn an_unreachable_space_or_a_foreign_token_is_refused() {
     let router = new_router();
     let space = create_space(&router, "asset-version-refusals").await;
     let asset = create_asset(&router, &space, "refusals").await;
@@ -591,15 +595,6 @@ async fn an_unreachable_asset_or_a_foreign_token_is_refused() {
     // below build one by hand to cover that.
 
     let rows = vec![
-        Refusal {
-            case: "an asset the space does not hold",
-            space: None,
-            asset: Some("asset-does-not-exist"),
-            query: String::new(),
-            status: 404,
-            code: "ResourceNotFoundException",
-            message: asset_not_found_message("asset-does-not-exist"),
-        },
         Refusal {
             case: "an agent space that does not exist",
             space: Some("as-00000000deadbeef"),

@@ -575,14 +575,12 @@ async fn a_missing_resource_in_a_reachable_space_names_only_what_was_asked_for()
         let expected = format!("Asset not found: {asset_id}");
         let asset = format!("/asset/agent-space/{space}/assets/{asset_id}");
         let file = format!("{asset}/files/{HELD_PATH}");
+        // `ListAssetVersions` is not in this table: it reports the revisions the space
+        // RETAINS for an asset id rather than resolving the asset, so an id the space
+        // holds no asset for is served the empty listing. That rule is owned by
+        // `asset_version_listing_of_an_absent_asset`.
         for (op, method, uri, body) in [
             ("GetAsset", "GET", asset.clone(), None),
-            (
-                "ListAssetVersions",
-                "GET",
-                format!("{asset}/versions"),
-                None,
-            ),
             ("DeleteAsset", "DELETE", asset, None),
             (
                 "CreateAssetFile",

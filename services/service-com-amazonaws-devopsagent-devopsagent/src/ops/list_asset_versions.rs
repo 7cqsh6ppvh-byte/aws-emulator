@@ -2,10 +2,11 @@
 
 //! @op ListAssetVersions
 //!
-//! Reports the revisions one asset has: every earlier revision it still retains,
-//! then the revision it is at, each with the instant the asset reached it and the
-//! instant it was last changed. Reporting only — the listing is computed from the
-//! stored asset and writes nothing.
+//! Reports the revisions a space retains for one asset id: every earlier revision
+//! it still retains, then the revision it is at, each with the instant the asset
+//! reached it and the instant it was last changed. An id the reachable space holds
+//! no asset for retains no revisions, so its listing is the empty one. Reporting
+//! only — the listing is computed from the stored state and writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -195,23 +196,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The asset plane authorises the caller against the named Agent Space before it
         // can know whether anything inside it exists, so an `agentSpaceId` that names
-        // no space is an authorization failure; only inside a space the caller reaches
-        // is a missing asset reported as one.
+        // no space is an authorization failure.
         let space = store.agent_spaces.get(&input.agent_space_id).ok_or_else(|| {
             ListAssetVersionsErrorModeled::AccessDeniedException(AccessDeniedException {
                 message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
             })
         })?;
-        let asset = space.assets.get(&input.asset_id).ok_or_else(|| {
-            ListAssetVersionsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                message: crate::state::asset_not_found_message(&input.asset_id),
-            })
-        })?;
 
+        // This operation reports the revisions the space RETAINS for the named asset
+        // id, not the asset itself: inside a space the caller reaches, an id the space
+        // holds no asset for — one it never held, or one a delete took away together
+        // with every revision of it — simply has no retained revisions, so the listing
+        // is the empty one rather than a refusal. Reading the asset is what resolves
+        // the asset, and those reads keep refusing an id that names none.
+        //
         // A revision is identified by its version number, and the numbers one asset
         // moves through only ever grow, so the history is listed in that order: the
         // oldest retained revision first, the one the asset is at last.
-        let versions = asset.versions_to_api();
+        let versions = space
+            .assets
+            .get(&input.asset_id)
+            .map(crate::state::AssetRecord::versions_to_api)
+            .unwrap_or_default();
         let start = match resume_after {
             None => 0,
             // The cursor is exclusive: resume at the first revision after it. A cursor
