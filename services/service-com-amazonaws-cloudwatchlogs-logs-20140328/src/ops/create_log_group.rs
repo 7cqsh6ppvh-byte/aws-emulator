@@ -3,7 +3,8 @@
 //! @op CreateLogGroup
 //! Implemented: inserts a log group into the shared store, or refuses a name that
 //! already exists, a name the guidelines reserve, an account at its log-group quota, a
-//! `kmsKeyId` KMS reports no usable key for ([`crate::state::kms_key_reference`]) or one whose
+//! `kmsKeyId` KMS reports no usable key for — absent, disabled, or performing other
+//! cryptography than symmetric encryption ([`crate::state::kms_key_reference`]) — or one whose
 //! KEY POLICY does not let CloudWatch Logs encrypt this group's data
 //! ([`crate::state::kms_key_grant`]) — a refused create stores nothing. This is the ONLY
 //! file to touch for this operation.

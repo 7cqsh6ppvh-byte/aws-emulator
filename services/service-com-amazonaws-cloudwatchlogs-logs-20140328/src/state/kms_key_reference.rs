@@ -13,6 +13,13 @@
 //! ([`KEY_NOT_FOUND_MESSAGE`]), or KMS reports it in a state it cannot be used in
 //! ([`KEY_DISABLED_MESSAGE`]).
 //!
+//! WHICH cryptography the key performs is a third condition, and it is the key's own kind
+//! rather than its state: "CloudWatch Logs supports only symmetric KMS keys. Do not associate
+//! an asymmetric KMS key with your log group or query results" (`AssociateKmsKey`), because
+//! log data is sealed under a data key the service asks the CMK to wrap, which only a symmetric
+//! encryption key does. A key KMS reports as performing anything else is refused with
+//! [`INVALID_KEY_USAGE_MESSAGE`].
+//!
 //! A key is resolved through the endpoint the request reached, and a KMS key ARN addresses one
 //! key in one Region, so a key ARN naming another Region names no key findable here
 //! ([`names_another_region`]) — it is the first condition, decided from the identifier alone,
@@ -94,6 +101,13 @@ pub const KEY_NOT_FOUND_MESSAGE: &str = "The specified KMS Key Id could not be f
 /// value is true, otherwise it is false" (`KeyMetadata$Enabled`).
 pub const KEY_DISABLED_MESSAGE: &str = "The specified KMS key is marked as disabled.";
 
+/// The refusal it answers for a key KMS reports that is not a symmetric ENCRYPTION key — one
+/// whose key usage is anything but encryption and decryption, and one whose key spec is a key
+/// pair or a MAC key rather than a symmetric encryption key. Fixed text for the class, carrying
+/// nothing of the request: it states the one usage CloudWatch Logs can seal log data under.
+pub const INVALID_KEY_USAGE_MESSAGE: &str =
+    "Invalid key usage specified, only encrypt/decrypt are supported.";
+
 /// What KMS answers about the key a `kmsKeyId` names, as the two conditions
 /// `AssociateKmsKey` states are told apart from each other and from the FORM of the
 /// identifier.
@@ -110,6 +124,9 @@ pub enum KeyUsability {
     NoSuchKey,
     /// KMS reports the key in a state it cannot encrypt in.
     Disabled,
+    /// KMS reports the key as performing some other cryptography than symmetric encryption, so
+    /// it can never wrap a data key for this service's log data.
+    NotEncryptDecrypt,
     /// KMS reports the key as usable — or did not report on it at all, which establishes
     /// nothing (see the module docs).
     NotRefused,
@@ -144,11 +161,13 @@ pub async fn usability(
             let Some(metadata) = answer.key_metadata() else {
                 return KeyUsability::NotRefused;
             };
-            if is_enabled(metadata) {
-                KeyUsability::NotRefused
-            } else {
-                KeyUsability::Disabled
+            if !is_enabled(metadata) {
+                return KeyUsability::Disabled;
             }
+            if states_another_cryptography(metadata) {
+                return KeyUsability::NotEncryptDecrypt;
+            }
+            KeyUsability::NotRefused
         }
         Err(error) => {
             let code = ::aws_smithy_types::error::metadata::ProvideErrorMetadata::code(&error);
@@ -187,8 +206,28 @@ pub async fn refusal_for(
             Some(KEY_NOT_FOUND_MESSAGE.to_string())
         }
         KeyUsability::Disabled => Some(KEY_DISABLED_MESSAGE.to_string()),
+        KeyUsability::NotEncryptDecrypt => Some(INVALID_KEY_USAGE_MESSAGE.to_string()),
         KeyUsability::NotRefused => None,
     }
+}
+
+/// `Some(`[`INVALID_KEY_USAGE_MESSAGE`]`)` when KMS reports the key `kms_key_id` names as one
+/// that performs some other cryptography than symmetric encryption, and `None` for every other
+/// answer.
+///
+/// This is the gate on its own, for an operation that binds a resource's data to a key without
+/// resolving the identifier against KMS otherwise: a key KMS does not report on establishes
+/// nothing here, so only a key it DOES report, of another kind, is refused.
+pub async fn key_usage_refusal_for(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kms_key_id: &str,
+) -> Option<String> {
+    matches!(
+        usability(ctx, region, kms_key_id).await,
+        KeyUsability::NotEncryptDecrypt
+    )
+    .then(|| INVALID_KEY_USAGE_MESSAGE.to_string())
 }
 
 /// Whether the key KMS reported is ENABLED, the one state its data keys can be used in: every
@@ -199,6 +238,20 @@ fn is_enabled(metadata: &::aws_sdk_kms::types::KeyMetadata) -> bool {
         metadata.key_state(),
         Some(::aws_sdk_kms::types::KeyState::Enabled)
     )
+}
+
+/// Whether the key KMS reported performs some OTHER cryptography than symmetric encryption:
+/// a usage other than encryption and decryption, or a key spec other than the symmetric
+/// encryption one — an asymmetric key pair (whose public half encrypts outside KMS) or a MAC
+/// key. Only such a key is refused ([`INVALID_KEY_USAGE_MESSAGE`]); a document that states
+/// neither member states nothing about the key, so it refuses nothing.
+fn states_another_cryptography(metadata: &::aws_sdk_kms::types::KeyMetadata) -> bool {
+    metadata
+        .key_usage()
+        .is_some_and(|usage| usage != &::aws_sdk_kms::types::KeyUsageType::EncryptDecrypt)
+        || metadata
+            .key_spec()
+            .is_some_and(|spec| spec != &::aws_sdk_kms::types::KeySpec::SymmetricDefault)
 }
 
 #[cfg(test)]

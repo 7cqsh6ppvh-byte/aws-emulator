@@ -6,8 +6,10 @@
 //! body — applies the description and KMS key the request named, and hands back the table's
 //! ARN and the instant of the write. A request naming both content sources or neither, a CSV
 //! body it cannot read, a `queryId` naming no completed or cancelled query, a `kmsKeyId` that
-//! is not a KMS key's, or an ARN no table of this account is stored under writes nothing and
-//! is refused. This is the ONLY file to touch for this operation.
+//! is not a KMS key's or that names a key CloudWatch Logs may not use to encrypt THIS table
+//! ([`crate::state::kms_key_reference`], [`crate::state::kms_key_grant`]), or an ARN no table
+//! of this account is stored under writes nothing and is refused. This is the ONLY file to
+//! touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -159,11 +161,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata, which this write needs none of: the table is identified by the
-        // ARN the request names, and that ARN already carries the Region and the account the
-        // table was created in.
-        let _ = ctx;
+        // `ctx` carries the Region the credential scope names, which is where the key policy
+        // a re-key is judged against is read; the table itself is identified by the ARN the
+        // request names, which already carries the Region and the account it was created in.
+        let region = crate::state::request_region(ctx.parts());
 
         let invalid = |message: String| {
             UpdateLookupTableError::from(UpdateLookupTableErrorModeled::InvalidParameterException(
@@ -217,7 +218,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| unavailable("the log store is unavailable".to_string()))?;
-        let mut store = state.lock();
         let now_ms = crate::state::now_ms();
 
         // The replacement content is read HERE, before anything is written: the header row
@@ -245,6 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // refused with the message naming the id. A query's status is owed by the CLOCK,
             // so the transitions it has already made due are materialised before it is read.
             crate::state::LookupTableSource::QueryId(query_id) => {
+                let mut store = state.lock();
                 store.materialize_due_query_transitions(now_ms);
                 let finished = store.queries.get(&query_id).is_some_and(|query| {
                     query.status == crate::state::QUERY_STATUS_COMPLETE
@@ -285,15 +286,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // The table this update names is resolved under its OWN guard, which is released
+        // before KMS is asked anything below: "The ARN of the lookup table to update" names a
+        // Region and an account as well as a name, so an ARN naming another Region's or
+        // another account's table names a resource this account does not hold here, even when
+        // a stored table happens to share its name — which is why the stored ARN is compared
+        // and not just the name it carries.
+        let table_arn = {
+            let store = state.lock();
+            let held = crate::state::lookup_table_name_from_arn(&input.lookup_table_arn)
+                .and_then(|name| store.lookup_tables.get(name))
+                .filter(|table| table.arn == input.lookup_table_arn)
+                .map(|table| table.arn.clone());
+            let Some(table_arn) = held else {
+                return Err(UpdateLookupTableErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::lookup_table_not_found_message_for_arn(
+                            &input.lookup_table_arn,
+                        )),
+                    },
+                )
+                .into());
+            };
+            table_arn
+        };
+
+        // Re-keying the table is a KMS operation on the NEW key, so whether CloudWatch Logs
+        // MAY perform it is decided by that key's own policy and by what KIND of key it is —
+        // both read where KMS holds them, with no lock held. A key the policy does not grant
+        // this service for THIS table could never encrypt it, so the table is left on the key
+        // and the rows it already had.
+        if let Some(Some(kms_key_id)) = kms_key_update.as_ref() {
+            if let Some(message) =
+                crate::state::kms_key_reference::key_usage_refusal_for(ctx, &region, kms_key_id)
+                    .await
+            {
+                return Err(invalid(message));
+            }
+            if crate::state::kms_key_grant::decision_for(ctx, &region, kms_key_id, &table_arn)
+                .await
+                == crate::state::kms_key_grant::KeyPolicyDecision::Denied
+            {
+                return Err(UpdateLookupTableErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(
+                            crate::state::kms_key_grant::insufficient_permissions_message(
+                                kms_key_id,
+                            ),
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let mut store = state.lock();
+
         // What the account's lookup tables hold in total, read BEFORE the table is borrowed
         // to write: it is the budget this replacement is held to below.
         let stored_bytes = store.lookup_table_bytes();
 
-        // "The ARN of the lookup table to update": the ARN names a Region and an account as
-        // well as a name, so an ARN naming another Region's or another account's table names
-        // a resource this account does not hold here, even when a stored table happens to
-        // share its name — which is why the stored ARN is compared and not just the name it
-        // carries.
+        // The table is resolved again under the guard the write happens beneath: the KMS
+        // reads above released the first one, and a delete that landed in that span leaves
+        // nothing to update.
         let table = crate::state::lookup_table_name_from_arn(&input.lookup_table_arn)
             .and_then(|name| store.lookup_tables.get_mut(name))
             .filter(|table| table.arn == input.lookup_table_arn);

@@ -6,7 +6,9 @@
 //! it minted for the table and the instant it was created — refusing a request that names
 //! both content sources or neither, a CSV body it cannot read or whose header row declares
 //! the same column name twice, a `queryId` naming no completed or cancelled query, a
-//! `kmsKeyId` that is not a KMS key's, a name the account
+//! `kmsKeyId` that is not a KMS key's or that names a key CloudWatch Logs may not use to
+//! encrypt THIS table ([`crate::state::kms_key_reference`], [`crate::state::kms_key_grant`]),
+//! a name the account
 //! already holds a table under, or a create that would grow the account's table store past
 //! the emulator's own ceilings — on the number of tables it holds, and on the bytes of CSV
 //! content they hold between them. This is the ONLY file to touch for this operation.
@@ -247,6 +249,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The ARN this table answers under, derived from the name that identifies it. It is
+        // needed BEFORE the table is stored, because it is the resource a key policy scoped to
+        // one lookup table is written against.
+        let arn = crate::state::lookup_table_arn(&region, &input.lookup_table_name);
+
+        // Encrypting the table's data is a KMS operation, so whether CloudWatch Logs MAY
+        // perform it under the named key is decided by the KEY's own policy and by what KIND
+        // of key it is — both read where KMS holds them, with no lock held. A key the policy
+        // does not grant this service for THIS table could never encrypt it, so the table is
+        // not created at all.
+        if let Some(kms_key_id) = input.kms_key_id.as_deref() {
+            if let Some(message) =
+                crate::state::kms_key_reference::key_usage_refusal_for(ctx, &region, kms_key_id)
+                    .await
+            {
+                return Err(invalid(message));
+            }
+            if crate::state::kms_key_grant::decision_for(ctx, &region, kms_key_id, &arn).await
+                == crate::state::kms_key_grant::KeyPolicyDecision::Denied
+            {
+                return Err(CreateLookupTableErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(
+                            crate::state::kms_key_grant::insufficient_permissions_message(
+                                kms_key_id,
+                            ),
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CreateLookupTableError::from(
                 CreateLookupTableErrorModeled::ServiceUnavailableException(
@@ -318,7 +353,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let created_at = crate::state::now_ms();
-        let arn = crate::state::lookup_table_arn(&region, &input.lookup_table_name);
         let mut table = crate::state::LookupTableRecord::new(
             &input.lookup_table_name,
             &arn,

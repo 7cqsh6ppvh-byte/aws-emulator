@@ -7,8 +7,10 @@
 //! than one log group, something that is not a log group ARN, or a log group this account
 //! does not hold in this region — naming the identifier it could not find and the account
 //! that would own it. It also refuses a create that would grow the account's detector store
-//! past the emulator's own ceiling. This is the ONLY file to touch for this
-//! operation.
+//! past the emulator's own ceiling, and a `kmsKeyId` naming a key KMS reports as performing
+//! other cryptography than symmetric encryption
+//! ([`crate::state::kms_key_reference::key_usage_refusal_for`]). This is the ONLY file to
+//! touch for this operation.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`CreateLogAnomalyDetector::handle`] with real behaviour and
@@ -266,6 +268,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(pattern) = input.filter_pattern.as_deref() {
             if let Err(message) =
                 crate::state::filter_pattern::validate_configured_pattern(pattern)
+            {
+                return Err(invalid(message));
+            }
+        }
+
+        // "Optionally assigns a KMS key to secure this anomaly detector and its findings":
+        // what the key would do is seal the detector's data, which only a symmetric
+        // encryption key does — "CloudWatch Logs supports only symmetric KMS keys"
+        // (`AssociateKmsKey`) — so a key KMS reports as performing other cryptography is the
+        // VALUE of `kmsKeyId` being wrong, judged before anything is read or written
+        // ([`crate::state::kms_key_reference::key_usage_refusal_for`]).
+        if let Some(kms_key_id) = input.kms_key_id.as_deref() {
+            if let Some(message) =
+                crate::state::kms_key_reference::key_usage_refusal_for(ctx, &region, kms_key_id)
+                    .await
             {
                 return Err(invalid(message));
             }

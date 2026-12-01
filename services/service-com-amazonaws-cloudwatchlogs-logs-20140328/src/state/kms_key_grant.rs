@@ -12,10 +12,10 @@
 //! The scoping matters because it is how such a key is normally written: a key policy grants
 //! CloudWatch Logs its encrypt operations only under
 //! [`LOG_RESOURCE_ENCRYPTION_CONTEXT_KEY`], the encryption-context key CloudWatch Logs passes
-//! the encrypted resource's ARN in, so one key can be confined to one log group. A key
-//! confined that way is not usable for any OTHER resource, and the service says so on the
-//! call that would associate it rather than storing an association whose key could never
-//! encrypt anything.
+//! the encrypted resource's ARN in, so one key can be confined to one log group or one lookup
+//! table. A key confined that way is not usable for any OTHER resource, and the service says
+//! so on the call that would create or re-key that resource rather than storing an association
+//! whose key could never encrypt anything.
 //!
 //! KMS is reached the way the framework documents a handler reaching another emulated service
 //! ([`smithy_server_runtime::OperationContext::callback`]): an AWS SDK client over the
@@ -79,25 +79,70 @@ pub fn key_not_usable_message(resource_arn: &str) -> String {
     )
 }
 
+/// The refusal CloudWatch Logs answers a request that names a key its own key policy does not
+/// let the service use for the resource being created or re-keyed, where the operation reports
+/// the PERMISSION rather than the resource: the sentence names the key the request asked for
+/// and nothing else, so a caller sees which key's policy to grant.
+#[must_use]
+pub fn insufficient_permissions_message(kms_key_id: &str) -> String {
+    format!("Insufficient permissions to use KMS key '{kms_key_id}'")
+}
+
+/// What the KEY's own key policy says about CloudWatch Logs using the key for one resource.
+///
+/// The third answer matters as much as the other two: a policy KMS did not state establishes
+/// nothing about the key, so an operation reading it refuses nothing (see the module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyPolicyDecision {
+    /// The policy grants CloudWatch Logs the key for this resource.
+    Permitted,
+    /// The policy grants CloudWatch Logs no use of the key for this resource.
+    Denied,
+    /// KMS stated no policy to judge: the key is not judged at all.
+    Unstated,
+}
+
+/// What KMS's own key policy for `kms_key_id` says about CloudWatch Logs encrypting
+/// `resource_arn` with it.
+///
+/// `resource_arn` is the ARN of the resource whose data the key would encrypt — a log group's
+/// `logGroupArn`, the `query-result` ARN of the account's query results, a lookup table's
+/// `lookupTableArn` — which is the value CloudWatch Logs passes KMS in
+/// [`LOG_RESOURCE_ENCRYPTION_CONTEXT_KEY`] and therefore the value a scoped key policy is
+/// written against.
+pub async fn decision_for(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    kms_key_id: &str,
+    resource_arn: &str,
+) -> KeyPolicyDecision {
+    if kms_key_id.trim().is_empty() {
+        return KeyPolicyDecision::Unstated;
+    }
+    let Some(policy) = key_policy(ctx, region, kms_key_id).await else {
+        return KeyPolicyDecision::Unstated;
+    };
+    if policy_permits(&policy, region, kms_key_id, resource_arn) {
+        KeyPolicyDecision::Permitted
+    } else {
+        KeyPolicyDecision::Denied
+    }
+}
+
 /// `Some(message)` when KMS's own key policy says the key `kms_key_id` names may NOT be used
 /// to encrypt `resource_arn`, and `None` when it may be — or when KMS did not answer with a
 /// policy at all, which establishes nothing (see the module docs).
 ///
-/// `resource_arn` is the ARN of the resource whose data the key would encrypt — a log group's
-/// `logGroupArn`, or the `query-result` ARN of the account's query results — which is the
-/// value CloudWatch Logs passes KMS in [`LOG_RESOURCE_ENCRYPTION_CONTEXT_KEY`] and therefore
-/// the value a scoped key policy is written against.
+/// This is the answer for an operation that reports such a key as one it cannot use for the
+/// RESOURCE ([`key_not_usable_message`]); one that reports the permission instead words it with
+/// [`insufficient_permissions_message`].
 pub async fn refusal_for(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     kms_key_id: &str,
     resource_arn: &str,
 ) -> Option<String> {
-    if kms_key_id.trim().is_empty() {
-        return None;
-    }
-    let policy = key_policy(ctx, region, kms_key_id).await?;
-    (!policy_permits(&policy, region, kms_key_id, resource_arn))
+    (decision_for(ctx, region, kms_key_id, resource_arn).await == KeyPolicyDecision::Denied)
         .then(|| key_not_usable_message(resource_arn))
 }
 

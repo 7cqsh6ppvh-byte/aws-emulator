@@ -6,7 +6,8 @@
 //! ([`crate::state::kms_key_reference`]) and the KEY's own key policy lets CloudWatch Logs
 //! encrypt that resource's data with it ([`crate::state::kms_key_grant`]); an identifier that
 //! is not a key's ARN, a key ARN naming another Region than this one, a key KMS reports no
-//! usable key for, and an association the key policy does not cover are each refused and
+//! usable key for — absent, disabled, or performing other cryptography than symmetric
+//! encryption — and an association the key policy does not cover are each refused and
 //! nothing is recorded. The association lives in the
 //! shared store, where `DescribeLogGroups` projects a log group's as `LogGroup$kmsKeyId`. This
 //! is the ONLY file to touch for this operation.
@@ -294,6 +295,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::kms_key_reference::KeyUsability::Disabled => {
                 return Err(invalid(
                     crate::state::kms_key_reference::KEY_DISABLED_MESSAGE.to_string(),
+                ));
+            }
+            // "CloudWatch Logs supports only symmetric KMS keys. Do not associate an
+            // asymmetric KMS key with your log group or query results": a key that performs
+            // other cryptography can never wrap a data key for this resource's log data, so
+            // the VALUE of `kmsKeyId` is wrong whatever the key's own policy says — which is
+            // why it is judged here, before the policy is read.
+            crate::state::kms_key_reference::KeyUsability::NotEncryptDecrypt => {
+                return Err(invalid(
+                    crate::state::kms_key_reference::INVALID_KEY_USAGE_MESSAGE.to_string(),
                 ));
             }
             // The two answers decided from the identifier alone are refused above, before
