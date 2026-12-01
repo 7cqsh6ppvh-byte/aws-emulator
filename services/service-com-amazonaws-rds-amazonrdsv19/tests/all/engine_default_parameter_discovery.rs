@@ -104,6 +104,29 @@ fn one_past_the_published_range(allowed: &str) -> Option<String> {
     high.checked_add(1).map(|past| past.to_string())
 }
 
+/// A value the published domain `allowed` admits that is not `published` — the value of the
+/// CALLER's own a discovery client sets when it tunes the parameter, and `None` where the
+/// published text names no such value.
+///
+/// It has to differ from the published default because a group is a delta over what its family
+/// publishes: a setting that repeats the published value sources no value of its own, so the
+/// parameter keeps reporting under its published source rather than as the caller's.
+fn a_value_of_the_callers_own(allowed: &str, published: &str) -> Option<String> {
+    if allowed.contains(',') {
+        return allowed
+            .split(',')
+            .map(str::trim)
+            .find(|value| *value != published)
+            .map(str::to_string);
+    }
+    let (low, high) = allowed.split_once('-')?;
+    let (low, high) = (low.trim(), high.trim());
+    low.parse::<i64>().ok()?;
+    high.parse::<i64>().ok()?;
+    Some(if low == published { high } else { low }.to_string())
+        .filter(|value| value != published)
+}
+
 /// The instance-level engine defaults `family` publishes, asserted to answer 200.
 async fn discovered(router: &MultiServiceRouter, case: &str, family: &str) -> Vec<Reported> {
     let body = expect_ok(
@@ -199,10 +222,14 @@ async fn every_published_family_publishes_its_instance_level_records() {
     }
 }
 
-/// What a client does with the catalog it discovered: it sets a parameter to the default the
-/// report published, reads it back as the group's own, and pre-validates the next value
-/// against the domain the report published — which the service refuses in a sentence naming
-/// that parameter and that domain.
+/// What a client does with the catalog it discovered: it sets a parameter to a value of that
+/// catalog's own published domain, reads it back as the group's own, and pre-validates the next
+/// value against the domain the report published — which the service refuses in a sentence
+/// naming that parameter and that domain.
+///
+/// The value it sets is one the published domain admits that is NOT the default the report
+/// published: a setting that repeats the published value sources no value of its own, so the
+/// parameter would keep reporting under its published source.
 #[tokio::test]
 async fn a_group_is_configured_from_the_discovered_engine_defaults() {
     let router = emulator();
@@ -215,11 +242,15 @@ async fn a_group_is_configured_from_the_discovered_engine_defaults() {
         let catalog = discovered(&router, &case, family).await;
 
         // The first entry a caller may set whose published default its own published domain
-        // admits — picked from the report, which is all a discovery client has.
+        // admits, and whose domain names a second value for the caller to set — picked from the
+        // report, which is all a discovery client has.
         let settable = catalog.iter().find(|parameter| {
             parameter.is_modifiable.as_deref() == Some("true")
                 && match (parameter.allowed_values.as_deref(), parameter.value.as_deref()) {
-                    (Some(allowed), Some(value)) => admits(allowed, value) == Some(true),
+                    (Some(allowed), Some(value)) => {
+                        admits(allowed, value) == Some(true)
+                            && a_value_of_the_callers_own(allowed, value).is_some()
+                    }
                     _ => false,
                 }
         });
@@ -230,8 +261,13 @@ async fn a_group_is_configured_from_the_discovered_engine_defaults() {
             );
         };
         let name = parameter.name.as_str();
-        let value = parameter.value.as_deref().unwrap_or_default();
+        let published = parameter.value.as_deref().unwrap_or_default();
         let allowed = parameter.allowed_values.as_deref().unwrap_or_default();
+        // What the client SETS: a value of that published domain which is not the default the
+        // report published, so the group carries a value of the caller's own.
+        let value = a_value_of_the_callers_own(allowed, published)
+            .unwrap_or_else(|| panic!("case {case:?}: {name} must admit a second value"));
+        let value = value.as_str();
 
         let group = create_group(
             &router,
@@ -269,7 +305,7 @@ async fn a_group_is_configured_from_the_discovered_engine_defaults() {
                 text(&carried, "AllowedValues")
             ),
             (value.to_string(), allowed.to_string()),
-            "case {case:?}: expected the group to carry the discovered default of {name} with \
+            "case {case:?}: expected the group to carry the value the client set on {name} with \
              the domain the catalog published, got {carried}"
         );
 

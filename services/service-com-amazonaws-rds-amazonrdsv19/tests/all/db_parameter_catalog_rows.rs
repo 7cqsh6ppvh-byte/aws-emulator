@@ -97,36 +97,44 @@ fn published(family: &str, spec: &ClusterParameterSpec) -> Catalogued {
     )
 }
 
-/// A value `spec` admits, for a test that needs ONE: the first value of a published
-/// enumeration, the low bound of a published numeric range, the single value a parameter
-/// publishes, or the engine's own default where the parameter publishes no domain at all.
+/// A value `spec` admits that is the CALLER's own, for a test that needs ONE: a value its
+/// published domain carries which DIFFERS from the value the family publishes as the default.
 ///
-/// The engine's default is the LAST resort rather than the first, because a default the
-/// service computes from the instance class is published as the FORMULA Amazon RDS reports
-/// (`{DBInstanceClassMemory*3/4}`) rather than as a number, and a formula is outside the
-/// numeric range the same catalogue entry publishes.
+/// The difference matters because a group is a delta over what its family publishes: a setting
+/// that merely repeats the published value sources no value of its own, so the parameter keeps
+/// reporting under its published source and a read narrowed to `Source` `user` carries it not at
+/// all. Every branch therefore steps off the published default — the first enumerated value that
+/// is not it, the published low bound of a range or its high bound where the low one IS the
+/// default, the single value a parameter publishes, and a value of no published domain's
+/// concern where the engine publishes none.
 ///
 /// This is deliberately not the bounds-and-one-past generator the value rule is driven by
 /// (`db_parameters`): what is wanted here is a value that lands, so the row it writes can be
 /// read back.
 fn an_admitted_value(spec: &ClusterParameterSpec) -> String {
     if spec.allowed_values.contains(',') {
-        return spec
-            .allowed_values
-            .split(',')
-            .next()
+        let published = || spec.allowed_values.split(',').map(str::trim);
+        return published()
+            .find(|value| *value != spec.default_value)
+            .or_else(|| published().next())
             .unwrap_or_default()
-            .trim()
             .to_string();
     }
     let numeric = matches!(spec.data_type, "integer" | "float");
-    if let Some((low, _)) = spec.range().filter(|_| numeric) {
-        return low.to_string();
+    if let Some((low, high)) = spec.range().filter(|_| numeric) {
+        return if low.trim() == spec.default_value {
+            high.trim().to_string()
+        } else {
+            low.trim().to_string()
+        };
     }
     if !spec.allowed_values.is_empty() {
         return spec.allowed_values.to_string();
     }
-    spec.default_value.to_string()
+    // A parameter the engine publishes no domain for admits every value — the empty column is
+    // how a catalogue writes "the engine publishes none" — so a value of the caller's own is
+    // any value that is not the published default.
+    "a-value-no-published-domain-bounds".to_string()
 }
 
 /// One page of `group`'s parameter report: the rows it carried and the `Marker` it answered.
@@ -220,7 +228,11 @@ fn writable(family: &str) -> Vec<(&'static ClusterParameterSpec, String)> {
         .into_iter()
         .filter(|spec| spec.is_modifiable)
         .take(MAX_PARAMETERS_PER_GROUP)
-        .map(|spec| (spec, an_admitted_value(spec)))
+        // The value is picked from the record the FAMILY publishes, because a parameter whose
+        // published record moved with the engine version carries that family's own default
+        // (`published_spec_for_family`) — and what makes a setting the caller's own is that it
+        // differs from the default the family publishes.
+        .map(|spec| (spec, an_admitted_value(&published_spec_for_family(family, spec))))
         .collect()
 }
 
@@ -507,8 +519,11 @@ async fn a_named_parameter_reports_its_published_record_and_bounds_a_write() {
                 &router,
                 &case,
                 &group,
+                // Read with no `Source` at all: a bound that happens to BE the value the
+                // family publishes is no value of the caller's, so a user-scoped read would
+                // carry nothing for it — while the record this row asserts is the same
+                // whichever source carries it. The parameter-name filter narrows the page.
                 &[
-                    ("Source", PARAMETER_SOURCE_USER.to_string()),
                     ("Filters.Filter.1.Name", "parameter-name".to_string()),
                     ("Filters.Filter.1.Values.Value.1", name.to_string()),
                 ],

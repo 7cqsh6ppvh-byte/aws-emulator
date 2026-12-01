@@ -45,6 +45,10 @@ const FAMILY: &str = "mysql8.0";
 /// One named row: the parameter, the published domain its family reports under
 /// `AllowedValues`, the published text it reports under `Description`, and a value inside that
 /// domain a caller may write.
+///
+/// Every row's value is one of the CALLER's own: it differs from the value the family publishes
+/// as that parameter's default, which is what a group reports under `Source` `user` — a setting
+/// that merely repeats the published value sources no value of its own.
 type Row = (&'static str, &'static str, &'static str, &'static str);
 
 /// The named rows, written as LITERALS so a drift in the catalogue fails this test rather than
@@ -122,14 +126,14 @@ const NAMED_ROWS: [Row; 12] = [
         "0-100",
         "Sets the cutoff point at which MySQL begins adding padding within compressed pages \
          to avoid expensive compression failures.",
-        "5",
+        "7",
     ),
     (
         "innodb_compression_level",
         "0-9",
         "Sets the cutoff point at which MySQL begins adding padding within compressed pages \
          to avoid expensive compression failures.",
-        "6",
+        "7",
     ),
     (
         "innodb_compression_pad_pct_max",

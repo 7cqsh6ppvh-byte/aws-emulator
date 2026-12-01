@@ -129,10 +129,13 @@ fn rollback_cases() -> Vec<RollbackCase> {
                     logical_id: "Beta",
                     name: "rollback-pair-beta",
                     parameter: "innodb_flush_log_at_trx_commit",
-                    created: "1",
+                    // A value of the caller's own: the family publishes `1` for this
+                    // parameter, and a group that declared the published value would carry no
+                    // value of its own for it.
+                    created: "2",
                     // Outside the value list that parameter publishes.
                     updated: "3",
-                    settled_value: "1",
+                    settled_value: "2",
                 },
             ],
             disable_rollback: false,
@@ -159,9 +162,9 @@ fn rollback_cases() -> Vec<RollbackCase> {
                     logical_id: "Beta",
                     name: "rollback-kept-beta",
                     parameter: "innodb_flush_log_at_trx_commit",
-                    created: "1",
+                    created: "2",
                     updated: "3",
-                    settled_value: "1",
+                    settled_value: "2",
                 },
             ],
             disable_rollback: true,

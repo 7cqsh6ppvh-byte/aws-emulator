@@ -23,7 +23,9 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_parameter_groups::{admitted_and_refused, create_group, modify};
-use crate::db_instances::{call, emulator, expect_error, expect_ok, subtrees, text};
+use crate::db_instances::{
+    call, emulator, expect_error, expect_ok, optional_text, subtrees, text,
+};
 
 /// Two cluster parameter group families per cluster engine vocabulary this front door
 /// serves: the families are `DBParameterGroupFamily` values the engine-version catalogue
@@ -54,6 +56,10 @@ fn inside_the_range(spec: &ClusterParameterSpec) -> Option<String> {
 
 /// The value the group reports as its OWN (`Source` `user`) for `name`, or `None` where it
 /// carries no override for it — the half of `DescribeDBClusterParameters` a modify writes.
+///
+/// A value that merely REPEATS the one the family publishes is no override, so it is reported
+/// under its published source instead; [`reported_value`] is the read that answers whichever
+/// half carries the parameter.
 async fn user_value(router: &MultiServiceRouter, group: &str, name: &str) -> Option<String> {
     let reported = expect_ok(
         name,
@@ -71,6 +77,39 @@ async fn user_value(router: &MultiServiceRouter, group: &str, name: &str) -> Opt
         .into_iter()
         .find(|parameter| text(parameter, "ParameterName") == name)
         .map(|parameter| text(&parameter, "ParameterValue"))
+}
+
+/// The value the group's whole report carries for `name`, read with no `Source` at all and
+/// paged to the end: the value in force, whichever source it comes from.
+async fn reported_value(
+    router: &MultiServiceRouter,
+    group: &str,
+    name: &str,
+) -> Option<String> {
+    let mut marker: Option<String> = None;
+    // The longest catalog this service publishes is well inside eight pages of 100; the loop
+    // is bounded so a marker that never clears cannot hang the test.
+    for _ in 0..8 {
+        let mut params: Vec<(&str, String)> =
+            vec![("DBClusterParameterGroupName", group.to_string())];
+        if let Some(marker) = &marker {
+            params.push(("Marker", marker.clone()));
+        }
+        let reported = expect_ok(
+            name,
+            call(router, "DescribeDBClusterParameters", &params).await,
+        );
+        let found = subtrees(&reported, "Parameter")
+            .into_iter()
+            .find(|parameter| text(parameter, "ParameterName") == name)
+            .map(|parameter| text(&parameter, "ParameterValue"));
+        if found.is_some() {
+            return found;
+        }
+        marker = optional_text(&reported, "Marker");
+        marker.as_ref()?;
+    }
+    panic!("the parameter report of {group} never finished paging");
 }
 
 /// The refusal a value outside a parameter's published domain is answered with, in the three
@@ -119,7 +158,7 @@ async fn a_cluster_parameter_value_outside_its_published_range_is_refused() {
             for value in &admitted {
                 let case = format!("{family} {} = {value:?} (admitted)", spec.name);
                 expect_ok(&case, modify(&router, &group, spec.name, value, None).await);
-                let stored = user_value(&router, &group, spec.name).await;
+                let stored = reported_value(&router, &group, spec.name).await;
                 assert_eq!(
                     stored.as_deref(),
                     Some(value.as_str()),
@@ -144,7 +183,7 @@ async fn a_cluster_parameter_value_outside_its_published_range_is_refused() {
                     expected_message(spec, value),
                     "case {case:?}: expected the published refusal wording, got {message:?}"
                 );
-                let stored = user_value(&router, &group, spec.name).await;
+                let stored = reported_value(&router, &group, spec.name).await;
                 assert_eq!(
                     stored, carried,
                     "case {case:?}: a refused value must leave the group as it was, got \
@@ -261,7 +300,7 @@ async fn one_out_of_range_value_leaves_the_whole_batch_unapplied() {
             call(&router, "ModifyDBClusterParameterGroup", &batch(&inside)).await,
         );
         for (name, expected) in [(admitted_name, admitted_value), (ranged, inside.as_str())] {
-            let stored = user_value(&router, &group, name).await;
+            let stored = reported_value(&router, &group, name).await;
             assert_eq!(
                 stored.as_deref(),
                 Some(expected),

@@ -143,28 +143,41 @@ async fn modify(
     .await
 }
 
-/// The value `group` reports as the CALLER's (`Source` `user`) for `name`, or `None` where it
-/// carries none of its own for it.
-async fn user_value(
+/// The value `group` reports for `name`, or `None` where its report carries no such
+/// parameter.
+///
+/// Read WITHOUT a `Source`, which reports every parameter type at once: a value that repeats
+/// the one the family publishes is reported under that published source rather than as the
+/// caller's, so a read narrowed to `Source` `user` would answer nothing for it — while the
+/// value the group reports for the parameter is the question these rows ask. The report is
+/// paged to the end, since a family's whole list is longer than one page.
+async fn reported_value(
     router: &MultiServiceRouter,
     level: Level,
     group: &str,
     name: &str,
 ) -> Option<String> {
     let (_, _, describe, member) = level.operations();
-    let reported = expect_ok(
-        name,
-        call(
-            router,
-            describe,
-            &[(member, group), ("Source", PARAMETER_SOURCE_USER)],
-        )
-        .await,
-    );
-    subtrees(&reported, "Parameter")
-        .into_iter()
-        .find(|parameter| text(parameter, "ParameterName") == name)
-        .map(|parameter| text(&parameter, "ParameterValue"))
+    let mut marker: Option<String> = None;
+    // The longest catalog this service publishes is well inside eight pages of 100; the loop
+    // is bounded so a marker that never clears cannot hang the test.
+    for _ in 0..8 {
+        let mut params: Vec<(&str, String)> = vec![(member, group.to_string())];
+        if let Some(marker) = &marker {
+            params.push(("Marker", marker.clone()));
+        }
+        let reported = expect_ok(name, call(router, describe, &params).await);
+        let found = subtrees(&reported, "Parameter")
+            .into_iter()
+            .find(|parameter| text(parameter, "ParameterName") == name)
+            .map(|parameter| text(&parameter, "ParameterValue"));
+        if found.is_some() {
+            return found;
+        }
+        marker = optional_text(&reported, "Marker");
+        marker.as_ref()?;
+    }
+    panic!("the parameter report of {group} never finished paging");
 }
 
 /// The rows: both levels, every cluster and instance engine vocabulary this front door
@@ -222,7 +235,7 @@ async fn a_boolean_parameter_refuses_a_value_of_no_boolean_type() {
                     &case,
                     modify(&router, level, &group, spec.name, value).await,
                 );
-                let stored = user_value(&router, level, &group, spec.name).await;
+                let stored = reported_value(&router, level, &group, spec.name).await;
                 assert_eq!(
                     stored.as_deref(),
                     Some(value),
@@ -247,7 +260,7 @@ async fn a_boolean_parameter_refuses_a_value_of_no_boolean_type() {
                     message, expected,
                     "case {case:?}: expected {expected:?}, got {message:?}"
                 );
-                let stored = user_value(&router, level, &group, spec.name).await;
+                let stored = reported_value(&router, level, &group, spec.name).await;
                 assert_eq!(
                     stored, carried,
                     "case {case:?}: a refused value must leave the group as it was, got \

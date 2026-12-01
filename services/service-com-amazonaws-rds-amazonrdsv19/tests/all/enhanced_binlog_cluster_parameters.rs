@@ -306,6 +306,19 @@ async fn every_published_value_of_an_enhanced_binlog_parameter_is_accepted() {
             );
 
             let listed = listing(&router, &case, &group, PARAMETER_SOURCE_USER).await;
+            if value == spec.default_value {
+                // A value that merely REPEATS the one the family publishes sources no value of
+                // its own: the value in force is the published one either way, so the group
+                // keeps reporting the parameter under its published source and a read narrowed
+                // to the caller's source carries nothing for it.
+                assert!(
+                    entry_for(&listed, spec.name).is_none(),
+                    "case {case:?}: a value that repeats the published default is no value of \
+                     the caller's, got {:?}",
+                    entry_for(&listed, spec.name)
+                );
+                continue;
+            }
             let Some(found) = entry_for(&listed, spec.name) else {
                 panic!(
                     "case {case:?}: expected the group to report the value it was given, got \

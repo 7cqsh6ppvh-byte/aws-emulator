@@ -27,8 +27,8 @@
 //! * pagination at the published page-size bounds and across the marker.
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
-    family_parameters, published_db_parameters, ClusterParameterSpec, APPLY_METHOD_IMMEDIATE,
-    APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC, DATA_TYPE_BOOLEAN,
+    family_parameters, published_db_parameters, published_spec_for_family, ClusterParameterSpec,
+    APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC, DATA_TYPE_BOOLEAN,
     IMMEDIATE_APPLY_METHOD_FOR_A_STATIC_PARAMETER_MESSAGE, MAX_PARAMETERS_PER_GROUP,
     MAX_PARAMETERS_PER_MODIFY, MAX_RECORDS_RANGE, PARAMETER_SOURCE_ENGINE_DEFAULT,
     PARAMETER_SOURCE_SYSTEM, PARAMETER_SOURCE_USER,
@@ -569,6 +569,26 @@ async fn a_parameter_value_outside_the_published_set_is_refused() {
                     group,
                     "case {case:?}: expected the group name echoed, got {answered}"
                 );
+                if value.as_str() == published_spec_for_family(family, spec).default_value {
+                    // A value that merely REPEATS the one the family publishes sources no
+                    // value of its own: the value in force is the published one either way,
+                    // so the parameter keeps reporting under its published source and the
+                    // caller-scoped report carries nothing for it.
+                    assert_eq!(
+                        reported_value(
+                            &router,
+                            &case,
+                            &group,
+                            Some(PARAMETER_SOURCE_USER),
+                            spec.name
+                        )
+                        .await,
+                        None,
+                        "case {case:?}: a value that repeats the published default is no \
+                         value of the caller's"
+                    );
+                    continue;
+                }
                 assert_eq!(
                     reported_value(&router, &case, &group, Some("user"), spec.name).await,
                     Some((value.clone(), PARAMETER_SOURCE_USER.to_string())),
@@ -741,7 +761,22 @@ async fn an_absent_apply_method_follows_the_parameters_apply_type() {
     // model's `ApplyMethod` enum names and under none at all.
     for spec in catalog.iter().filter(|spec| spec.is_modifiable) {
         let (admitted, _) = admitted_and_refused(spec);
-        let value = &admitted[0];
+        // A value of the CALLER's own: one the parameter admits that differs from the value
+        // this FAMILY publishes for it (`published_spec_for_family`, since a record the engine
+        // moved between versions reads as that family's), since a setting that repeats the
+        // published value sources no value of its own and the caller-scoped read below would
+        // carry nothing for it.
+        let published = published_spec_for_family(family, spec);
+        let value = admitted
+            .iter()
+            .find(|value| value.as_str() != published.default_value)
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {:?}: this parameter must admit a value other than the default {:?} \
+                     its family publishes",
+                    spec.name, published.default_value
+                )
+            });
         // The apply type this FAMILY publishes. `rds.force_ssl` is the one entry whose apply
         // type moved with the engine: the PostgreSQL release at 15 applies a change to it
         // without a restart, and this family is past that bound, whatever earlier value the

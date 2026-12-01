@@ -20,6 +20,7 @@
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     family_parameters, published_cluster_parameters, published_db_parameters,
+    published_spec_for_family,
     ClusterParameterSpec,
     APPLY_METHOD_IMMEDIATE, APPLY_METHOD_PENDING_REBOOT, APPLY_TYPE_DYNAMIC,
     PARAMETER_SOURCE_ENGINE_DEFAULT, PARAMETER_SOURCE_USER,
@@ -154,22 +155,29 @@ fn entry_for<'a>(case: &str, listed: &'a [Reported], name: &str) -> &'a Reported
         })
 }
 
-/// A value the parameter `spec` admits, read from the domain it publishes: the first value of
-/// an enumeration, the low bound of a range, and the single admitted value otherwise.
+/// A value the parameter `spec` admits that is the CALLER's own, read from the domain it
+/// publishes: the first value of an enumeration or the low bound of a range that is not the
+/// value the family publishes as the default, the other end where it is, and the single
+/// admitted value otherwise.
+///
+/// A setting that merely repeats the published value sources no value of its own — the group
+/// keeps reporting that parameter under its published source — so a row these rules assert as
+/// the caller's has to carry a value that differs from the published default.
 fn an_admitted_value(spec: &ClusterParameterSpec) -> Option<String> {
     if spec.allowed_values.is_empty() {
         return None;
     }
     if spec.allowed_values.contains(',') {
-        return spec
-            .allowed_values
-            .split(',')
-            .next()
-            .map(|value| value.trim().to_string());
+        let published = || spec.allowed_values.split(',').map(str::trim);
+        return published()
+            .find(|value| *value != spec.default_value)
+            .or_else(|| published().next())
+            .map(str::to_string);
     }
     match spec.range() {
-        Some((low, _)) if matches!(spec.data_type, "integer" | "float") => {
-            Some(low.trim().to_string())
+        Some((low, high)) if matches!(spec.data_type, "integer" | "float") => {
+            let (low, high) = (low.trim(), high.trim());
+            Some(if low == spec.default_value { high } else { low }.to_string())
         }
         _ => Some(spec.allowed_values.to_string()),
     }
@@ -257,7 +265,9 @@ async fn a_db_parameter_groups_listing_reports_an_apply_method_for_every_paramet
         else {
             continue;
         };
-        let Some(value) = an_admitted_value(spec) else {
+        // The value is picked from the record the FAMILY publishes, because a parameter whose
+        // published record moved with the engine version carries that family's own default.
+        let Some(value) = an_admitted_value(&published_spec_for_family(family, spec)) else {
             continue;
         };
         let case = format!("{family} {} set immediately", spec.name);
@@ -381,7 +391,7 @@ async fn a_cluster_parameter_groups_listing_reports_an_apply_method_for_every_pa
         else {
             continue;
         };
-        let Some(value) = an_admitted_value(spec) else {
+        let Some(value) = an_admitted_value(&published_spec_for_family(family, spec)) else {
             continue;
         };
         let case = format!("{family} {} set immediately", spec.name);

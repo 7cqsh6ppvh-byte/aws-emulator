@@ -205,12 +205,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let group = &group;
 
         // Which source the caller asked for decides what is reported: the group's own
-        // parameters (`user`), the family's published defaults (`engine-default`), nothing
-        // for `system` — because this emulator sets no service-sourced parameter — or, where
-        // the caller names no source, EVERY parameter of the group at once, which is the
-        // detailed parameter list this operation reports for a group. A value outside the
-        // three was refused above, so the `Unknown` arm is unreachable here and answers the
-        // same nothing it would select.
+        // parameters (`user`, the settings whose value is the CALLER's rather than a repeat of
+        // the value the family publishes), the family's published defaults
+        // (`engine-default`), nothing for `system` — because this emulator sets no
+        // service-sourced parameter — or, where the caller names no source, EVERY parameter of
+        // the group at once, which is the detailed parameter list this operation reports for a
+        // group. A value outside the three was refused above, so the `Unknown` arm is
+        // unreachable here and answers the same nothing it would select.
         let parameters: Vec<(String, Parameter)> = match input.source.as_deref() {
             None => group.every_parameter().into_iter().collect(),
             Some(source) => match crate::state::parameter_source_filter(Some(source)) {
@@ -218,9 +219,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     group.published_defaults().into_iter().collect()
                 }
                 crate::state::ParameterSourceFilter::Customer => group
-                    .parameters
-                    .keys()
-                    .map(|name| (name.clone(), group.parameter_to_wire(name)))
+                    .overridden_parameters()
+                    .into_iter()
+                    .map(|name| {
+                        let wire = group.parameter_to_wire(&name);
+                        (name, wire)
+                    })
                     .collect(),
                 crate::state::ParameterSourceFilter::Service
                 | crate::state::ParameterSourceFilter::Unknown => Vec::new(),

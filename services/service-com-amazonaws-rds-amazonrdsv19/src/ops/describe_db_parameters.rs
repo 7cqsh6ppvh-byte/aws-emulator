@@ -11,6 +11,11 @@
 //! each published parameter under the value the group sets for it, or under the engine's
 //! default where the group sets none.
 //!
+//! A parameter has ONE source in a group's report — the source of the value in force — so the
+//! sources PARTITION the group's parameters: a setting that merely repeats the value the family
+//! publishes is no value of the caller's and keeps reporting under its published source
+//! (`crate::state::DbParameterGroupRecord::parameter_is_an_override`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -214,11 +219,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &group,
                     crate::state::PARAMETER_SOURCE_ENGINE_DEFAULT,
                 ),
-                // The group's own parameters: the ones a caller set.
+                // The group's own parameters: the ones whose value is the CALLER's, which
+                // are the settings that override what the family publishes rather than
+                // repeating it (`crate::state::DbParameterGroupRecord::parameter_is_an_override`).
                 crate::state::ParameterSourceFilter::Customer => group
-                    .parameters
-                    .keys()
-                    .map(|name| (name.clone(), group.parameter_to_wire(name)))
+                    .overridden_parameters()
+                    .into_iter()
+                    .map(|name| {
+                        let wire = group.parameter_to_wire(&name);
+                        (name, wire)
+                    })
                     .collect(),
                 // The published parameters whose value the managed SERVICE supplies rather
                 // than the engine, which are the ones reported under that source
@@ -278,8 +288,8 @@ fn check_filter_names(filters: &[Filter]) -> Result<(), String> {
 
 /// The parameters `group`'s family publishes, each with the value that family publishes for
 /// it, the `Source` that value comes from and the apply method the group reports for a
-/// parameter nobody has changed: the half of [`every_parameter_type`] the group has set
-/// nothing for.
+/// parameter nobody has changed: the half of [`every_parameter_type`] the group sets no value
+/// of its own for.
 fn published_defaults(
     group: &crate::state::DbParameterGroupRecord,
 ) -> BTreeMap<String, Parameter> {
@@ -316,9 +326,12 @@ fn published_defaults_sourced(
 
 /// Every parameter type of `group` at once, which is what a request naming no `Source`
 /// reports: each parameter its family publishes, under the value and apply method the GROUP
-/// sets for it where it sets one (`Source` `user`) and under the family's own published value
-/// where it does not (`Source` the source that value comes from), plus any parameter the group
-/// carries that the family publishes nothing for.
+/// sets for it where that setting is the caller's own (`Source` `user`) and under the family's
+/// own published value where it is not (`Source` the source that value comes from), plus any
+/// parameter the group carries that the family publishes nothing for.
+///
+/// The two halves PARTITION the group's parameters, so each one is reported once, under the
+/// one source the value in force comes from.
 ///
 /// Keyed by parameter name, so the report is in name order whichever half an entry came
 /// from — the order its pagination marker walks.
@@ -326,8 +339,9 @@ fn every_parameter_type(
     group: &crate::state::DbParameterGroupRecord,
 ) -> BTreeMap<String, Parameter> {
     let mut reported = published_defaults(group);
-    for name in group.parameters.keys() {
-        reported.insert(name.clone(), group.parameter_to_wire(name));
+    for name in group.overridden_parameters() {
+        let wire = group.parameter_to_wire(&name);
+        reported.insert(name, wire);
     }
     reported
 }

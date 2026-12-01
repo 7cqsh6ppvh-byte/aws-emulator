@@ -66,6 +66,10 @@ const APPLY_METHODS: [(&str, Option<&str>); 3] = [
 struct Reported {
     /// `Parameter$ParameterName`.
     name: String,
+    /// `Parameter$ParameterValue`, which on a group nobody has changed is the value the
+    /// family publishes for the parameter — the value a setting has to differ from to be one
+    /// of the CALLER's own.
+    value: String,
     /// `Parameter$DataType`.
     data_type: String,
     /// `Parameter$AllowedValues`, or the empty string where the family publishes none.
@@ -119,6 +123,7 @@ async fn reported_parameters(
         for parameter in subtrees(&page, "Parameter") {
             found.push(Reported {
                 name: text(&parameter, "ParameterName"),
+                value: optional_text(&parameter, "ParameterValue").unwrap_or_default(),
                 data_type: text(&parameter, "DataType"),
                 allowed_values: optional_text(&parameter, "AllowedValues").unwrap_or_default(),
                 is_modifiable: text(&parameter, "IsModifiable") == "true",
@@ -145,15 +150,32 @@ fn modifiable_booleans(reported: &[Reported]) -> Vec<&Reported> {
         .collect()
 }
 
+/// A value `parameter`'s published domain admits that is NOT the value the report carries for
+/// it: the value of the CALLER's own a group then reports under `Source` `user`.
+///
+/// A group is a delta over what its family publishes, so a setting that repeats the published
+/// value sources no value of its own and keeps reporting under that published source; a row
+/// asserted as the caller's therefore has to carry a value that differs from it.
+fn a_value_of_the_callers_own(parameter: &Reported) -> Option<String> {
+    parameter
+        .allowed_values
+        .split(',')
+        .map(str::trim)
+        .find(|value| *value != parameter.value)
+        .map(str::to_string)
+}
+
 /// A parameter of `reported` OTHER than `besides` whose published domain names a value it
-/// admits, with that value: the companion entry a batch carries beside the refused one.
+/// admits that is the caller's own, with that value: the companion entry a batch carries
+/// beside the refused one.
 fn admitted_companion(reported: &[Reported], besides: &str) -> Option<(String, String)> {
     reported.iter().find_map(|parameter| {
-        let admitted = parameter.allowed_values.split(',').next()?.trim();
         (parameter.is_modifiable
             && parameter.name != besides
             && parameter.allowed_values.contains(','))
-        .then(|| (parameter.name.clone(), admitted.to_string()))
+        .then(|| a_value_of_the_callers_own(parameter))
+        .flatten()
+        .map(|admitted| (parameter.name.clone(), admitted))
     })
 }
 
@@ -233,14 +255,15 @@ async fn the_apply_method_does_not_change_how_a_boolean_value_is_refused() {
                 parameter.name
             );
 
-            // A value the type DOES carry is stored and read back...
-            let admitted = parameter
-                .allowed_values
-                .split(',')
-                .next_back()
-                .unwrap_or_default()
-                .trim()
-                .to_string();
+            // A value the type DOES carry, and that is the caller's own rather than a repeat
+            // of the published value, is stored and read back...
+            let admitted = a_value_of_the_callers_own(parameter).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected {} to admit a value other than the published \
+                     {:?}",
+                    parameter.name, parameter.value
+                )
+            });
             let case = format!("{case}: {} = {admitted:?}", parameter.name);
             expect_ok(
                 &case,
@@ -365,14 +388,14 @@ async fn a_refused_boolean_value_anywhere_in_a_batch_applies_none_of_it() {
             }
         }
 
-        // The same batch, with the boolean value one the type carries, applies both entries.
-        let admitted = boolean
-            .allowed_values
-            .split(',')
-            .next()
-            .unwrap_or_default()
-            .trim()
-            .to_string();
+        // The same batch, with the boolean value one the type carries and one of the caller's
+        // own, applies both entries.
+        let admitted = a_value_of_the_callers_own(boolean).unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected {} to admit a value other than the published {:?}",
+                boolean.name, boolean.value
+            )
+        });
         expect_ok(
             &case,
             call(

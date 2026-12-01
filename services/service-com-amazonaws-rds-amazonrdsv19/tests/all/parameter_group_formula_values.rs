@@ -83,6 +83,32 @@ const FORMULAS: [(&str, &str); 6] = [
     ("the bare variable", "{DBInstanceClassMemory}"),
 ];
 
+/// The value a group reports for `name` whichever source it comes from, read through the
+/// parameter-name filter so the page carries that one row.
+async fn reported_value(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+    name: &str,
+) -> Option<String> {
+    let reported = expect_ok(
+        case,
+        describe(
+            router,
+            group,
+            &[
+                ("Filters.Filter.1.Name", "parameter-name".to_string()),
+                ("Filters.Filter.1.Values.Value.1", name.to_string()),
+            ],
+        )
+        .await,
+    );
+    subtrees(&reported, "Parameter")
+        .into_iter()
+        .find(|subtree| text(subtree, "ParameterName") == name)
+        .map(|subtree| text(&subtree, "ParameterValue"))
+}
+
 /// The value a group reports as its OWN (`Source` `user`) for `name`, or `None` where the
 /// group carries no override for it.
 async fn user_value(
@@ -158,12 +184,23 @@ async fn a_formula_is_a_value_a_numeric_db_parameter_takes() {
                 &case,
                 modify_in(&router, REGION, &group, &[(name, formula, None)]).await,
             );
-            let stored = user_value(&router, &case, &group, name).await;
+            let stored = reported_value(&router, &case, &group, name).await;
             assert_eq!(
                 stored.as_deref(),
                 Some(formula),
                 "case {case:?}: expected the group to report the formula {formula:?} it was \
                  given, got {stored:?}"
+            );
+            // WHOSE value it is: a group is a delta over what its family publishes, so the
+            // formula is the caller's own where it differs from the one the catalog publishes
+            // as that parameter's default, and the family's where it repeats it — in which case
+            // the caller-scoped read carries nothing for the parameter.
+            let own = user_value(&router, &case, &group, name).await;
+            let expected = (formula != spec.default_value).then(|| formula.to_string());
+            assert_eq!(
+                own, expected,
+                "case {case:?}: expected the caller-scoped read to carry {expected:?}, got \
+                 {own:?}"
             );
         }
     }

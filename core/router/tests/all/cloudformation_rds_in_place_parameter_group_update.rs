@@ -89,7 +89,9 @@ struct Row {
     /// What group A declares, and what group B declares: `(ParameterName, value)` pairs, each
     /// value a parameter the family publishes as dynamic and modifiable
     /// (`DescribeEngineDefaultParameters` is where a client reads that), so the switch needs
-    /// no reboot.
+    /// no reboot. Every value is one of the CALLER's own — it differs from the value the family
+    /// publishes for that parameter — since a declaration that repeated the published value
+    /// would source no value of its own on the group.
     group_a: &'static [(&'static str, &'static str)],
     group_b: &'static [(&'static str, &'static str)],
     /// Whether the declared values are written into the template as JSON numbers rather than
@@ -105,7 +107,7 @@ const ROWS: &[Row] = &[
         engine: "mysql",
         family: "mysql8.0",
         engine_version: "8.0.40",
-        group_a: &[("auto_increment_increment", "1")],
+        group_a: &[("auto_increment_increment", "3")],
         group_b: &[("auto_increment_increment", "2")],
         numeric_values: false,
     },
@@ -128,7 +130,7 @@ const ROWS: &[Row] = &[
         engine: "mysql",
         family: "mysql8.0",
         engine_version: "8.0.40",
-        group_a: &[("auto_increment_offset", "1")],
+        group_a: &[("auto_increment_offset", "3")],
         group_b: &[("auto_increment_offset", "7")],
         numeric_values: true,
     },

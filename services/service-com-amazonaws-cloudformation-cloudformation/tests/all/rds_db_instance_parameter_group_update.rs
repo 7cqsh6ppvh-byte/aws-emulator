@@ -133,8 +133,10 @@ const ROWS: &[Row] = &[
         engine_version: "8.0.40",
         family: "mysql8.0",
         // The group the create points at carries a value of its own, so the CREATE side of
-        // the rule is driven on a group that is not empty either.
-        first_parameters: &[("autocommit", "1")],
+        // the rule is driven on a group that is not empty either. The value differs from the
+        // one the family publishes for the parameter (`autocommit` is published `1`), which is
+        // what makes it the caller's own rather than a repeat of the published default.
+        first_parameters: &[("autocommit", "0")],
         // `back_log` is published static for this family, so one value of the group waits for
         // the restart however the other applies.
         switched_parameters: &[("auto_increment_increment", "2"), ("back_log", "1024")],

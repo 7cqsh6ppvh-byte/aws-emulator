@@ -587,8 +587,12 @@ async fn a_parameter_value_outside_the_published_set_is_refused() {
 async fn a_parameter_the_family_publishes_carries_its_metadata() {
     let router = emulator();
     // (case, family, the family's catalog publishes this parameter, parameter, value)
+    //
+    // Every value is one of the CALLER's own: it differs from the value the family publishes
+    // for that parameter, which is what a group reports under `Source` `user` — a setting that
+    // merely repeats the published value sources no value of its own.
     let rows: [(&str, &str, bool, &str, &str); 4] = [
-        ("a docdb family", "docdb4.0", true, "tls", "enabled"),
+        ("a docdb family", "docdb4.0", true, "tls", "disabled"),
         (
             "a parameter no catalog of an aurora family carries",
             "aurora-postgresql15",
@@ -604,7 +608,7 @@ async fn a_parameter_the_family_publishes_carries_its_metadata() {
             "neptune1.3",
             true,
             "neptune_query_timeout",
-            "120000",
+            "60000",
         ),
         (
             // A family this emulator publishes no vocabulary for, at either level.

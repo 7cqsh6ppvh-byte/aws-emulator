@@ -334,11 +334,14 @@ type VocabularyRow = (&'static str, &'static str, &'static str, &'static str, bo
 async fn a_cluster_group_carries_only_parameters_its_family_publishes() {
     let router = emulator();
 
+    // Every value is one of the CALLER's own — it differs from the value the family publishes
+    // for that parameter — because a setting that repeats the published value sources no value
+    // of its own and is reported under that published source rather than as the caller's.
     let rows: [VocabularyRow; 11] = [
         // The family's own cluster-level parameters, across four engine vocabularies.
         ("an Aurora PostgreSQL cluster parameter", "aurora-postgresql16", "rds.logical_replication", "1", true),
         ("an Aurora MySQL cluster parameter", "aurora-mysql8.0", "binlog_format", "ROW", true),
-        ("an Amazon DocumentDB parameter", "docdb5.0", "tls", "enabled", true),
+        ("an Amazon DocumentDB parameter", "docdb5.0", "tls", "disabled", true),
         ("an Amazon Neptune cluster parameter", "neptune1.3", "neptune_streams", "1", true),
         // The ENGINE's own parameters, which an Aurora cluster parameter group carries too.
         ("the engine's own parameter, PostgreSQL", "aurora-postgresql16", "log_min_duration_statement", "250", true),

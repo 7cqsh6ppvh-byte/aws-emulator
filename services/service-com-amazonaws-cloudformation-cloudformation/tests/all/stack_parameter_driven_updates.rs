@@ -97,7 +97,10 @@ fn rows() -> Vec<Row> {
                   "Properties":{"Description":"a parameter-driven pair","Family":"mysql8.0",
                     "Parameters":{"max_connections":{"Ref":"MaxConns"},
                       "innodb_flush_log_at_trx_commit":{"Ref":"Flush"}}}}}}"#,
-            created_with: &[("MaxConns", "150"), ("Flush", "1")],
+            // `Flush` carries a value of the caller's own: `innodb_flush_log_at_trx_commit` is
+            // published `1` for this family, and a declaration that repeated the published
+            // value would source no value of its own on the group.
+            created_with: &[("MaxConns", "150"), ("Flush", "2")],
             updated_with: &[
                 ("MaxConns", Restated::To("400")),
                 ("Flush", Restated::ThePreviousValue),
@@ -105,14 +108,14 @@ fn rows() -> Vec<Row> {
             name_member: "DBParameterGroupName",
             parameters_describe: "DescribeDBParameters",
             after_create: &[
-                ("innodb_flush_log_at_trx_commit", "1"),
+                ("innodb_flush_log_at_trx_commit", "2"),
                 ("max_connections", "150"),
             ],
             after_update: &[
-                ("innodb_flush_log_at_trx_commit", "1"),
+                ("innodb_flush_log_at_trx_commit", "2"),
                 ("max_connections", "400"),
             ],
-            stack_parameters: &[("MaxConns", "400"), ("Flush", "1")],
+            stack_parameters: &[("MaxConns", "400"), ("Flush", "2")],
         },
         Row {
             case: "a value the declaration reads through an Fn::Sub variable",
