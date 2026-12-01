@@ -15,18 +15,19 @@
 //!
 //! The refusal is the OWNING service's own: its API would have refused that very call the
 //! same way, and the authorization answer is a fact about the call rather than about the
-//! resource model the handler judged. What it is reported AS follows from that: the handler
-//! made the call and read that service's refusal of it, so the failure is an error the
-//! downstream service generated which the handler maps to no verdict of its own
-//! ([`NativeRefusal::Rejected`]) — reported exactly as that service's other errors are, under
-//! the catch-all `GeneralServiceException` and in the handler's own sentence about the call
-//! it was making, which the request's terminal event carries in place of any diagnosis the
-//! downstream service stated. The sentence this verdict carries is the one that service
-//! refuses such a call with
-//! ([`authz::not_authorized_by_identity_policy`]), named after the SESSION of the role the
-//! call was made as ([`::service_common::iam_role::assumed_role_session_arn`]) and stating
-//! which of IAM's rules withheld the grant, so this service and the owning service cannot
-//! word one decision two ways.
+//! resource model the handler judged. So the verdict this module answers carries both halves
+//! of that answer and classifies neither: the CALL that did not happen
+//! ([`WithheldCall::call`]), and the sentence the owning service refuses such a call with
+//! ([`WithheldCall::refusal`], worded by [`authz::not_authorized_by_identity_policy`]), named
+//! after the SESSION of the role the call was made as
+//! ([`::service_common::iam_role::assumed_role_session_arn`]) and stating which of IAM's
+//! rules withheld the grant, so this service and the owning service cannot word one decision
+//! two ways.
+//!
+//! WHICH `HandlerErrorCode` the request's terminal event then reports, and whether that
+//! sentence travels out beside it, belongs to the HANDLER PATH that made the call rather than
+//! here ([`crate::state::EffectFailure::of_withheld_call`]): one path's provider maps a
+//! downstream authorization refusal onto a code of its own, another's maps it to none.
 //!
 //! The pieces, each held in exactly one place:
 //!
@@ -59,7 +60,7 @@
 
 use ::service_common::iam_authorization::{self as authz, Decision};
 
-use super::{IamState, NativeRefusal, NativeResourceProvider};
+use super::{IamState, NativeResourceProvider};
 
 /// The name of the SESSION this service's handler calls are made under.
 ///
@@ -69,6 +70,37 @@ use super::{IamState, NativeRefusal, NativeResourceProvider};
 /// `arn:<partition>:sts::<account>:assumed-role/<role name>/<this name>`, which is what the
 /// sentence below names rather than the role's own ARN.
 const SESSION_NAME: &str = "AWSCloudControlAPI";
+
+/// A call the role a request named may not make: the owning service's API action the type's
+/// handler had to call, and that service's own refusal of it.
+///
+/// The two travel TOGETHER because a handler path reports them together and reports nothing
+/// else about such a failure: the call says WHICH downstream work did not happen, and the
+/// sentence is the owning service's own account of why. Carrying no `HandlerErrorCode` is the
+/// point — the code is the handler path's verdict about this answer, not part of the answer
+/// ([`crate::state::EffectFailure::of_withheld_call`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct WithheldCall {
+    /// The owning service's API action the handler would have been refused on, as an IAM
+    /// action names it (`<namespace>:<ApiName>`): the FIRST call of the operation the role is
+    /// not allowed to make, which is the call the handler would have been refused on.
+    call: &'static str,
+    /// That service's own refusal of the call — the sentence its API answers the very same
+    /// call with.
+    refusal: String,
+}
+
+impl WithheldCall {
+    /// The owning service's API action that did not happen.
+    pub fn call(&self) -> &'static str {
+        self.call
+    }
+
+    /// The owning service's own refusal of that call.
+    pub fn refusal(&self) -> &str {
+        &self.refusal
+    }
+}
 
 /// The account's roles, as this service reads them: a handle to the IAM store in the SAME
 /// shared engine, so a request is judged against the records IAM's own handlers wrote.
@@ -100,8 +132,8 @@ impl RolePermissions {
     /// out. The refusal is about the FIRST such call, which is the one the handler would have
     /// been refused on.
     ///
-    /// It is the owning service's own refusal of the call ([`NativeRefusal::Rejected`]),
-    /// stated in the sentence that service refuses such a call with: the session the call was
+    /// It carries the owning service's own refusal of the call ([`WithheldCall`]), stated in
+    /// the sentence that service refuses such a call with: the session the call was
     /// made as, the action
     /// it asked for as that service words an action in its own refusals
     /// ([`authz::reported_action`]), the resource it was taken on, and which of IAM's rules
@@ -114,7 +146,7 @@ impl RolePermissions {
         operation: &str,
         region: &str,
         identifier: &str,
-    ) -> Option<NativeRefusal> {
+    ) -> Option<WithheldCall> {
         // A request that named no role is carried out with the caller's own credentials,
         // which this service never judges: the emulator verifies the signature of every
         // request, and what the SIGNING principal may do is not this decision.
@@ -167,9 +199,12 @@ impl RolePermissions {
             // The identity the call was made as is what its refusal is about.
             let principal =
                 ::service_common::iam_role::assumed_role_session_arn(role_arn, SESSION_NAME);
-            return Some(NativeRefusal::Rejected(
-                authz::not_authorized_by_identity_policy(&principal, &action, &resource, &reason),
-            ));
+            return Some(WithheldCall {
+                call,
+                refusal: authz::not_authorized_by_identity_policy(
+                    &principal, &action, &resource, &reason,
+                ),
+            });
         }
         None
     }

@@ -8,14 +8,15 @@
 //! operation. The role specified must have the permissions required for this operation"
 //! (`CreateResource$RoleArn`) — so when the identity-based policies in force on that role do
 //! not allow the owning service's call the type's handler has to make, the request reaches a
-//! terminal `FAILED` `ProgressEvent` carrying the handler error code for an error that
-//! service raised and the handler's sentence about the call it was making, and the owning
+//! terminal `FAILED` `ProgressEvent` carrying the handler error code the path that carries
+//! the operation out reports for a withheld call, and the owning
 //! service's resource is left exactly as it was.**
 //! A `SUCCESS` means the call happened, which is why a request the role could not have made
 //! must not report one.
 //!
-//! WHICH code that is, and the sentence beside it, are `denied_call_classification`'s rule;
-//! this suite holds the PERMISSION question itself through those same expectations.
+//! WHICH code that is, and the sentence beside it, are `denied_call_classification`'s and
+//! `withheld_call_classification`'s rule; this suite holds the PERMISSION question itself
+//! through those same expectations.
 //!
 //! The rows differ along what the rule generalises over: which resource operation the
 //! request is (create, update, delete), which of IAM's rules withholds the grant (an
@@ -27,7 +28,7 @@
 
 use serde_json::{json, Value};
 
-use super::denied_call_classification::assert_denied;
+use super::denied_call_classification::{assert_denied, CREATE_OPERATION};
 use super::emulator::{element, progress, text, Emulator, STATUS_SUCCESS};
 
 /// The type whose resources live in the Systems Manager service's own store.
@@ -271,7 +272,7 @@ async fn a_call_the_requests_role_may_not_make_fails_it_and_writes_nothing() {
             }),
         };
         let event = terminal_event(&emulator, case, row.operation, request).await;
-        assert_denied(case, &event, row.action);
+        assert_denied(case, &event, row.operation, row.action);
 
         // And the owning service holds exactly what it held before: nothing for a create
         // that was refused, and the untouched first version for the other two.
@@ -435,7 +436,7 @@ async fn the_boundary_in_force_on_the_role_caps_what_it_may_do() {
         ),
     )
     .await;
-    assert_denied(case, &event, "ssm:PutParameter");
+    assert_denied(case, &event, CREATE_OPERATION, "ssm:PutParameter");
     assert!(
         native_parameter(&emulator, case, name).await.is_none(),
         "case {case:?}: the refused create must write nothing"
@@ -531,7 +532,7 @@ async fn the_rule_holds_for_every_owning_service_the_calls_are_made_on() {
                 "case {name:?}: the owning service must hold the group, got {held:?}"
             );
         } else {
-            assert_denied(name, &event, "logs:CreateLogGroup");
+            assert_denied(name, &event, CREATE_OPERATION, "logs:CreateLogGroup");
             assert!(
                 held.is_empty(),
                 "case {name:?}: the refused create must write nothing, got {held:?}"

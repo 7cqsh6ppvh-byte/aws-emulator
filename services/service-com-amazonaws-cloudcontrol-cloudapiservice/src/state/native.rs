@@ -49,7 +49,7 @@ mod state_machines;
 mod tables;
 mod topics;
 
-pub use role_permissions::RolePermissions;
+pub use role_permissions::{RolePermissions, WithheldCall};
 
 use ::serde_json::Value;
 use ::std::collections::BTreeMap;
@@ -76,14 +76,11 @@ use ::std::time::{SystemTime, UNIX_EPOCH};
 /// service holds to a charset or keeps for itself, a value set only that service publishes,
 /// the resource's own state — is that service's error ([`Self::Rejected`]).
 ///
-/// A call the OWNING service would have refused for want of a grant is one of those
-/// downstream errors too ([`Self::Rejected`]): the handler made that call with the role's
-/// credentials, that service answered its own authorization refusal, and the handler maps
-/// that answer to no verdict of its own — so it is reported under `GeneralServiceException`
-/// as that service's other errors on the call are. A handler reads an authorization refusal
-/// on a branch of its OWN, though, so what it states about one is the call it was making and
-/// never the refusal's own wording, whichever of the two a type's handler states about the
-/// others ([`NativeResourceProvider::relayed_client`]).
+/// A call the OWNING service would have refused for want of a grant is NOT one of these
+/// verdicts: a handler reads an authorization refusal on a branch of its OWN, and which
+/// `HandlerErrorCode` that branch reports is the handler PATH's
+/// ([`crate::state::EffectFailure::of_withheld_call`]), so such a refusal is carried as what
+/// it is ([`WithheldCall`]) rather than as a refusal of the resource model.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NativeRefusal {
     /// The owning service holds no such resource.
@@ -104,9 +101,8 @@ pub enum NativeRefusal {
     /// other verdict: a model whose every value is within what the type's schema publishes
     /// for its property, whose call that service's own API would still refuse — a name it
     /// holds to a charset of its own or keeps for itself, a value set only it publishes, a
-    /// combination of properties it will not take, the resource's own state — and a call it
-    /// would refuse for want of a grant ([`role_permissions::RolePermissions::refusal`]).
-    /// Carries that service's own diagnostic.
+    /// combination of properties it will not take, the resource's own state. Carries that
+    /// service's own diagnostic.
     Rejected(String),
 }
 
@@ -135,10 +131,15 @@ pub const HANDLER_ERROR_INVALID_REQUEST: &str = "InvalidRequest";
 
 /// The `HandlerErrorCode` for an error the OWNING SERVICE raised that the resource type's
 /// handler maps to none of the others — which is what this code is for: the downstream
-/// service generated an error, and the handler has no verdict of its own for it. A call that
-/// service refused for want of a grant is such an error: the handler made the call and read
-/// that service's refusal of it ([`NativeRefusal::Rejected`]).
+/// service generated an error, and the handler has no verdict of its own for it.
 pub const HANDLER_ERROR_GENERAL_SERVICE_EXCEPTION: &str = "GeneralServiceException";
+
+/// The `HandlerErrorCode` for a call the owning service refused because the credentials it
+/// was made with are not allowed to make it — the member the model's own `HandlerErrorCode`
+/// enum declares for an authorization failure, which a handler path reports where it
+/// CLASSIFIES that refusal rather than falling back to the catch-all above
+/// ([`crate::state::EffectFailure::of_withheld_call`]).
+pub const HANDLER_ERROR_ACCESS_DENIED: &str = "AccessDenied";
 
 /// Why the OWNING service would refuse the call a resource type's READ handler carries a
 /// REFERENCE in — the verdict that handler fails with when the reference it was handed never

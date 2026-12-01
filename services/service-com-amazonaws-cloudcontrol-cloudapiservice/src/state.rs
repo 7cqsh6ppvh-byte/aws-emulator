@@ -507,16 +507,48 @@ impl EffectFailure {
 
     /// A call the ROLE a request named may not make, as the record reports it.
     ///
-    /// A handler reads an authorization refusal on a branch of its own: what it states about
-    /// one is the CALL it was making ([`native::downstream_failure`]), so a type whose
-    /// handler relays the exception its client raised for the owning service's other errors
-    /// ([`Self::of`]) reports this one exactly as every other type does.
+    /// A handler reads an authorization refusal on a branch of its own, and what that branch
+    /// reports is the HANDLER PATH's rather than the type's: the path that provisions a
+    /// resource CLASSIFIES the refusal — it is the owning service's authorization answer, so
+    /// the request fails under the `HandlerErrorCode` for exactly that
+    /// ([`native::HANDLER_ERROR_ACCESS_DENIED`]) and propagates that service's own account of
+    /// the refused call, which for a type whose handler carries its client's rendering of an
+    /// exception ([`native::NativeResourceProvider::relayed_client`]) is that rendering. Every
+    /// other path maps the refusal to no verdict of its own and reports the catch-all
+    /// ([`native::HANDLER_ERROR_GENERAL_SERVICE_EXCEPTION`]) with the handler's own sentence
+    /// about the call it was making ([`native::downstream_failure`]), relaying nothing that
+    /// service said.
+    ///
+    /// So the same denial reads one way out of a create and another out of an update or a
+    /// delete. The PATH is what decides rather than the type, because one type's own two
+    /// paths are recorded answering differently: the handler that classifies a downstream
+    /// authorization refusal on its create reports the catch-all for the very same refusal on
+    /// its delete, so no property of the type could tell the two answers apart. Every type's
+    /// create path therefore classifies it, and no other path of any type does — the position
+    /// every catalogue of this crate takes about what it does not state, since a path no
+    /// recording shows classifying such a refusal is a path with no mapping for it, which is
+    /// exactly what the catch-all is for.
     fn of_withheld_call(
-        refusal: NativeRefusal,
+        withheld: native::WithheldCall,
         provider: &dyn native::NativeResourceProvider,
         operation: &str,
     ) -> Self {
-        Self::of_named_call(refusal, provider, operation)
+        if operation == OPERATION_CREATE {
+            return Self::Owning {
+                code: native::HANDLER_ERROR_ACCESS_DENIED,
+                detail: match provider.relayed_client() {
+                    Some(client) => relayed_refusal_message(
+                        withheld.refusal(),
+                        RelayedCall::once(client, HANDLER_DENIED_CALL_STATUS),
+                    ),
+                    None => native::downstream_failure(withheld.call()),
+                },
+            };
+        }
+        Self::Owning {
+            code: native::HANDLER_ERROR_GENERAL_SERVICE_EXCEPTION,
+            detail: native::downstream_failure(withheld.call()),
+        }
     }
 
     /// The refusal as a handler that states its own sentence about the call reports it.
@@ -680,9 +712,9 @@ impl ComAmazonawsCloudcontrolCloudapiserviceState {
             // The work is carried out with the permissions of the role the request named, so
             // a call that role may not make is refused HERE — before the provider writes
             // anything, which is what leaves the owning service's resource as it was. It is
-            // the OWNING service's refusal of a call the handler made, read on the handler's
-            // own authorization branch ([`EffectFailure::of_withheld_call`]).
-            if let Some(denied) = native.roles().refusal(
+            // the OWNING service's refusal of a call the handler made, which the handler PATH
+            // that made it classifies ([`EffectFailure::of_withheld_call`]).
+            if let Some(withheld) = native.roles().refusal(
                 record.role_arn.as_deref(),
                 provider,
                 &record.operation,
@@ -690,7 +722,7 @@ impl ComAmazonawsCloudcontrolCloudapiserviceState {
                 &identifier,
             ) {
                 return Err(EffectFailure::of_withheld_call(
-                    denied,
+                    withheld,
                     provider,
                     &record.operation,
                 ));
@@ -1993,6 +2025,13 @@ const HANDLER_NOT_FOUND_STATUS: u16 = 404;
 /// service states a client-error status for.
 const HANDLER_REFUSED_CALL_STATUS: u16 = 400;
 
+/// The status an owning service answers a call its caller is NOT ALLOWED to make with: the
+/// credentials it was made with carry no grant for it, which is the class of answer a service
+/// states `403 Forbidden` for — a different fact about the call from one it will not act on
+/// ([`HANDLER_REFUSED_CALL_STATUS`]), and the status a client rendering of such an exception
+/// reports.
+const HANDLER_DENIED_CALL_STATUS: u16 = 403;
+
 /// How every operation of this service words "a resource with the specified identifier
 /// can't be found", with the type the request named and the resource as the owning
 /// handler names it ([`handler_rendered_identifier`]).
@@ -2743,6 +2782,8 @@ mod tests {
         for code in [
             EffectFailure::ResourceGone.error_code(),
             EffectFailure::ResourceExists.error_code(),
+            native::HANDLER_ERROR_ACCESS_DENIED,
+            native::HANDLER_ERROR_GENERAL_SERVICE_EXCEPTION,
             native::UnreadableReference::Invalid(String::new()).handler_error_code(),
             native::UnreadableReference::Rejected(String::new()).handler_error_code(),
         ] {

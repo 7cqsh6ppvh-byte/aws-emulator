@@ -29,9 +29,10 @@
 //! rests on: the role may create, and the create it carries out is the control the refused
 //! delete is read against.
 //!
-//! `denied_call_classification` and `denied_call_downstream_code` hold the classification over
-//! creates, patches and deletes; this suite holds the SEQUENCE a client drives — refused under
-//! the role, carried out under the caller's own session — end to end on three owning services.
+//! `denied_call_classification` and `withheld_call_classification` hold the classification
+//! over creates, patches and deletes; this suite holds the SEQUENCE a client drives — refused
+//! under the role, carried out under the caller's own session — end to end on three owning
+//! services.
 
 use serde_json::{json, Value};
 
@@ -296,7 +297,7 @@ async fn a_denied_delete_is_the_handlers_catch_all_and_the_own_session_delete_su
             }),
         )
         .await;
-        assert_denied(case, &denied, row.denied_action);
+        assert_denied(case, &denied, "DeleteResource", row.denied_action);
         let code = text(&denied, "ErrorCode");
         assert!(
             HANDLER_ERROR_CODE_VALUES.contains(&code.as_str()),

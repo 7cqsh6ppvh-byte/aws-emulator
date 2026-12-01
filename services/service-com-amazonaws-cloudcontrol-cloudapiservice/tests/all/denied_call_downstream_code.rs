@@ -1,37 +1,44 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! A call the owning service refused for want of a GRANT is one of its downstream errors.
+//! A call the owning service refused for want of a GRANT, and how each handler path reports
+//! it.
 //!
 //! The rule every case here holds the service to: **a resource operation's handler makes the
 //! owning service's calls with the credentials of the role the request named, so a call that
-//! service would refuse for want of a grant is an error that service generated which the
-//! handler maps to no verdict of its own — the request terminates `FAILED` under the catch-all
-//! the model declares for exactly that, `GeneralServiceException` ("the downstream service
-//! generated an error that doesn't map to any other handler error code",
-//! `smithy_query(query="doc",shape="GeneralServiceException")`), with the handler's own
+//! service would refuse for want of a grant fails the request — and WHICH verdict it fails
+//! under is the handler PATH's: the path that PROVISIONS a resource classifies the refusal as
+//! the authorization failure it is (`AccessDenied`) and propagates that service's own account
+//! of the refused call, while the path that REMOVES one maps it to no verdict of its own and
+//! fails under the catch-all the model declares for exactly that, `GeneralServiceException`
+//! ("the downstream service generated an error that doesn't map to any other handler error
+//! code", `smithy_query(query="doc",shape="GeneralServiceException")`), with the handler's own
 //! sentence about the CALL it was making as the `StatusMessage` — the same answer any other
-//! failure of that call carries, because the handler relays nothing the downstream service
+//! failure of that call carries, because that path relays nothing the downstream service
 //! said.** A fault in the resource MODEL is not a downstream error at all and keeps
 //! `InvalidRequest`, the code for "invalid input from the user has generated a generic
 //! exception", stated in a sentence naming what is at fault.
 //!
 //! The rows differ along what the rule generalises over: which owning service the refused call
 //! would have been made on (`AWS::SSM::Parameter`, `AWS::Logs::LogGroup`), which resource
-//! operation the request is (create, delete), which of IAM's rules withheld the grant (an
-//! explicit `Deny`, no statement at all) — which the answer does not depend on — and, against
-//! the denial, the other two classifications of the same type's create: a rule the owning
-//! service holds the model to, and a fault in the model the handler itself judges. The control
-//! is the identical denied request once the role IS granted the call.
+//! operation the request is (create, delete) — which the verdict DOES depend on — which of
+//! IAM's rules withheld the grant (an explicit `Deny`, no statement at all) — which it does
+//! not — and, against the denial, the other two classifications of the same type's create: a
+//! rule the owning service holds the model to, and a fault in the model the handler itself
+//! judges. The control is the identical denied request once the role IS granted the call.
 //!
-//! `denied_call_classification` holds the same answer through the permission table;
-//! this suite holds the CLASSIFICATION itself — that a denied call is reported exactly as the
-//! owning service's other errors are, while a model fault is not.
+//! `denied_call_classification` holds the same answer through the permission table and
+//! `withheld_call_classification` the per-path split on three owning services; this suite
+//! holds the CLASSIFICATION itself — what a denied call is reported as beside what the owning
+//! service's own rules and a model fault are.
 
 use serde_json::{json, Value};
 
 use service_com_amazonaws_cloudcontrol_cloudapiservice::ops::types::HANDLER_ERROR_CODE_VALUES;
 
-use super::denied_call_classification::{downstream_sentence, DENIED_CALL_CODE};
+use super::denied_call_classification::{
+    assert_denied, denied_code, downstream_sentence, CREATE_OPERATION, DENIED_CALL_CODE,
+    DENIED_CREATE_CODE,
+};
 use super::emulator::{text, Emulator, STATUS_FAILED, STATUS_SUCCESS};
 use super::role_arn_permissions::{
     allow_but_deny, bare_role, create_request, iam_ok, one_statement, role_with, terminal_event,
@@ -53,7 +60,9 @@ const POLICY_VERSION: &str = "2012-10-17";
 
 /// Hold a reported handler error code to the model's own `HandlerErrorCode` enum, so no case
 /// can pass on a code a client cannot read.
-fn assert_modelled(case: &str, code: &str) {
+///
+/// `withheld_call_classification` holds its own rows to it through this one.
+pub(crate) fn assert_modelled(case: &str, code: &str) {
     assert!(
         HANDLER_ERROR_CODE_VALUES.contains(&code),
         "case {case:?}: {code:?} is not a value the model's HandlerErrorCode enum declares"
@@ -85,11 +94,10 @@ struct Denied {
     withheld: Withheld,
 }
 
-/// A call the role may not make is reported as the owning service's own error: the downstream
-/// catch-all code and the handler's sentence about the call — on either owning service, on
-/// either resource operation, and whichever of IAM's rules withheld the grant.
+/// A call the role may not make fails the request under the verdict the handler path that made
+/// it reports — on either owning service, and whichever of IAM's rules withheld the grant.
 #[tokio::test]
-async fn a_denied_call_is_reported_as_a_downstream_error() {
+async fn a_denied_call_fails_under_the_verdict_of_the_path_that_made_it() {
     let rows = [
         Denied {
             case: "a parameter create no statement of the role allows",
@@ -183,34 +191,19 @@ async fn a_denied_call_is_reported_as_a_downstream_error() {
         };
 
         let event = terminal_event(&emulator, case, row.operation, request).await;
-        let reported_status = text(&event, "OperationStatus");
-        assert_eq!(
-            reported_status, STATUS_FAILED,
-            "case {case:?}: a call the role may not make must fail the request, got \
-             {reported_status:?}"
-        );
-        let code = text(&event, "ErrorCode");
-        assert_modelled(case, &code);
-        assert_eq!(
-            code, DENIED_CALL_CODE,
-            "case {case:?}: expected the {DENIED_CALL_CODE} handler error code, got {code:?} \
-             with {event:?}"
-        );
-        let expected = downstream_sentence(row.action);
-        let reported = text(&event, "StatusMessage");
-        assert_eq!(
-            reported, expected,
-            "case {case:?}: expected the status message {expected:?}, got {reported:?}"
-        );
+        assert_modelled(case, &text(&event, "ErrorCode"));
+        assert_denied(case, &event, row.operation, row.action);
     }
 }
 
 /// The three classifications of one type's create, side by side: a call the role may not make
-/// and a rule the owning service holds the model to are the SAME answer — both are that
-/// service's error on the call the handler made — while a fault in the model keeps the code for
-/// invalid input and a sentence of its own.
+/// is the authorization failure the create path classifies it as, a rule the owning service
+/// holds the model to is that service's error the handler maps to nothing of its own, and a
+/// fault in the model keeps the code for invalid input — three distinct codes. The two the
+/// owning service answered are stated in ONE sentence, the handler's own about the call it was
+/// making, while the model fault states what is at fault instead.
 #[tokio::test]
-async fn a_denied_call_and_an_owning_rule_are_one_answer_and_a_model_fault_is_not() {
+async fn each_of_a_creates_three_failure_classes_has_its_own_verdict() {
     let emulator = Emulator::with_ssm_and_iam();
     let role = bare_role(&emulator, "classification-role").await;
 
@@ -220,7 +213,7 @@ async fn a_denied_call_and_an_owning_rule_are_one_answer_and_a_model_fault_is_no
             "a create the role carries no grant for",
             json!({ "Name": "/classified/denied", "Type": "String", "Value": "v" }),
             Some(role.as_str()),
-            DENIED_CALL_CODE,
+            DENIED_CREATE_CODE,
         ),
         (
             "a name in the hierarchy the owning service keeps for itself",
@@ -246,7 +239,7 @@ async fn a_denied_call_and_an_owning_rule_are_one_answer_and_a_model_fault_is_no
         let event = terminal_event(
             &emulator,
             case,
-            "CreateResource",
+            CREATE_OPERATION,
             create_request(PARAMETER, &desired, role_arn),
         )
         .await;
@@ -270,9 +263,9 @@ async fn a_denied_call_and_an_owning_rule_are_one_answer_and_a_model_fault_is_no
         sentences.push(sentence);
     }
 
-    // The two failures the owning service answered are ONE answer: the same code and the same
-    // sentence about the call the handler made, which is the sentence that call's failures
-    // carry whatever that service's reason was.
+    // The two failures the owning service answered are stated in ONE sentence: the handler's
+    // own about the call it made, which is the sentence that call's failures carry whatever
+    // that service's reason was — this type's handler relays none of that service's wording.
     assert_eq!(
         sentences[0],
         downstream_sentence("ssm:PutParameter"),
@@ -280,8 +273,8 @@ async fn a_denied_call_and_an_owning_rule_are_one_answer_and_a_model_fault_is_no
     );
     assert_eq!(
         sentences[0], sentences[1],
-        "a denied call and a rule the owning service holds the model to are one answer, got \
-         {sentences:?}"
+        "a denied call and a rule the owning service holds the model to are stated in one \
+         sentence, got {sentences:?}"
     );
     assert_ne!(
         sentences[0], sentences[2],
@@ -309,11 +302,12 @@ async fn the_same_request_succeeds_once_the_role_is_granted_the_call() {
     );
 
     let case = "the create while the role is denied the call";
-    let denied = terminal_event(&emulator, case, "CreateResource", request.clone()).await;
+    let denied = terminal_event(&emulator, case, CREATE_OPERATION, request.clone()).await;
     let code = text(&denied, "ErrorCode");
     assert_eq!(
-        code, DENIED_CALL_CODE,
-        "case {case:?}: expected the {DENIED_CALL_CODE} handler error code, got {code:?} with \
+        code,
+        denied_code(CREATE_OPERATION),
+        "case {case:?}: expected the {DENIED_CREATE_CODE} handler error code, got {code:?} with \
          {denied:?}"
     );
     let (status, _) = emulator.ssm("GetParameter", json!({ "Name": name })).await;
@@ -343,7 +337,7 @@ async fn the_same_request_succeeds_once_the_role_is_granted_the_call() {
     .await;
 
     let case = "the identical create after the grant";
-    let granted = terminal_event(&emulator, case, "CreateResource", request).await;
+    let granted = terminal_event(&emulator, case, CREATE_OPERATION, request).await;
     let reported_status = text(&granted, "OperationStatus");
     assert_eq!(
         reported_status, STATUS_SUCCESS,

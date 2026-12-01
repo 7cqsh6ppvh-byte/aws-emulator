@@ -57,7 +57,10 @@ const READABLE: [&str; 5] = ["Name", "Arn", "Type", "Value", "DataType"];
 /// The ARN of the parameter called `name`, built by the OWNING service's own ARN builder so
 /// a case pins the ARN Cloud Control API reported to the one that service holds rather than
 /// to a string this suite spells.
-fn parameter_arn(name: &str) -> String {
+///
+/// `withheld_call_classification` names the parameter a role's statement is scoped to through
+/// this one, so the two suites cannot spell one parameter's ARN two ways.
+pub(crate) fn parameter_arn(name: &str) -> String {
     service_com_amazonaws_ssm_amazonssm::state::parameter_arn(SIGNING_REGION, name)
 }
 

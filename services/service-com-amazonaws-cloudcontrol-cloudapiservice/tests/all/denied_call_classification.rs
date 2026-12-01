@@ -6,18 +6,19 @@
 //! The rule every case here holds the service to: **when the work a resource operation owes
 //! needs a call the policies in force on the role the request named do not allow, the request
 //! terminates `FAILED` and the resource is left exactly as it was. The handler made that call
-//! with the role's credentials and read the owning service's refusal of it, so the failure is
-//! an error that service generated which the handler maps to no verdict of its own: the
-//! `ErrorCode` is `GeneralServiceException`, the member the model's own `HandlerErrorCode`
-//! enum declares for "the downstream service generated an error that doesn't map to any other
-//! handler error code" (`smithy_query(query="shape",shape="HandlerErrorCode")`), and the
-//! `StatusMessage` is the handler's own sentence about the CALL it was making — the same
-//! sentence every other failure of that call carries, because the handler relays nothing the
-//! downstream service said.**
+//! with the role's credentials and read the owning service's refusal of it, and WHICH verdict
+//! it reports that under is the handler PATH's: the path that PROVISIONS a resource
+//! classifies the refusal as the authorization failure it is and fails with `AccessDenied`,
+//! while the paths that change or remove one map it to no verdict of their own and fail with
+//! `GeneralServiceException`, the member the model's own `HandlerErrorCode` enum declares for
+//! "the downstream service generated an error that doesn't map to any other handler error
+//! code" (`smithy_query(query="shape",shape="HandlerErrorCode")`), stating only the handler's
+//! own sentence about the CALL it was making — the same sentence every other failure of that
+//! call carries, because such a path relays nothing the downstream service said.**
 //!
 //! So the answer does not change with WHICH of IAM's rules withheld the grant: a client
-//! reading a failed request learns which downstream call did not happen, and nothing of the
-//! policy evaluation behind it.
+//! reading a failed change or removal learns which downstream call did not happen, and
+//! nothing of the policy evaluation behind it.
 //!
 //! The rows differ along what the rule generalises over: which owning service the refused
 //! call would have been made on (`AWS::SQS::Queue`, `AWS::SSM::Parameter`,
@@ -28,8 +29,9 @@
 //! IS granted the call, which is carried out.
 //!
 //! `role_arn_permissions` holds the PERMISSION rule itself — which calls are judged, and what
-//! shows nothing about a role — through these same expectations, and
-//! `owning_service_failure_classification` holds the codes a refusal the owning service
+//! shows nothing about a role — through these same expectations;
+//! `withheld_call_classification` holds the per-path split and the WORDING each path states;
+//! and `owning_service_failure_classification` holds the codes a refusal the owning service
 //! raised about the resource MODEL is reported under.
 
 use serde_json::{json, Value};
@@ -42,41 +44,84 @@ use super::sqs_queue_read_through::{queue_url, QUEUE};
 
 /// The member of the model's `HandlerErrorCode` enum for an error the owning service raised
 /// that the resource type's handler maps to no verdict of its own, which is what a call that
-/// service refused for want of a grant is
-/// (`smithy_query(query="shape",shape="HandlerErrorCode")`).
+/// service refused for want of a grant is to every path but the one that provisions a
+/// resource (`smithy_query(query="shape",shape="HandlerErrorCode")`).
 pub(crate) const DENIED_CALL_CODE: &str = "GeneralServiceException";
 
-/// The sentence such a failure carries: the handler's own statement about the CALL it was
-/// making, which is the owning service's API operation named without the namespace an IAM
-/// action carries it under. The handler does not relay what the downstream service said, so
-/// the sentence is the same for every reason that service refused the call.
-pub(crate) fn downstream_sentence(action: &str) -> String {
-    let operation = action
-        .rsplit_once(':')
-        .map_or(action, |(_namespace, operation)| operation);
-    format!("Error occurred during operation '{operation}'.")
+/// The member that enum declares for an authorization failure, which is what the path that
+/// PROVISIONS a resource classifies such a refusal as.
+pub(crate) const DENIED_CREATE_CODE: &str = "AccessDenied";
+
+/// The resource operation whose handler path classifies a withheld call.
+pub(crate) const CREATE_OPERATION: &str = "CreateResource";
+
+/// The code the path carrying `operation` out reports a call the role may not make under.
+pub(crate) fn denied_code(operation: &str) -> &'static str {
+    if operation == CREATE_OPERATION {
+        DENIED_CREATE_CODE
+    } else {
+        DENIED_CALL_CODE
+    }
 }
 
-/// Hold a terminal `ProgressEvent` to the verdict the rule states: `FAILED`, the handler
-/// error code for an error the owning service raised, and the handler's sentence about the
-/// call it was making — `action`, as the owning service's API names it.
-pub(crate) fn assert_denied(case: &str, event: &Value, action: &str) {
+/// The owning service's API operation `action` names, without the namespace an IAM action
+/// carries it under — the one part of a withheld call's diagnostic every path states.
+pub(crate) fn called_operation(action: &str) -> &str {
+    action
+        .rsplit_once(':')
+        .map_or(action, |(_namespace, operation)| operation)
+}
+
+/// The sentence a path that classifies the refusal as nothing of its own carries: the
+/// handler's own statement about the CALL it was making, which is the owning service's API
+/// operation named without the namespace an IAM action carries it under. Such a path does not
+/// relay what the downstream service said, so the sentence is the same for every reason that
+/// service refused the call.
+pub(crate) fn downstream_sentence(action: &str) -> String {
+    format!("Error occurred during operation '{}'.", called_operation(action))
+}
+
+/// Hold a diagnostic to naming the CALL that did not happen, however the service that worded
+/// it spells an action: a service whose own refusals case-fold the action names the call in
+/// that case (`iam_authorization::CASE_FOLDED_ACTION_NAMESPACES`), so the comparison is over
+/// the case rather than against one spelling.
+pub(crate) fn assert_names_call(case: &str, reported: &str, action: &str) {
+    let called = called_operation(action);
+    assert!(
+        reported.to_lowercase().contains(&called.to_lowercase()),
+        "case {case:?}: expected the diagnostic to name the call {called:?} that did not \
+         happen, got {reported:?}"
+    );
+}
+
+/// Hold a terminal `ProgressEvent` to the verdict the rule states for the path carrying
+/// `operation` out: `FAILED`, that path's handler error code, and — for a path that relays
+/// nothing — the handler's sentence about the call it was making, `action` as the owning
+/// service's API names it. The create path propagates the owning service's own account of the
+/// refused call, whose WORDING is that type's handler's (`withheld_call_classification` pins
+/// it per type), so what is held here is that the account names the call that did not happen.
+pub(crate) fn assert_denied(case: &str, event: &Value, operation: &str, action: &str) {
     assert_eq!(
         text(event, "OperationStatus"),
         STATUS_FAILED,
         "case {case:?}: a call the role may not make must fail the request, got {event:?}"
     );
+    let expected_code = denied_code(operation);
     assert_eq!(
         text(event, "ErrorCode"),
-        DENIED_CALL_CODE,
-        "case {case:?}: expected the {DENIED_CALL_CODE} handler error code, got {event:?}"
+        expected_code,
+        "case {case:?}: expected the {expected_code} handler error code, got {event:?}"
     );
-    let expected = downstream_sentence(action);
     let reported = text(event, "StatusMessage");
-    assert_eq!(
-        reported, expected,
-        "case {case:?}: expected the status message {expected:?}, got {reported:?}"
-    );
+    if expected_code == DENIED_CALL_CODE {
+        let expected = downstream_sentence(action);
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the status message {expected:?}, got {reported:?}"
+        );
+        return;
+    }
+    assert_names_call(case, &reported, action);
 }
 
 /// The language version every policy document below declares.
@@ -240,10 +285,9 @@ fn patch_of(owning: Owning) -> Value {
 }
 
 /// A request whose work needs a call the role it names may not make FAILS with the handler
-/// error code for an error the owning service raised and that handler's sentence about the
-/// call, and that service is left as it was.
+/// error code the path that carries it out reports, and that service is left as it was.
 #[tokio::test]
-async fn a_call_the_role_may_not_make_is_reported_as_a_downstream_failure() {
+async fn a_call_the_role_may_not_make_fails_under_the_handler_paths_own_verdict() {
     let rows = [
         Denial {
             case: "a queue create by a role carrying no policy at all",
@@ -324,7 +368,7 @@ async fn a_call_the_role_may_not_make_is_reported_as_a_downstream_failure() {
             request_of(row, &name, &role),
         )
         .await;
-        assert_denied(case, &event, row.action);
+        assert_denied(case, &event, row.operation, row.action);
 
         let held = row.owning.holds(&emulator, &name).await;
         assert_eq!(
@@ -387,7 +431,7 @@ async fn a_denied_patch_changes_nothing_in_the_owning_service() {
         }),
     )
     .await;
-    assert_denied(case, &event, "sqs:SetQueueAttributes");
+    assert_denied(case, &event, "UpdateResource", "sqs:SetQueueAttributes");
     let after = native_attribute(&emulator, name, "VisibilityTimeout").await;
     assert_eq!(
         after, before,
@@ -408,7 +452,7 @@ async fn the_same_request_succeeds_once_the_role_is_granted_the_call() {
 
     let case = "the create before the grant";
     let denied = terminal_event(&emulator, case, "CreateResource", request.clone()).await;
-    assert_denied(case, &denied, "sqs:CreateQueue");
+    assert_denied(case, &denied, CREATE_OPERATION, "sqs:CreateQueue");
     assert!(
         !Owning::Sqs.holds(&emulator, name).await,
         "case {case:?}: the refused create must write nothing, and must not fall back to the \
