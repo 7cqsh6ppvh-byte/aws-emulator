@@ -15,6 +15,9 @@
 //!   [`TAG_KEYS_KEY`];
 //! * the tags the ADDRESSED secret carries populate [`RESOURCE_TAG_PREFIX`]`<key>` and this
 //!   service's own spelling of that family, [`SERVICE_RESOURCE_TAG_PREFIX`]`<key>`;
+//! * the tags the CALLING principal holds populate [`PRINCIPAL_TAG_PREFIX`]`<key>`, which is
+//!   both the family an attribute-based statement compares and the one the policy variable
+//!   `${aws:PrincipalTag/<key>}` takes its text from;
 //! * every other key is one request member's value, under the name this service publishes
 //!   it as.
 //!
@@ -63,6 +66,17 @@ pub const PRINCIPAL_ARN_KEY: &str = "aws:PrincipalArn";
 /// The global condition key naming that principal's account: "aws:PrincipalAccount — the
 /// account the principal belongs to" (IAM's global condition keys).
 pub const PRINCIPAL_ACCOUNT_KEY: &str = "aws:PrincipalAccount";
+
+/// The global condition-key family carrying one tag the CALLING principal holds:
+/// "aws:PrincipalTag/tag-key — compares the tag attached to the principal making the
+/// request with the tag that you specify in the policy" (IAM's global condition keys), each
+/// member named after the tag key it carries.
+///
+/// It is the family an attribute-based design is written over, both directly and as the
+/// policy variable `${aws:PrincipalTag/<key>}` the shared evaluation substitutes from this
+/// same context — which is how a statement compares the ADDRESSED secret's tag
+/// ([`RESOURCE_TAG_PREFIX`]) against the caller's own.
+pub const PRINCIPAL_TAG_PREFIX: &str = "aws:PrincipalTag/";
 
 /// The global condition key naming the CLASS of the credential the request was signed with —
 /// the workspace's one spelling of it
@@ -272,6 +286,31 @@ impl Conditions {
             self.publish(PRINCIPAL_ACCOUNT_KEY);
             self.values
                 .push((PRINCIPAL_ACCOUNT_KEY.to_string(), account.to_string()));
+        }
+    }
+
+    /// Add the tags the CALLING principal holds: one pair of the principal-tag family per
+    /// tag, under the key it carries.
+    ///
+    /// Called by the authorization gate once it has resolved the caller, so a statement
+    /// written over the caller's own attributes — directly, or through the policy variable
+    /// `${aws:PrincipalTag/<key>}` the shared evaluation substitutes from this context — is
+    /// decided rather than left undecided. That is what makes an attribute-based design
+    /// work: one statement comparing the addressed secret's tag against the caller's own
+    /// serves the secrets whose tag matches and refuses the rest.
+    ///
+    /// `known` says whether this gate knows the WHOLE set — a credential whose tags it
+    /// resolved — which is what publishes the family and so lets a clause over a tag key the
+    /// principal does NOT hold be decided as absent. A caller whose tags it could not
+    /// resolve publishes nothing, leaving such a clause to the shared evaluator's
+    /// fail-closed reading.
+    pub fn add_principal_tags(&mut self, tags: &[(String, String)], known: bool) {
+        if known {
+            self.publish(PRINCIPAL_TAG_PREFIX);
+        }
+        for (key, value) in tags {
+            self.values
+                .push((format!("{PRINCIPAL_TAG_PREFIX}{key}"), value.clone()));
         }
     }
 

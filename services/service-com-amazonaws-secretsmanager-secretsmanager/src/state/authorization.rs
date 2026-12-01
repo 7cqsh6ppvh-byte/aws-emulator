@@ -89,10 +89,15 @@
 //! never allowed to learn anything about.
 //!
 //! The condition keys the request and the addressed secret populate TRAVEL with the request
-//! handed to the shared evaluation ([`crate::state::condition_keys`]), so a statement
+//! handed to the shared evaluation ([`crate::state::condition_keys`]), together with the
+//! keys the CALLER populates — the principal it speaks for, the class of its credential and
+//! the tags that principal holds — so a statement
 //! qualified by one of them is decided rather than left undecided: a conditioned `Allow`
 //! permits exactly the requests that satisfy it, and a conditioned `Deny` refuses exactly
-//! those. A clause over a key this service does not model is still undecided, where that
+//! those. A policy variable naming one of those keys takes the same values, which is what an
+//! attribute-based statement comparing the addressed secret's tag against the caller's own
+//! is written with. A clause over a key this service does not model is still undecided,
+//! where that
 //! evaluation's fail-closed reading takes over — such a statement never grants and never
 //! stops denying.
 //!
@@ -141,6 +146,10 @@ use crate::state::condition_keys::Conditions;
 /// The resource an action that is not resource-scoped is judged against, as IAM writes it
 /// for such a request.
 pub const ANY_RESOURCE: &str = "*";
+
+/// One tag an IAM identity carries, as that service's own store holds it: the shape the
+/// tags of a role and of a user are read out of ([`Caller::principal_tags`]).
+type IamTag = ::service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Tag;
 
 /// What a refusal names as the principal of a request whose session credential has already
 /// expired: that credential speaks for nobody, and the key it presented is not quoted back.
@@ -255,6 +264,11 @@ fn decide<Eng: Send + Sync + 'static>(
     if !caller.principals.is_empty() {
         conditions.add_caller(&caller.identity_arn, caller.principal_type);
     }
+    // The tags the calling principal HOLDS travel with the request too: they are what an
+    // attribute-based statement compares, directly or as the policy variable the shared
+    // evaluation substitutes from this context, so a grant written over the caller's own
+    // attributes decides the call instead of staying undecided.
+    conditions.add_principal_tags(&caller.principal_tags, caller.principal_tags_known);
     let conditions = &conditions;
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element is matched against; an identity-based document states no such
@@ -591,6 +605,26 @@ struct Caller {
     /// calling principal's type answers with. `None` for a credential that speaks for
     /// nobody, whose key is then not populated at all.
     principal_type: Option<&'static str>,
+    /// The tags the calling PRINCIPAL holds, as `(key, value)` pairs: the values the global
+    /// condition-key family naming them
+    /// ([`crate::state::condition_keys::PRINCIPAL_TAG_PREFIX`]) answers with for a request
+    /// this credential signs.
+    ///
+    /// A request a role session signs is made by a principal that holds two sets: the
+    /// session tags its mint attached — "you can … use … session tags … to control access to
+    /// resources" (`AssumeRoleRequest$Tags`, the STS model) — and the tags the IAM identity
+    /// behind it carries. A session tag is the more specific of the two, so where both name
+    /// one tag the session's value is the one in force, and the tag keys are compared
+    /// without case, since a principal's "tag key–value pairs are not case sensitive, but
+    /// case is preserved" (the same member) — read through IAM's own comparison
+    /// ([`iam_store::TagListTarget::Principal`]), so this gate reads a principal's tag key
+    /// exactly as the store that holds it does.
+    principal_tags: Vec<(String, String)>,
+    /// Set when this gate resolved the WHOLE set above — a session this emulator's STS
+    /// registry minted, or an identity whose record the IAM store holds — which is what lets
+    /// a clause over a tag key the principal does NOT hold be decided as absent rather than
+    /// left undecided.
+    principal_tags_known: bool,
     /// Set when this request presents the account's own published credential, which holds
     /// no IAM policies (see the module docs).
     account_credential: bool,
@@ -623,6 +657,27 @@ impl Caller {
         }
         self.boundary = store.permissions_boundary_document(identity_arn);
     }
+
+    /// Add the tags the IAM identity behind this caller carries, `tags`, to the ones its
+    /// mint attached to the session.
+    ///
+    /// A tag the SESSION already carries under the same key stays, because it is the more
+    /// specific of the two; WHEN two keys are one key is IAM's own comparison for a
+    /// principal's tags. Calling this at all records that the whole set is known, since the
+    /// identity's record carries every tag it holds (see [`Caller::principal_tags`]).
+    fn add_identity_tags(&mut self, tags: &[IamTag]) {
+        self.principal_tags_known = true;
+        for tag in tags {
+            let already_held = self
+                .principal_tags
+                .iter()
+                .any(|(key, _)| iam_store::TagListTarget::Principal.same_tag_key(key, &tag.key));
+            if !already_held {
+                self.principal_tags
+                    .push((tag.key.clone(), tag.value.clone()));
+            }
+        }
+    }
 }
 
 /// The principal this request speaks for, with the identity-based policies in force on it.
@@ -654,6 +709,11 @@ fn caller<Eng: Send + Sync + 'static>(
                 caller.identity,
                 caller.role_arn,
                 caller.session_policies,
+                // The session tags the mint attached, and whether this registry minted the
+                // credential at all: it holds the record, so the tags of a session it minted
+                // are known in full and a long-term key's are not a session's to begin with.
+                caller.tags,
+                caller.kind.is_some(),
             )
         }),
         // No STS store on this engine: the only identity a request can present is the
@@ -665,9 +725,19 @@ fn caller<Eng: Send + Sync + 'static>(
             sts_store::ambient_identity(),
             None,
             sts_store::SessionPolicies::default(),
+            Vec::new(),
+            false,
         )),
     };
-    let (principal_type, policies_arn, identity, session_role_arn, session_policies) = match resolved
+    let (
+        principal_type,
+        policies_arn,
+        identity,
+        session_role_arn,
+        session_policies,
+        session_tags,
+        session_tags_known,
+    ) = match resolved
     {
         Ok(resolved) => resolved,
         // The session credential has expired, so it speaks for nobody: no documents, no
@@ -685,6 +755,8 @@ fn caller<Eng: Send + Sync + 'static>(
                 boundary: None,
                 scope: sts_store::ScopingPolicies::default(),
                 principal_type: None,
+                principal_tags: Vec::new(),
+                principal_tags_known: false,
                 account_credential: false,
                 unreadable_attachment: false,
             };
@@ -710,6 +782,10 @@ fn caller<Eng: Send + Sync + 'static>(
         // policy counts at the version in force NOW.
         scope: sts_store::session_scoping_documents(None, &session_policies),
         principal_type: Some(principal_type),
+        // The tags the mint attached; the ones the IAM identity behind the credential
+        // carries are added below, where that identity's record is read.
+        principal_tags: session_tags,
+        principal_tags_known: session_tags_known,
         unreadable_attachment: false,
     };
     let Some(iam) = iam_store::service_state(engine) else {
@@ -736,6 +812,10 @@ fn caller<Eng: Send + Sync + 'static>(
             caller.arn = user.arn.clone();
             caller.identity_arn = user.arn.clone();
             caller.principals = vec![user.arn.clone()];
+            // The tags that user carries are the principal's own, and its record holds
+            // every one of them.
+            let tags = user.tags.clone();
+            caller.add_identity_tags(tags.as_deref().unwrap_or_default());
         }
     }
     if let Some(role_name) = ::service_common::iam_role::assumed_role_session_role_name(&caller.arn)
@@ -749,11 +829,24 @@ fn caller<Eng: Send + Sync + 'static>(
             // statement names the role by, and so the one the principal condition key
             // answers with for a session of it.
             caller.identity_arn = held.arn.clone();
-            caller.read_policies_of(&store, &held.arn.clone());
+            let arn = held.arn.clone();
+            // The role's own tags are the principal's too, beside the session tags the mint
+            // attached (see [`Caller::principal_tags`]).
+            let tags = held.tags.clone();
+            caller.add_identity_tags(tags.as_deref().unwrap_or_default());
+            caller.read_policies_of(&store, &arn);
         }
-    } else if ::service_common::iam_role::user_name(&caller.arn).is_some() {
-        // An IAM user's permissions are its own, under the ARN it was resolved by.
+    } else if let Some(user_name) = ::service_common::iam_role::user_name(&caller.arn) {
+        // An IAM user's permissions are its own, under the ARN it was resolved by, and so
+        // are its tags.
         let user_arn = caller.arn.clone();
+        if let Some(tags) = store
+            .users
+            .get(&iam_store::name_key(user_name))
+            .map(|held| held.tags.clone())
+        {
+            caller.add_identity_tags(tags.as_deref().unwrap_or_default());
+        }
         caller.read_policies_of(&store, &user_arn);
     } else if policies_arn != caller.arn {
         // The identity whose documents are in force is NOT the principal the credential
