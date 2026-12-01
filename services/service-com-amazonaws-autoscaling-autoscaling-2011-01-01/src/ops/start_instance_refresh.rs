@@ -283,6 +283,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(refusal);
             }
+            // And every network interface that version declares has to state the device index it
+            // is attached at, exactly as it must when a group is created or updated
+            // ([`crate::state::group_configuration::launch_template_device_index_error`]).
+            if let Some(refusal) =
+                crate::state::group_configuration::launch_template_device_index_error(
+                    &*self.engine,
+                    desired.launch_template.as_ref(),
+                    desired.mixed_instances_policy.as_ref(),
+                )
+            {
+                return Err(refusal);
+            }
             // And the key pair it names has to be one the account holds, exactly as it must
             // when a group is created or updated
             // ([`crate::state::group_configuration::unresolvable_key_pair_error`]).

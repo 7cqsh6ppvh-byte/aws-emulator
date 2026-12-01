@@ -484,6 +484,71 @@ pub fn launch_template_interface_groups_error<Eng: Send + Sync + 'static, E>(
         })
 }
 
+/// The preamble Amazon EC2 Auto Scaling opens a refusal of a launch template whose parameters
+/// this service cannot USE with.
+///
+/// A different preamble from [`INVALID_LAUNCH_TEMPLATE`] because it is a different verdict: the
+/// parameters are ones Amazon EC2 accepts and stores, and a launch made against that service
+/// directly could use them — they are only unusable for the group this request would configure,
+/// whose instances this service launches on the caller's behalf.
+const INCOMPATIBLE_LAUNCH_TEMPLATE: &str = "Incompatible launch template:";
+
+/// The detail that preamble carries for a declared network interface stating no device index.
+///
+/// "The device index for the network interface attachment. The primary network interface has a
+/// device index of 0. Each network interface is of type `interface`, you must specify a device
+/// index" (`LaunchTemplateInstanceNetworkInterfaceSpecificationRequest$DeviceIndex`): the index
+/// is the POSITION the interface is attached at, so an entry stating none names no attachment
+/// and nothing says which of the entries is the instance's primary interface. Entirely fixed
+/// text, naming no value of the request and no member of the group.
+const INTERFACE_WITHOUT_DEVICE_INDEX: &str = "Each network interface requires a device index.";
+
+/// The refusal for a launch source whose launch-template version declares a network interface
+/// stating no device index, or `None` when every interface every version it names declares
+/// states one.
+///
+/// Amazon EC2 Auto Scaling reads the version a group would launch from when the group is
+/// configured, and the interfaces that version declares are the ones the instances it launches
+/// are given: an entry carrying no device index names no position to attach at, so this service
+/// could not launch the group's capacity from it and the request is refused instead of leaving
+/// the group pointed at parameters no scale-out can use. The code is the one this service
+/// answers a request whose members are each well-formed but whose referenced launch source
+/// cannot serve the group with ([`Scaffolded::invalid_query_parameter`]), the same code a
+/// version stating its security groups outside its interface is answered
+/// ([`launch_template_interface_groups_error`]).
+///
+/// A version declaring NO interface at all states nothing to refuse: such a launch is given the
+/// single primary interface the launching service creates for it.
+///
+/// Asked of every specification the launch source carries, for the reason
+/// [`launch_template_identity_error`] reads them all. `None` covers a version the account does
+/// not hold — a reference that resolves to nothing is [`unresolvable_launch_template_error`]'s
+/// refusal, and is read first — and an engine carrying no Amazon EC2 store: a refusal has to be
+/// grounded in launch parameters the account's Amazon EC2 state answered with, never assumed.
+pub fn launch_template_device_index_error<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    launch_template: Option<&LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Option<Scaffolded<E>> {
+    super::ec2_instances::specifications(launch_template, mixed_instances_policy)
+        .into_iter()
+        .filter_map(|specification| {
+            super::ec2_instances::launch_template_data(engine, specification)
+        })
+        .any(|data| {
+            data.network_interfaces
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|interface| interface.device_index.is_none())
+        })
+        .then(|| {
+            Scaffolded::invalid_query_parameter(format!(
+                "{INCOMPATIBLE_LAUNCH_TEMPLATE} {INTERFACE_WITHOUT_DEVICE_INDEX}"
+            ))
+        })
+}
+
 /// What Amazon EC2 Auto Scaling answers a launch source whose launch-template version names a
 /// key pair the account does not hold, or `None` when every version it names a key pair of the
 /// account's own — and `None` for a reference whose sentence the owning service no longer

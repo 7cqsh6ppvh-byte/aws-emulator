@@ -790,6 +790,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(refusal);
         }
+        // And every network interface that version declares has to state the device index it is
+        // attached at: an entry stating none names no position for this service to attach it at,
+        // so the group could launch nothing
+        // ([`crate::state::group_configuration::launch_template_device_index_error`]).
+        if let Some(refusal) = crate::state::group_configuration::launch_template_device_index_error(
+            &*self.engine,
+            input.launch_template.as_ref(),
+            input.mixed_instances_policy.as_ref(),
+        ) {
+            return Err(refusal);
+        }
         // And the key pair it names has to be one the account holds: a launch into a key pair
         // Amazon EC2 does not have places nothing
         // ([`crate::state::group_configuration::unresolvable_key_pair_error`]).
