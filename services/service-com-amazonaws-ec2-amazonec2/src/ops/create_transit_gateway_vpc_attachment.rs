@@ -225,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // inside a VPC. A subnet named twice asks for ONE address in it, so the list is
         // reduced to the subnets it names, in the order it names them.
         let mut subnet_ids: Vec<String> = Vec::with_capacity(input.subnet_ids.len());
-        let mut zones: Vec<(String, String)> = Vec::with_capacity(input.subnet_ids.len());
+        let mut zones: Vec<String> = Vec::with_capacity(input.subnet_ids.len());
         for subnet_id in &input.subnet_ids {
             // A subnet id the store holds NO subnet under and one that names a subnet of
             // ANOTHER VPC are two different facts about the request, and this operation words
@@ -243,12 +243,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             let zone = subnet.availability_zone.clone().unwrap_or_default();
-            if let Some((_, held)) = zones.iter().find(|(named_zone, _)| *named_zone == zone) {
-                return Err(state::duplicate_transit_gateway_attachment_subnet_zone(
-                    held, subnet_id, &zone,
-                ));
+            if zones.contains(&zone) {
+                return Err(state::duplicate_transit_gateway_attachment_subnet_zone());
             }
-            zones.push((zone, subnet_id.clone()));
+            zones.push(zone);
             subnet_ids.push(subnet_id.clone());
         }
 

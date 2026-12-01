@@ -783,13 +783,8 @@ async fn the_modification_refuses_what_it_cannot_apply() {
         ],
         status: 400,
         code: DUPLICATE_SUBNETS_IN_SAME_ZONE.to_string(),
-        message: format!(
-            "The subnets {held} and {requested} are both in the Availability Zone {zone}; you \
-             can specify only one subnet per Availability Zone",
-            held = fixture.subnet(0),
-            requested = fixture.crowded_subnet,
-            zone = ZONES[0],
-        ),
+        // Fixed text throughout: this refusal names neither the zone nor either subnet.
+        message: ec2::state::DUPLICATE_SUBNETS_IN_SAME_ZONE_MESSAGE.to_string(),
     });
 
     // A subnet the attachment does not carry has no address in it to give back.

@@ -338,7 +338,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .find(|name| !stored_names.contains(name.as_str()))
             {
-                return Err(crate::state::invalid_group_not_found(unknown));
+                // A NAME is looked up in the account's DEFAULT VPC — "[Default VPC] The
+                // names of the security groups" (`$GroupNames`) — so the refusal names that
+                // VPC: it is what tells the caller which network the lookup was made in.
+                let default_vpc_id = store.default_vpc_id(&region);
+                return Err(crate::state::invalid_group_name_not_found(
+                    unknown,
+                    default_vpc_id.as_deref(),
+                ));
             }
         }
 

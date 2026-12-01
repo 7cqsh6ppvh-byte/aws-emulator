@@ -2885,14 +2885,15 @@ pub fn associate_transit_gateway_route_table<E>(
 
     // One attachment, at most one route table — so a second association is refused and
     // nothing is written, which is how the first association stays observable to a later
-    // caller.
-    if let Some(held) = store.transit_gateway_route_table_association_of_attachment(
-        transit_gateway_attachment_id,
-    ) {
+    // caller. The sentence names the ATTACHMENT only: which table already holds it is not
+    // part of what EC2 discloses here, so the refusal carries no route table id.
+    if store
+        .transit_gateway_route_table_association_of_attachment(transit_gateway_attachment_id)
+        .is_some()
+    {
         return Err(resource_already_associated(format!(
-            "The transit gateway attachment '{transit_gateway_attachment_id}' is already \
-             associated with the transit gateway route table '{holder}'",
-            holder = held.transit_gateway_route_table_id,
+            "Transit Gateway Attachment {transit_gateway_attachment_id} is already associated \
+             to a route table."
         )));
     }
 

@@ -490,11 +490,10 @@ async fn an_afi_id_and_an_attribute_are_resolved_in_one_order() {
 
     // The wording is the ANSWERING OPERATION's own, and it names the id the REQUEST carried:
     // this describe REPORTS on the id it was given, so a hand-written id the account holds no
-    // AFI under draws EC2's common missing-id sentence naming the `fpga-image` resource type;
-    // the delete reads the SHORT id form, whose eight hexadecimal digits are the identifier
-    // itself, and answers the AFI kind's own not-found sentence for one the account holds no
-    // AFI under, while a hand-written LONG-form value is one neither the delete nor the reset
-    // can decode.
+    // AFI under draws EC2's common missing-id sentence naming the `fpga-image` resource type,
+    // while the reset and the delete word the same cause with the AFI kind's own not-found
+    // sentence — the delete for the SHORT id form, whose eight hexadecimal digits are the
+    // identifier itself, and the reset for every value inside the published form.
     let short_unknown = "afi-12345678";
     let resolver_rows: [(&str, Params, String); 3] = [
         (
@@ -511,7 +510,7 @@ async fn an_afi_id_and_an_attribute_are_resolved_in_one_order() {
                 p("FpgaImageId", UNKNOWN_FPGA_IMAGE_ID),
                 p("Attribute", "loadPermission"),
             ],
-            format!("Image ID '{UNKNOWN_FPGA_IMAGE_ID}' is invalid."),
+            format!("Image ID '{UNKNOWN_FPGA_IMAGE_ID}' not found."),
         ),
         (
             "DeleteFpgaImage",

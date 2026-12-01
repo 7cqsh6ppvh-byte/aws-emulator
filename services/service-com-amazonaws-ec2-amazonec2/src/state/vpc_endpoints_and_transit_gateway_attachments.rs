@@ -3688,29 +3688,28 @@ pub fn transit_gateway_subnet_deleted_or_absent<E>(subnet_id: &str) -> Scaffolde
 
 /// Refuse a request that would leave one VPC attachment with two subnets of one Availability
 /// Zone: HTTP 400 [`DUPLICATE_SUBNETS_IN_SAME_ZONE`], the code EC2 answers a second subnet of a
-/// zone with, naming the zone and both subnets.
+/// zone with.
 ///
-/// Worded here rather than by [`duplicate_subnets_in_same_zone`], whose sentence is the VPC
-/// endpoint's own: a VPC attachment "uses one IP address from each specified subnet" and takes
-/// "only one subnet per Availability Zone"
+/// The message is ENTIRELY fixed text, with no variable part: it states the condition and
+/// names neither the zone nor either subnet, so nothing a caller sent is interpolated into
+/// it. Worded here rather than by [`duplicate_subnets_in_same_zone`], whose sentence is the
+/// VPC endpoint's own: a VPC attachment "uses one IP address from each specified subnet" and
+/// takes "only one subnet per Availability Zone"
 /// (`CreateTransitGatewayVpcAttachmentRequest$SubnetIds`,
-/// `ModifyTransitGatewayVpcAttachmentRequest$AddSubnetIds`), so this refusal names the zone the
-/// two subnets share. One definition for the create and the modification alike, which hold the
-/// attachment's subnet set to the same rule.
-pub fn duplicate_transit_gateway_attachment_subnet_zone<E>(
-    held: &str,
-    requested: &str,
-    availability_zone: &str,
-) -> Scaffolded<E> {
+/// `ModifyTransitGatewayVpcAttachmentRequest$AddSubnetIds`). One definition for the create
+/// and the modification alike, which hold the attachment's subnet set to the same rule.
+pub fn duplicate_transit_gateway_attachment_subnet_zone<E>() -> Scaffolded<E> {
     Scaffolded::service_error(
         DUPLICATE_SUBNETS_IN_SAME_ZONE,
         400,
-        format!(
-            "The subnets {held} and {requested} are both in the Availability Zone \
-             {availability_zone}; you can specify only one subnet per Availability Zone"
-        ),
+        DUPLICATE_SUBNETS_IN_SAME_ZONE_MESSAGE,
     )
 }
+
+/// The sentence EC2 refuses two subnets of one Availability Zone on one transit gateway VPC
+/// attachment with: fixed text throughout, which is why it is a constant rather than
+/// something [`duplicate_transit_gateway_attachment_subnet_zone`] composes.
+pub const DUPLICATE_SUBNETS_IN_SAME_ZONE_MESSAGE: &str = "Duplicate Subnets for same AZ";
 
 /// What `ModifyTransitGatewayVpcAttachment` asks of one stored VPC attachment: the subnets the
 /// request adds and removes, and the option members it carries — each absent when the request

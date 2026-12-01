@@ -793,6 +793,33 @@ pub fn fpga_image_attribute_id_not_found<E>(fpga_image_id: &str) -> Scaffolded<E
     )
 }
 
+/// Refuse an AFI id the request named that is not an AFI id at all, in EC2's COMMON
+/// malformed-id sentence: HTTP 400 `InvalidFpgaImageID.Malformed`,
+/// `The fpga-image ID '<id>' is malformed`.
+///
+/// Which sentence an operation words this cause with is a fact of that OPERATION, recorded by
+/// its caller, exactly as it is for an AFI an id names nothing for
+/// ([`invalid_fpga_image_id_not_found`] against [`fpga_image_attribute_id_not_found`]):
+/// `ResetFpgaImageAttribute` is recorded answering EC2's common malformed-id template —
+/// the fixed `The `, ` ID '` and `' is malformed` around the `fpga-image` resource type
+/// ([`FPGA_IMAGE_TAGGABLE_RESOURCE`], the one spelling of that type in this crate) — where
+/// the operations that act on the AFI as a WHOLE are recorded answering the id kind's own
+/// [`invalid_fpga_image_id_malformed`]. So the sentence belongs to the operation that answers
+/// it rather than to the id kind, and neither reader is worded from the other's recording.
+///
+/// Only the id is variable, and it is the one the REQUEST carried, bounded by
+/// [`echoed_resource_id`] the way every refusal that echoes a caller-chosen id is.
+pub fn fpga_image_attribute_id_malformed<E>(fpga_image_id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_FPGA_IMAGE_ID_MALFORMED,
+        400,
+        format!(
+            "The {FPGA_IMAGE_TAGGABLE_RESOURCE} ID '{}' is malformed",
+            echoed_resource_id(fpga_image_id),
+        ),
+    )
+}
+
 /// Refuse an AFI id the request named that is not an AFI id at all: HTTP 400
 /// `InvalidFpgaImageID.Malformed`, which EC2 answers BEFORE it looks the id up.
 ///

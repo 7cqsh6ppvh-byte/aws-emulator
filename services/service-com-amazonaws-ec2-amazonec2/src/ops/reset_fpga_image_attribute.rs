@@ -7,8 +7,9 @@
 //!
 //! "You can only reset the load permission attribute": a request naming any other attribute
 //! is refused, and so is one naming none, since there is nothing to reset without it. The
-//! refusals keep the same order as every other FPGA-image operation: a malformed id
-//! (`InvalidFpgaImageID.Malformed`), then `DryRun` (`DryRunOperation`), then an id the
+//! refusals keep the same order as every other FPGA-image operation: a value outside the
+//! published AFI id form (`InvalidFpgaImageID.Malformed`, worded with EC2's common
+//! malformed-id sentence), then `DryRun` (`DryRunOperation`), then an id of that form the
 //! account holds no AFI for (`InvalidFpgaImageID.NotFound`).
 //!
 //! ## Shape of an operation
@@ -137,16 +138,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         use crate::scaffolded::Scaffolded;
         use crate::state::{
-            dry_run_operation, fpga_image_id_is_well_formed, invalid_fpga_image_id_malformed,
-            invalid_fpga_image_id_not_found, require_service_state, FPGA_IMAGE_ID_PREFIX,
+            dry_run_operation, fpga_image_attribute_id_malformed, fpga_image_id_is_well_formed,
+            invalid_fpga_image_id_not_found, require_service_state,
         };
 
         // An AFI carries no Region member of its own, so nothing here depends on the Region
         // the request was signed for.
         let _ = ctx;
 
+        // The sentence this operation words an unreadable id with is its own — EC2's common
+        // malformed-id template, naming the `fpga-image` resource type — rather than the one
+        // the operations that act on the AFI as a whole answer
+        // ([`crate::state::fpga_image_attribute_id_malformed`] holds that reading).
         if !fpga_image_id_is_well_formed(&input.fpga_image_id) {
-            return Err(invalid_fpga_image_id_malformed(&input.fpga_image_id));
+            return Err(fpga_image_attribute_id_malformed(&input.fpga_image_id));
         }
 
         // "You can only reset the load permission attribute" (`ResetFpgaImageAttribute`).
@@ -168,20 +173,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
-        // This reset ACTS on one named AFI, so it decodes the id before it resolves anything
-        // — EC2's long id form is an obfuscated identifier the service decodes ahead of the
-        // lookup — and a value no issue of this kind ever produced is refused as malformed
-        // rather than reported as an AFI that is not there. The ids this service has issued
-        // are the long-form values its mint has counted
-        // ([`crate::state::ComAmazonawsEc2Amazonec2State::id_was_issued`]), which is this
-        // operation's own recorded reading: `DeleteFpgaImage`, recorded answering NOT FOUND
-        // for an unassigned SHORT-form id, reads the wider
-        // [`crate::state::fpga_image_id_is_readable`] instead, so which reading applies is a
-        // fact of the operation. The wider check above has already refused everything outside
-        // the printed id form.
-        if !store.id_was_issued(FPGA_IMAGE_ID_PREFIX, &input.fpga_image_id) {
-            return Err(invalid_fpga_image_id_malformed(&input.fpga_image_id));
-        }
+        // This reset reads the id by its published FORM and nothing more: a value inside that
+        // form is looked up, so one the account holds no AFI under is reported as the AFI that
+        // is missing rather than as an id the service could not read — the order every
+        // FPGA-image operation answers, and the one recorded for this one. `DeleteFpgaImage`
+        // decodes EC2's obfuscated long id form before it resolves anything
+        // ([`crate::state::fpga_image_id_is_readable`]), so which reading applies is a fact of
+        // the operation.
         let Some(record) = store.fpga_images.get_mut(&input.fpga_image_id) else {
             return Err(invalid_fpga_image_id_not_found(&input.fpga_image_id));
         };

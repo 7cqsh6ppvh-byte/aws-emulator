@@ -48,7 +48,7 @@ use ec2::state::{
     EXPORT_TASK_STATE_CANCELLED, EXPORT_TASK_STATE_CANCELLING, EXPORT_TASK_STATE_COMPLETED,
     FPGA_IMAGE_GLOBAL_ID_PREFIX, FPGA_IMAGE_ID_PREFIX, FpgaImageRecord,
     IMAGE_USAGE_REPORT_ID_PREFIX, ImageSpec, TRANSITION_DELAY, fpga_image_id_is_short_form,
-    fpga_image_payload_bytes,
+    fpga_image_id_is_well_formed, fpga_image_payload_bytes,
     MAX_S3_BUCKET_NAME_CHARS, MIN_S3_BUCKET_NAME_CHARS, RECYCLE_BIN_PAGE_SIZE_RANGE,
     VOLUME_ATTACHMENT_STATE_ATTACHED, VOLUME_ATTACHMENT_STATE_DETACHING, VOLUME_STATE_AVAILABLE,
     VOLUME_STATE_DELETED, VOLUME_STATE_IN_USE, WATERMARK_NAME_PUNCTUATION, ExportTaskRecord,
@@ -340,16 +340,16 @@ async fn dry_run_is_answered_before_any_resource_is_resolved() {
 
 /// An AFI id a request names is read before it is looked up, so a value that is no AFI id at
 /// all is answered as malformed by every operation that acts on one named AFI — while the
-/// operation that RESOLVES the id it read (the delete) answers a value of the published form
-/// the account holds no AFI under as not found instead.
+/// operations that RESOLVE the id they read (the reset, and the delete for the short form)
+/// answer a value of the published form the account holds no AFI under as not found instead.
 #[tokio::test]
 async fn an_fpga_image_id_is_resolved_malformed_before_not_found() {
     let (router, _engine) = emulator();
 
     // `(case, the id, the code it is answered with)`: the ids differ along prefix, suffix
-    // length and alphabet. The code each row carries is the one the operation that DECODES the
-    // identifier (the reset) answers; the delete reads the id by the form this kind publishes,
-    // so the rows inside that form are its not-found refusal ([`expected_fpga_image_code`]).
+    // length and alphabet. The code each row carries is the one a value OUTSIDE the published
+    // id form earns; the rows inside that form are each operation's own refusal for an id it
+    // resolves ([`expected_fpga_image_code`]).
     let id_rows: [(&str, &str, &str); 9] = [
         (
             "the long id form, which nothing was ever issued under",
@@ -411,24 +411,29 @@ async fn an_fpga_image_id_is_resolved_malformed_before_not_found() {
     }
 }
 
-/// The code `action` answers for `fpga_image_id`, given the `decoded` code the operation that
-/// decodes the LONG identifier answers.
+/// The code `action` answers for `fpga_image_id`, given the `malformed` code a value outside
+/// the published id form earns.
 ///
-/// Both operations decode EC2's obfuscated long id form before any lookup, so a long-form
-/// value no issue of this kind ever produced is unreadable to both. What separates them is the
-/// SHORT form — `afi-` and eight hexadecimal digits, the all-zero placeholder excepted — whose
-/// digits ARE the identifier: the delete reads such a value and reports an AFI the account
-/// does not have, where the reset reads only issued long-form identifiers.
+/// The DELETE decodes EC2's obfuscated long id form before any lookup, so a long-form value no
+/// issue of this kind ever produced is unreadable to it, while the SHORT form — `afi-` and
+/// eight hexadecimal digits, the all-zero placeholder excepted — whose digits ARE the
+/// identifier, reaches its lookup and reports an AFI the account does not have. The RESET
+/// reads the id by its published form alone, so every value inside that form reaches its
+/// lookup.
 fn expected_fpga_image_code<'code>(
     action: &str,
     fpga_image_id: &str,
-    decoded: &'code str,
+    malformed: &'code str,
 ) -> &'code str {
     let short_form = fpga_image_id_is_short_form(fpga_image_id);
+    let inside_the_form = short_form || fpga_image_id_is_well_formed(fpga_image_id);
     if action == "DeleteFpgaImage" && short_form {
         return "InvalidFpgaImageID.NotFound";
     }
-    decoded
+    if action == "ResetFpgaImageAttribute" && inside_the_form {
+        return "InvalidFpgaImageID.NotFound";
+    }
+    malformed
 }
 
 /// An AFI round-trips through the operations that change it: a reset clears the load

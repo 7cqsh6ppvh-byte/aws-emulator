@@ -444,10 +444,10 @@ async fn a_refused_create_persists_nothing_however_the_request_is_shaped() {
         );
     }
 
-    // Nothing was minted, so nothing can be reached: the operation that reads the SHORT id
-    // form — eight hexadecimal digits with no obfuscation to decode — answers the id as an
-    // AFI the account does not have, and the one that DECODES the long identifier answers a
-    // hand-written long-form value as one it cannot read.
+    // Nothing was minted, so nothing can be reached: both operations answer the id as an AFI
+    // the account does not have — the delete for the SHORT id form, eight hexadecimal digits
+    // with no obfuscation to decode, and the attribute reset for every value inside the
+    // published form.
     for (action, params, expected_code) in [
         (
             "DeleteFpgaImage",
@@ -460,7 +460,7 @@ async fn a_refused_create_persists_nothing_however_the_request_is_shaped() {
                 p("FpgaImageId", "afi-0123456789abcdef0"),
                 p("Attribute", "loadPermission"),
             ],
-            "InvalidFpgaImageID.Malformed",
+            "InvalidFpgaImageID.NotFound",
         ),
     ] {
         let (status, body) = op(&router, action, &params).await;

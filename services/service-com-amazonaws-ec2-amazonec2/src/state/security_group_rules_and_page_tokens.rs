@@ -2069,12 +2069,15 @@ pub fn resolve_security_group_id<E>(
             // The Region's ambient default network is the account's whatever it has
             // created, so it is materialised before a name is resolved in that VPC.
             store.ensure_default_network(region);
-            let default_vpc = store
-                .default_vpc_id(region)
-                .ok_or_else(|| invalid_group_not_found(group_name))?;
+            // A name that resolves to nothing is reported against the VPC it was looked up
+            // IN, which is the default one; a Region whose default VPC is gone has none to
+            // name, which the refusal reads for itself.
+            let Some(default_vpc) = store.default_vpc_id(region) else {
+                return Err(invalid_group_name_not_found(group_name, None));
+            };
             store
                 .security_group_id_for_name(&default_vpc, group_name)
-                .ok_or_else(|| invalid_group_not_found(group_name))
+                .ok_or_else(|| invalid_group_name_not_found(group_name, Some(&default_vpc)))
         }
         (Some(group_id), Some(group_name)) => {
             let Some(group) = store.security_groups.get(group_id) else {

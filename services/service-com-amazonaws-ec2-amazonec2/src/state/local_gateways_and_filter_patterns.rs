@@ -1162,6 +1162,44 @@ pub fn invalid_group_not_found<E>(group: &str) -> crate::scaffolded::Scaffolded<
     )
 }
 
+/// Refuse a request that named a security group NAME no group of the account's default VPC
+/// answers to, the way EC2 does: HTTP 400 `InvalidGroup.NotFound`, naming the VPC the name
+/// was looked up in beside the name the request sent.
+///
+/// A NAME is resolved in the DEFAULT VPC — "[Default VPC] The names of the security groups"
+/// (`DescribeSecurityGroupsRequest$GroupNames`), a group's name being unique within its VPC
+/// rather than within the account — so which VPC the lookup was made in is part of what the
+/// caller has to be told: without it a group of the same name in another VPC looks like a
+/// group that is not there. That is the one thing this sentence says beyond
+/// [`invalid_group_not_found`]'s, which an id-shaped lookup answers because an id names at
+/// most one group whatever network it is in.
+///
+/// `default_vpc_id` is `None` only where the account holds no default VPC in the Region at
+/// all: there is then no VPC to name, so the refusal falls back to the plain sentence.
+///
+/// The name is the one the REQUEST sent, cut to the longest a group's name may be
+/// ([`MAX_SECURITY_GROUP_TEXT_CHARS`], "Up to 255 characters in length" —
+/// `CreateSecurityGroupRequest$GroupName`): the member carries no `@length` on the wire, so a
+/// name no group could ever hold cannot grow the refusal it earned, the way every refusal of
+/// this crate that echoes a caller-chosen value bounds its echo.
+pub fn invalid_group_name_not_found<E>(
+    group_name: &str,
+    default_vpc_id: Option<&str>,
+) -> crate::scaffolded::Scaffolded<E> {
+    let Some(vpc_id) = default_vpc_id else {
+        return invalid_group_not_found(group_name);
+    };
+    let echoed: String = group_name
+        .chars()
+        .take(MAX_SECURITY_GROUP_TEXT_CHARS)
+        .collect();
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_GROUP_NOT_FOUND,
+        400,
+        format!("The security group '{echoed}' does not exist in default VPC '{vpc_id}'"),
+    )
+}
+
 /// Refuse a value that is not a security group id at all, the way EC2 does: HTTP 400
 /// `InvalidGroupId.Malformed`.
 ///

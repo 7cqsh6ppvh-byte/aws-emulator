@@ -11,8 +11,8 @@
 //!    answered before anything is looked up, and an id INSIDE that form the account holds no
 //!    AFI under — a fabricated one, and the id of a copy the delete has removed, which rule 3
 //!    drives — is 400 `InvalidFpgaImageID.NotFound` with `Image ID '<id>' not found.`. The
-//!    operations that act on an AFI OF THEIR OWN REGION decode the id instead, so they answer
-//!    the unreadable half for a form nothing was issued under.
+//!    DELETE, which decodes the id instead, answers the unreadable half for a long-form value
+//!    nothing was issued under.
 //! 2. `SourceRegion` HAS TO NAME A REGION of the account's partition — "the Region that
 //!    contains the source AFI" — so a value that names none is refused with
 //!    `InvalidParameterValue` naming the value that is no Region's name.
@@ -277,11 +277,11 @@ async fn an_unresolved_source_is_refused_the_same_way_in_every_region() {
     }
 }
 
-/// The reading is each operation's: the operations that resolve an AFI of the Region they are
-/// called in DECODE the identifier first, so the reset answers every value the mint never
-/// issued as unreadable, while the delete reads the SHORT id form — which carries no
-/// obfuscation to decode — and so answers an unassigned short-form id exactly what the copy
-/// answers it.
+/// The reading is each operation's: the DELETE decodes EC2's obfuscated long identifier before
+/// it resolves anything, so it answers a hand-written long-form value as unreadable, while it
+/// reads the SHORT id form — which carries no obfuscation to decode — and so answers an
+/// unassigned short-form id exactly what the copy answers it. The RESET reads the id by its
+/// published form alone, so every value inside that form reaches its lookup.
 #[tokio::test]
 async fn resolving_an_afi_of_this_region_still_answers_malformed_before_not_found() {
     let (router, _engine) = emulator();
@@ -291,10 +291,10 @@ async fn resolving_an_afi_of_this_region_still_answers_malformed_before_not_foun
         // nothing to decode and such a value reaches the lookup.
         let short_form = fpga_image_id_is_short_form(fpga_image_id);
         for action in ["DeleteFpgaImage", "ResetFpgaImageAttribute"] {
-            let expected_code = if action == "DeleteFpgaImage" && short_form {
-                resolved_code
-            } else {
+            let expected_code = if action == "DeleteFpgaImage" && !short_form {
                 decoded_code
+            } else {
+                resolved_code
             };
             let mut params = vec![p("FpgaImageId", fpga_image_id)];
             if action == "ResetFpgaImageAttribute" {

@@ -7,9 +7,11 @@
 //! The rules under test:
 //!
 //! 1. A value OUTSIDE the form EC2 issues an AFI id in is refused by every one of those
-//!    operations the same way — 400 `InvalidFpgaImageID.Malformed` with the FPGA-image id
-//!    kind's `Image ID '<id>' is invalid.`, naming the value the REQUEST sent — before
-//!    anything is looked up, and nothing is written by the refusal.
+//!    operations with 400 `InvalidFpgaImageID.Malformed` before anything is looked up, in the
+//!    ANSWERING operation's own sentence, naming the value the REQUEST sent: the FPGA-image id
+//!    kind's `Image ID '<id>' is invalid.` from the operations that act on the AFI as a whole,
+//!    and EC2's common malformed-id template naming the `fpga-image` resource type from the
+//!    attribute reset. Nothing is written by the refusal.
 //! 2. A value in the PRINTED id form that this service holds no AFI under is answered by the
 //!    OPERATION's own refusal, because EC2 words a refusal per operation rather than per id
 //!    kind:
@@ -19,13 +21,14 @@
 //!    * `CopyFpgaImage` resolves the id it READ, so an id of the printed
 //!      form it holds no AFI under names a resource that is missing:
 //!      `InvalidFpgaImageID.NotFound` with `Image ID '<id>' not found.`;
-//!    * `ResetFpgaImageAttribute` answers the unreadable-id refusal, and so does
-//!      `DeleteFpgaImage` for the LONG id form:
-//!      EC2's long id form is an obfuscated identifier each decodes before the lookup, so a
-//!      long-form value no issue of this kind ever produced is one they cannot read — the
-//!      reset's `InvalidFpgaImageID.NotFound` is reserved for an identifier this service DID
-//!      issue, which rule 3 drives, while the delete reaches its lookup for the SHORT form,
-//!      whose eight hexadecimal digits ARE the identifier;
+//!    * `DeleteFpgaImage` answers the unreadable-id refusal for the LONG id form:
+//!      EC2's long id form is an obfuscated identifier it decodes before the lookup, so a
+//!      long-form value no issue of this kind ever produced is one it cannot read, while it
+//!      reaches its lookup for the SHORT form, whose eight hexadecimal digits ARE the
+//!      identifier;
+//!    * `ResetFpgaImageAttribute` reads the id by its published FORM alone, so a value inside
+//!      that form the account holds no AFI under is `InvalidFpgaImageID.NotFound` with
+//!      `Image ID '<id>' not found.`;
 //!    * `DescribeFpgaImageAttribute` answers the not-found code with EC2's common missing-id
 //!      sentence instead, naming the `fpga-image` resource type.
 //! 3. The two readings are about the ID and not about the operation's subject: the id of a
@@ -80,10 +83,10 @@ impl Unresolved {
         }
     }
 
-    /// The sentence this answer carries for `fpga_image_id`.
-    fn message(self, fpga_image_id: &str) -> String {
+    /// The sentence this answer carries for `fpga_image_id`, from `action`.
+    fn message(self, action: &str, fpga_image_id: &str) -> String {
         match self {
-            Self::Unreadable => unreadable_message(fpga_image_id),
+            Self::Unreadable => unreadable_message(action, fpga_image_id),
             Self::NotFoundImageId => format!("Image ID '{fpga_image_id}' not found."),
             Self::NotFoundResourceType => {
                 format!("The fpga-image ID '{fpga_image_id}' does not exist")
@@ -92,8 +95,17 @@ impl Unresolved {
     }
 }
 
-/// The sentence every operation answers a value that is no AFI id at all with.
-fn unreadable_message(fpga_image_id: &str) -> String {
+/// The sentence `action` answers a value that is no AFI id at all with.
+///
+/// The wording belongs to the ANSWERING OPERATION, the way a not-found sentence does: the
+/// attribute RESET words this cause with EC2's common malformed-id template — the fixed
+/// `The `, ` ID '` and `' is malformed` around the `fpga-image` resource type, the same
+/// resource word the attribute describe's not-found sentence names — while the operations
+/// that act on the AFI as a WHOLE word it the FPGA-image id kind's own way.
+fn unreadable_message(action: &str, fpga_image_id: &str) -> String {
+    if action == "ResetFpgaImageAttribute" {
+        return format!("The fpga-image ID '{fpga_image_id}' is malformed");
+    }
     format!("Image ID '{fpga_image_id}' is invalid.")
 }
 
@@ -103,7 +115,7 @@ const RESOLVERS: [(&str, Unresolved); 5] = [
     ("CopyFpgaImage", Unresolved::NotFoundImageId),
     ("DescribeFpgaImages", Unresolved::Unreadable),
     ("DeleteFpgaImage", Unresolved::NotFoundImageId),
-    ("ResetFpgaImageAttribute", Unresolved::Unreadable),
+    ("ResetFpgaImageAttribute", Unresolved::NotFoundImageId),
     ("DescribeFpgaImageAttribute", Unresolved::NotFoundResourceType),
 ];
 
@@ -221,8 +233,8 @@ async fn a_value_outside_the_issued_afi_id_form_is_refused_the_same_way_everywhe
     let stored_before = stored_afi_count(&engine);
 
     for (case, fpga_image_id) in unreadable_rows() {
-        let expected_message = unreadable_message(&fpga_image_id);
         for (action, _) in RESOLVERS {
+            let expected_message = unreadable_message(action, &fpga_image_id);
             let params = resolver_params(action, &fpga_image_id);
             let (status, body) = op(&router, action, &params).await;
             assert_eq!(
@@ -261,10 +273,10 @@ async fn a_value_outside_the_issued_afi_id_form_is_refused_the_same_way_everywhe
 }
 
 /// RULE 2: a value in the printed id form that the account holds no AFI under is answered by
-/// the OPERATION's own refusal — the unreadable-id refusal from the ones that judge or decode
-/// the id they were given, and the not-found code with its own sentence from the copy, which
-/// resolves the value it read, from the delete for the short form, and from the attribute
-/// describe.
+/// the OPERATION's own refusal — the unreadable-id refusal from the one that judges the id it
+/// was given and from the delete for the LONG form it decodes, and the not-found code with
+/// each operation's own sentence from the copy, the attribute reset, the delete for the short
+/// form, and the attribute describe.
 #[tokio::test]
 async fn an_unresolved_afi_id_is_answered_by_each_operations_own_refusal() {
     let (router, engine) = emulator();
@@ -295,7 +307,7 @@ async fn an_unresolved_afi_id_is_answered_by_each_operations_own_refusal() {
                 "case {case:?} on {action}: expected the code {expected_code:?}, got \
                  {answered_code:?} in {body}"
             );
-            let expected_message = unresolved.message(&fpga_image_id);
+            let expected_message = unresolved.message(action, &fpga_image_id);
             let message = error_message(&body);
             assert_eq!(
                 message, expected_message,
@@ -366,7 +378,7 @@ async fn a_stored_afi_id_resolves_until_the_delete_removes_it() {
             "case {fpga_image_id:?} on {action} after the delete: expected the code \
              {expected_code:?}, got {answered_code:?} in {body}"
         );
-        let expected_message = unresolved.message(&fpga_image_id);
+        let expected_message = unresolved.message(action, &fpga_image_id);
         let message = error_message(&body);
         assert_eq!(
             message, expected_message,

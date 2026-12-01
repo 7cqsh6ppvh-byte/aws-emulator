@@ -343,7 +343,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // subnet the request adds has to be a subnet of the VPC this attachment attaches — one
         // outside it is not a subnet this attachment can reach — and no two subnets of the set
         // may share a zone, the removals having been applied first.
-        let mut zones: Vec<(String, String)> = Vec::with_capacity(subnets_after.len());
+        let mut zones: Vec<String> = Vec::with_capacity(subnets_after.len());
         for subnet_id in &subnets_after {
             let added = !carried.iter().any(|held| held == subnet_id);
             let Some(subnet) = store.subnets.get(subnet_id) else {
@@ -357,12 +357,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(state::transit_gateway_subnet_deleted_or_absent(subnet_id));
             }
             let zone = subnet.availability_zone.clone().unwrap_or_default();
-            if let Some((_, taken)) = zones.iter().find(|(named_zone, _)| *named_zone == zone) {
-                return Err(state::duplicate_transit_gateway_attachment_subnet_zone(
-                    taken, subnet_id, &zone,
-                ));
+            if zones.contains(&zone) {
+                return Err(state::duplicate_transit_gateway_attachment_subnet_zone());
             }
-            zones.push((zone, subnet_id.clone()));
+            zones.push(zone);
         }
 
         // What this call would leave behind, weighed by the ONE definition of what a modification

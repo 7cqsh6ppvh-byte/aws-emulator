@@ -813,12 +813,8 @@ async fn the_create_refuses_a_parent_it_cannot_attach() {
             param("SubnetIds.2", &same_zone_subnet),
         ],
         code: DUPLICATE_SUBNETS_IN_SAME_ZONE.to_string(),
-        message: format!(
-            "The subnets {held} and {same_zone_subnet} are both in the Availability Zone \
-             {zone}; you can specify only one subnet per Availability Zone",
-            held = fixture.primary.subnet(0),
-            zone = ZONES[0],
-        ),
+        // Fixed text throughout: this refusal names neither the zone nor either subnet.
+        message: ec2::state::DUPLICATE_SUBNETS_IN_SAME_ZONE_MESSAGE.to_string(),
     });
 
     // A transit gateway this account does not hold: there is nothing to attach the VPC to.
