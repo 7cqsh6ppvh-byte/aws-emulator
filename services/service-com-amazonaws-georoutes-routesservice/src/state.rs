@@ -269,13 +269,23 @@ pub const PRICING_BUCKET_CORE: &str = "Core";
 
 /// The higher pricing TIER a geo-routes query is charged in.
 ///
-/// Which tier a query falls in is a property of the OPERATION that serves it and not of
-/// the request: recorded behavior answers every isoline, every waypoint-optimization and
-/// every road-snapping query with this tier, however the request varies, and the route and
-/// matrix queries with [`PRICING_BUCKET_CORE`]. The two are the tokens recorded behavior
-/// carries; the model enumerates none, so nothing beyond the per-operation tier is read off
-/// a request.
+/// The tier a query falls in is a property of the OPERATION that serves it and of the
+/// FEATURES the request asked for: recorded behavior answers every isoline, every
+/// road-snapping and every plain waypoint-optimization query with this tier, and the route
+/// and matrix queries with [`PRICING_BUCKET_CORE`]. A query that asked for a feature set of
+/// a higher tier is charged in [`PRICING_BUCKET_PREMIUM`]. The tokens are the ones recorded
+/// behavior carries; the model enumerates none.
 pub const PRICING_BUCKET_ADVANCED: &str = "Advanced";
+
+/// The highest pricing TIER a geo-routes query is charged in: what a query that asked for
+/// a premium-tier FEATURE of its operation is charged in, whatever tier that operation's
+/// plain queries fall in.
+///
+/// Recorded behavior charges a waypoint-optimization query that constrains its stops in
+/// this tier rather than in [`PRICING_BUCKET_ADVANCED`], which is what the plain ordering
+/// query costs: the constraints are the premium feature set of that operation. The model
+/// enumerates no value, so the token is the one recorded behavior carries.
+pub const PRICING_BUCKET_PREMIUM: &str = "Premium";
 
 /// Precision of the Flexible Polyline encoding: 6 decimal digits, the default of the
 /// `aws-geospatial/polyline` library the model's `LegGeometryFormat` documentation points
@@ -1047,6 +1057,23 @@ impl ComAmazonawsGeoroutesRoutesserviceState {
             .get(operation)
             .cloned()
             .unwrap_or_else(|| PRICING_BUCKET_CORE.to_string())
+    }
+
+    /// The tier a query of `operation` is charged in when the request asked for a premium
+    /// FEATURE SET, and the operation's own tier ([`Self::pricing_bucket`]) when it did not.
+    ///
+    /// The bucket "for which the query is charged at" is a property of the query and not of
+    /// its result, so it is decided from the REQUEST: a feature of the premium tier is
+    /// charged there whether the answer it produced reports a usable one or not. The premium
+    /// tier is the service's one top tier ([`PRICING_BUCKET_PREMIUM`]) and not a per-operation
+    /// token, so `operation` decides only the base tier a query asking for no premium feature
+    /// falls back to; which features are premium is each operation's own question, answered
+    /// by its handler.
+    pub fn pricing_bucket_of_features(&self, operation: &str, premium_features: bool) -> String {
+        if premium_features {
+            return PRICING_BUCKET_PREMIUM.to_string();
+        }
+        self.pricing_bucket(operation)
     }
 
     /// Top travel speed of `mode`, in metres per second: the fastest it goes on any road.

@@ -2,17 +2,21 @@
 
 //! @op OptimizeWaypoints
 //!
-//! Orders the submitted waypoints so that the cost of the WHOLE journey — by the shared
-//! cost function in [`crate::state`]: duration for `FastestRoute`, distance for
-//! `ShortestRoute` — is the least any order of them takes, with the origin first and the
-//! destination, when one is given, last. The order is searched over orders rather than
-//! grown hop by hop ([`optimal_order`]), because the cheapest next hop can leave an
-//! expensive remainder and the journey is what the operation minimizes. The answer carries
-//! one connection per consecutive pair of the computed sequence, the clock walked forward
-//! across them (travel, then the rest a `Driver.RestCycles` schedule owes, then any wait
-//! for an `AppointmentTime`, then the waypoint's `ServiceDuration`), and the totals summed
-//! over those connections: the overall `Duration` is every phase `TimeBreakdown` splits the
-//! cycle into — travel, rest, wait and the service time spent at the waypoints.
+//! Orders the submitted waypoints so that the cost of the WHOLE journey — the time it
+//! takes for `FastestRoute`, the distance travelled for `ShortestRoute`, each costed over
+//! the shared road model in [`crate::state`] — is the least any order of them takes, with
+//! the origin first and the destination, when one is given, last. The time a journey takes
+//! is not only its travel: a stop that states an `AppointmentTime` makes an early arrival
+//! WAIT, so an order that fills that waiting with travel it has to do anyway is the faster
+//! one even where it travels further ([`Journey::advance`]). The order is searched over
+//! orders rather than grown hop by hop ([`optimal_order`]), because the cheapest next hop
+//! can leave an expensive remainder and the journey is what the operation minimizes. The
+//! answer carries one connection per consecutive pair of the computed sequence, the clock
+//! walked forward across them (travel, then the rest a `Driver.RestCycles` schedule owes,
+//! then any wait for an `AppointmentTime`, then the waypoint's `ServiceDuration`), and the
+//! totals summed over those connections: the overall `Duration` is every phase
+//! `TimeBreakdown` splits the cycle into — travel, rest, wait and the service time spent at
+//! the waypoints.
 //!
 //! A request must say where the journey GOES, not only where it starts: `Origin` is the
 //! model's only `@required` member, and a request that sets neither `Destination` nor a
@@ -33,6 +37,24 @@
 //! `ImpedingWaypoints` entry naming that failed constraint — the model's own channel for
 //! "waypoints that caused the optimization problem to fail, and the constraints that were
 //! unsatisfied".
+//!
+//! An impeding waypoint is ONE entry carrying one failed constraint per constraint it
+//! broke: a stop the journey reaches after its `AppointmentTime` breaks both that
+//! appointment and the `ServiceDuration` the visit reserves, which the schedule ahead of
+//! it could not absorb. When every waypoint the request submitted impedes, no order of
+//! them serves the request, so the answer reports the impediments and no sequence at all
+//! rather than a plan over stops it has just said cannot be served.
+//!
+//! An appointment is a constraint on the whole schedule, so a stop that states one must
+//! state the `ServiceDuration` the visit takes as well ("at an appointment, the service
+//! time should be the appointment duration"): without it the departure from that stop, and
+//! every arrival after it, is undefined, so such a request is refused rather than planned
+//! on an undefined dwell time.
+//!
+//! The `PricingBucket` the answer reports is the tier THIS QUERY is charged in, read off
+//! the features the request asked for: a request that constrains its stops is charged in
+//! the premium tier, and one that only asks for an order in the tier the plain query costs
+//! ([`crate::state::ComAmazonawsGeoroutesRoutesserviceState::pricing_bucket_of_features`]).
 //!
 //! `Clustering` is HONOURED: the clusters the requested algorithm forms are what the
 //! sequencer keeps together — the traveller leaves a cluster only once that cluster's own
@@ -233,7 +255,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for OptimizeWaypoints<Eng>
 {
     type Input = OptimizeWaypointsInput;
-    type Output = OptimizeWaypointsOutput;
+    type Output = OptimizeWaypointsAnswer;
     type Error = OptimizeWaypointsError;
 
     const NAME: &'static str = "OptimizeWaypoints";
@@ -407,6 +429,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // Whether this request used the operation's CONSTRAINT feature set at all — the one
+        // the waypoint maximum is documented against, read off the destination's option
+        // block as well as the waypoints, since that block declares the same constraint
+        // members a waypoint does (bar `Before`, which only orders waypoints among
+        // themselves). It is what the pricing tier of the query is read from below.
+        let uses_constraint_features = uses_constraints
+            || input.destination_options.as_ref().is_some_and(|options| {
+                options.access_hours.is_some()
+                    || options.appointment_time.is_some()
+                    || options.side_of_street.is_some()
+                    || options.service_duration != 0
+                    || options.heading != 0.0
+            });
+
         // `ServiceDuration` and `Heading` carry modeled ranges the boundary validator does
         // not enforce on a defaulted member, and the service duration is added to the
         // sequence's clock, so the handler checks both.
@@ -417,6 +453,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(options) = input.destination_options.as_ref() {
             check_service_duration("DestinationOptions.ServiceDuration", options.service_duration)?;
             check_heading("DestinationOptions.Heading", options.heading)?;
+        }
+
+        // A stop that states WHEN it is expected must also state HOW LONG the visit takes:
+        // `ServiceDuration` is "Service time spent at the waypoint. At an appointment, the
+        // service time should be the appointment duration", which couples the two members —
+        // without the dwell time the departure from that stop, and so the arrival at every
+        // stop after it, is undefined. `ServiceDuration` defaults to 0, so a stop that
+        // leaves it out and one that states no service time at all are the same request.
+        // Every offending stop is collected before refusing, so one refusal names them all.
+        let uncoupled: Vec<(String, String)> = submitted
+            .iter()
+            .enumerate()
+            .map(|(index, waypoint)| {
+                (
+                    format!("{}[{index}]", ID_BEARING_MEMBERS[1]),
+                    waypoint.appointment_time.is_some(),
+                    waypoint.service_duration,
+                )
+            })
+            .chain(input.destination_options.as_ref().map(|options| {
+                (
+                    ID_BEARING_MEMBERS[2].to_string(),
+                    options.appointment_time.is_some(),
+                    options.service_duration,
+                )
+            }))
+            .filter(|(_, appointed, service_duration)| *appointed && *service_duration == 0)
+            .map(|(stop, _, _)| service_duration_required(&stop))
+            .collect();
+        if !uncoupled.is_empty() {
+            return Err(invalid_fields(&uncoupled));
         }
 
         // A `Before` entry names another waypoint by its index, so an index outside the
@@ -618,19 +685,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tokio::task::yield_now().await;
         }
 
-        // What the objective minimises: the travel time for `FastestRoute`, the distance
-        // travelled for `ShortestRoute`.
-        let hop_costs: Vec<Vec<i64>> = hops
+        // What the objective minimises over an order of the stops: for `ShortestRoute` the
+        // distance travelled, and for `FastestRoute` the journey's own elapsed time —
+        // which, where a stop states an appointment, includes the WAITING that appointment
+        // imposes on an early arrival. Waiting is time the journey spends, so an order that
+        // spends it is not the fastest one when another order fills it with travel it would
+        // have had to do anyway.
+        // Each stop's appointment and service time as the sequencer needs them: the
+        // appointment as seconds from the journey's departure (an appointment already past
+        // is a moment the journey cannot wait for and binds nothing), and the service time
+        // the visit spends there.
+        let due_s: Vec<Option<i64>> = stops
             .iter()
-            .map(|row| {
-                row.iter()
-                    .map(|(distance_m, duration_s)| match objective {
-                        RoutingObjective::FastestRoute => *duration_s,
-                        RoutingObjective::ShortestRoute => *distance_m,
-                    })
-                    .collect()
+            .map(|stop| {
+                stop.appointment
+                    .map(|appointment| state::seconds_between(departure, appointment))
             })
             .collect();
+        let service_s: Vec<i64> = stops.iter().map(|stop| stop.service_duration_s).collect();
+        let journey = Journey {
+            hops: &hops,
+            objective,
+            due_s: &due_s,
+            service_s: &service_s,
+        };
         // `Before` names waypoints by their index in `Waypoints`, which is one less than
         // their index among the stops.
         let must_follow: Vec<Vec<usize>> = stops
@@ -646,7 +724,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and total below is read off.
         let visiting: Vec<usize> = std::iter::once(0)
             .chain(optimal_order(
-                &hop_costs,
+                &journey,
                 &must_follow,
                 &cluster_of,
                 ends_at_destination,
@@ -657,7 +735,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The cost of each hop of the computed sequence, read off the same table the order
         // was chosen from, so the answer's connections cannot disagree with the choice.
         let routed: Vec<(i64, i64)> = visiting.windows(2).map(|pair| hops[pair[0]][pair[1]]).collect();
-        let pricing_bucket = state_handle.lock().pricing_bucket(Self::NAME);
+        let pricing_bucket = state_handle
+            .lock()
+            .pricing_bucket_of_features(Self::NAME, uses_constraint_features);
 
         let treat_service_time_as_rest = input
             .driver
@@ -668,7 +748,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut connections = Vec::new();
         let mut optimized = Vec::new();
-        let mut impeding = Vec::new();
+        // The constraints each stop of the sequence left unsatisfied, by its place in that
+        // sequence. A stop is ONE impeding waypoint carrying one entry per constraint it
+        // broke (`FailedConstraints` is "failed constraints for an impeding waypoint", a
+        // list), so the violations are collected per stop and reported together below.
+        let mut failed: Vec<Vec<WaypointOptimizationFailedConstraint>> = vec![Vec::new(); sequence.len()];
         let mut breakdown = WaypointOptimizationTimeBreakdown::default();
         let mut schedule = RestSchedule::default();
         let mut clock = departure;
@@ -731,13 +815,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             if let Some(appointment) = to.appointment {
                 if arrival > appointment {
-                    impeding.push(impeding_waypoint(
-                        to,
-                        "AppointmentTime",
+                    // A stop the journey reaches after its appointment breaks every
+                    // constraint the lateness implicates, and each one is an entry of its
+                    // own: the `AppointmentTime` the arrival missed, and the
+                    // `ServiceDuration` the visit reserves — the dwell time the schedule
+                    // ahead of this stop could not absorb and still arrive in time.
+                    failed[index + 1].push(failed_constraint(
+                        CONSTRAINT_APPOINTMENT_TIME,
                         format!(
                             "the computed arrival is {} seconds after the appointment",
                             state::seconds_between(appointment, arrival)
                         ),
+                    ));
+                    failed[index + 1].push(failed_constraint(
+                        CONSTRAINT_SERVICE_DURATION,
+                        UNREACHABLE_IN_TIME.to_string(),
                     ));
                 }
             }
@@ -757,22 +849,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .position(|index| *index == Some(*required_after))
                     .is_some_and(|position| position > place);
                 if !later {
-                    impeding.push(impeding_waypoint(
-                        stop,
-                        "Before",
+                    failed[place].push(failed_constraint(
+                        CONSTRAINT_BEFORE,
                         format!("Waypoints[{required_after}] is not sequenced after this waypoint"),
                     ));
                 }
             }
         }
+        // One entry per stop that broke a constraint, in the order the sequence reaches
+        // them, each naming the stop by the same id the rest of the answer names it by.
+        let impeding: Vec<WaypointOptimizationImpedingWaypoint> = failed
+            .into_iter()
+            .enumerate()
+            .filter(|(_, constraints)| !constraints.is_empty())
+            .map(|(place, constraints)| impeding_waypoint(&sequence[place], constraints))
+            .collect();
 
-        Ok(OptimizeWaypointsOutput {
-            distance: state::clamp_cost(
-                connections
+        // The whole distance of the journey, summed over its connections: it is the
+        // distance the optimizer costed, which the answer reports whether or not there is
+        // an order to report it along.
+        let distance_travelled = state::clamp_cost(
+            connections
+                .iter()
+                .map(|connection| connection.distance)
+                .fold(0_i64, i64::saturating_add) as f64,
+        );
+
+        // `ImpedingWaypoints` "returns waypoints that caused the optimization problem to
+        // FAIL": when every waypoint the request submitted is one of them, no order of them
+        // serves the request and there is no optimized sequence to report. The answer then
+        // carries the impediments alone — reporting a plan over the very stops it has just
+        // said cannot be served would contradict itself.
+        let impeded: usize = impeding
+            .iter()
+            .filter(|entry| {
+                sequence
                     .iter()
-                    .map(|c| c.distance)
-                    .fold(0_i64, i64::saturating_add) as f64,
-            ),
+                    .any(|stop| stop.waypoint_index.is_some() && stop.id == entry.id)
+            })
+            .count();
+        let no_order_serves_it = !submitted.is_empty() && impeded == submitted.len();
+
+        let answer = OptimizeWaypointsOutput {
+            distance: distance_travelled,
             // What the whole cycle TAKES, which is every phase the breakdown splits it
             // into: travelling, the rests the driver's cycles owe, the waits for an
             // appointment, and the service time spent at the waypoints. A total that left
@@ -789,6 +908,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             optimized_waypoints: optimized,
             pricing_bucket,
             time_breakdown: breakdown,
+        };
+        Ok(if no_order_serves_it {
+            OptimizeWaypointsAnswer::Unsequenced(answer.into())
+        } else {
+            OptimizeWaypointsAnswer::Sequenced(answer)
         })
     }
 }
@@ -809,12 +933,57 @@ const EXACT_SEQUENCING_MAX: usize = 12;
 /// keeps improving.
 const SEQUENCING_PASSES: usize = 8;
 
+/// The journey an order is costed over: the hop table, what the objective minimises, and
+/// the constraints each stop puts on the clock.
+///
+/// `hops[from][to]` is the distance in metres and the travel duration in seconds between
+/// two stops. Stop `0` is the origin, stops `1..` the submitted waypoints and, when the
+/// request names a destination, the last stop is that destination.
+struct Journey<'a> {
+    hops: &'a [Vec<(i64, i64)>],
+    objective: RoutingObjective,
+    /// By stop, the moment its appointment falls, in seconds from the journey's departure —
+    /// `None` for a stop that states none.
+    due_s: &'a [Option<i64>],
+    /// By stop, the service time its visit spends there, in seconds.
+    service_s: &'a [i64],
+}
+
+impl Journey<'_> {
+    /// How many stops the journey has, the origin and any destination included.
+    fn stops(&self) -> usize {
+        self.hops.len()
+    }
+
+    /// The cost of a journey that has already cost `reached` once it has travelled from
+    /// `from` to `to` and served `to`.
+    ///
+    /// For `ShortestRoute` the cost is "the distance travelled during the journey", which
+    /// nothing a stop states about the clock changes. For `FastestRoute` it is the time the
+    /// journey takes to reach that point: the travel, then the WAIT an appointment at `to`
+    /// imposes on an arrival before it, then the service time the visit spends — so the
+    /// cost of an order is when the journey can be through it, and an order that waits out
+    /// an appointment it arrived early for is costed for that waiting. An appointment the
+    /// journey cannot arrive before imposes no wait.
+    fn advance(&self, reached: i64, from: usize, to: usize) -> i64 {
+        let (distance_m, travel_s) = self.hops[from][to];
+        match self.objective {
+            RoutingObjective::ShortestRoute => reached.saturating_add(distance_m),
+            RoutingObjective::FastestRoute => {
+                let arrival = reached.saturating_add(travel_s);
+                let served_from = match self.due_s[to] {
+                    Some(due) => arrival.max(due),
+                    None => arrival,
+                };
+                served_from.saturating_add(self.service_s[to])
+            }
+        }
+    }
+}
+
 /// The order the journey visits the waypoints in: the one whose TOTAL cost is least.
 ///
-/// `costs[from][to]` is the cost of the hop between two stops, in whatever the objective
-/// minimises. Stop `0` is the origin, stops `1..` the submitted waypoints and, when
-/// `ends_at_destination`, the last stop is the destination. The answer is the waypoints in
-/// visiting order.
+/// The answer is the waypoints in visiting order, costed over `journey`.
 ///
 /// This operation "calculates the optimal order to travel between a set of waypoints to
 /// minimize either the travel time or the distance travelled during the journey", so what
@@ -831,12 +1000,12 @@ const SEQUENCING_PASSES: usize = 8;
 /// the resulting order leaves unmet are what the caller is told about through
 /// `ImpedingWaypoints`.
 fn optimal_order(
-    costs: &[Vec<i64>],
+    journey: &Journey<'_>,
     must_follow: &[Vec<usize>],
     clusters: &[Option<i32>],
     ends_at_destination: bool,
 ) -> Vec<usize> {
-    let stops: Vec<usize> = (1..costs.len() - usize::from(ends_at_destination)).collect();
+    let stops: Vec<usize> = (1..journey.stops() - usize::from(ends_at_destination)).collect();
     if stops.len() < 2 {
         return stops;
     }
@@ -849,9 +1018,9 @@ fn optimal_order(
             honour_clusters,
         };
         let order = if stops.len() <= EXACT_SEQUENCING_MAX {
-            exact_order(costs, &rules, ends_at_destination)
+            exact_order(journey, &rules, ends_at_destination)
         } else {
-            improved_order(costs, &rules, ends_at_destination)
+            improved_order(journey, &rules, ends_at_destination)
         };
         if let Some(order) = order {
             return order.into_iter().map(|local| stops[local]).collect();
@@ -937,17 +1106,17 @@ fn bit(local: usize) -> u64 {
 }
 
 /// The cost of a whole order: the hops from the origin through the waypoints and on to the
-/// destination where there is one.
-fn order_cost(costs: &[Vec<i64>], rules: &Rules<'_>, order: &[usize], ends_at_destination: bool) -> i64 {
+/// destination where there is one, each costed on what the order cost before it.
+fn order_cost(journey: &Journey<'_>, rules: &Rules<'_>, order: &[usize], ends_at_destination: bool) -> i64 {
     let mut total: i64 = 0;
     let mut from = 0;
     for &local in order {
         let to = rules.stops[local];
-        total = total.saturating_add(costs[from][to]);
+        total = journey.advance(total, from, to);
         from = to;
     }
     if ends_at_destination {
-        total = total.saturating_add(costs[from][costs.len() - 1]);
+        total = journey.advance(total, from, journey.stops() - 1);
     }
     total
 }
@@ -961,15 +1130,20 @@ type Reached = Option<(i64, Option<usize>)>;
 /// stopped there. A set is reached from the sets one waypoint smaller, so each is costed
 /// once however many orders lead to it, and the cheapest full set is the cheapest journey.
 ///
+/// The cost of reaching a stop never falls as the cost of getting to the stop before it
+/// rises ([`Journey::advance`] is monotone in what the order cost so far, waiting for an
+/// appointment included), so the cheapest way to have visited a set and stopped somewhere
+/// is the cheapest start of every order that continues from there.
+///
 /// `None` when the rules admit no order at all.
-fn exact_order(costs: &[Vec<i64>], rules: &Rules<'_>, ends_at_destination: bool) -> Option<Vec<usize>> {
+fn exact_order(journey: &Journey<'_>, rules: &Rules<'_>, ends_at_destination: bool) -> Option<Vec<usize>> {
     let count = rules.stops.len();
     let sets = 1_usize.checked_shl(u32::try_from(count).ok()?)?;
     // By visited set and waypoint reached last.
     let mut best: Vec<Vec<Reached>> = vec![vec![None; count]; sets];
     for first in 0..count {
         if rules.allows(0, None, first) {
-            best[bit(first) as usize][first] = Some((costs[0][rules.stops[first]], None));
+            best[bit(first) as usize][first] = Some((journey.advance(0, 0, rules.stops[first]), None));
         }
     }
     for visited in 1..sets {
@@ -984,7 +1158,7 @@ fn exact_order(costs: &[Vec<i64>], rules: &Rules<'_>, ends_at_destination: bool)
                 if visited & bit(next) as usize != 0 || !rules.allows(visited as u64, Some(last), next) {
                     continue;
                 }
-                let cost = reached.saturating_add(costs[rules.stops[last]][rules.stops[next]]);
+                let cost = journey.advance(reached, rules.stops[last], rules.stops[next]);
                 let entry = &mut best[visited | bit(next) as usize][next];
                 if entry.is_none_or(|(known, _)| cost < known) {
                     *entry = Some((cost, Some(last)));
@@ -995,12 +1169,13 @@ fn exact_order(costs: &[Vec<i64>], rules: &Rules<'_>, ends_at_destination: bool)
 
     let full = sets - 1;
     let mut end: Option<(i64, usize)> = None;
-    for last in 0..count {
-        let Some((reached, _)) = best[full][last] else {
-            continue;
-        };
+    for (last, reached) in best[full]
+        .iter()
+        .enumerate()
+        .filter_map(|(last, entry)| entry.map(|(reached, _)| (last, reached)))
+    {
         let total = if ends_at_destination {
-            reached.saturating_add(costs[rules.stops[last]][costs.len() - 1])
+            journey.advance(reached, rules.stops[last], journey.stops() - 1)
         } else {
             reached
         };
@@ -1033,30 +1208,30 @@ fn exact_order(costs: &[Vec<i64>], rules: &Rules<'_>, ends_at_destination: bool)
 /// order but not the cheapest one, and then improved: reversing a stretch of it is kept
 /// whenever that makes the whole journey cheaper and still keeps to the rules, until a
 /// pass finds no improvement. `None` when the rules admit no order at all.
-fn improved_order(costs: &[Vec<i64>], rules: &Rules<'_>, ends_at_destination: bool) -> Option<Vec<usize>> {
+fn improved_order(journey: &Journey<'_>, rules: &Rules<'_>, ends_at_destination: bool) -> Option<Vec<usize>> {
     let count = rules.stops.len();
     let mut order: Vec<usize> = Vec::with_capacity(count);
     let mut visited = 0_u64;
+    let mut reached = 0_i64;
     while order.len() < count {
         let last = order.last().copied();
+        let from = last.map_or(0, |last| rules.stops[last]);
         let next = (0..count)
             .filter(|local| visited & bit(*local) == 0 && rules.allows(visited, last, *local))
-            .min_by_key(|local| {
-                let from = last.map_or(0, |last| rules.stops[last]);
-                costs[from][rules.stops[*local]]
-            })?;
+            .min_by_key(|local| journey.advance(reached, from, rules.stops[*local]))?;
+        reached = journey.advance(reached, from, rules.stops[next]);
         visited |= bit(next);
         order.push(next);
     }
 
-    let mut cost = order_cost(costs, rules, &order, ends_at_destination);
+    let mut cost = order_cost(journey, rules, &order, ends_at_destination);
     for _ in 0..SEQUENCING_PASSES {
         let mut improved = false;
         for from in 0..count {
             for to in from + 1..count {
                 let mut candidate = order.clone();
                 candidate[from..=to].reverse();
-                let candidate_cost = order_cost(costs, rules, &candidate, ends_at_destination);
+                let candidate_cost = order_cost(journey, rules, &candidate, ends_at_destination);
                 if candidate_cost < cost && rules.allows_order(&candidate) {
                     order = candidate;
                     cost = candidate_cost;
@@ -1345,17 +1520,39 @@ impl RestSchedule {
     }
 }
 
-/// A waypoint the sequencer could not satisfy a constraint for.
-fn impeding_waypoint(stop: &Stop, constraint: &str, reason: String) -> WaypointOptimizationImpedingWaypoint {
+/// A waypoint the sequencer could not satisfy a constraint for, carrying one entry per
+/// constraint it broke.
+fn impeding_waypoint(
+    stop: &Stop,
+    failed_constraints: Vec<WaypointOptimizationFailedConstraint>,
+) -> WaypointOptimizationImpedingWaypoint {
     WaypointOptimizationImpedingWaypoint {
-        failed_constraints: vec![WaypointOptimizationFailedConstraint {
-            constraint: Some(constraint.to_string()),
-            reason: Some(reason),
-        }],
+        failed_constraints,
         id: stop.id.clone(),
         position: state::echoed_position(stop.position),
     }
 }
+
+/// One constraint a stop left unsatisfied, and why.
+fn failed_constraint(constraint: &str, reason: String) -> WaypointOptimizationFailedConstraint {
+    WaypointOptimizationFailedConstraint {
+        constraint: Some(constraint.to_string()),
+        reason: Some(reason),
+    }
+}
+
+/// The members of `WaypointOptimizationConstraint` a stop of this journey can break, as the
+/// model's enum spells them (`smithy_query(query="shape",
+/// shape="com.amazonaws.georoutes#WaypointOptimizationConstraint")`: `AccessHours`,
+/// `AppointmentTime`, `Before`, `Heading`, `ServiceDuration`, `SideOfStreet`).
+const CONSTRAINT_APPOINTMENT_TIME: &str = "AppointmentTime";
+const CONSTRAINT_BEFORE: &str = "Before";
+const CONSTRAINT_SERVICE_DURATION: &str = "ServiceDuration";
+
+/// Why the service time a stop reserves is a constraint the journey broke: the stop is
+/// not reachable within it. Fixed text — it states the reachability of the stop and quotes
+/// nothing out of the request.
+const UNREACHABLE_IN_TIME: &str = "This waypoint cannot be reached in time.";
 
 /// The id this service gives a stop the caller left unnamed: the name of the ROLE the stop
 /// plays in the request — and for one of the indexed `Waypoints`, that role's name followed by
@@ -1406,6 +1603,41 @@ fn invalid(member: &str, message: String) -> OptimizeWaypointsError {
         }],
     })
     .into()
+}
+
+/// The same refusal for a rule SEVERAL members of one request broke, as `(member,
+/// sentence)` pairs: the `fieldList` carries an entry per offending member, in the order
+/// the request declared them, and the refusal's own `message` is the first of those
+/// sentences — a client that shows one error shows the first member at fault, and one that
+/// walks the `fieldList` reaches them all.
+fn invalid_fields(fields: &[(String, String)]) -> OptimizeWaypointsError {
+    OptimizeWaypointsErrorModeled::ValidationException(ValidationException {
+        message: fields
+            .first()
+            .map(|(_, message)| message.clone())
+            .unwrap_or_default(),
+        reason: "FieldValidationFailed".to_string(),
+        field_list: fields
+            .iter()
+            .map(|(name, message)| ValidationExceptionField {
+                name: name.clone(),
+                message: message.clone(),
+            })
+            .collect(),
+    })
+    .into()
+}
+
+/// The member a stop at `stop_path` must set beside its appointment, and the sentence
+/// stating that rule: the two coupled members in the stop's own member path, and fixed
+/// text between and after them. The path is the only variable part — for a `Waypoints`
+/// entry it carries that entry's position in the submitted list.
+fn service_duration_required(stop_path: &str) -> (String, String) {
+    let service_duration = format!("{stop_path}.ServiceDuration");
+    (
+        service_duration.clone(),
+        format!("'{service_duration}' must be set when '{stop_path}.AppointmentTime' is set."),
+    )
 }
 
 /// The model's own `AccessDeniedException` (HTTP 403) for a caller the IAM policies in

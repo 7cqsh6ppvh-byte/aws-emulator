@@ -875,3 +875,161 @@ async fn a_value_outside_its_declared_range_is_refused_by_the_bound_it_broke() {
         );
     }
 }
+
+/// An appointment constrains the whole schedule of an optimized tour, so a stop that
+/// states one must state the service time its visit takes as well. `ServiceDuration` is
+/// "Service time spent at the waypoint. At an appointment, the service time should be the
+/// appointment duration" (`smithy_query(query="shape",
+/// shape="com.amazonaws.georoutes#WaypointOptimizationWaypoint")`), and it defaults to 0 —
+/// so a stop that sets `AppointmentTime` and leaves it out leaves the departure from that
+/// stop, and every arrival after it, undefined, and the request is refused rather than
+/// planned on an undefined dwell time.
+///
+/// The refusal names EVERY offending stop: one `fieldList` entry per stop that set an
+/// appointment without a service time, in the order the request declared them, with the
+/// first of their sentences as the refusal's own `message`. The member path is the only
+/// variable part of that sentence.
+///
+/// Rows differ along what the rule generalises over: which stop is uncoupled, how many of
+/// them are, which member path carries one (an element of `Waypoints`, at its own position,
+/// or the destination's option block), and the coupled or unconstrained stops that are
+/// served instead.
+#[tokio::test]
+async fn an_appointment_without_a_service_duration_is_refused() {
+    let router = routes_service();
+    const APPOINTMENT: &str = "2026-04-22T10:00:00Z";
+    /// A stop of the request: whether it states an appointment, and whether it states the
+    /// service time of its visit.
+    type StopSpec = (bool, bool);
+    // The sentence the coupling states, for the stop at `path`.
+    let sentence = |path: &str| -> String {
+        format!("'{path}.ServiceDuration' must be set when '{path}.AppointmentTime' is set.")
+    };
+    let stop = |index: usize, (appointed, serviced): StopSpec| -> Value {
+        let mut value = json!({ "Position": [GOOD[0] - 0.01 * index as f64, GOOD[1] - 0.005 * index as f64] });
+        if appointed {
+            value["AppointmentTime"] = json!(APPOINTMENT);
+        }
+        if serviced {
+            value["ServiceDuration"] = json!(600);
+        }
+        value
+    };
+    let body = |waypoints: &[StopSpec], destination: Option<StopSpec>| -> Value {
+        let mut body = json!({
+            "Origin": GOOD,
+            "Waypoints": waypoints
+                .iter()
+                .enumerate()
+                .map(|(index, spec)| stop(index, *spec))
+                .collect::<Vec<Value>>(),
+            "DepartureTime": "2026-04-22T08:00:00Z",
+        });
+        if let Some((appointed, serviced)) = destination {
+            body["Destination"] = json!([-123.2, 49.3]);
+            body["DestinationOptions"] = json!({});
+            if appointed {
+                body["DestinationOptions"]["AppointmentTime"] = json!(APPOINTMENT);
+            }
+            if serviced {
+                body["DestinationOptions"]["ServiceDuration"] = json!(600);
+            }
+        }
+        body
+    };
+
+    // Rows: which stops are uncoupled, and the member paths the refusal must name — empty
+    // where the request must be SERVED instead.
+    let cases: [(&str, Value, Vec<&str>); 8] = [
+        (
+            "the first of three waypoints",
+            body(&[(true, false), (false, false), (false, false)], None),
+            vec!["Waypoints[0]"],
+        ),
+        (
+            "the first and the third of three waypoints",
+            body(&[(true, false), (true, true), (true, false)], None),
+            vec!["Waypoints[0]", "Waypoints[2]"],
+        ),
+        (
+            "the second waypoint alone",
+            body(&[(false, true), (true, false)], None),
+            vec!["Waypoints[1]"],
+        ),
+        (
+            "every waypoint uncoupled",
+            body(&[(true, false), (true, false)], None),
+            vec!["Waypoints[0]", "Waypoints[1]"],
+        ),
+        (
+            "the destination's appointment",
+            body(&[(false, false)], Some((true, false))),
+            vec!["DestinationOptions"],
+        ),
+        (
+            "every appointed stop coupled",
+            body(&[(true, true), (true, true)], Some((true, true))),
+            Vec::new(),
+        ),
+        (
+            "a service time without an appointment",
+            body(&[(false, true), (false, false)], None),
+            Vec::new(),
+        ),
+        (
+            "no constraint at all",
+            body(&[(false, false), (false, false)], None),
+            Vec::new(),
+        ),
+    ];
+
+    for (case, request, offenders) in cases {
+        let (status, answer, _) = post(&router, OPTIMIZE, &request).await;
+        if offenders.is_empty() {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a coupled appointment is served, got {status} with {answer:?}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a 400 refusal, got {status} with {answer:?}"
+        );
+        assert_eq!(
+            answer["__type"], json!("ValidationException"),
+            "case {case:?}: a broken field rule is the modeled ValidationException, got {answer:?}"
+        );
+        assert_eq!(
+            answer["reason"], json!("FieldValidationFailed"),
+            "case {case:?}: a broken field rule is reported as FieldValidationFailed, got {answer:?}"
+        );
+        let fields = answer["fieldList"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: fieldList is required, got {answer:?}"));
+        let names: Vec<&str> = fields
+            .iter()
+            .filter_map(|field| field["name"].as_str())
+            .collect();
+        let expected_names: Vec<String> = offenders
+            .iter()
+            .map(|path| format!("{path}.ServiceDuration"))
+            .collect();
+        assert_eq!(
+            names, expected_names,
+            "case {case:?}: expected one entry per offending stop, got {fields:?}"
+        );
+        for (field, path) in fields.iter().zip(&offenders) {
+            assert_eq!(
+                field["message"], json!(sentence(path)),
+                "case {case:?}: expected {:?}, got {field:?}",
+                sentence(path)
+            );
+        }
+        assert_eq!(
+            answer["message"], json!(sentence(offenders[0])),
+            "case {case:?}: the refusal states the first offending stop's sentence, got {answer:?}"
+        );
+    }
+}
+

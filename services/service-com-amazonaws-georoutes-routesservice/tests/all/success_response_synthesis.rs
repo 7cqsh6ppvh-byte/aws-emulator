@@ -60,10 +60,12 @@ const MAX_MATCH_OFFSET_M: f64 = ROAD_SPACING_DEG / 2.0 * 111_320.0;
 
 /// `PricingBucket` ("the pricing bucket for which the query is charged at", `@required`
 /// and bound to `x-amz-geo-pricing-bucket`) names the tier the OPERATION is charged in:
-/// the route and matrix queries in the base tier, the isoline, waypoint-optimization and
-/// road-snapping queries in the advanced one. The model enumerates no values, so the two
-/// tokens come from recorded behavior; what this table pins is that each operation
-/// reports ITS OWN tier and reports it for every request it serves.
+/// the route and matrix queries in the base tier, the isoline, road-snapping and plain
+/// waypoint-optimization queries in the advanced one. The model enumerates no values, so
+/// the two tokens come from recorded behavior; what this table pins is that each operation
+/// reports ITS OWN tier for every request it serves that asked for no higher-tier feature
+/// (the premium feature set is pinned by
+/// [`a_constrained_optimization_is_charged_in_the_premium_tier`]).
 #[tokio::test]
 async fn each_operation_is_charged_in_its_own_pricing_tier() {
     let router = routes_service();
@@ -167,6 +169,135 @@ async fn each_operation_is_charged_in_its_own_pricing_tier() {
     );
     for (case, path, expected, body) in cases {
         let (status, answer, bucket) = post(&router, path, &body).await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+        assert_eq!(
+            bucket.as_deref(),
+            Some(expected),
+            "case {case:?}: expected the {expected:?} pricing tier, got {bucket:?}"
+        );
+    }
+}
+
+/// The tier a waypoint-optimization query is charged in is read off the FEATURES the
+/// request asked for, not off the answer it produced: a query that constrains its stops is
+/// charged in the premium tier, and one that only asks for an order in the tier the plain
+/// query costs.
+///
+/// The constraint feature set is the one the operation's own documentation names — "Maximum
+/// 20 waypoints when using constraints (AccessHours, AppointmentTime, ServiceDuration,
+/// Heading, SideOfStreet, Before)" on `OptimizeWaypointsRequest$Waypoints`
+/// (`smithy_query(query="operation", operation="OptimizeWaypoints")`) — and the
+/// destination's option block declares the same members bar `Before`. `AccessHours` is not
+/// a row here: this slice answers 501 for it rather than ignoring the window.
+///
+/// Rows differ along what the rule generalises over: which constraint member carries the
+/// feature, whether it sits on a waypoint or on the destination's options, and whether the
+/// answer the constrained query produced reports a usable sequence at all.
+#[tokio::test]
+async fn a_constrained_optimization_is_charged_in_the_premium_tier() {
+    let router = routes_service();
+    let advanced = service_com_amazonaws_georoutes_routesservice::state::PRICING_BUCKET_ADVANCED;
+    let premium = service_com_amazonaws_georoutes_routesservice::state::PRICING_BUCKET_PREMIUM;
+    let origin = [-123.1, 49.28];
+    let near = [-123.11, 49.27];
+    let far = [-123.05, 49.25];
+
+    let cases: [(&str, &str, Value); 9] = [
+        (
+            "an order over two plain stops",
+            advanced,
+            json!({
+                "Origin": origin,
+                "Waypoints": [{ "Id": "a", "Position": near }, { "Id": "b", "Position": far }],
+            }),
+        ),
+        (
+            "a plain order towards a destination",
+            advanced,
+            json!({ "Origin": origin, "Destination": far, "Waypoints": [{ "Id": "a", "Position": near }] }),
+        ),
+        (
+            "a stop that reserves service time",
+            premium,
+            json!({
+                "Origin": origin,
+                "Waypoints": [{ "Id": "a", "Position": near, "ServiceDuration": 600 }, { "Id": "b", "Position": far }],
+            }),
+        ),
+        (
+            "a stop with an appointment and its service time",
+            premium,
+            json!({
+                "Origin": origin,
+                "Waypoints": [{
+                    "Id": "a",
+                    "Position": near,
+                    "AppointmentTime": "2026-04-22T18:00:00Z",
+                    "ServiceDuration": 600,
+                }],
+                "DepartureTime": "2026-04-22T08:00:00Z",
+            }),
+        ),
+        (
+            "a stop approached on a heading",
+            premium,
+            json!({
+                "Origin": origin,
+                "Waypoints": [{ "Id": "a", "Position": near, "Heading": 90.0 }],
+            }),
+        ),
+        (
+            "a stop pinned to a side of the street",
+            premium,
+            json!({
+                "Origin": origin,
+                "Waypoints": [{ "Id": "a", "Position": near, "SideOfStreet": { "Position": near } }],
+            }),
+        ),
+        (
+            "a stop ordered before another",
+            premium,
+            json!({
+                "Origin": origin,
+                "Waypoints": [
+                    { "Id": "a", "Position": near, "Before": [1] },
+                    { "Id": "b", "Position": far }
+                ],
+            }),
+        ),
+        (
+            "a destination that reserves service time",
+            premium,
+            json!({
+                "Origin": origin,
+                "Destination": far,
+                "DestinationOptions": { "Id": "end", "ServiceDuration": 900 },
+            }),
+        ),
+        (
+            // The tier is a property of the QUERY: an appointment nothing can meet is still
+            // the premium feature set, however little the answer can report.
+            "a constrained query no order can serve",
+            premium,
+            json!({
+                "Origin": origin,
+                "Waypoints": [{
+                    "Id": "a",
+                    "Position": near,
+                    "AppointmentTime": "2026-04-22T07:00:00Z",
+                    "ServiceDuration": 600,
+                }],
+                "DepartureTime": "2026-04-22T08:00:00Z",
+            }),
+        ),
+    ];
+
+    assert_ne!(
+        advanced, premium,
+        "the two tiers under test must be distinct tokens, got {advanced:?} twice"
+    );
+    for (case, expected, body) in cases {
+        let (status, answer, bucket) = post(&router, OPTIMIZE, &body).await;
         assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
         assert_eq!(
             bucket.as_deref(),

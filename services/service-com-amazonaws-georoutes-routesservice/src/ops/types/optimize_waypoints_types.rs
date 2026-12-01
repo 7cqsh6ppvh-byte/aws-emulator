@@ -205,6 +205,68 @@ pub struct OptimizeWaypointsOutput {
     pub time_breakdown: WaypointOptimizationTimeBreakdown,
 }
 
+/// The same response, for the request no order of its waypoints can serve: it reports the
+/// impediments and NO sequence, so `Connections` ("details about the connection from one
+/// waypoint to the next, within the optimized sequence") and `OptimizedWaypoints`
+/// ("waypoints in the order of the optimized sequence") name nothing and are left out of
+/// the body rather than carried empty. Both are `@required`, so this form of the response
+/// is its own structure — a member of one structure is either always written or never.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.georoutes#OptimizeWaypointsResponse",
+    unsupported = ["Connections", "OptimizedWaypoints"]
+)]
+#[derive(Debug, Clone, Default)]
+pub struct OptimizeWaypointsUnsequencedOutput {
+    pub distance: i64,
+    pub duration: i64,
+    pub impeding_waypoints: Vec<WaypointOptimizationImpedingWaypoint>,
+    pub pricing_bucket: String,
+    pub time_breakdown: WaypointOptimizationTimeBreakdown,
+}
+
+impl From<OptimizeWaypointsOutput> for OptimizeWaypointsUnsequencedOutput {
+    /// The computed answer with its sequence dropped: the journey's own totals, the time
+    /// breakdown, the tier the query is charged in and the waypoints that impeded it.
+    fn from(answer: OptimizeWaypointsOutput) -> Self {
+        Self {
+            distance: answer.distance,
+            duration: answer.duration,
+            impeding_waypoints: answer.impeding_waypoints,
+            pricing_bucket: answer.pricing_bucket,
+            time_breakdown: answer.time_breakdown,
+        }
+    }
+}
+
+/// What `OptimizeWaypoints` answers: the optimized sequence, or — for a request no order of
+/// its waypoints can serve — the impediments alone.
+#[derive(Debug, Clone)]
+pub enum OptimizeWaypointsAnswer {
+    /// A sequence the request can be served in, and the connections along it.
+    Sequenced(OptimizeWaypointsOutput),
+    /// No sequence serves the request: every waypoint it submitted impedes the
+    /// optimization.
+    Unsequenced(OptimizeWaypointsUnsequencedOutput),
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for OptimizeWaypointsAnswer {
+    /// Each form writes its own members, so the response body carries the sequence only
+    /// when there is one.
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        match self {
+            Self::Sequenced(answer) => {
+                ::aws_smithy_schema::serde::SerializableStruct::serialize_members(answer, serializer)
+            }
+            Self::Unsequenced(answer) => {
+                ::aws_smithy_schema::serde::SerializableStruct::serialize_members(answer, serializer)
+            }
+        }
+    }
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.georoutes#WaypointOptimizationConnection")]
 #[derive(Debug, Clone, Default)]
 pub struct WaypointOptimizationConnection {

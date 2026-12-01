@@ -2314,14 +2314,21 @@ async fn the_time_breakdown_accounts_for_service_rest_and_waiting() {
         serviced["TimeBreakdown"]
     );
 
-    // An appointment far in the future is waited out at that waypoint.
+    // An appointment far in the future is waited out at that waypoint. An appointed stop
+    // states the service time its visit takes as well, which is the rule its two coupled
+    // members hold to.
     let (status, appointed, _) = post(
         &router,
         OPTIMIZE,
         &json!({
             "Origin": [-123.1, 49.28],
             "Waypoints": [
-                { "Id": "a", "Position": [-123.11, 49.27], "AppointmentTime": "2026-04-22T10:00:00Z" }
+                {
+                    "Id": "a",
+                    "Position": [-123.11, 49.27],
+                    "AppointmentTime": "2026-04-22T10:00:00Z",
+                    "ServiceDuration": 600,
+                }
             ],
             "DepartureTime": "2026-04-22T08:00:00Z",
         }),
@@ -2334,8 +2341,8 @@ async fn the_time_breakdown_accounts_for_service_rest_and_waiting() {
         "case \"appointment\": arriving early means waiting for the appointment, got {wait}"
     );
     assert_eq!(
-        appointed["OptimizedWaypoints"][1]["DepartureTime"], json!("2026-04-22T10:00:00Z"),
-        "case \"appointment\": the waypoint is left at the appointment time, got {:?}",
+        appointed["OptimizedWaypoints"][1]["DepartureTime"], json!("2026-04-22T10:10:00Z"),
+        "case \"appointment\": the waypoint is left once the appointment has been served, got {:?}",
         appointed["OptimizedWaypoints"][1]
     );
     assert!(
@@ -2344,30 +2351,58 @@ async fn the_time_breakdown_accounts_for_service_rest_and_waiting() {
         appointed["ImpedingWaypoints"]
     );
 
-    // An appointment already past cannot be met, so the waypoint impedes the sequence.
+    // An appointment already past cannot be met, so the waypoint impedes the sequence. The
+    // other stop's appointment is met, so a tour over the two is still reported.
     let (status, missed, _) = post(
         &router,
         OPTIMIZE,
         &json!({
             "Origin": [-123.1, 49.28],
             "Waypoints": [
-                { "Id": "a", "Position": [-123.11, 49.27], "AppointmentTime": "2026-04-22T07:00:00Z" }
+                {
+                    "Id": "a",
+                    "Position": [-123.11, 49.27],
+                    "AppointmentTime": "2026-04-22T07:00:00Z",
+                    "ServiceDuration": 300,
+                },
+                {
+                    "Id": "b",
+                    "Position": [-123.05, 49.25],
+                    "AppointmentTime": "2026-04-22T12:00:00Z",
+                    "ServiceDuration": 300,
+                }
             ],
             "DepartureTime": "2026-04-22T08:00:00Z",
         }),
     )
     .await;
     assert_eq!(status, 200, "a missed appointment still answers, got {status} with {missed:?}");
+    let impeding = missed["ImpedingWaypoints"]
+        .as_array()
+        .expect("ImpedingWaypoints is required");
     assert_eq!(
-        missed["ImpedingWaypoints"][0]["FailedConstraints"][0]["Constraint"],
-        json!("AppointmentTime"),
-        "case \"missed appointment\": the missed constraint must be reported, got {:?}",
-        missed["ImpedingWaypoints"]
+        impeding.len(), 1,
+        "case \"missed appointment\": only the stop whose appointment is past impedes, got {impeding:?}"
     );
     assert_eq!(
-        int(&missed["Connections"][0], "WaitDuration", "missed appointment"), 0,
-        "case \"missed appointment\": a past appointment is not a negative wait, got {:?}",
-        missed["Connections"]
+        impeding[0]["Id"], json!("a"),
+        "case \"missed appointment\": the impeding stop is the appointed one, got {impeding:?}"
+    );
+    assert_eq!(
+        impeding[0]["FailedConstraints"][0]["Constraint"],
+        json!("AppointmentTime"),
+        "case \"missed appointment\": the missed constraint must be reported, got {impeding:?}"
+    );
+    let into_a = missed["Connections"]
+        .as_array()
+        .expect("Connections is required")
+        .iter()
+        .find(|connection| connection["To"] == json!("a"))
+        .unwrap_or_else(|| panic!("case \"missed appointment\": no connection reaches \"a\", got {missed:?}"))
+        .clone();
+    assert_eq!(
+        int(&into_a, "WaitDuration", "missed appointment"), 0,
+        "case \"missed appointment\": a past appointment is not a negative wait, got {into_a:?}"
     );
 
     // A rest cycle whose work duration is shorter than the first hop owes a rest.
@@ -2578,6 +2613,298 @@ async fn a_before_constraint_is_honoured_and_a_cycle_is_reported() {
         impeding[0]["FailedConstraints"][0]["Constraint"], json!("Before"),
         "case \"cycle\": the failed constraint must be named, got {impeding:?}"
     );
+}
+
+/// `FailedConstraints` is "failed constraints for an impeding waypoint" — a LIST — so an
+/// impeding waypoint is one entry carrying one element per constraint it broke, and a stop
+/// the journey reaches after its appointment broke two: the `AppointmentTime` the arrival
+/// missed and the `ServiceDuration` its visit reserves, which the schedule ahead of it
+/// could not absorb.
+///
+/// `ImpedingWaypoints` "returns waypoints that caused the optimization problem to FAIL":
+/// when every submitted waypoint is one of them no order serves the request, so the answer
+/// reports the impediments and no sequence — a tour over stops the same answer says cannot
+/// be served would contradict itself. While one stop is still servable, the tour is
+/// reported.
+///
+/// Rows differ along what the rule generalises over: how many stops are submitted, how many
+/// of them miss their appointment, and whether a stop breaks one constraint or two kinds at
+/// once.
+#[tokio::test]
+async fn every_constraint_an_impeding_waypoint_broke_is_reported() {
+    let router = routes_service();
+    // The wording of the reachability failure: fixed text, no request value in it.
+    const UNREACHABLE: &str = "This waypoint cannot be reached in time.";
+    let past = "2026-04-22T07:00:00Z";
+    let reachable = "2026-04-22T18:00:00Z";
+    // A stop: its id, its appointment, and whether it requires the OTHER stop of a pair to
+    // be visited after it (a cycle when both do).
+    let stop = |id: &str, index: usize, appointment: &str, before: Option<i32>| -> Value {
+        let mut value = json!({
+            "Id": id,
+            "Position": [-123.1 - 0.01 * index as f64, 49.28 - 0.005 * index as f64],
+            "AppointmentTime": appointment,
+            "ServiceDuration": 300,
+        });
+        if let Some(before) = before {
+            value["Before"] = json!([before]);
+        }
+        value
+    };
+
+    // The constraint kinds a stop of this journey can break, as the model's enum spells
+    // them — smithy_query(query="shape",
+    // shape="com.amazonaws.georoutes#WaypointOptimizationConstraint"): AccessHours,
+    // AppointmentTime, Before, Heading, ServiceDuration, SideOfStreet.
+    const CONSTRAINT_VALUES: [&str; 6] = [
+        "AccessHours",
+        "AppointmentTime",
+        "Before",
+        "Heading",
+        "ServiceDuration",
+        "SideOfStreet",
+    ];
+    // What a missed appointment implicates, whichever stop missed it.
+    const MISSED: [&str; 2] = ["AppointmentTime", "ServiceDuration"];
+
+    /// case, the waypoints, the ids that must impede, the constraints EVERY impeding stop
+    /// must report, and the constraints exactly one of them must report besides those.
+    type ImpedingCase = (
+        &'static str,
+        Value,
+        Vec<&'static str>,
+        Vec<&'static str>,
+        Vec<&'static str>,
+    );
+    let cases: [ImpedingCase; 4] = [
+        (
+            "both appointments already past",
+            json!([stop("a", 1, past, None), stop("b", 2, past, None)]),
+            vec!["a", "b"],
+            MISSED.to_vec(),
+            Vec::new(),
+        ),
+        (
+            "one appointment past, one reachable",
+            json!([stop("a", 1, past, None), stop("b", 2, reachable, None)]),
+            vec!["a"],
+            MISSED.to_vec(),
+            Vec::new(),
+        ),
+        (
+            "three appointments already past",
+            json!([
+                stop("a", 1, past, None),
+                stop("b", 2, past, None),
+                stop("c", 3, past, None)
+            ]),
+            vec!["a", "b", "c"],
+            MISSED.to_vec(),
+            Vec::new(),
+        ),
+        (
+            // Each of the two requires the other after it, which no order satisfies, so one
+            // of them breaks its `Before` on top of its missed appointment.
+            "a cyclic order and appointments already past",
+            json!([stop("a", 1, past, Some(1)), stop("b", 2, past, Some(0))]),
+            vec!["a", "b"],
+            MISSED.to_vec(),
+            vec!["Before"],
+        ),
+    ];
+
+    for (case, waypoints, expected_ids, every_stop, one_stop) in cases {
+        let submitted = waypoints.as_array().expect("the row's waypoints").len();
+        let (status, answer, _) = post(
+            &router,
+            OPTIMIZE,
+            &json!({
+                "Origin": [-123.1, 49.28],
+                "Waypoints": waypoints,
+                "DepartureTime": "2026-04-22T08:00:00Z",
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: an impeded optimization still answers, got {status} with {answer:?}"
+        );
+        let impeding = answer["ImpedingWaypoints"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: ImpedingWaypoints is required, got {answer:?}"));
+        let mut reported: Vec<&str> = impeding
+            .iter()
+            .filter_map(|entry| entry["Id"].as_str())
+            .collect();
+        reported.sort_unstable();
+        assert_eq!(
+            reported, expected_ids,
+            "case {case:?}: one entry per impeding stop was expected, got {impeding:?}"
+        );
+        let mut extra: Vec<&str> = Vec::new();
+        for entry in impeding {
+            let id = entry["Id"].as_str().unwrap_or_default();
+            let broken: Vec<&str> = entry["FailedConstraints"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: FailedConstraints is required, got {entry:?}"))
+                .iter()
+                .filter_map(|failed| failed["Constraint"].as_str())
+                .collect();
+            for constraint in &broken {
+                assert!(
+                    CONSTRAINT_VALUES.contains(constraint),
+                    "case {case:?}: stop {id:?} names a constraint the model does not declare, got {constraint:?}"
+                );
+                if !every_stop.contains(constraint) {
+                    extra.push(constraint);
+                }
+            }
+            for constraint in &every_stop {
+                assert!(
+                    broken.contains(constraint),
+                    "case {case:?}: stop {id:?} must report the {constraint:?} it broke, got {entry:?}"
+                );
+            }
+            assert_eq!(
+                broken.len(),
+                broken
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                "case {case:?}: stop {id:?} reports each broken constraint once, got {entry:?}"
+            );
+            let reachability = entry["FailedConstraints"]
+                .as_array()
+                .expect("FailedConstraints is required")
+                .iter()
+                .find(|failed| failed["Constraint"] == json!("ServiceDuration"))
+                .unwrap_or_else(|| panic!("case {case:?}: stop {id:?} reports no reachability failure: {entry:?}"))
+                .clone();
+            assert_eq!(
+                reachability["Reason"], json!(UNREACHABLE),
+                "case {case:?}: stop {id:?} states why it cannot be reached, got {reachability:?}"
+            );
+        }
+        assert_eq!(
+            extra, one_stop,
+            "case {case:?}: expected {one_stop:?} broken by exactly one stop, got {impeding:?}"
+        );
+
+        // Whether any order of the submitted waypoints can still be served decides whether
+        // there is a sequence to report at all.
+        if expected_ids.len() == submitted {
+            assert!(
+                answer["Connections"].is_null() && answer["OptimizedWaypoints"].is_null(),
+                "case {case:?}: no order serves the request, so neither a sequence nor its \
+                 connections are reported, got {answer:?}"
+            );
+            continue;
+        }
+        let connections = answer["Connections"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: Connections is required, got {answer:?}"));
+        let sequenced = answer["OptimizedWaypoints"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: OptimizedWaypoints is required, got {answer:?}"));
+        assert_eq!(
+            sequenced.len(), submitted + 1,
+            "case {case:?}: a servable order is reported over the origin and every stop, got {sequenced:?}"
+        );
+        assert_eq!(
+            connections.len(), sequenced.len() - 1,
+            "case {case:?}: one connection per consecutive pair of the sequence, got {connections:?}"
+        );
+    }
+}
+
+/// An appointment is a constraint on the whole SCHEDULE, so it moves the order: for
+/// `FastestRoute` what the sequence minimises is the time the journey takes, and the
+/// waiting an appointment imposes on an early arrival is time the journey spends. An order
+/// that fills that waiting with travel it has to do anyway is therefore the faster one,
+/// even when it travels further to do it; `ShortestRoute` minimises "the distance travelled
+/// during the journey", which no appointment changes.
+///
+/// Rows differ along what the rule generalises over: whether the stop states an appointment
+/// at all, how late that appointment falls, and which objective the request chose. The
+/// stops are placed so that the travel alone orders them one way (the near stop first) and
+/// the schedule orders them the other: with the appointment late in the day, going to the
+/// far stop first costs nothing but the waiting it replaces, while serving the appointment
+/// first leaves that travel still to do afterwards.
+#[tokio::test]
+async fn an_appointment_orders_the_sequence_by_the_time_the_journey_takes() {
+    let router = routes_service();
+    let origin = [-123.1, 49.28];
+    let near = [-123.11, 49.27];
+    let far = [-123.3, 49.4];
+    let request = |appointment: Option<&str>, objective: Option<&str>| -> Value {
+        let mut stop = json!({ "Id": "near", "Position": near });
+        if let Some(appointment) = appointment {
+            stop["AppointmentTime"] = json!(appointment);
+            stop["ServiceDuration"] = json!(300);
+        }
+        let mut body = json!({
+            "Origin": origin,
+            "OriginOptions": { "Id": "start" },
+            "Waypoints": [stop, { "Id": "far", "Position": far }],
+            "DepartureTime": "2026-04-22T08:00:00Z",
+        });
+        if let Some(objective) = objective {
+            body["OptimizeSequencingFor"] = json!(objective);
+        }
+        body
+    };
+
+    let cases: [(&str, Value, [&str; 3]); 5] = [
+        (
+            "no appointment, the default objective",
+            request(None, None),
+            ["start", "near", "far"],
+        ),
+        (
+            "no appointment, fastest",
+            request(None, Some("FastestRoute")),
+            ["start", "near", "far"],
+        ),
+        (
+            "an appointment late in the day, fastest",
+            request(Some("2026-04-22T18:00:00Z"), Some("FastestRoute")),
+            ["start", "far", "near"],
+        ),
+        (
+            // An appointment the journey cannot be early for imposes no waiting, so there
+            // is nothing for the other stop to fill and the travel alone orders them.
+            "an appointment the journey arrives after, fastest",
+            request(Some("2026-04-22T08:01:00Z"), Some("FastestRoute")),
+            ["start", "near", "far"],
+        ),
+        (
+            "an appointment late in the day, shortest",
+            request(Some("2026-04-22T18:00:00Z"), Some("ShortestRoute")),
+            ["start", "near", "far"],
+        ),
+    ];
+
+    for (case, body, expected) in cases {
+        let (status, answer, _) = post(&router, OPTIMIZE, &body).await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {status} with {answer:?}");
+        let sequenced: Vec<&str> = answer["OptimizedWaypoints"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: OptimizedWaypoints is required, got {answer:?}"))
+            .iter()
+            .filter_map(|waypoint| waypoint["Id"].as_str())
+            .collect();
+        assert_eq!(
+            sequenced, expected,
+            "case {case:?}: expected the sequence {expected:?}, got {sequenced:?}"
+        );
+        assert!(
+            answer["ImpedingWaypoints"]
+                .as_array()
+                .is_some_and(|impeding| impeding.len() <= 1),
+            "case {case:?}: at most the stop whose appointment is already past impedes, got {:?}",
+            answer["ImpedingWaypoints"]
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
