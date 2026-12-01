@@ -101,6 +101,12 @@ impl Owner {
             Self::IotProvisioningResource(kind) => {
                 iot_provisioning_resources::create(ctx, region, kind, resource, propagated).await
             }
+            // An APP MONITOR is taggable: `Tags` is the tag map its create takes, so it
+            // carries the tags CloudFormation gives the resource beside its own
+            // ([`rum_app_monitor::create`]).
+            Self::RumAppMonitor => {
+                rum_app_monitor::create(ctx, region, resource, propagated).await
+            }
             // A THING carries no tags of its own: `AWS::IoT::Thing` publishes no `Tags`
             // property and AWS IoT's tagging calls address no thing, so CloudFormation
             // propagates none to it ([`iot_thing::create`]).
@@ -425,6 +431,9 @@ impl Owner {
             // A provisioning template and a role alias each EXIST from the moment their
             // create answers ([`iot_provisioning_resources::ready`]).
             Self::IotProvisioningResource(_) => Ok(iot_provisioning_resources::ready()),
+            // An APP MONITOR is in the terminal state RUM reports the moment its create
+            // answers ([`rum_app_monitor::ready`]).
+            Self::RumAppMonitor => Ok(rum_app_monitor::ready()),
             // A thing EXISTS from the moment `CreateThing` answers ([`iot_thing::ready`]).
             Self::IotThing => Ok(iot_thing::ready()),
             // A rule is LIVE the moment `CreateTopicRule` answers
@@ -653,6 +662,9 @@ impl Owner {
             // the ones their own creates answered with, so there is nothing left to read once
             // either is up.
             Self::IotProvisioningResource(_) => Ok(BTreeMap::new()),
+            // An app monitor's `Id` is the one its own create answered, so there is nothing
+            // left to read once it is up.
+            Self::RumAppMonitor => Ok(BTreeMap::new()),
             // A topic rule's `Arn` is the one its create read back from the service that
             // minted it, and a thing's `Arn` and `Id` are the ones `CreateThing` answered, so
             // there is nothing left to read once either is up.
@@ -873,6 +885,9 @@ impl Owner {
             // `DeleteThing` takes the thing's record away as it answers too
             // ([`iot_thing::removal`]).
             Self::IotThing => Ok(iot_thing::removal()),
+            // `DeleteAppMonitor` takes the monitor away as it answers too
+            // ([`rum_app_monitor::removal`]).
+            Self::RumAppMonitor => Ok(rum_app_monitor::removal()),
             // `DeleteTopicRule` takes the rule away as it answers too
             // ([`iot_topic_rule::removal`]).
             Self::IotTopicRule => Ok(iot_topic_rule::removal()),
@@ -1136,6 +1151,13 @@ impl Owner {
             // changed declaration is applied in place and the thing keeps its identity, its ARN
             // and its id ([`iot_thing::update`]).
             Self::IotThing => iot_thing::update(ctx, region, resource, declared)
+                .await
+                .map(Some),
+            // `UpdateAppMonitor` writes the six members a monitor's declaration can change on
+            // the monitor it addresses by name, so a changed declaration is applied in place
+            // and the monitor keeps its identity, its id and its ARN
+            // ([`rum_app_monitor::update`]).
+            Self::RumAppMonitor => rum_app_monitor::update(ctx, region, resource, declared)
                 .await
                 .map(Some),
             // `ReplaceTopicRule` writes the WHOLE payload of the rule it addresses by name, so
@@ -1419,6 +1441,11 @@ impl Owner {
             // A THING is not taggable at all: the type publishes no `Tags` property and AWS
             // IoT's tagging calls address no thing, so nothing is asked about its tags.
             Self::IotThing => Ok(()),
+            // The tags of an app monitor that already exists are reconciled by no arm here
+            // yet ([`Provisioner::retag`]'s own default): its create's tag map applies to the
+            // monitor that call creates, and `UpdateAppMonitor` carries no tag at all, so
+            // nothing is asked about them.
+            Self::RumAppMonitor => Ok(()),
             // An origin access control is not taggable at all, and the tags of a distribution
             // that already exists are reconciled by no arm here yet
             // ([`Provisioner::retag`]'s own default), so nothing is asked about them.
@@ -1667,6 +1694,11 @@ impl Owner {
             // invented for it — and a refusal of that delete fails the resource
             // ([`iot_thing::delete`]).
             Self::IotThing => iot_thing::delete(ctx, region, resource).await,
+            // CloudWatch RUM takes no snapshot of an app monitor on the way out either: there
+            // is no such call, so a `Snapshot` deletion policy on this type deletes the
+            // monitor with no snapshot invented for it, and a refusal of that delete fails the
+            // resource ([`rum_app_monitor::delete`]).
+            Self::RumAppMonitor => rum_app_monitor::delete(ctx, region, resource).await,
             // CloudFront takes no snapshot of a distribution or an origin access control on
             // the way out: there is no such call, so a `Snapshot` deletion policy on either
             // deletes the resource with no snapshot invented for it. A distribution is
@@ -1924,6 +1956,9 @@ impl Owner {
                     .await?
             }
             Self::IotThing => iot_thing::actual_configuration(ctx, region, resource).await?,
+            Self::RumAppMonitor => {
+                rum_app_monitor::actual_configuration(ctx, region, resource).await?
+            }
             Self::IotTopicRule => {
                 iot_topic_rule::actual_configuration(ctx, region, resource).await?
             }
@@ -2115,6 +2150,9 @@ impl Owner {
             Self::LogsResource(_) | Self::IotAuthorizer | Self::IotTopicRule | Self::IotThing => {
                 message.to_string()
             }
+            // CloudWatch RUM's resource provider reports that service's own message as it
+            // came too.
+            Self::RumAppMonitor => message.to_string(),
             // The two other AWS IoT providers report that service's own message as it came
             // too.
             Self::IotProvisioningResource(_) => message.to_string(),

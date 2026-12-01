@@ -13,7 +13,10 @@
 //! 1. a value a modelled `@length` or `@pattern` rejects is refused with HTTP 400
 //!    `ValidationException` and nothing is written — including where the pattern is
 //!    written with look-around, which the framework's boundary walk cannot compile and so
-//!    silently admits (`AppMonitorDomain`, `AppMonitorName`);
+//!    silently admits (`AppMonitorDomain`, `AppMonitorName`). The constraints are the
+//!    SHAPE's, so the name check holds for every operation that RESOLVES a monitor by a name
+//!    its request carries as well as for the create that makes one, and a name outside the
+//!    grammar stays distinguishable from a well-formed name no monitor exists under;
 //! 2. a constraint broken by an ELEMENT of a list is stated at the LIST member, with the
 //!    list rendered as the value and the element shape's whole modelled constraint set
 //!    bracketed — one validation error per member, however many elements offended;
@@ -402,6 +405,269 @@ async fn an_update_refuses_a_domain_outside_the_pattern_and_changes_nothing() {
         "case {case:?}: a refused update must leave the stored domain alone, got {:?}",
         read.json(case)["AppMonitor"]["Domain"]
     );
+}
+
+/// One operation that resolves an app monitor by a NAME its request carries: the request to
+/// make for a monitor called `name`, and the member a clause about that name is reported at.
+struct NameCarrier {
+    case: &'static str,
+    method: &'static str,
+    /// The request's path for the monitor `name`.
+    path: fn(&str) -> String,
+    /// The request's body, or `None` for an operation that carries none.
+    body: Option<Value>,
+    /// The dotted member path the clause names: the lowerCamel spelling of the member the
+    /// operation declares (`Name`, or `AppMonitorName` for the extended-metrics calls).
+    member: &'static str,
+}
+
+/// A resource policy this service stores, so a policy row is refused on the name rather than
+/// on the document it carries.
+fn a_policy_document() -> Value {
+    json!(
+        "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\
+         \"Principal\":{\"AWS\":\"arn:aws:iam::111122223333:root\"},\
+         \"Action\":\"rum:PutRumEvents\",\"Resource\":\"*\"}]}"
+    )
+}
+
+/// A metric definition this service stores, for the rows that carry one.
+fn a_metric_definition() -> Value {
+    json!({"Name": "CartSize", "Namespace": "MyApp/Cart"})
+}
+
+/// Every operation of this service that resolves a monitor by a name its own request
+/// carries, each with a well-formed request for the monitor the name addresses — so the one
+/// thing a row can be refused on is the NAME.
+///
+/// Source: the operations whose input declares `Name` or `AppMonitorName`
+/// (`smithy_query(query="digest")` against this service's model); `CreateAppMonitor` is not
+/// here because the name it carries names the monitor it MAKES, which the suite above
+/// covers.
+fn name_carriers() -> Vec<NameCarrier> {
+    vec![
+        NameCarrier {
+            case: "GetAppMonitor",
+            method: "GET",
+            path: |name| format!("/appmonitor/{name}"),
+            body: None,
+            member: "name",
+        },
+        NameCarrier {
+            case: "DeleteAppMonitor",
+            method: "DELETE",
+            path: |name| format!("/appmonitor/{name}"),
+            body: None,
+            member: "name",
+        },
+        NameCarrier {
+            case: "UpdateAppMonitor",
+            method: "PATCH",
+            path: |name| format!("/appmonitor/{name}"),
+            body: Some(json!({"Domain": "example.com"})),
+            member: "name",
+        },
+        NameCarrier {
+            case: "GetAppMonitorData",
+            method: "POST",
+            path: |name| format!("/appmonitor/{name}/data"),
+            body: Some(json!({"TimeRange": {"After": 0}})),
+            member: "name",
+        },
+        NameCarrier {
+            case: "GetResourcePolicy",
+            method: "GET",
+            path: |name| format!("/appmonitor/{name}/policy"),
+            body: None,
+            member: "name",
+        },
+        NameCarrier {
+            case: "PutResourcePolicy",
+            method: "PUT",
+            path: |name| format!("/appmonitor/{name}/policy"),
+            body: Some(json!({"PolicyDocument": a_policy_document()})),
+            member: "name",
+        },
+        NameCarrier {
+            case: "DeleteResourcePolicy",
+            method: "DELETE",
+            path: |name| format!("/appmonitor/{name}/policy"),
+            body: None,
+            member: "name",
+        },
+        NameCarrier {
+            case: "PutRumMetricsDestination",
+            method: "POST",
+            path: |name| format!("/rummetrics/{name}/metricsdestination"),
+            body: Some(json!({"Destination": "CloudWatch"})),
+            member: "appMonitorName",
+        },
+        NameCarrier {
+            case: "ListRumMetricsDestinations",
+            method: "GET",
+            path: |name| format!("/rummetrics/{name}/metricsdestination"),
+            body: None,
+            member: "appMonitorName",
+        },
+        NameCarrier {
+            case: "DeleteRumMetricsDestination",
+            method: "DELETE",
+            path: |name| {
+                format!("/rummetrics/{name}/metricsdestination?destination=CloudWatch")
+            },
+            body: None,
+            member: "appMonitorName",
+        },
+        NameCarrier {
+            case: "BatchCreateRumMetricDefinitions",
+            method: "POST",
+            path: |name| format!("/rummetrics/{name}/metrics"),
+            body: Some(json!({
+                "Destination": "CloudWatch",
+                "MetricDefinitions": [{"Name": "JsErrorCount"}],
+            })),
+            member: "appMonitorName",
+        },
+        NameCarrier {
+            case: "BatchGetRumMetricDefinitions",
+            method: "GET",
+            path: |name| format!("/rummetrics/{name}/metrics?destination=CloudWatch"),
+            body: None,
+            member: "appMonitorName",
+        },
+        NameCarrier {
+            case: "BatchDeleteRumMetricDefinitions",
+            method: "DELETE",
+            path: |name| {
+                format!(
+                    "/rummetrics/{name}/metrics?destination=CloudWatch&metricDefinitionIds=0000"
+                )
+            },
+            body: None,
+            member: "appMonitorName",
+        },
+        NameCarrier {
+            case: "UpdateRumMetricDefinition",
+            method: "PATCH",
+            path: |name| format!("/rummetrics/{name}/metrics"),
+            body: Some(json!({
+                "Destination": "CloudWatch",
+                "MetricDefinitionId": "0000",
+                "MetricDefinition": a_metric_definition(),
+            })),
+            member: "appMonitorName",
+        },
+    ]
+}
+
+/// The names a row is driven with: the ones `AppMonitorName`'s grammar puts outside it, and
+/// the one it admits that no monitor was created under.
+///
+/// Each malformed value is a single path segment, so what refuses it is the name check and
+/// never the router. The rows differ along WHICH term of the pattern the value breaks (the
+/// leading dot its look-ahead forbids, and three characters its class does not list) and
+/// where in the value the offending character sits.
+const MALFORMED_NAMES: [&str; 4] = [".leading.dot", "plus+sign", "tilde~name", "monitor!"];
+
+/// A name the grammar admits that no monitor exists under.
+const ABSENT_NAME: &str = "absent.monitor-01";
+
+/// A name the grammar admits that a monitor IS created under, so a row can be shown to be
+/// refused on the name's grammar rather than on everything it is driven with.
+const PRESENT_NAME: &str = "present.monitor-01";
+
+/// RULE: the constraints `AppMonitorName` declares are the SHAPE's, so EVERY operation that
+/// resolves an app monitor by a name its request carries refuses a value outside them with
+/// the modelled `ValidationException` (HTTP 400) BEFORE it resolves anything — while a
+/// well-formed name no monitor exists under stays the modelled `ResourceNotFoundException`
+/// (404), which is what tells a caller that sent a bad name from one that named a monitor
+/// that is not there.
+#[tokio::test]
+async fn a_name_outside_the_shapes_grammar_is_refused_by_every_operation_that_resolves_one() {
+    let (router, _engine) = emulator();
+    let created = create_call(
+        &router,
+        json!({"Name": PRESENT_NAME, "Domain": "example.com"}),
+    )
+    .await;
+    assert_eq!(
+        created.status,
+        200,
+        "the setup create must answer 200, got {} {:?}",
+        created.status,
+        String::from_utf8_lossy(&created.body)
+    );
+
+    for carrier in name_carriers() {
+        for malformed in MALFORMED_NAMES {
+            let case = format!("{} with the name {malformed:?}", carrier.case);
+            let reply = call(
+                &router,
+                carrier.method,
+                &(carrier.path)(malformed),
+                carrier.body.clone(),
+            )
+            .await;
+            assert_refused(
+                &case,
+                &reply,
+                &refusal_message(
+                    malformed,
+                    carrier.member,
+                    &pattern_requirement(NAME_PATTERN),
+                ),
+            );
+        }
+
+        // The other outcome, which the refusal above has to stay distinguishable from: a
+        // name the grammar admits that names no monitor.
+        let case = format!("{} with the absent name {ABSENT_NAME:?}", carrier.case);
+        let reply = call(
+            &router,
+            carrier.method,
+            &(carrier.path)(ABSENT_NAME),
+            carrier.body.clone(),
+        )
+        .await;
+        assert_eq!(
+            reply.status,
+            404,
+            "case {case:?}: expected the not-found for a well-formed name, got {} {:?}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(
+            reply.error_code(&case),
+            "ResourceNotFoundException",
+            "case {case:?}: expected the modelled not-found, got {:?}",
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(
+            message(&reply.json(&case)),
+            Some(format!("Resource not found {ABSENT_NAME}").as_str()),
+            "case {case:?}: expected the not-found to name the monitor, got {:?}",
+            String::from_utf8_lossy(&reply.body)
+        );
+
+        // And a name the grammar admits that DOES name a monitor is never refused on the
+        // name: whatever else the row's request is answered with, it is not that clause.
+        let case = format!("{} with the stored name {PRESENT_NAME:?}", carrier.case);
+        let reply = call(
+            &router,
+            carrier.method,
+            &(carrier.path)(PRESENT_NAME),
+            carrier.body.clone(),
+        )
+        .await;
+        let stated = message(&reply.json(&case))
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !stated.contains(&format!("at '{}'", carrier.member)),
+            "case {case:?}: a name the grammar admits must not be refused on the name, got \
+             {stated:?}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------

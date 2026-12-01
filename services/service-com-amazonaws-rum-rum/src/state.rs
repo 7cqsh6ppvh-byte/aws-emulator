@@ -3110,9 +3110,15 @@ fn tag_key_violations<'a>(
 }
 
 /// [`tag_key_violations`] in the words RUM's ARN-addressed TAGGING frontend states a
-/// refusal in: the framework's own validation envelope, which is what that frontend's
-/// refusals are recorded carrying under its own error code (`crate::service`, and
-/// [`TAGGING_BAD_REQUEST_ERROR_CODE`]). `None` when every key is admitted.
+/// refusal of a tag key it was asked to REMOVE in: the framework's own validation envelope,
+/// which is what that frontend's refusals are recorded carrying under its own error code
+/// (`crate::service`, and [`TAGGING_BAD_REQUEST_ERROR_CODE`]). `None` when every key is
+/// admitted.
+///
+/// The key a WRITE carries is answered in that frontend's own sentence for the requirement
+/// it broke instead ([`tag_keys_refusal`]); what it words a refusal of a key NAMED for
+/// removal in is not known, so that one is left in the framework's clause, which names the
+/// member and the constraint a caller has to fix.
 fn tag_key_refusal<'a>(keyed: impl IntoIterator<Item = (String, &'a str)>) -> Option<String> {
     // `envelope` answers `None` for an EMPTY violation list, which is exactly the case
     // where every key is admitted; a non-empty list always states its clauses.
@@ -3157,8 +3163,59 @@ fn tag_map_keyed<'a>(keys: impl IntoIterator<Item = &'a str>) -> Vec<(String, &'
 /// answered by the app-monitor frontend. A tag key carried by a LIST rather than by the map
 /// — the keys a removal NAMES — is judged by [`tag_key_list_refusal`], which applies these
 /// same constraints at the path a list element is reported at.
+///
+/// A key outside the GRAMMAR that shape declares is refused in RUM's own words for the
+/// requirement it broke ([`tag_key_grammar_message`]): those sentences are fixed text,
+/// naming the reason rather than the member and the expression, so the two reasons a key can
+/// be outside the grammar stay distinguishable. A key refused on the `@length` bound alone
+/// keeps the framework's request-derived clause, since no recorded answer words that one.
 pub fn tag_keys_refusal<'a>(keys: impl IntoIterator<Item = &'a str>) -> Option<String> {
-    tag_key_refusal(tag_map_keyed(keys))
+    let keyed = tag_map_keyed(keys);
+    let violations = tag_key_violations(keyed);
+    tag_key_grammar_message(&violations)
+        .map(str::to_string)
+        .or_else(|| ::aws_smithy_schema_server::envelope(&violations))
+}
+
+/// The whole message RUM's tagging frontend refuses a tag key in AWS's reserved namespace
+/// with. Entirely fixed text: it carries nothing from the request — not the key, not the
+/// member, not the pattern — so it is a constant rather than a format string, and it is the
+/// same sentence for every key in that namespace.
+pub const RESERVED_TAG_KEY_MESSAGE: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+
+/// The whole message that frontend refuses a tag key carrying a character outside the key
+/// grammar with — fixed text for the same reason, and the SECOND of the two reasons, so a
+/// client can tell a reserved key from a mistyped one.
+pub const TAG_KEY_CHARACTER_MESSAGE: &str =
+    "Tags can only contain letters, numbers, spaces, and the following special characters: \
+     _ . : / = + - @";
+
+/// The sentence RUM's tagging frontend words `violations` in, for the first of them that is
+/// a tag key outside the grammar `TagKey` declares — `None` when none of them is (an empty
+/// set, or one whose keys break the `@length` bound alone).
+///
+/// The FIRST such violation decides, in the order the keys were judged, because each
+/// sentence is fixed text and so states one reason: a request carrying one key of each kind
+/// is answered with the reason of the key the service reached first.
+fn tag_key_grammar_message(
+    violations: &[::aws_smithy_schema_server::constraints::Violation],
+) -> Option<&'static str> {
+    violations
+        .iter()
+        .filter(|violation| {
+            matches!(
+                violation.kind,
+                ::aws_smithy_schema_server::constraints::ViolationKind::Pattern(_)
+            )
+        })
+        .find_map(|violation| {
+            validation::tag_key_pattern_term(violation.value.as_deref().unwrap_or_default())
+        })
+        .map(|term| match term {
+            validation::TagKeyTerm::ReservedPrefix => RESERVED_TAG_KEY_MESSAGE,
+            validation::TagKeyTerm::Character => TAG_KEY_CHARACTER_MESSAGE,
+        })
 }
 
 /// The violations these tag keys commit against the modelled `TagKey`, unworded, for the
@@ -3479,11 +3536,11 @@ fn is_policy_condition_value(value: &::serde_json::Value) -> bool {
 
 /// `MalformedPolicyDocumentException` as RUM answers it: the error CLASS alone.
 ///
-/// Recorded behaviour: the body carries no `message` member at all — the model declares
-/// one, but the service sends none for this class, so a caller that submitted a document
-/// the policy grammar refuses learns the class and nothing more. Which rule of the grammar
-/// the document broke ([`policy_document_refusal`]) therefore stays inside the service, and
-/// no diagnostic of this crate's JSON parser reaches the wire.
+/// Recorded behaviour: the body carries no message TEXT at all — the model declares the
+/// member, but the service sends no sentence for this class, so a caller that submitted a
+/// document the policy grammar refuses learns the class and nothing more. Which rule of the
+/// grammar the document broke ([`policy_document_refusal`]) therefore stays inside the
+/// service, and no diagnostic of this crate's JSON parser reaches the wire.
 pub fn malformed_policy_document() -> MalformedPolicyDocumentException {
     MalformedPolicyDocumentException {}
 }

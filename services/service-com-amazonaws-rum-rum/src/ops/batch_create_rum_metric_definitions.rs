@@ -175,7 +175,14 @@ impl From<BatchCreateRumMetricDefinitionsErrorModeled> for BatchCreateRumMetricD
 pub(crate) fn self_applied(
     input: &BatchCreateRumMetricDefinitionsInput,
 ) -> crate::state::validation::SelfApplied {
-    crate::state::metric_definitions_dimension_keys_self_applied(&input.metric_definitions)
+    let mut found = crate::state::validation::app_monitor_name_self_applied(
+        crate::state::validation::APP_MONITOR_NAME_PATH,
+        &input.app_monitor_name,
+    );
+    found.extend(crate::state::metric_definitions_dimension_keys_self_applied(
+        &input.metric_definitions,
+    ));
+    found
 }
 
 /// The `BatchCreateRumMetricDefinitions` operation.

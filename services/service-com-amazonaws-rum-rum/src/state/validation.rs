@@ -301,6 +301,37 @@ fn is_tag_key_character(character: char) -> bool {
     character.is_ascii_alphabetic() || character == '_' || ('+'..='=').contains(&character)
 }
 
+/// Which requirement of `TagKey`'s `@pattern` a value breaks: the two the shape states, and
+/// so the two reasons a tag key can be outside the grammar the model declares for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagKeyTerm {
+    /// The reserved namespace the pattern's leading `(?!aws:)` excludes.
+    ReservedPrefix,
+    /// The character class `[a-zA-Z+-=._:/]` the rest of the pattern is a non-empty run of.
+    Character,
+}
+
+/// The term of `TagKey`'s `@pattern` `key` breaks, or `None` for a value that satisfies the
+/// pattern.
+///
+/// Asked only about a key the modelled constraints already refuse ([`string_violation`] is
+/// what decides that), so this chooses the WORDS for a refusal rather than making one: a key
+/// whose only fault is its `@length` breaks neither term and has none.
+///
+/// The prefix is matched exactly as the model's `@pattern` writes it — `(?!aws:)`, which is
+/// case-SENSITIVE — so the term reported is the term the check applied: a key that is outside
+/// the pattern only because of its character class is worded as that, whatever case its first
+/// characters are in. (The sentence AWS states the reserved namespace in says "(case
+/// insensitive)"; that text is AWS's own and is quoted verbatim, while what this service
+/// ADMITS stays the grammar its model declares.)
+#[must_use]
+pub fn tag_key_pattern_term(key: &str) -> Option<TagKeyTerm> {
+    if key.starts_with(TAG_KEY_RESERVED_PREFIX) {
+        return Some(TagKeyTerm::ReservedPrefix);
+    }
+    (!key.is_empty() && !key.chars().all(is_tag_key_character)).then_some(TagKeyTerm::Character)
+}
+
 /// Whether `domain` satisfies `AppMonitorDomain`'s `@pattern`, whose three top-level
 /// branches are the three forms a domain authority can take: the literal host, a
 /// dotted-quad address, or a DNS name.
@@ -486,12 +517,12 @@ impl SelfApplied {
 /// Why the members a create or an update names cannot be applied, or `None` when every one
 /// of them satisfies the constraints its shape declares.
 ///
-/// `name` is the `Name` a create gives a monitor, and `None` for the operations that bind
-/// the name to the URI (`@httpLabel`) to RESOLVE an existing monitor: a name outside the
-/// pattern names no stored monitor — every stored one satisfied the pattern when it was
-/// created — so those answer the `ResourceNotFoundException` they model. The create is
-/// where a name enters the store, so it is the call that has to refuse one the model
-/// forbids.
+/// `name` is the `Name` a create gives a monitor, and `None` for an operation that carries
+/// no name at all. An operation that binds the name to the URI (`@httpLabel`) to RESOLVE an
+/// existing monitor judges it too, through [`app_monitor_name_self_applied`]: the
+/// constraints are the SHAPE's, so a value outside them is a bad REQUEST rather than a
+/// resource that is missing, and saying which of the two it is is the point of the two
+/// different answers.
 ///
 /// The domain half is shared by every operation that accepts the pair (the create that
 /// seeds a monitor's domain authority and the update that replaces it), because the
@@ -555,8 +586,38 @@ pub fn app_monitor_self_applied(
     }
 }
 
+/// The constraints `AppMonitorName` declares, applied to the name an operation carries to
+/// RESOLVE an app monitor — the `Name` of the app-monitor and policy calls, the
+/// `AppMonitorName` of the extended-metrics ones.
+///
+/// The constraints are the SHAPE's, declared once on `AppMonitorName` and not the property of
+/// whichever operation carries it, so a value outside them cannot name a monitor in any of
+/// them: it is refused with the modelled `ValidationException` before the monitor is
+/// resolved, which is what tells a caller that sent a malformed name from one that named a
+/// monitor that does not exist (the modelled `ResourceNotFoundException`). The `@pattern`
+/// half is the one the boundary walk leaves unapplied (the module docs say why); its
+/// `@length` half the walk applies itself, and a value breaking that is refused in front of
+/// the operation.
+///
+/// `path` is the dotted member path the framework's walk spells the name's position as
+/// ([`NAME_PATH`] or [`APP_MONITOR_NAME_PATH`]), so a clause names the member the request
+/// carried.
+#[must_use]
+pub fn app_monitor_name_self_applied(path: &str, name: &str) -> SelfApplied {
+    SelfApplied {
+        violations: string_violation(ConstrainedString::AppMonitorName, path, name)
+            .into_iter()
+            .collect(),
+        lists: HashMap::new(),
+    }
+}
+
 /// The dotted member path a violation on `Name` is reported at.
-const NAME_PATH: &str = "name";
+pub const NAME_PATH: &str = "name";
+
+/// The dotted member path a violation on the `AppMonitorName` the extended-metrics
+/// operations carry is reported at: the lowerCamel spelling of that member.
+pub const APP_MONITOR_NAME_PATH: &str = "appMonitorName";
 
 /// The dotted member path a violation on `Domain` is reported at.
 const DOMAIN_PATH: &str = "domain";

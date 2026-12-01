@@ -100,6 +100,22 @@ impl From<GetAppMonitorErrorModeled> for GetAppMonitorError {
     }
 }
 
+/// Every constraint THIS service applies itself that `input` breaks
+/// (`crate::state::validation`), unworded: the `@pattern` of `AppMonitorName`, which the
+/// `Name` this operation resolves a monitor by targets and which the framework's boundary
+/// walk leaves unapplied (it is written with look-around).
+///
+/// The name is judged BEFORE the monitor is resolved — by the handler below, and by the gate
+/// in front of this operation (`crate::service`) for a request that also breaks a
+/// boundary-applied constraint — so a value outside the shape's grammar is refused as the
+/// bad request it is instead of being reported as a monitor that does not exist.
+pub(crate) fn self_applied(input: &GetAppMonitorInput) -> crate::state::validation::SelfApplied {
+    crate::state::validation::app_monitor_name_self_applied(
+        crate::state::validation::NAME_PATH,
+        &input.name,
+    )
+}
+
 /// The `GetAppMonitor` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -148,6 +164,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The constraints `AppMonitorName` declares are the shape's, so a `Name` outside
+        // them names no monitor in any operation that carries one: it is refused here,
+        // before anything is resolved ([`self_applied`]).
+        if let Some(message) = self_applied(&input).refusal() {
+            return Err(
+                GetAppMonitorErrorModeled::ValidationException(ValidationException { message })
+                    .into(),
+            );
+        }
 
         // The monitor and its resource policy, under a SHORT read lock: the decision
         // below reads the IAM and STS stores and needs no lock of this service's. A

@@ -44,6 +44,16 @@ const ACCESS_DENIED: (&str, u16) = ("AccessDeniedException", 403);
 /// Source: the same recorded unit.
 const NOT_FOUND_MESSAGE: &str = "Resource was not found";
 
+/// The two whole sentences the frontend refuses a tag key a WRITE carries with, one per
+/// requirement of the key grammar: the reserved namespace, and the character set.
+/// Source: recorded RUM behaviour for `TagResource`, which carries the reason as fixed text
+/// with nothing from the request in it.
+const RESERVED_TAG_KEY_REASON: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+const TAG_KEY_CHARACTER_REASON: &str =
+    "Tags can only contain letters, numbers, spaces, and the following special characters: \
+     _ . : / = + - @";
+
 /// The most tags one RUM resource holds at once: `TagResource` documents "You can
 /// associate as many as 50 tags with a resource".
 /// Source: `smithy_query(query="operation", operation="TagResource")`.
@@ -274,23 +284,49 @@ async fn every_tag_write_answers_the_same_invalid_request_refusal() {
     // these: the reserved prefix the leading lookahead excludes, and three characters
     // outside the class.
     // Source: `smithy_query(query="shape", shape="TagMap")`, the key's pattern.
-    for (label, key) in [
-        ("the reserved aws: prefix", "aws:reserved"),
-        ("a reserved prefixed key", "aws:cloudformation:stack-name"),
-        ("a space in the key", "has space"),
-        ("a hash in the key", "hash#tag"),
-        ("a parenthesis in the key", "paren(s)"),
+    //
+    // What each operation STATES differs, because the key means a different thing to each: a
+    // key the WRITE carries is refused in the frontend's own fixed sentence for the
+    // requirement broken ([`RESERVED_TAG_KEY_REASON`], [`TAG_KEY_CHARACTER_REASON`] — pinned
+    // over the whole class in `crate::tag_key_clauses`), while a key NAMED for removal keeps
+    // the framework's clause, which quotes the key. The CLASS — the code, the status and the
+    // payload — is what this suite holds to being one.
+    for (label, key, reason) in [
+        (
+            "the reserved aws: prefix",
+            "aws:reserved",
+            RESERVED_TAG_KEY_REASON,
+        ),
+        (
+            "a reserved prefixed key",
+            "aws:cloudformation:stack-name",
+            RESERVED_TAG_KEY_REASON,
+        ),
+        ("a space in the key", "has space", TAG_KEY_CHARACTER_REASON),
+        ("a hash in the key", "hash#tag", TAG_KEY_CHARACTER_REASON),
+        (
+            "a parenthesis in the key",
+            "paren(s)",
+            TAG_KEY_CHARACTER_REASON,
+        ),
     ] {
         for operation in KEY_CARRYING_OPERATIONS {
             let case = format!("{} with {label}", operation.name());
             let reply = tagging_call(&emulator, ACCOUNT_KEY, operation, &arn, &[key]).await;
             let body = assert_refusal(&case, &reply, BAD_REQUEST);
             let stated = crate::support::message(&body).unwrap_or_default();
-            assert!(
-                stated.contains(key),
-                "case {case:?}: the refusal must state the key it was made about, got \
-                 {stated:?}"
-            );
+            if operation == Operation::Tag {
+                assert_eq!(
+                    stated, reason,
+                    "case {case:?}: expected the message {reason:?}, got {stated:?}"
+                );
+            } else {
+                assert!(
+                    stated.contains(key),
+                    "case {case:?}: the refusal must state the key it was made about, got \
+                     {stated:?}"
+                );
+            }
         }
     }
 

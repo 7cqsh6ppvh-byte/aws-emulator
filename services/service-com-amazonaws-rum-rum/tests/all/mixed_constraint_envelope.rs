@@ -58,10 +58,15 @@ const NAME_PATTERN: &str = r"(?!\.)[\.\-_#A-Za-z0-9]+";
 /// Source: `smithy_query(query="shape", shape="TagMap")`, key.
 const TAG_KEY_PATTERN: &str = r"(?!aws:)[a-zA-Z+-=._:/]+";
 
-/// `TagKey`'s `@pattern` as the MODEL declares it — anchored. The ARN-addressed tagging
-/// frontend keeps the framework's own clause, which quotes the expression as the model
-/// writes it. Source: the same shape.
+/// `TagKey`'s `@pattern` as the MODEL declares it — anchored. A refusal of the tag MAP that
+/// states a clause quotes the expression as the model writes it. Source: the same shape.
 const MODELLED_TAG_KEY_PATTERN: &str = r"^(?!aws:)[a-zA-Z+-=._:/]+$";
+
+/// The whole sentence RUM's ARN-addressed tagging frontend refuses a tag key in AWS's
+/// reserved namespace with: fixed text, naming the reason rather than the member and the
+/// expression. Source: recorded RUM behaviour for `TagResource` with a key starting `aws:`.
+const RESERVED_TAG_KEY_REASON: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
 
 /// `DimensionName`'s `@pattern` as a refusal QUOTES it: the expression the WHOLE value must
 /// match. The model anchors the START only, so the `^` goes and the open end is already
@@ -172,6 +177,12 @@ struct MixedRow {
     repaired_path: String,
     repaired: Option<Value>,
     remaining: Vec<String>,
+    /// The WHOLE message the repaired request must be refused with, where that answer is not
+    /// an envelope over clauses at all: the ARN-addressed tagging frontend refuses a tag key
+    /// a WRITE carries in its own fixed sentence for the requirement broken, which states the
+    /// reason rather than the member and the expression. `None` keeps the envelope over
+    /// [`MixedRow::remaining`].
+    remaining_message: Option<&'static str>,
 }
 
 /// Every row of the table.
@@ -208,6 +219,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &max_value("1"),
                 ),
             ],
+            remaining_message: None,
             repaired_path: monitor_path.clone(),
             repaired: Some(json!({
                 "DomainList": ["bad_domain"],
@@ -237,6 +249,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &min_value("0"),
                 ),
             ],
+            remaining_message: None,
             repaired_path: monitor_path.clone(),
             repaired: Some(json!({
                 "Domain": "ex..ample.com",
@@ -267,6 +280,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &domain_element_set(),
                 ),
             ],
+            remaining_message: None,
             repaired_path: monitor_path.clone(),
             repaired: Some(json!({"DomainList": ["a.example.com", "bad_domain"]})),
             remaining: vec![clause(
@@ -299,6 +313,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &pattern_requirement(TAG_KEY_PATTERN),
                 ),
             ],
+            remaining_message: None,
             repaired_path: "/appmonitor".to_string(),
             repaired: Some(json!({
                 "Name": ".bad",
@@ -333,6 +348,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &pattern_requirement(DIMENSION_NAME_PATTERN),
                 ),
             ],
+            remaining_message: None,
             repaired_path: metrics_path.clone(),
             repaired: Some(json!({
                 "Destination": METRIC_DESTINATION_LISTED[1],
@@ -368,6 +384,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &min_length(MIN_METRIC_DEFINITION_ID_LENGTH),
                 ),
             ],
+            remaining_message: None,
             repaired_path: metrics_path.clone(),
             repaired: Some(json!({
                 "Destination": METRIC_DESTINATION_LISTED[1],
@@ -401,6 +418,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &max_length(MAX_DIMENSION_KEY_LENGTH),
                 ),
             ],
+            remaining_message: None,
             repaired_path: metrics_path.clone(),
             repaired: Some(json!({
                 "Destination": METRIC_DESTINATION_LISTED[1],
@@ -441,6 +459,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &pattern_requirement(MODELLED_TAG_KEY_PATTERN),
                 ),
             ],
+            remaining_message: None,
             repaired_path: format!(
                 "{tags_path}?tagKeys=Env&tagKeys={}",
                 percent_encoded("aws:owner")
@@ -475,6 +494,7 @@ fn mixed_rows() -> Vec<MixedRow> {
                     &pattern_requirement(MODELLED_TAG_KEY_PATTERN),
                 ),
             ],
+            remaining_message: Some(RESERVED_TAG_KEY_REASON),
             repaired_path: tags_path.clone(),
             repaired: Some(json!({"Tags": {"aws:owner": "x", "Keeper": "kept"}})),
             remaining: vec![clause(
@@ -547,7 +567,10 @@ async fn both_kinds_of_constraint_are_stated_in_one_envelope() {
             row.repaired.clone(),
         )
         .await;
-        assert_refused(&repaired, &second, row.code, &envelope(&row.remaining));
+        let expected = row
+            .remaining_message
+            .map_or_else(|| envelope(&row.remaining), str::to_string);
+        assert_refused(&repaired, &second, row.code, &expected);
     }
 }
 
@@ -634,12 +657,37 @@ async fn a_request_refused_on_either_kind_writes_nothing() {
         monitor["AppMonitor"]["Tags"]
     );
 
-    let created = call(&router, "GET", "/appmonitor/.bad", None).await;
+    // The refused create stored nothing. The name it asked for is outside
+    // `AppMonitorName`'s own grammar, so a READ of it is refused on that same grammar rather
+    // than resolving anything; what says no monitor was stored is the listing, which names
+    // every monitor this region holds.
+    let malformed = call(&router, "GET", "/appmonitor/.bad", None).await;
     assert_eq!(
-        created.status,
-        404,
-        "case {case:?}: the refused create must have stored no monitor, got {} {:?}",
-        created.status,
-        String::from_utf8_lossy(&created.body)
+        malformed.status,
+        400,
+        "case {case:?}: expected a malformed name to be refused as a bad request, got {} {:?}",
+        malformed.status,
+        String::from_utf8_lossy(&malformed.body)
+    );
+    let listed = call(&router, "POST", "/appmonitors", Some(json!({}))).await;
+    assert_eq!(
+        listed.status,
+        200,
+        "case {case:?}: expected ListAppMonitors to answer 200, got {} {:?}",
+        listed.status,
+        String::from_utf8_lossy(&listed.body)
+    );
+    let summaries = listed.json(case)["AppMonitorSummaries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let names: Vec<&str> = summaries
+        .iter()
+        .filter_map(|summary| summary["Name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        vec![MONITOR],
+        "case {case:?}: the refused create must have stored no monitor, got {names:?}"
     );
 }

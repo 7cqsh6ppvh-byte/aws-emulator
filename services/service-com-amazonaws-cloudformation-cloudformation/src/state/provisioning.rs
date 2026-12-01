@@ -425,6 +425,11 @@ mod nested_stack;
 /// Whether the request being served is a read THIS service made while provisioning, and which
 /// stack it is about — what keeps one client call to one pass per stack ([`progress_probe`]).
 mod progress_probe;
+/// `AWS::RUM::AppMonitor`: the CloudWatch RUM app monitor a stack declares, created in RUM
+/// itself ([`rum_app_monitor`]). Visible to the rest of this service's state because the
+/// type's own NAME lives here, beside the arm that provisions it (the return-value rules name
+/// the type, whose `Id` its create answers).
+pub(in crate::state) mod rum_app_monitor;
 /// `AWS::S3::Bucket`: the halves of that type's provider the catalogue cannot carry — how a
 /// changed declaration reaches a bucket that exists, and how the provider words a refusal.
 mod s3_bucket;
@@ -1704,6 +1709,10 @@ pub(super) enum Owner {
     /// system, an access point of one, and the mount target a VPC's subnet reaches it through.
     /// Which of them it is travels with the owner, so the algorithm resolves the type once.
     EfsResource(efs_resources::Kind),
+    /// `AWS::RUM::AppMonitor`, whose arms are [`rum_app_monitor`]'s: the app monitor
+    /// CloudWatch RUM's own `CreateAppMonitor` makes under the name the stack decided, whose
+    /// `Id` that service mints, and which `DeleteAppMonitor` takes away.
+    RumAppMonitor,
     /// One of the four `AWS::S3Files::*` types [`s3files_resources`] creates in the S3 Files
     /// control plane: the file system, an access point of one, the resource policy on one, and
     /// the mount target a VPC's subnet reaches it through. Which of them it is travels with
@@ -1857,6 +1866,9 @@ pub(super) fn owner_for(resource_type: &str) -> Option<Owner> {
     }
     if let Some(kind) = sagemaker_studio::kind_of(resource_type) {
         return Some(Owner::SageMakerStudio(kind));
+    }
+    if resource_type == rum_app_monitor::RUM_APP_MONITOR {
+        return Some(Owner::RumAppMonitor);
     }
     provisioner_for(resource_type).map(Owner::Builtin)
 }

@@ -15,7 +15,8 @@
 //! member followed by the entry key alone. That holds for every constrained member of such a
 //! call, so the same expression a refusal on `Name` quotes and the one a refusal on a tag key
 //! quotes are both the unanchored form, and a key refused inside the tag map is reported at
-//! `tags.<key>`.
+//! `tags.<key>`. The ARN-addressed tagging frontend words the same key differently — its own
+//! fixed sentence for the requirement broken — which the last test here holds the two to.
 //!
 //! The rows differ along what the rule generalises over: which requirement each offending key
 //! fails (`@length` at either bound, the reserved namespace the `@pattern`'s look-ahead
@@ -44,6 +45,18 @@ const VALIDATION_CODE: &str = "ValidationException";
 
 /// The wire error code RUM's ARN-addressed tagging frontend answers a refused request with.
 const BAD_REQUEST_CODE: &str = "BadRequestException";
+
+/// The two whole sentences that frontend refuses a tag key a WRITE carries with, one per
+/// requirement of the key grammar — fixed text, carrying nothing from the request.
+/// Source: recorded RUM behaviour for `TagResource` with a reserved key and with a key
+/// carrying a character outside the set. The whole class is pinned in
+/// `crate::tag_key_clauses`; here they stand beside the app-monitor frontend's clause for the
+/// same key, which is what tells the two frontends' wordings apart.
+const RESERVED_TAG_KEY_REASON: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+const TAG_KEY_CHARACTER_REASON: &str =
+    "Tags can only contain letters, numbers, spaces, and the following special characters: \
+     _ . : / = + - @";
 
 /// `TagKey`'s `@pattern` as the model declares it: anchored, to demand a whole-string match.
 /// Source: `smithy_query(query="shape", shape="TagKey")`.
@@ -370,7 +383,7 @@ async fn one_app_monitor_call_quotes_every_modelled_pattern_the_same_unanchored_
 }
 
 #[tokio::test]
-async fn a_tag_key_is_reported_at_the_same_map_path_by_the_tagging_frontend() {
+async fn the_tagging_frontend_states_its_own_reason_where_the_create_states_the_clause() {
     let (router, _engine) = emulator();
     let name = "catk-frontends";
     let created = create_with_tags(&router, name, json!({"Env": "prod"})).await;
@@ -384,10 +397,15 @@ async fn a_tag_key_is_reported_at_the_same_map_path_by_the_tagging_frontend() {
     );
     let resource_arn = arn_of(name);
 
-    // The path a clause reports a tag key at is the walk's spelling of that position and so
-    // the same for both frontends; what differs is the dialect each words a refusal in (the
-    // ARN-addressed tagging frontend answers its own error code).
-    for key in ["aws:owner", "key with space", "aws:1.member"] {
+    // The same key, through both frontends. The app-monitor create states the clause at the
+    // path the walk spells that map entry as; the ARN-addressed tagging frontend states its
+    // own fixed sentence for the requirement the key broke, which carries nothing from the
+    // request. Neither writes anything.
+    for (key, reason) in [
+        ("aws:owner", RESERVED_TAG_KEY_REASON),
+        ("key with space", TAG_KEY_CHARACTER_REASON),
+        ("aws:1.member", RESERVED_TAG_KEY_REASON),
+    ] {
         let case = format!("TagResource refused on {key:?}");
         let reply = call(
             &router,
@@ -397,10 +415,9 @@ async fn a_tag_key_is_reported_at_the_same_map_path_by_the_tagging_frontend() {
         )
         .await;
         let stated = refusal_message(&case, &reply, BAD_REQUEST_CODE);
-        let opening = format!("Value '{key}' at 'tags.{key}' failed to satisfy constraint:");
-        assert!(
-            stated.contains(&opening),
-            "case {case:?}: expected the refusal to state {opening:?}, got {stated:?}"
+        assert_eq!(
+            stated, reason,
+            "case {case:?}: expected the message {reason:?}, got {stated:?}"
         );
         let held = listed_tags(&router, &case, &resource_arn).await;
         let expected: BTreeMap<String, String> =
@@ -408,6 +425,16 @@ async fn a_tag_key_is_reported_at_the_same_map_path_by_the_tagging_frontend() {
         assert_eq!(
             held, expected,
             "case {case:?}: a refused tag write must change nothing, got {held:?}"
+        );
+
+        let create_case = format!("CreateAppMonitor refused on {key:?}");
+        let refused = create_with_tags(&router, "catk-frontends-create", json!({key: "value"}))
+            .await;
+        let stated = refusal_message(&create_case, &refused, VALIDATION_CODE);
+        let opening = format!("Value '{key}' at 'tags.{key}' failed to satisfy constraint:");
+        assert!(
+            stated.contains(&opening),
+            "case {create_case:?}: expected the refusal to state {opening:?}, got {stated:?}"
         );
     }
 }

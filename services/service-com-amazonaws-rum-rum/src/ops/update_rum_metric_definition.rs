@@ -138,7 +138,14 @@ impl From<UpdateRumMetricDefinitionErrorModeled> for UpdateRumMetricDefinitionEr
 pub(crate) fn self_applied(
     input: &UpdateRumMetricDefinitionInput,
 ) -> crate::state::validation::SelfApplied {
-    crate::state::dimension_keys_self_applied(&input.metric_definition)
+    let mut found = crate::state::validation::app_monitor_name_self_applied(
+        crate::state::validation::APP_MONITOR_NAME_PATH,
+        &input.app_monitor_name,
+    );
+    found.extend(crate::state::dimension_keys_self_applied(
+        &input.metric_definition,
+    ));
+    found
 }
 
 /// The `UpdateRumMetricDefinition` operation.

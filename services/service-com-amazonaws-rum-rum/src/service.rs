@@ -506,21 +506,29 @@ impl<Eng: Send + Sync + 'static> AnnouncedMediaType<Eng> {
             batch_create_rum_metric_definitions::BatchCreateRumMetricDefinitions
                 => crate::ops::batch_create_rum_metric_definitions::self_applied,
             batch_delete_rum_metric_definitions::BatchDeleteRumMetricDefinitions
-                => no_self_applied,
-            batch_get_rum_metric_definitions::BatchGetRumMetricDefinitions => no_self_applied,
+                => crate::ops::batch_delete_rum_metric_definitions::self_applied,
+            batch_get_rum_metric_definitions::BatchGetRumMetricDefinitions
+                => crate::ops::batch_get_rum_metric_definitions::self_applied,
             create_app_monitor::CreateAppMonitor => crate::ops::create_app_monitor::self_applied,
-            delete_app_monitor::DeleteAppMonitor => no_self_applied,
-            delete_resource_policy::DeleteResourcePolicy => no_self_applied,
-            delete_rum_metrics_destination::DeleteRumMetricsDestination => no_self_applied,
-            get_app_monitor::GetAppMonitor => no_self_applied,
-            get_app_monitor_data::GetAppMonitorData => no_self_applied,
-            get_resource_policy::GetResourcePolicy => no_self_applied,
+            delete_app_monitor::DeleteAppMonitor => crate::ops::delete_app_monitor::self_applied,
+            delete_resource_policy::DeleteResourcePolicy
+                => crate::ops::delete_resource_policy::self_applied,
+            delete_rum_metrics_destination::DeleteRumMetricsDestination
+                => crate::ops::delete_rum_metrics_destination::self_applied,
+            get_app_monitor::GetAppMonitor => crate::ops::get_app_monitor::self_applied,
+            get_app_monitor_data::GetAppMonitorData
+                => crate::ops::get_app_monitor_data::self_applied,
+            get_resource_policy::GetResourcePolicy
+                => crate::ops::get_resource_policy::self_applied,
             list_app_monitors::ListAppMonitors => no_self_applied,
-            list_rum_metrics_destinations::ListRumMetricsDestinations => no_self_applied,
+            list_rum_metrics_destinations::ListRumMetricsDestinations
+                => crate::ops::list_rum_metrics_destinations::self_applied,
             list_tags_for_resource::ListTagsForResource => no_self_applied,
-            put_resource_policy::PutResourcePolicy => no_self_applied,
+            put_resource_policy::PutResourcePolicy
+                => crate::ops::put_resource_policy::self_applied,
             put_rum_events::PutRumEvents => no_self_applied,
-            put_rum_metrics_destination::PutRumMetricsDestination => no_self_applied,
+            put_rum_metrics_destination::PutRumMetricsDestination
+                => crate::ops::put_rum_metrics_destination::self_applied,
             tag_resource::TagResource => crate::ops::tag_resource::self_applied,
             untag_resource::UntagResource => crate::ops::untag_resource::self_applied,
             update_app_monitor::UpdateAppMonitor => crate::ops::update_app_monitor::self_applied,

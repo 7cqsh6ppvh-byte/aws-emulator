@@ -114,11 +114,9 @@ fn is_transfer_workflow_id(value: &str) -> bool {
     })
 }
 
-/// Whether `value` is a CloudWatch RUM `AppMonitorId`: the canonical UUID form RUM's own
-/// Smithy model fixes —
-/// `^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$`,
-/// `length 36..36`.
-fn is_app_monitor_id(value: &str) -> bool {
+/// Whether `value` is a UUID a CloudFront policy is identified by: the canonical
+/// 8-4-4-4-12 hexadecimal form that service mints for one.
+fn is_minted_uuid(value: &str) -> bool {
     let groups: Vec<&str> = value.split('-').collect();
     value.len() == 36
         && groups.len() == 5
@@ -775,39 +773,45 @@ fn output_cases() -> Vec<OutputCase> {
             ],
         },
         OutputCase {
-            // The same rule on the type a CFN-driven RUM deployment reads its id from:
-            // "Ref returns the app monitor name", and `Fn::GetAtt: Id` is "the unique ID
-            // of the new app monitor" — an id RUM ASSIGNS, so the rule is its documented
-            // UUID form and not a literal any request fixes.
-            case: "a rum app monitor: !GetAtt of the id its service assigns, and its name",
-            stack_name: "rum-app-monitor",
+            // The same rule on a type whose identity its OWNING service assigns and that
+            // this router leaves declared-only: "Ref returns the response headers policy's
+            // unique identifier", and `Fn::GetAtt: Id` is that same identifier — a UUID
+            // CloudFront mints, so the rule is its documented form and not a literal any
+            // request fixes. (`AWS::RUM::AppMonitor` stood here until it gained a
+            // provisioner: a stack that declares it now calls CloudWatch RUM, so it is
+            // asserted against the service that creates it in
+            // `core/router/tests/all/cloudformation_provisions_rum_app_monitors.rs`.)
+            case: "a cloudfront response headers policy: Ref and !GetAtt Id are the minted id",
+            stack_name: "response-headers-policy",
             template: concat!(
                 "Resources:\n",
-                "  AppMonitor:\n",
-                "    Type: AWS::RUM::AppMonitor\n",
+                "  Policy:\n",
+                "    Type: AWS::CloudFront::ResponseHeadersPolicy\n",
                 "    Properties:\n",
-                "      Name: probe-monitor\n",
-                "      Domain: localhost\n",
-                "      CwLogEnabled: false\n",
+                "      ResponseHeadersPolicyConfig:\n",
+                "        Name: probe-policy\n",
                 "Outputs:\n",
-                "  AppMonitorId:\n",
-                "    Value: !GetAtt AppMonitor.Id\n",
-                "  AppMonitorName:\n",
-                "    Value: !Ref AppMonitor\n",
+                "  PolicyId:\n",
+                "    Value: !GetAtt Policy.Id\n",
+                "  PolicyRef:\n",
+                "    Value: !Ref Policy\n",
             )
             .to_string(),
             parameters: vec![],
             expected: vec![
                 (
-                    "AppMonitorId",
+                    "PolicyId",
                     Expected::Form {
-                        described: "an AppMonitorId of the modelled 36-character UUID form",
-                        check: is_app_monitor_id,
+                        described: "a UUID of the 36-character 8-4-4-4-12 form",
+                        check: is_minted_uuid,
                     },
                 ),
                 (
-                    "AppMonitorName",
-                    Expected::Value("probe-monitor".to_string()),
+                    "PolicyRef",
+                    Expected::Form {
+                        described: "a UUID of the 36-character 8-4-4-4-12 form",
+                        check: is_minted_uuid,
+                    },
                 ),
             ],
         },
@@ -2137,29 +2141,35 @@ async fn a_service_assigned_resource_id_is_unique_per_resource_and_stable() {
     // whose id has the same service-assigned shape, and the provisioned type is asserted
     // against the service that creates it in
     // `core/router/tests/all/cloudformation_provisions_transfer_servers.rs`.
+    // `AWS::RUM::AppMonitor` left the table the same way, for
+    // `core/router/tests/all/cloudformation_provisions_rum_app_monitors.rs`: the pair of
+    // UUID-identified resources here is now CloudFront's response headers policy, which
+    // no service mounted by this router creates.
     let template = concat!(
         "Resources:\n",
         "  First:\n",
         "    Type: AWS::Transfer::Workflow\n",
         "  Second:\n",
         "    Type: AWS::Transfer::Workflow\n",
-        "  Monitor:\n",
-        "    Type: AWS::RUM::AppMonitor\n",
+        "  Policy:\n",
+        "    Type: AWS::CloudFront::ResponseHeadersPolicy\n",
         "    Properties:\n",
-        "      Name: assigned-ids-one\n",
-        "  OtherMonitor:\n",
-        "    Type: AWS::RUM::AppMonitor\n",
+        "      ResponseHeadersPolicyConfig:\n",
+        "        Name: assigned-ids-one\n",
+        "  OtherPolicy:\n",
+        "    Type: AWS::CloudFront::ResponseHeadersPolicy\n",
         "    Properties:\n",
-        "      Name: assigned-ids-two\n",
+        "      ResponseHeadersPolicyConfig:\n",
+        "        Name: assigned-ids-two\n",
         "Outputs:\n",
         "  FirstId:\n",
         "    Value: !GetAtt First.WorkflowId\n",
         "  SecondId:\n",
         "    Value: !GetAtt Second.WorkflowId\n",
-        "  MonitorId:\n",
-        "    Value: !GetAtt Monitor.Id\n",
-        "  OtherMonitorId:\n",
-        "    Value: !GetAtt OtherMonitor.Id\n",
+        "  PolicyId:\n",
+        "    Value: !GetAtt Policy.Id\n",
+        "  OtherPolicyId:\n",
+        "    Value: !GetAtt OtherPolicy.Id\n",
     );
     create_stack(&router, "assigned-ids", template, &[]).await;
     wait_for_the_transition().await;
@@ -2193,16 +2203,16 @@ async fn a_service_assigned_resource_id_is_unique_per_resource_and_stable() {
             check: is_transfer_workflow_id,
         },
         IdRow {
-            case: "a rum app monitor",
-            key: "MonitorId",
-            described: "the modelled 36-character AppMonitorId UUID",
-            check: is_app_monitor_id,
+            case: "a cloudfront response headers policy",
+            key: "PolicyId",
+            described: "a UUID of the 36-character 8-4-4-4-12 form",
+            check: is_minted_uuid,
         },
         IdRow {
-            case: "a second rum app monitor in the same stack",
-            key: "OtherMonitorId",
-            described: "the modelled 36-character AppMonitorId UUID",
-            check: is_app_monitor_id,
+            case: "a second response headers policy in the same stack",
+            key: "OtherPolicyId",
+            described: "a UUID of the 36-character 8-4-4-4-12 form",
+            check: is_minted_uuid,
         },
     ];
     for IdRow {
@@ -2224,14 +2234,14 @@ async fn a_service_assigned_resource_id_is_unique_per_resource_and_stable() {
         "two resources of one type in one stack must not share an assigned id, got {body}"
     );
     assert_ne!(
-        read("MonitorId", &first),
-        read("OtherMonitorId", &first),
-        "two app monitors in one stack must not share an assigned id, got {body}"
+        read("PolicyId", &first),
+        read("OtherPolicyId", &first),
+        "two policies in one stack must not share an assigned id, got {body}"
     );
 
     let (_, body) = describe_stack(&router, "assigned-ids").await;
     let second = wire_outputs(&body);
-    for key in ["FirstId", "SecondId", "MonitorId", "OtherMonitorId"] {
+    for key in ["FirstId", "SecondId", "PolicyId", "OtherPolicyId"] {
         assert_eq!(
             read(key, &second),
             read(key, &first),

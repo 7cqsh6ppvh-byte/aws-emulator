@@ -9,15 +9,25 @@
 //! restJson1 request — so routing, deserialization, the modelled constraints, the handler
 //! and the response envelope are all exercised rather than just a handler body.
 //!
-//! The assertions pin ONE rule over a SET of inputs: a refusal states one clause per
-//! failing (key, requirement) pair, so a request naming several keys outside the modelled
-//! `TagKey` is told about EVERY one of them in one answer, at that key's own member path.
-//! The table's rows differ along what the rule generalises over — how many keys of the
-//! request offend, which requirement each of them fails (`@length` at either bound, the
-//! reserved namespace the `@pattern`'s lookahead excludes, a character outside its class),
-//! where the offenders sort relative to the keys the shape admits, and whether any key is
-//! admitted at all — and each row is sent through both map-carrying operations and, for the
-//! same key set, through the list-carrying one, whose clause count must agree.
+//! The assertions pin TWO rules over the same SET of inputs, one per frontend that carries
+//! tag keys.
+//!
+//! For the app-monitor create and for the removal, a refusal states one clause per failing
+//! (key, requirement) pair, so a request naming several keys outside the modelled `TagKey` is
+//! told about EVERY one of them in one answer, at that key's own member path.
+//!
+//! For a WRITE through the ARN-addressed tagging frontend, the refusal is that frontend's own
+//! fixed sentence for the requirement the key broke — the reserved `aws:` namespace, or the
+//! character set — which carries nothing from the request: it names the REASON, which is what
+//! a client branches on, rather than the member and the expression. A key whose only fault is
+//! its `@length` has no such sentence and keeps the clause envelope.
+//!
+//! The table's rows differ along what the rules generalise over — how many keys of the request
+//! offend, which requirement each of them fails (`@length` at either bound, the reserved
+//! namespace the `@pattern`'s lookahead excludes, a character outside its class), where the
+//! offenders sort relative to the keys the shape admits, and whether any key is admitted at
+//! all — and each row is sent through both map-carrying operations and, for the same key set,
+//! through the list-carrying one, whose clause count must agree.
 
 use std::collections::BTreeMap;
 
@@ -40,6 +50,30 @@ const VALIDATION_CODE: &str = "ValidationException";
 /// `TagKey` is `@length(min: 1, max: 128)` with `@pattern("^(?!aws:)[a-zA-Z+-=._:/]+$")`.
 /// Source: `smithy_query(query="shape", shape="TagKey")`.
 const MAX_TAG_KEY_LENGTH: usize = 128;
+
+/// The two whole sentences RUM's tagging frontend refuses a tag key a WRITE carries with,
+/// one per requirement of the key grammar the pattern states. Both are fixed text with no
+/// variable part at all.
+/// Source: recorded RUM behaviour for `TagResource` with a reserved key and with a key
+/// carrying a character outside the set.
+const RESERVED_TAG_KEY_REASON: &str =
+    "Invalid tag key. Customers cannot set tag keys starting with aws: (case insensitive)";
+const TAG_KEY_CHARACTER_REASON: &str =
+    "Tags can only contain letters, numbers, spaces, and the following special characters: \
+     _ . : / = + - @";
+
+/// AWS's reserved tag-key namespace, which `TagKey`'s leading `(?!aws:)` excludes exactly as
+/// spelled — the sentence the frontend states it in adds "(case insensitive)", which is AWS's
+/// own fixed text rather than a second reading of the grammar.
+const RESERVED_PREFIX: &str = "aws:";
+
+/// Whether `character` is one the class `[a-zA-Z+-=._:/]` of `TagKey`'s `@pattern` admits:
+/// the ASCII letters, `_`, and — since `+-=` inside a class is the RANGE from `+` to `=` —
+/// every character between them, the digits included. Written out here rather than read back
+/// out of the crate, so the table pins the grammar instead of agreeing with it.
+fn admitted_in_a_tag_key(character: char) -> bool {
+    character.is_ascii_alphabetic() || character == '_' || ('+'..='=').contains(&character)
+}
 
 /// The tag the monitor a `TagResource` row writes to is created with, so a refused write
 /// can be shown to have changed nothing.
@@ -101,6 +135,30 @@ impl KeySetCase {
         self.offending
             .iter()
             .all(|key| (1..=MAX_TAG_KEY_LENGTH).contains(&key.chars().count()))
+    }
+
+    /// The whole sentence a WRITE of this row's map through the tagging frontend must be
+    /// refused with: the reason of the FIRST offending key, in the sorted order a map's keys
+    /// are judged in, that is outside the key GRAMMAR — the reserved namespace first, since a
+    /// key in it breaks that term of the pattern before the class is reached. `None` for a row
+    /// whose offenders all break the `@length` bound alone, which that frontend states in the
+    /// clause envelope.
+    ///
+    /// The prefix is matched as the modelled `@pattern` writes it, `(?!aws:)` —
+    /// case-sensitively — so a key outside the pattern only because of its class is worded as
+    /// that whatever case it opens in.
+    fn expected_reason(&self) -> Option<&'static str> {
+        let mut sorted = self.offending.clone();
+        sorted.sort();
+        sorted.iter().find_map(|key| {
+            if !(1..=MAX_TAG_KEY_LENGTH).contains(&key.chars().count()) {
+                return None;
+            }
+            if key.starts_with(RESERVED_PREFIX) {
+                return Some(RESERVED_TAG_KEY_REASON);
+            }
+            (!key.chars().all(admitted_in_a_tag_key)).then_some(TAG_KEY_CHARACTER_REASON)
+        })
     }
 }
 
@@ -340,8 +398,22 @@ async fn a_tag_write_states_one_clause_for_every_key_the_modelled_shape_refuses(
             }
         } else {
             let stated = refusal_message(&case, &reply, BAD_REQUEST_CODE);
-            assert_envelope_over(&case, &stated, row.offending.len());
-            assert_clauses_in_order(&case, &stated, &row.map_clauses());
+            match row.expected_reason() {
+                // The frontend's own reason for the requirement the key broke: fixed text,
+                // so the key itself is never in it.
+                Some(reason) => {
+                    assert_eq!(
+                        stated, reason,
+                        "case {case:?}: expected the message {reason:?}, got {stated:?}"
+                    );
+                }
+                // Nothing but the `@length` bound offends, which that frontend states in the
+                // clause envelope.
+                None => {
+                    assert_envelope_over(&case, &stated, row.offending.len());
+                    assert_clauses_in_order(&case, &stated, &row.map_clauses());
+                }
+            }
         }
         let listed = listed_tags(&router, &case, &target_arn).await;
         assert_eq!(
