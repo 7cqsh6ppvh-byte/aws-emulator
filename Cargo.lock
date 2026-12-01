@@ -23355,6 +23355,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "regress",
  "serde_json",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-organizations-awsorganizationsv20161128",

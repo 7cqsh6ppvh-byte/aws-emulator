@@ -36,6 +36,11 @@ service-common = { path = "../common" }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The IAM store, for the identity-based policy documents in force on that principal.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The ECMAScript-syntax regex engine this service evaluates a declared `@pattern` with: a
+# Smithy `@pattern` is an ECMA-262 expression, and the members whose expression the request
+# boundary's own engine cannot apply are held to the declared text itself
+# (`src/state/declared_pattern.rs`).
+regress = "0.10.5"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

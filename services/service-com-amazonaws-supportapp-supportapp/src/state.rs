@@ -31,6 +31,12 @@ use crate::ops::types::{SlackChannelConfiguration, SlackWorkspaceConfiguration};
 mod authorization;
 pub use authorization::*;
 
+/// Whether a value is one a member's declared `@pattern` admits, evaluated as the ECMA-262
+/// expression the model declares it as — the one decision every rule of this module that
+/// applies such an expression by hand goes through.
+mod declared_pattern;
+use declared_pattern::satisfies_declared_pattern;
+
 /// The most Slack channel configurations this account can hold.
 ///
 /// The service documents the quota on `CreateSlackChannelConfiguration`: "You can add
@@ -622,54 +628,24 @@ pub fn workspace_quota_exceeded_message(operation: &str) -> String {
 ///
 /// A service acting for one account cannot be handed a role another account owns, so the
 /// test is the one the member's own form states: the value has to be an IAM role ARN of
-/// the caller's account NAMING a role, which is that form with the account field filled
-/// in from [`::engine::emulator_account_id`] and a role name the member's `(.+)` admits
-/// after `role/` ([`is_role_name`]). It therefore needs no ARN reading of its own and
-/// it fails CLOSED — anything that is not a role ARN of this account, whatever else it
-/// is, is a role this service cannot pass. EVERY operation that takes the member answers
-/// this refusal rather than persisting the value, before the account's store is
-/// consulted, so nothing is written when it holds.
+/// the caller's account NAMING a role, which is the member's whole declared `@pattern`
+/// ([`CHANNEL_ROLE_ARN_PATTERN`], whose `(.+)` is what may follow `role/`) with the account
+/// field filled in from [`::engine::emulator_account_id`]. It therefore needs no ARN reading
+/// of its own and it fails CLOSED — anything that is not a role ARN of this account,
+/// whatever else it is, is a role this service cannot pass. EVERY operation that takes the
+/// member answers this refusal rather than persisting the value, before the account's store
+/// is consulted, so nothing is written when it holds.
 fn channel_role_account_refusal(role_arn: &str) -> Option<String> {
     let own_account_role = format!("arn:aws:iam::{}:role/", ::engine::emulator_account_id());
-    let names_a_role_of_this_account = role_arn
-        .strip_prefix(&own_account_role)
-        .is_some_and(is_role_name);
+    let names_a_role_of_this_account = role_arn.starts_with(&own_account_role)
+        && satisfies_declared_pattern(CHANNEL_ROLE_ARN_PATTERN, role_arn);
     (!names_a_role_of_this_account).then(|| CROSS_ACCOUNT_PASS_ROLE_MESSAGE.to_string())
 }
 
-/// The characters a modelled `@pattern`'s `.` does NOT match.
-///
-/// A Smithy `@pattern` is an ECMA-262 regular expression, and there `.` matches every
-/// character except a LINE TERMINATOR: line feed, carriage return, line separator and
-/// paragraph separator. A value carrying any of them therefore cannot be matched by a `.`
-/// of such an expression, however many characters it has.
-///
-/// Stated here because such an expression has to be applied by hand (see
-/// [`channel_role_account_refusal`] and [`channel_name_violations`]), and because the engine
-/// the framework's centralized constraint walk compiles a `@pattern` with reads `.` as
-/// every character except a line FEED alone, so the other three would be admitted there
-/// whatever the modelled expression says.
-const PATTERN_DOT_EXCLUDED_CHARS: [char; 4] = ['\n', '\r', '\u{2028}', '\u{2029}'];
-
-/// Whether `value` carries a character a modelled `@pattern`'s `.` does not match (one of
-/// the [`PATTERN_DOT_EXCLUDED_CHARS`]) — the one test every `.`-based expression this
-/// module applies by hand shares, so no member's rule spells it out again.
-fn carries_pattern_dot_excluded_char(value: &str) -> bool {
-    value
-        .chars()
-        .any(|character| PATTERN_DOT_EXCLUDED_CHARS.contains(&character))
-}
-
-/// Whether `role_name` is what the member's `(.+)` admits after `role/`, with the `$` that
-/// anchors it: at least one character, and every one of them a character that expression's
-/// `.` matches — so none of the [`PATTERN_DOT_EXCLUDED_CHARS`] it does not.
-///
-/// This is the whole of the member's form that is left once the prefix the account test
-/// already pinned is stripped, so a value this rejects is outside the member's declared
-/// `@pattern` and could not be reported back through the same shape.
-fn is_role_name(role_name: &str) -> bool {
-    !role_name.is_empty() && !carries_pattern_dot_excluded_char(role_name)
-}
+/// `channelRoleArn`'s declared `@pattern`, as the model spells it — ANCHORED, which is both
+/// the form the pass-role attempt holds a value to and the text a clause reporting it would
+/// be rendered from (`smithy_query(query="shape",shape="roleArn")`).
+pub const CHANNEL_ROLE_ARN_PATTERN: &str = r"^arn:aws:iam::[0-9]{12}:role/(.+)$";
 
 /// `channelName`'s declared `@pattern`, as the model spells it — ANCHORED, which is the
 /// text a clause reporting it is rendered from
@@ -684,14 +660,6 @@ const CHANNEL_NAME_PATH: &str = "channelName";
 /// `@length min 1 max 256`, `smithy_query(query="shape",shape="channelName")`).
 const CHANNEL_NAME_LENGTH: DeclaredLength = DeclaredLength { min: 1, max: 256 };
 
-/// Whether `channel_name` is a value the member's declared `@pattern`
-/// ([`CHANNEL_NAME_PATTERN`]) admits: the WHOLE of `^.+$` — at least one character, and
-/// every one of them a character that expression's `.` matches, so none of the
-/// [`PATTERN_DOT_EXCLUDED_CHARS`].
-fn satisfies_channel_name_pattern(channel_name: &str) -> bool {
-    !channel_name.is_empty() && !carries_pattern_dot_excluded_char(channel_name)
-}
-
 /// Every clause the `channelName` a write carried draws from the constraints that member
 /// declares — its `@length` bounds and its `@pattern` — in the order the request boundary's
 /// own walk draws them, or no clause at all when the value is one the member admits.
@@ -699,7 +667,7 @@ fn satisfies_channel_name_pattern(channel_name: &str) -> bool {
 /// The member's expression is `.`-based, and the framework's centralized constraint walk
 /// cannot apply such an expression in full: it compiles a `@pattern` with an engine whose
 /// `.` excludes a line FEED alone, where the modelled ECMA-262 expression's `.` excludes
-/// every one of the [`PATTERN_DOT_EXCLUDED_CHARS`]. The member is therefore taken OFF that
+/// every LINE TERMINATOR. The member is therefore taken OFF that
 /// boundary (`skip_validation` on both inputs that carry it, in `src/ops/types/`) and every
 /// constraint it declares is applied HERE, by both operations that write it
 /// (`CreateSlackChannelConfiguration` and `UpdateSlackChannelConfiguration`), before the
@@ -727,7 +695,6 @@ fn channel_name_violations(
         channel_name,
         CHANNEL_NAME_LENGTH,
         CHANNEL_NAME_PATTERN,
-        satisfies_channel_name_pattern,
     )
 }
 
@@ -854,9 +821,10 @@ fn as_bound(bound: usize) -> i64 {
 }
 
 /// Every clause `value` draws from the constraints its member declares — the `@length`
-/// bounds it states and the `@pattern` it states, whose whole modelled expression `admits`
-/// applies — in the order the request boundary's own constraint walk draws them, or no
-/// clause at all when the value is one the member admits.
+/// bounds it states and the `@pattern` it states, whose whole modelled expression is
+/// evaluated as ECMA-262 ([`satisfies_declared_pattern`]) — in the order the request
+/// boundary's own constraint walk draws them, or no clause at all when the value is one the
+/// member admits.
 ///
 /// This is the one composition every declared string constraint this module applies by hand
 /// goes through, so a member taken off the request boundary is answered exactly as the walk
@@ -867,17 +835,17 @@ fn as_bound(bound: usize) -> i64 {
 ///
 /// `path` is the member the clauses name, in the lowerCamel spelling the validation envelope
 /// states a member with, and `declared` is the expression as the MODEL spells it, anchors and
-/// all.
+/// all — the one text a clause is rendered from and the value is held to, so the requirement
+/// a caller is refused by cannot differ from the requirement the refusal states.
 fn declared_string_violations(
     path: &str,
     value: &str,
     length: DeclaredLength,
-    declared: &str,
-    admits: impl Fn(&str) -> bool,
+    declared: &'static str,
 ) -> Vec<::aws_smithy_schema_server::constraints::Violation> {
     let mut violations: Vec<::aws_smithy_schema_server::constraints::Violation> =
         length.violation(path, value).into_iter().collect();
-    if !admits(value) {
+    if !satisfies_declared_pattern(declared, value) {
         violations.push(declared_pattern_violation(path, declared, value));
     }
     violations
@@ -902,60 +870,6 @@ const CHANNEL_ID_PATH: &str = "channelId";
 /// The same, for the member every listing of this service carries `paginationToken` as.
 const NEXT_TOKEN_PATH: &str = "nextToken";
 
-/// The characters a modelled `@pattern`'s `\s` matches that the Unicode `White_Space`
-/// property does NOT hold.
-///
-/// A Smithy `@pattern` is an ECMA-262 regular expression, and there `\s` matches every
-/// WhiteSpace and every LineTerminator: the tab, the vertical tab, the form feed, the space,
-/// the no-break space, every character of the Unicode `Space_Separator` category, the ZERO
-/// WIDTH NO-BREAK SPACE U+FEFF, and the four [`PATTERN_DOT_EXCLUDED_CHARS`]. `\S` is that
-/// class complemented, so it matches none of them.
-///
-/// Stated here because such a class has to be applied by hand (see [`slack_id_refusal`]) over
-/// the Unicode `White_Space` property, which holds every one of those characters EXCEPT
-/// U+FEFF.
-const PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE: [char; 1] = ['\u{FEFF}'];
-
-/// The characters the Unicode `White_Space` property holds that a modelled `@pattern`'s `\s`
-/// does NOT match: the NEXT LINE character U+0085, which is in none of the ECMA-262
-/// WhiteSpace productions (it is neither one of their named characters nor a member of the
-/// `Space_Separator` category) and is not one of the four LineTerminators either.
-///
-/// The other half of what [`PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE`] states, and the reason
-/// the whole class is applied by hand rather than only its U+FEFF end: a modelled `\S`
-/// MATCHES these characters, so a value carrying one is a value the member admits and the
-/// service has to serve.
-const WHITE_SPACE_CHARS_BEYOND_PATTERN_SPACE: [char; 1] = ['\u{0085}'];
-
-/// Whether `character` is one a modelled `@pattern`'s `\s` matches, and so one its `\S` does
-/// not.
-///
-/// The class is read off the Unicode `White_Space` property — which is what
-/// [`char::is_whitespace`] answers — with the two ends the two classes differ in applied:
-/// the [`PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE`] are in the modelled class and not in the
-/// property, and the [`WHITE_SPACE_CHARS_BEYOND_PATTERN_SPACE`] are in the property and not
-/// in the modelled class.
-fn is_pattern_space_char(character: char) -> bool {
-    if WHITE_SPACE_CHARS_BEYOND_PATTERN_SPACE.contains(&character) {
-        return false;
-    }
-    character.is_whitespace() || PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE.contains(&character)
-}
-
-/// Whether `value` carries a character a modelled `@pattern`'s `\S` does not match (one
-/// [`is_pattern_space_char`] holds) — the one test every `\S`-based expression this module
-/// applies by hand shares, so no member's rule spells it out again.
-fn carries_pattern_space_char(value: &str) -> bool {
-    value.chars().any(is_pattern_space_char)
-}
-
-/// Whether `value` is one the `\S`-based expression those members declare
-/// ([`SLACK_ID_PATTERN`]) admits: the WHOLE of `^\S+$` — at least one character, and every
-/// one of them a character that expression's `\S` matches.
-fn satisfies_slack_id_pattern(value: &str) -> bool {
-    !value.is_empty() && !carries_pattern_space_char(value)
-}
-
 /// Why the `\S`-patterned members a request carried are outside the constraints they declare
 /// ([`SLACK_ID_PATTERN`] and [`SLACK_ID_LENGTH`]), as the message the refusal carries, or
 /// `None` when every value is one those members admit.
@@ -963,8 +877,8 @@ fn satisfies_slack_id_pattern(value: &str) -> bool {
 /// The expression is `\S`-based, and the framework's centralized constraint walk cannot apply
 /// such an expression at all: it compiles a `@pattern` with an engine whose `\s` is the
 /// Unicode `White_Space` property, and the two classes differ at BOTH ends — that engine's
-/// `\S` admits the [`PATTERN_SPACE_CHARS_BEYOND_WHITE_SPACE`], which the modelled expression
-/// refuses, and refuses the [`WHITE_SPACE_CHARS_BEYOND_PATTERN_SPACE`], which the modelled
+/// `\S` admits the ZERO WIDTH NO-BREAK SPACE U+FEFF, which the modelled expression
+/// refuses, and refuses the NEXT LINE character U+0085, which the modelled
 /// expression ADMITS and this service therefore has to serve. So these members are taken OFF
 /// that boundary (`skip_validation` on every input that carries one, in `src/ops/types/`) and
 /// every constraint they declare is applied HERE, by every operation that CARRIES one of
@@ -997,13 +911,7 @@ fn slack_id_violations(
     members
         .iter()
         .flat_map(|(path, value)| {
-            declared_string_violations(
-                path,
-                value,
-                SLACK_ID_LENGTH,
-                SLACK_ID_PATTERN,
-                satisfies_slack_id_pattern,
-            )
+            declared_string_violations(path, value, SLACK_ID_LENGTH, SLACK_ID_PATTERN)
         })
         .collect()
 }
@@ -1035,34 +943,14 @@ pub const ACCOUNT_ALIAS_PATTERN: &str = r"^[\w\- ]+$";
 /// validation envelope states a member with.
 const ACCOUNT_ALIAS_PATH: &str = "accountAlias";
 
-/// The characters [`ACCOUNT_ALIAS_PATTERN`]'s class admits BESIDE its `\w`: the escaped
-/// literal hyphen the expression writes, and a space.
-const ACCOUNT_ALIAS_LITERAL_CHARS: [char; 2] = ['-', ' '];
-
-/// Whether `character` is one a modelled `@pattern`'s `\w` matches.
-///
-/// A Smithy `@pattern` is an ECMA-262 regular expression, and there `\w` is the ASCII class
-/// `[A-Za-z0-9_]`: a letter of another script, a digit of another numbering system, a
-/// combining mark and a connector punctuation character are none of them, however much a
-/// reader would call them word characters.
-///
-/// Stated here because such a class has to be applied by hand (see
-/// [`account_alias_refusal`]), and because the engine the framework's centralized constraint
-/// walk compiles a `@pattern` with reads `\w` as the UNICODE class, so every character
-/// outside the ASCII one would be admitted there whatever the modelled expression says.
-fn is_pattern_word_char(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '_'
-}
-
 /// Whether `account_alias` is what [`ACCOUNT_ALIAS_PATTERN`] admits, with the `^` / `$` pair
-/// that anchors it: at least one character, and every one of them a member of the
-/// expression's class — an ECMA-262 `\w` ([`is_pattern_word_char`]) or one of
-/// [`ACCOUNT_ALIAS_LITERAL_CHARS`].
+/// that anchors it: the WHOLE of the expression the member declares, read as ECMA-262 reads
+/// it ([`satisfies_declared_pattern`]) — where its `\w` is the ASCII class `[A-Za-z0-9_]`,
+/// so a letter of another script, a digit of another numbering system, a combining mark and a
+/// connector punctuation character are none of its members, however much a reader would call
+/// them word characters.
 pub fn satisfies_account_alias_pattern(account_alias: &str) -> bool {
-    !account_alias.is_empty()
-        && account_alias.chars().all(|character| {
-            is_pattern_word_char(character) || ACCOUNT_ALIAS_LITERAL_CHARS.contains(&character)
-        })
+    satisfies_declared_pattern(ACCOUNT_ALIAS_PATTERN, account_alias)
 }
 
 /// Why the `accountAlias` a write carried is outside that member's declared `@pattern`
@@ -1072,7 +960,7 @@ pub fn satisfies_account_alias_pattern(account_alias: &str) -> bool {
 /// The member's expression is `\w`-based, and the framework's centralized constraint walk
 /// cannot apply such an expression in full: it compiles a `@pattern` with an engine whose
 /// `\w` is the Unicode class, where the modelled ECMA-262 expression's `\w` is the ASCII one
-/// ([`is_pattern_word_char`]). So the part of the expression that walk admits but the model
+/// ([`satisfies_account_alias_pattern`]). So the part of the expression that walk admits but the model
 /// does not is applied HERE, by the one operation that writes the member
 /// (`PutAccountAlias`), before the store is reached: the same shape with the same `@pattern`
 /// is an OUTPUT member — `GetAccountAlias` answers the stored alias through
