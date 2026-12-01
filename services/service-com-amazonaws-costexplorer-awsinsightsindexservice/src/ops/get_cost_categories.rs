@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetCostCategories
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetCostCategories`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetCostCategories::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the cost category NAMES this account's registry holds over the requested time
+//! period, or — when the request names a cost category — the VALUES that cost category
+//! assigns. Both come from the Cost Category definition registry in [`crate::state`], the
+//! same one `CreateCostCategoryDefinition` writes and the Describe and List reads report,
+//! so nothing here derives a name or a value of its own.
+//!
+//! LIMITATION, stated rather than left to be discovered: the real service reports only the
+//! names and values that actually INCURRED COST over the period ("if some cost category
+//! names and values are not associated with any cost, they will not be returned by this
+//! API"), and this emulator holds no cost and usage data for that predicate to be decided
+//! on. What it reports instead is every definition IN EFFECT over the period — the
+//! strongest evidence the registry carries. The two members that select on cost and usage
+//! data itself, `Filter` and `SortBy`, cannot be served from the registry at all, so a
+//! request carrying either is answered 501 rather than with a page this service never
+//! filtered or ordered.
 //!
 //! ## Shape of an operation
 //!
@@ -125,6 +132,34 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::BTreeSet;
+
+/// The largest page `MaxResults` admits.
+///
+/// From the member's own documentation: "For GetCostCategories, MaxResults has an upper
+/// quota of 1000." (`smithy_query(query="doc", shape="GetCostCategoriesRequest",
+/// member="MaxResults")`). The modelled `MaxResults` range carries the lower bound only,
+/// so the upper one is checked here.
+pub const MAX_PAGE_SIZE: usize = 1000;
+
+/// Whether `candidate` is one the request's `SearchString` searches for.
+///
+/// `SearchString` is documented as "the value that you want to search the filter values
+/// for" — a SEARCH, with no pattern syntax of its own — so it is read as a substring
+/// match, and case-insensitively, so a caller who typed a name in another case still finds
+/// it. A request that carries none searches for nothing and admits every candidate.
+///
+/// Which candidates it is applied to is the member's own rule: "if you don't specify a
+/// CostCategoryName, SearchString is used to filter cost category names that match the
+/// SearchString pattern. If you specify a CostCategoryName, SearchString is used to filter
+/// cost category values".
+pub fn matches_search(candidate: &str, search: Option<&str>) -> bool {
+    match search {
+        None => true,
+        Some(search) => candidate.to_lowercase().contains(&search.to_lowercase()),
+    }
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -199,18 +234,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetCostCategories` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetCostCategoriesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetCostCategories"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Only reachable when this service was mounted on an engine that holds no
+            // store for it, so there is no registry to report and the operation genuinely
+            // cannot be served here.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
+        };
+
+        // "The time period of the request": start inclusive, end exclusive, and the start
+        // strictly before the end — the one rule every report in this service shares.
+        let (from, to) = crate::state::time_period_window(&input.time_period)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        // `Filter` selects on cost and usage data (an `Expression` over dimensions, tags
+        // and cost categories) and `SortBy` orders by cost metrics; this emulator holds no
+        // cost and usage data for either to be computed from. Answering as though one had
+        // been applied would report a page this service never filtered or ordered, so a
+        // request carrying either is answered honestly with 501 while a plain read is
+        // served from the registry as normal.
+        if input.filter.is_some() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "GetCostCategories with Filter",
+            ));
+        }
+        if input
+            .sort_by
+            .as_ref()
+            .is_some_and(|sort_by| !sort_by.is_empty())
+        {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "GetCostCategories with SortBy",
+            ));
+        }
+
+        // The page size the request asks for, refused below the shared minimum and above
+        // this operation's own published quota rather than clamped: a clamped page size
+        // would answer a different request from the one the caller made.
+        let page_size = match input.max_results {
+            None => crate::state::UNPAGED,
+            Some(requested) => {
+                let size = crate::state::requested_page_size(Some(requested))
+                    .map_err(crate::scaffolded::Scaffolded::validation)?;
+                if size > MAX_PAGE_SIZE {
+                    return Err(crate::scaffolded::Scaffolded::validation(format!(
+                        "MaxResults {requested} is outside the supported range {}..{MAX_PAGE_SIZE}",
+                        crate::state::MIN_PAGE_SIZE
+                    )));
+                }
+                size
+            }
+        };
+
+        // A page resumes at the value its cursor names. An unreadable cursor is the
+        // failure this operation models for the member, carrying the sentence every
+        // paginated read in this service shares.
+        let resume_at = match input.next_page_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_next_token(token).ok_or_else(|| {
+                GetCostCategoriesErrorModeled::InvalidNextTokenException(
+                    InvalidNextTokenException {
+                        message: Some(crate::state::INVALID_NEXT_TOKEN_REFUSAL.to_string()),
+                    },
+                )
+            })?),
+        };
+
+        // An empty `SearchString` searches for nothing: every candidate contains it.
+        let search = input
+            .search_string
+            .as_deref()
+            .filter(|search| !search.is_empty());
+        // `BillingViewArn` scopes which COSTS are visible, not which definitions the
+        // account holds, and a billing view is another service's resource, so this read
+        // neither resolves it nor narrows the registry by it.
+        let cost_category_name = input.cost_category_name.as_deref();
+
+        let store = state.lock();
+        // The set both DE-DUPLICATES (a name an ended definition shares with a live one, a
+        // value two rules assign) and orders, and that one total order is what the page
+        // cursor resumes against.
+        let matching: BTreeSet<String> = match cost_category_name {
+            // A `CostCategoryName` SELECTS a definition rather than asserting one exists:
+            // a name the account holds no cost category under contributes no value and the
+            // read answers an empty page, which is what the real service answers for a
+            // cost category nothing was categorised under.
+            Some(name) => store
+                .cost_categories
+                .values()
+                .filter(|definition| {
+                    definition.name == name && definition.effective_during(from, to)
+                })
+                .flat_map(crate::state::CostCategoryDefinition::values)
+                .filter(|value| matches_search(value, search))
+                .collect(),
+            None => store
+                .cost_categories
+                .values()
+                .filter(|definition| definition.effective_during(from, to))
+                .map(|definition| definition.name.clone())
+                .filter(|name| matches_search(name, search))
+                .collect(),
+        };
+        drop(store);
+
+        let matching: Vec<String> = matching.into_iter().collect();
+        let page = crate::state::page_values(&matching, resume_at.as_deref(), page_size);
+        // "The number of objects that are returned" and "the total number of objects": the
+        // page's own size, and the size of the whole result the page was cut from.
+        let return_size = i32::try_from(page.values.len()).unwrap_or(i32::MAX);
+        let total_size = i32::try_from(matching.len()).unwrap_or(i32::MAX);
+        // "If the CostCategoryName key isn't specified in the request, the
+        // CostCategoryValues fields aren't returned": the request's own `CostCategoryName`
+        // decides which of the two lists this page is reported as.
+        let (cost_category_names, cost_category_values) = match cost_category_name {
+            Some(_) => (None, Some(page.values)),
+            None => (Some(page.values), None),
+        };
+
+        Ok(GetCostCategoriesOutput {
+            next_page_token: page.next_token,
+            cost_category_names,
+            cost_category_values,
+            return_size,
+            total_size,
+        })
     }
 }

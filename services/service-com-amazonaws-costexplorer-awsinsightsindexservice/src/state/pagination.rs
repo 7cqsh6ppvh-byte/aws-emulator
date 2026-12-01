@@ -90,6 +90,40 @@ pub struct Page<'a, T> {
     pub next_token: Option<String>,
 }
 
+/// One page of VALUES: the strings it reports, and the cursor that resumes after them.
+///
+/// The second thing a read here pages over: a registry's records ([`Page`]) when the read
+/// reports resources, and a list of values when it reports the strings derived from them
+/// (the cost category names and values a report answers with).
+#[derive(Debug)]
+pub struct ValuePage {
+    /// The values on this page, in the order `values` was given in.
+    pub values: Vec<String>,
+    /// The cursor the next page resumes at, present only when a value is left over — so
+    /// the last page of a result carries none.
+    pub next_token: Option<String>,
+}
+
+/// Cut `values` into the page `resume_at` and `page_size` name.
+///
+/// `values` must be ASCENDING and free of duplicates, which is what makes the cursor
+/// resolvable: the next page is "every value at or after this one", exactly as a
+/// registry's page is "every record at or after this ARN", so a value added or removed
+/// between pages neither duplicates nor skips the rest. The cursor codec is the shared
+/// one, so a token issued by any read here is read back by the same reader.
+pub fn page_values(values: &[String], resume_at: Option<&str>, page_size: usize) -> ValuePage {
+    let mut remaining = values
+        .iter()
+        .filter(|value| resume_at.is_none_or(|from| value.as_str() >= from));
+    let page: Vec<String> = remaining.by_ref().take(page_size).cloned().collect();
+    let next_token = remaining.next().map(|value| encode_next_token(value.as_str()));
+
+    ValuePage {
+        values: page,
+        next_token,
+    }
+}
+
 /// Walk `registry` from the ARN `resume_at` names, reporting at most `page_size` of the
 /// records `admits` accepts.
 ///

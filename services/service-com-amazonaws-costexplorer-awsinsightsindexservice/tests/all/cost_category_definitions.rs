@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the Cost Category definition lifecycle
+//! End-to-end tests for the Cost Category surface: the definition lifecycle
 //! (`CreateCostCategoryDefinition`, `DescribeCostCategoryDefinition`,
 //! `ListCostCategoryDefinitions`, `UpdateCostCategoryDefinition`,
-//! `DeleteCostCategoryDefinition`).
+//! `DeleteCostCategoryDefinition`) and the report that reads that same registry back over
+//! a time period (`GetCostCategories`).
 //!
 //! Every test drives the service over its real wire protocol through the shared
 //! [`crate::harness`], so nothing here reaches past the HTTP surface a client sees.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_costexplorer_awsinsightsindexservice::ops::get_cost_categories::MAX_PAGE_SIZE;
 use service_com_amazonaws_costexplorer_awsinsightsindexservice::state::{
-    month_start_shifted, Timestamp, EFFECTIVE_START_MONTHS_BACK, MAX_LIVE_COST_CATEGORIES,
+    month_start_shifted, unreadable_time_period_date, Timestamp, EFFECTIVE_START_MONTHS_BACK,
+    INVALID_NEXT_TOKEN_REFUSAL, INVERTED_TIME_PERIOD_REFUSAL, MAX_LIVE_COST_CATEGORIES,
     PROCESSING_SPAN,
 };
 
-use crate::harness::{error_code, Emulator};
+use crate::harness::{error_code, error_message, Emulator};
 
 /// The only value `CostCategoryRuleVersion` admits (model enum
 /// `CostCategoryRuleVersion`).
@@ -1111,4 +1114,589 @@ async fn the_account_quota_bounds_the_definitions_in_effect() {
         "case \"at the quota\": expected {MAX_LIVE_COST_CATEGORIES} definitions in effect, \
          got {in_effect}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// `GetCostCategories`: the registry read back over a time period
+// ---------------------------------------------------------------------------
+
+/// A `GetCostCategories` body over the period `start`..`end`.
+fn read_body(start: &str, end: &str) -> Value {
+    json!({"TimePeriod": {"Start": start, "End": end}})
+}
+
+/// A `CreateCostCategoryDefinition` body for `name` whose rules assign `values`, in order
+/// — several rules may assign the SAME value, which is what makes the reported value list
+/// a de-duplicated one rather than one entry per rule.
+fn create_body_with_values(name: &str, values: &[&str]) -> Value {
+    json!({
+        "Name": name,
+        "RuleVersion": RULE_VERSION,
+        "Rules": values.iter().map(|value| rule(value)).collect::<Vec<_>>(),
+    })
+}
+
+/// The strings a read reported under `member`, or none when the member is absent.
+fn string_list(body: &Value, member: &str) -> Vec<String> {
+    body.get(member)
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| entry.as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `(ReturnSize, TotalSize)` pair a read reported; `-1` stands in for a member that is
+/// absent or not a number, so a missing required member fails the assertion that reads it.
+fn sizes(body: &Value) -> (i64, i64) {
+    (
+        body["ReturnSize"].as_i64().unwrap_or(-1),
+        body["TotalSize"].as_i64().unwrap_or(-1),
+    )
+}
+
+/// The first day of the month `shift` months from the current one, as a `YearMonthDay`.
+fn month_period(shift: i64) -> String {
+    month_shifted(shift)
+}
+
+/// RULE: a report's `TimePeriod` is a half-open window whose start must come strictly
+/// before its end, and a period that names no such window is refused 400
+/// `ValidationException` with Cost Explorer's fixed sentence for it — a start equal to the
+/// end included, because the end is exclusive.
+///
+/// The rows differ along what the rule generalises over: the two forms `YearMonthDay`
+/// admits (a bare date and a date to the second), the size and direction of the gap
+/// between the bounds (a day, an hour, a month, a year), equality of the bounds in both
+/// forms, and a bound the pattern admits that no calendar does.
+#[tokio::test]
+async fn a_report_period_must_open_strictly_before_it_closes() {
+    let emulator = Emulator::start();
+    // One definition, so an admitted period has something it could report.
+    emulator
+        .ok("CreateCostCategoryDefinition", &create_body("windowAlpha"))
+        .await;
+
+    // `None` is an admitted period; `Some(message)` is the refusal it must carry.
+    let rows: [(&str, &str, &str, Option<String>); 11] = [
+        ("a one-day window", "2026-01-01", "2026-01-02", None),
+        ("a window spanning a month", "2026-01-01", "2026-02-01", None),
+        (
+            "a window spanning the year boundary",
+            "2025-12-31",
+            "2026-01-01",
+            None,
+        ),
+        (
+            "a one-hour window in the second-precision form",
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T01:00:00Z",
+            None,
+        ),
+        (
+            "a one-second window",
+            "2026-01-01T00:00:00Z",
+            "2026-01-01T00:00:01Z",
+            None,
+        ),
+        (
+            "the end one day before the start",
+            "2026-01-02",
+            "2026-01-01",
+            Some(INVERTED_TIME_PERIOD_REFUSAL.to_string()),
+        ),
+        (
+            "the end a year before the start",
+            "2026-01-01",
+            "2025-01-01",
+            Some(INVERTED_TIME_PERIOD_REFUSAL.to_string()),
+        ),
+        (
+            "a start equal to the end",
+            "2026-01-01",
+            "2026-01-01",
+            Some(INVERTED_TIME_PERIOD_REFUSAL.to_string()),
+        ),
+        (
+            "a start equal to the end in the second-precision form",
+            "2026-01-01T06:00:00Z",
+            "2026-01-01T06:00:00Z",
+            Some(INVERTED_TIME_PERIOD_REFUSAL.to_string()),
+        ),
+        (
+            "the end one hour before the start in the second-precision form",
+            "2026-01-01T06:00:00Z",
+            "2026-01-01T05:00:00Z",
+            Some(INVERTED_TIME_PERIOD_REFUSAL.to_string()),
+        ),
+        (
+            // The pattern `^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}:\d{2}Z)?$` admits this, so it
+            // reaches the handler and the calendar is what refuses it.
+            "a start no calendar admits",
+            "2026-02-30",
+            "2026-03-01",
+            Some(unreadable_time_period_date("Start", "2026-02-30")),
+        ),
+    ];
+
+    for (case, start, end, refusal) in rows {
+        let (status, body) = emulator
+            .call("GetCostCategories", &read_body(start, end))
+            .await;
+        match refusal {
+            None => assert_eq!(
+                status, 200,
+                "case {case:?}: expected the period {start}..{end} to be admitted, \
+                 got {status}: {body}"
+            ),
+            Some(message) => assert_eq!(
+                (
+                    status,
+                    error_code(&body).as_str(),
+                    error_message(&body).as_str()
+                ),
+                (400, "ValidationException", message.as_str()),
+                "case {case:?}: expected a 400 ValidationException {message:?} for \
+                 {start}..{end}, got {status}: {body}"
+            ),
+        }
+    }
+}
+
+/// RULE: with no `CostCategoryName`, the report answers the names of the cost categories
+/// the account's registry holds IN EFFECT over the requested period — a definition whose
+/// own effective window overlaps it — with `ReturnSize` the page's size, `TotalSize` the
+/// whole result's, and no `CostCategoryValues` member at all.
+///
+/// The periods span what the overlap generalises over: one containing the definitions'
+/// effective start, one entirely before it, one entirely after it, and — once a definition
+/// has been ended — one inside its lifetime and one after it.
+#[tokio::test]
+async fn the_names_reported_are_the_definitions_in_effect_over_the_period() {
+    let emulator = Emulator::start();
+    let mut arns = Vec::new();
+    for name in ["Alpha", "Bravo", "Charlie"] {
+        let created = emulator
+            .ok("CreateCostCategoryDefinition", &create_body(name))
+            .await;
+        arns.push((name, arn_of(&created)));
+    }
+
+    let this_month = month_period(0);
+    let next_month = month_period(1);
+    let month_after = month_period(2);
+    let reported = emulator
+        .ok("GetCostCategories", &read_body(&this_month, &next_month))
+        .await;
+    assert_eq!(
+        string_list(&reported, "CostCategoryNames"),
+        vec![
+            "Alpha".to_string(),
+            "Bravo".to_string(),
+            "Charlie".to_string()
+        ],
+        "case \"the period the definitions took effect in\": expected every name, \
+         got {reported}"
+    );
+    assert_eq!(
+        sizes(&reported),
+        (3, 3),
+        "case \"the period the definitions took effect in\": expected 3 of 3, got {reported}"
+    );
+    assert!(
+        reported.get("CostCategoryValues").is_none(),
+        "case \"no CostCategoryName\": the values list is not returned, got {reported}"
+    );
+
+    // A read must not change what a later caller sees.
+    let again = emulator
+        .ok("GetCostCategories", &read_body(&this_month, &next_month))
+        .await;
+    assert_eq!(
+        again, reported,
+        "case \"the same period read twice\": a read changed what the next caller sees, \
+         got {again}"
+    );
+
+    // A period that closes before the definitions took effect reports none of them.
+    let twelve_back = month_period(-EFFECTIVE_START_MONTHS_BACK);
+    let eleven_back = month_period(-EFFECTIVE_START_MONTHS_BACK + 1);
+    let before = emulator
+        .ok("GetCostCategories", &read_body(&twelve_back, &eleven_back))
+        .await;
+    assert_eq!(
+        (string_list(&before, "CostCategoryNames"), sizes(&before)),
+        (Vec::new(), (0, 0)),
+        "case \"a period a year before the definitions took effect\": expected nothing, \
+         got {before}"
+    );
+
+    // Ending one takes it out of every period that opens after its end, and leaves it in
+    // the period it was in effect for.
+    let bravo = arns
+        .iter()
+        .find(|(name, _)| *name == "Bravo")
+        .map(|(_, arn)| arn.clone())
+        .expect("the Bravo definition was created");
+    emulator
+        .ok(
+            "DeleteCostCategoryDefinition",
+            &json!({"CostCategoryArn": bravo}),
+        )
+        .await;
+    let lifetime = emulator
+        .ok("GetCostCategories", &read_body(&this_month, &next_month))
+        .await;
+    assert!(
+        string_list(&lifetime, "CostCategoryNames").contains(&"Bravo".to_string()),
+        "case \"a period inside the ended definition's lifetime\": expected Bravo, \
+         got {lifetime}"
+    );
+    let after = emulator
+        .ok("GetCostCategories", &read_body(&next_month, &month_after))
+        .await;
+    assert_eq!(
+        (string_list(&after, "CostCategoryNames"), sizes(&after)),
+        (
+            vec!["Alpha".to_string(), "Charlie".to_string()],
+            (2, 2)
+        ),
+        "case \"a period after the definition was ended\": expected the two still in \
+         effect, got {after}"
+    );
+}
+
+/// RULE: with a `CostCategoryName`, the report answers that cost category's VALUES — the
+/// distinct values its rules assign — and no `CostCategoryNames` member; a name the
+/// account holds no cost category under selects nothing, so the answer is an empty page
+/// rather than a failure.
+#[tokio::test]
+async fn a_named_cost_category_reports_the_values_its_rules_assign() {
+    let emulator = Emulator::start();
+    emulator
+        .ok(
+            "CreateCostCategoryDefinition",
+            // Two rules assign the same value, and a third a different one: the report is
+            // a set of values, not one entry per rule.
+            &create_body_with_values("Teams", &["Research", "Engineering", "Research"]),
+        )
+        .await;
+    emulator
+        .ok(
+            "CreateCostCategoryDefinition",
+            &create_body_with_values("Regions", &["Dublin"]),
+        )
+        .await;
+
+    let this_month = month_period(0);
+    let next_month = month_period(1);
+    let mut request = read_body(&this_month, &next_month);
+    request["CostCategoryName"] = json!("Teams");
+    let reported = emulator.ok("GetCostCategories", &request).await;
+    assert_eq!(
+        (
+            string_list(&reported, "CostCategoryValues"),
+            sizes(&reported)
+        ),
+        (
+            vec!["Engineering".to_string(), "Research".to_string()],
+            (2, 2)
+        ),
+        "case \"a cost category whose rules assign two distinct values\": got {reported}"
+    );
+    assert!(
+        reported.get("CostCategoryNames").is_none(),
+        "case \"a request naming a cost category\": the names list is not returned, \
+         got {reported}"
+    );
+
+    // Each name reports its OWN values, and a name nothing was created under reports none.
+    let cases = [
+        ("Regions", vec!["Dublin".to_string()], (1, 1)),
+        ("NeverCreated", Vec::new(), (0, 0)),
+    ];
+    for (name, expected, expected_sizes) in cases {
+        let mut request = read_body(&this_month, &next_month);
+        request["CostCategoryName"] = json!(name);
+        let reported = emulator.ok("GetCostCategories", &request).await;
+        assert_eq!(
+            (
+                string_list(&reported, "CostCategoryValues"),
+                sizes(&reported)
+            ),
+            (expected, expected_sizes),
+            "case {name:?}: got {reported}"
+        );
+    }
+}
+
+/// RULE: `SearchString` searches the names a report would answer with, or the values when
+/// the request names a cost category, and the search is a case-insensitive substring one.
+///
+/// The rows differ along where the match falls (the whole string, a prefix, an interior
+/// run), the case it is written in, and the two things the member searches (names and
+/// values).
+#[tokio::test]
+async fn the_search_string_searches_the_names_or_the_values() {
+    let emulator = Emulator::start();
+    for (name, values) in [
+        ("Engineering", &["Platform", "Payments"][..]),
+        ("Marketing", &["Events"][..]),
+    ] {
+        emulator
+            .ok(
+                "CreateCostCategoryDefinition",
+                &create_body_with_values(name, values),
+            )
+            .await;
+    }
+
+    let this_month = month_period(0);
+    let next_month = month_period(1);
+
+    // (case, search string, the names expected back)
+    let name_rows: [(&str, &str, Vec<String>); 6] = [
+        (
+            "a whole name",
+            "Engineering",
+            vec!["Engineering".to_string()],
+        ),
+        ("a prefix", "Eng", vec!["Engineering".to_string()]),
+        ("an interior run", "ketin", vec!["Marketing".to_string()]),
+        (
+            "a lowercase form of a prefix",
+            "mark",
+            vec!["Marketing".to_string()],
+        ),
+        (
+            "a run both names share",
+            "ing",
+            vec!["Engineering".to_string(), "Marketing".to_string()],
+        ),
+        ("a string neither name holds", "Finance", Vec::new()),
+    ];
+    for (case, search, expected) in name_rows {
+        let mut request = read_body(&this_month, &next_month);
+        request["SearchString"] = json!(search);
+        let reported = emulator.ok("GetCostCategories", &request).await;
+        let expected_sizes = (expected.len() as i64, expected.len() as i64);
+        assert_eq!(
+            (
+                string_list(&reported, "CostCategoryNames"),
+                sizes(&reported)
+            ),
+            (expected, expected_sizes),
+            "case {case:?} (searching names for {search:?}): got {reported}"
+        );
+    }
+
+    // The same member, applied to the VALUES once the request names a cost category.
+    let value_rows: [(&str, &str, Vec<String>); 3] = [
+        ("a prefix of one value", "Pla", vec!["Platform".to_string()]),
+        (
+            "a lowercase letter both values share",
+            "p",
+            vec!["Payments".to_string(), "Platform".to_string()],
+        ),
+        ("a string no value holds", "Events", Vec::new()),
+    ];
+    for (case, search, expected) in value_rows {
+        let mut request = read_body(&this_month, &next_month);
+        request["CostCategoryName"] = json!("Engineering");
+        request["SearchString"] = json!(search);
+        let reported = emulator.ok("GetCostCategories", &request).await;
+        let expected_sizes = (expected.len() as i64, expected.len() as i64);
+        assert_eq!(
+            (
+                string_list(&reported, "CostCategoryValues"),
+                sizes(&reported)
+            ),
+            (expected, expected_sizes),
+            "case {case:?} (searching the values of Engineering for {search:?}): got {reported}"
+        );
+    }
+}
+
+/// RULE: the report is paginated — `MaxResults` cuts the page, `NextPageToken` resumes
+/// after it without repeating or skipping a name, `TotalSize` stays the whole result's
+/// size on every page, the last page carries no token, a page size outside the
+/// operation's published range is refused, and a token this service did not issue is
+/// refused with the modelled `InvalidNextTokenException`.
+#[tokio::test]
+async fn the_report_pages_the_names_without_repeating_or_skipping_one() {
+    let emulator = Emulator::start();
+    let expected: Vec<String> = (0..5).map(|index| format!("Page{index}")).collect();
+    for name in &expected {
+        emulator
+            .ok("CreateCostCategoryDefinition", &create_body(name))
+            .await;
+    }
+
+    let this_month = month_period(0);
+    let next_month = month_period(1);
+
+    // The walk: two at a time over five names.
+    let mut walked: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    let mut pages = 0;
+    loop {
+        let mut request = read_body(&this_month, &next_month);
+        request["MaxResults"] = json!(2);
+        if let Some(token) = &token {
+            request["NextPageToken"] = json!(token);
+        }
+        let reported = emulator.ok("GetCostCategories", &request).await;
+        let page = string_list(&reported, "CostCategoryNames");
+        assert_eq!(
+            sizes(&reported),
+            (page.len() as i64, expected.len() as i64),
+            "case \"page {pages} of a two-at-a-time walk\": expected this page's size and \
+             the whole result's, got {reported}"
+        );
+        assert!(
+            page.len() <= 2,
+            "case \"page {pages} of a two-at-a-time walk\": a page is at most MaxResults \
+             long, got {reported}"
+        );
+        walked.extend(page);
+        token = reported
+            .get("NextPageToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        pages += 1;
+        if token.is_none() {
+            break;
+        }
+        assert!(
+            pages < 10,
+            "case \"a two-at-a-time walk over {} names\": the walk did not finish, at {walked:?}",
+            expected.len()
+        );
+    }
+    assert_eq!(
+        walked, expected,
+        "case \"a two-at-a-time walk over {} names\": expected every name exactly once \
+         in order, got {walked:?}",
+        expected.len()
+    );
+    assert_eq!(
+        pages, 3,
+        "case \"five names, two per page\": expected three pages, got {pages}"
+    );
+
+    // The published bound is admitted, and one past it is refused.
+    let mut request = read_body(&this_month, &next_month);
+    request["MaxResults"] = json!(MAX_PAGE_SIZE as i64);
+    let reported = emulator.ok("GetCostCategories", &request).await;
+    assert_eq!(
+        sizes(&reported),
+        (5, 5),
+        "case \"MaxResults at the published quota of {MAX_PAGE_SIZE}\": got {reported}"
+    );
+    for (case, max_results) in [
+        ("one past the published quota", MAX_PAGE_SIZE as i64 + 1),
+        ("a page size of zero", 0),
+    ] {
+        let mut request = read_body(&this_month, &next_month);
+        request["MaxResults"] = json!(max_results);
+        let (status, body) = emulator.call("GetCostCategories", &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ValidationException"),
+            "case {case:?} (MaxResults {max_results}): expected a 400 ValidationException, \
+             got {status}: {body}"
+        );
+    }
+
+    // A token this service did not issue is the failure the operation models.
+    for (case, bad_token) in [
+        ("a token that is not this service's cursor", "not-a-token"),
+        ("a token that is not even hex", "zzzz"),
+    ] {
+        let mut request = read_body(&this_month, &next_month);
+        request["NextPageToken"] = json!(bad_token);
+        let (status, body) = emulator.call("GetCostCategories", &request).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&body).as_str(),
+                error_message(&body).as_str()
+            ),
+            (
+                400,
+                "InvalidNextTokenException",
+                INVALID_NEXT_TOKEN_REFUSAL
+            ),
+            "case {case:?}: got {status}: {body}"
+        );
+    }
+}
+
+/// RULE: a request whose answer would have to come from cost and usage data this emulator
+/// does not hold — a `Filter` over an `Expression`, or a `SortBy` over cost metrics — is
+/// answered 501 `NotImplemented` rather than with a page that was never filtered or
+/// ordered, while the same request without those members is served from the registry.
+#[tokio::test]
+async fn a_filtered_or_sorted_report_is_refused_rather_than_answered_unfiltered() {
+    let emulator = Emulator::start();
+    emulator
+        .ok("CreateCostCategoryDefinition", &create_body("Unfiltered"))
+        .await;
+
+    let this_month = month_period(0);
+    let next_month = month_period(1);
+    let served = emulator
+        .ok("GetCostCategories", &read_body(&this_month, &next_month))
+        .await;
+    assert_eq!(
+        string_list(&served, "CostCategoryNames"),
+        vec!["Unfiltered".to_string()],
+        "case \"no Filter and no SortBy\": expected the registry's own answer, got {served}"
+    );
+
+    let cases = [
+        (
+            "a Filter over a dimension",
+            json!({"Dimensions": {"Key": "SERVICE", "Values": ["AmazonEC2"], "MatchOptions": ["EQUALS"]}}),
+            "Filter",
+        ),
+        (
+            "a Filter over a cost category",
+            json!({"CostCategories": {"Key": "Unfiltered", "Values": ["Engineering"]}}),
+            "Filter",
+        ),
+    ];
+    for (case, filter, member) in cases {
+        let mut request = read_body(&this_month, &next_month);
+        request[member] = filter;
+        let (status, body) = emulator.call("GetCostCategories", &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (501, "NotImplemented"),
+            "case {case:?}: expected a 501 NotImplemented, got {status}: {body}"
+        );
+    }
+
+    for (case, sort_by) in [
+        (
+            "a SortBy on a cost metric",
+            json!([{"Key": "BlendedCost", "SortOrder": "DESCENDING"}]),
+        ),
+        (
+            "a SortBy with no order",
+            json!([{"Key": "UnblendedCost"}]),
+        ),
+    ] {
+        let mut request = read_body(&this_month, &next_month);
+        request["SortBy"] = sort_by;
+        let (status, body) = emulator.call("GetCostCategories", &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (501, "NotImplemented"),
+            "case {case:?}: expected a 501 NotImplemented, got {status}: {body}"
+        );
+    }
 }

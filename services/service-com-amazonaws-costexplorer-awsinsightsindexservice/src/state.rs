@@ -26,9 +26,12 @@
 //! The billing-date helpers live here rather than in one operation's file: all five
 //! operations have to agree on what a `ZonedDateTime` means, and duplicating that across
 //! five handlers is how they would drift apart. The pagination cursor codec and the page
-//! walk every paginated read shares are in [`pagination`], for the same reason.
+//! walk every paginated read shares are in [`pagination`], for the same reason, and the
+//! `DateInterval` every report takes — what its two `YearMonthDay` members name, and the
+//! order rule the service enforces on them — is in [`date_interval`].
 
 mod anomaly_subscriptions;
+mod date_interval;
 mod pagination;
 mod resource_tags;
 
@@ -40,9 +43,13 @@ pub use anomaly_subscriptions::{
     THRESHOLD_ABSOLUTE_DIMENSION, THRESHOLD_DIMENSIONS, THRESHOLD_MATCH_OPTION,
     THRESHOLD_VALUE_MAX,
 };
+pub use date_interval::{
+    parse_year_month_day, time_period_window, unreadable_time_period_date,
+    INVERTED_TIME_PERIOD_REFUSAL,
+};
 pub use pagination::{
-    decode_next_token, encode_next_token, page, page_size_below_minimum, requested_page_size, Page,
-    INVALID_NEXT_TOKEN_REFUSAL, MIN_PAGE_SIZE, UNPAGED,
+    decode_next_token, encode_next_token, page, page_size_below_minimum, page_values,
+    requested_page_size, Page, ValuePage, INVALID_NEXT_TOKEN_REFUSAL, MIN_PAGE_SIZE, UNPAGED,
 };
 pub use resource_tags::{
     merged_tags, normalize_created_resource_tags, normalize_resource_tags, tags_without_keys,
@@ -419,6 +426,36 @@ impl CostCategoryDefinition {
         }
         match self.effective_end.as_deref().and_then(Timestamp::parse) {
             Some(end) => at < end,
+            None => true,
+        }
+    }
+
+    /// Whether this definition was in effect at any point inside the half-open window
+    /// `[from, to)` a `DateInterval` names — the question a REPORT over a time period
+    /// asks, where [`effective_on`](Self::effective_on) asks about one instant.
+    ///
+    /// Two half-open windows overlap when each starts before the other ends, so a
+    /// definition created after the period ends and one ended before the period starts are
+    /// both outside it, while one still in effect (no `EffectiveEnd`) is inside every
+    /// period its start precedes.
+    pub fn effective_during(&self, from: Timestamp, to: Timestamp) -> bool {
+        let Some(start) = Timestamp::parse(&self.effective_start) else {
+            // Unreachable: every write stores a value this parses. Logged rather than
+            // ignored so a future regression shows up as a warning instead of as a
+            // resource that silently disappeared.
+            tracing::warn!(
+                arn = %self.arn,
+                effective_start = %self.effective_start,
+                "stored EffectiveStart is not a ZonedDateTime; treating the definition as \
+                 not in effect"
+            );
+            return false;
+        };
+        if start >= to {
+            return false;
+        }
+        match self.effective_end.as_deref().and_then(Timestamp::parse) {
+            Some(end) => from < end,
             None => true,
         }
     }
