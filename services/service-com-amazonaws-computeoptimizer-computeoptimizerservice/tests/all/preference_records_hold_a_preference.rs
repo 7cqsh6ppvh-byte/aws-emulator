@@ -4,11 +4,12 @@
 //!
 //! One rule, asserted over the forms a request can take rather than the one a recording
 //! happened to use: a `PutRecommendationPreferences` whose merged result sets no preference
-//! stores no record at that (resourceType, scope) key — it creates none, it drops one whose
-//! last value it cleared, and it claims none of the store's capacity — so no later read can
-//! report or inherit a preference nobody set. `DeleteRecommendationPreferences` keeps the
-//! same invariant from the other side, and `tests/all/enrollment_and_preferences.rs` pins
-//! that half.
+//! stores no record at that (resourceType, scope) key — it creates none and it claims none
+//! of the store's capacity — so no later read can report or inherit a preference nobody set.
+//! A member that states no preference, which a list member with no entries does as much as an
+//! absent one, leaves the stored preference for it where it is; removing one is
+//! `DeleteRecommendationPreferences`' per-name job, and `tests/all/enrollment_and_preferences.rs`
+//! pins that half.
 //!
 //! Every call goes through the shared wire harness (`tests/all/harness.rs`), i.e. the same
 //! `MultiServiceRouter::dispatch` the emulator's front door uses, so what these tests prove
@@ -247,70 +248,101 @@ async fn a_put_that_sets_no_preference_leaves_a_stored_record_alone() {
     }
 }
 
-/// One row of [`clearing_updates`]: a record written with a list preference, the member
-/// whose empty list clears it, and what is left set afterwards.
-struct ClearingUpdate {
+/// One row of [`empty_list_updates`]: a record written with a list preference, the member a
+/// later request carries with no entries, and the member that must still be set afterwards.
+struct EmptyListUpdate {
     /// What this row is, for the assertion messages.
     case: &'static str,
     /// The `PutRecommendationPreferences` request the record is written with.
     written: Value,
-    /// The list member the second request sends as an empty list.
-    cleared_member: &'static str,
-    /// The member still set on the record afterwards, and its value — `None` when the
-    /// clearing leaves the record holding no preference at all.
-    survivor: Option<(&'static str, Value)>,
+    /// The list member the second request sends as a list with no entries.
+    empty_member: &'static str,
+    /// The member that must still be set on the record afterwards, and the value a read
+    /// reports for it.
+    survivor: (&'static str, Value),
+    /// What the record holds once `DeleteRecommendationPreferences` names the preference
+    /// [`Self::empty_member`] carries — `None` when that leaves the record holding nothing,
+    /// so it is dropped. Set on the row, so each case pins the one outcome it expects.
+    after_deletion: Option<(&'static str, Value)>,
 }
 
-/// One row per way a list preference can be the last value on a record: what the record is
-/// written with, the member whose empty list clears it, and the member that is left set
-/// afterwards (or `None` when the clearing leaves the record holding nothing).
-fn clearing_updates() -> Vec<ClearingUpdate> {
+/// One row per way a later request can carry a list member with no entries against a key
+/// that already holds a preference: either list member as the record's ONLY preference, the
+/// same with another preference beside it, both list members at once, and a list member
+/// emptied at a scope level other than the account default.
+fn empty_list_updates() -> Vec<EmptyListUpdate> {
     let utilization = json!([{
         "metricName": "MemoryUtilization",
         "metricParameters": {"headroom": "PERCENT_30"},
     }]);
     let preferred = json!([{"name": "Ec2InstanceTypes", "excludeList": ["t2"]}]);
     vec![
-        ClearingUpdate {
+        EmptyListUpdate {
             case: "utilizationPreferences was the only preference",
             written: json!({
                 "resourceType": "Ec2Instance",
                 "scope": {"name": SCOPE_ACCOUNT_ID, "value": ACCOUNT},
                 "utilizationPreferences": utilization,
             }),
-            cleared_member: "utilizationPreferences",
-            survivor: None,
+            empty_member: "utilizationPreferences",
+            survivor: ("utilizationPreferences", utilization.clone()),
+            after_deletion: None,
         },
-        ClearingUpdate {
+        EmptyListUpdate {
             case: "preferredResources was the only preference",
             written: json!({"resourceType": "EbsVolume", "preferredResources": preferred}),
-            cleared_member: "preferredResources",
-            survivor: None,
+            empty_member: "preferredResources",
+            survivor: ("preferredResources", preferred.clone()),
+            after_deletion: None,
         },
-        ClearingUpdate {
-            case: "another preference is left on the record",
+        EmptyListUpdate {
+            case: "another preference is on the record too",
             written: json!({
                 "resourceType": "Ec2Instance",
                 "utilizationPreferences": utilization,
                 "lookBackPeriod": "DAYS_32",
             }),
-            cleared_member: "utilizationPreferences",
-            survivor: Some(("lookBackPeriod", json!("DAYS_32"))),
+            empty_member: "utilizationPreferences",
+            survivor: ("utilizationPreferences", utilization.clone()),
+            after_deletion: Some(("lookBackPeriod", json!("DAYS_32"))),
+        },
+        EmptyListUpdate {
+            case: "the other list member is emptied",
+            written: json!({
+                "resourceType": "Ec2Instance",
+                "preferredResources": preferred,
+                "utilizationPreferences": utilization,
+            }),
+            empty_member: "preferredResources",
+            survivor: ("preferredResources", preferred.clone()),
+            after_deletion: Some(("utilizationPreferences", utilization.clone())),
+        },
+        EmptyListUpdate {
+            case: "a preference at the resource level",
+            written: json!({
+                "resourceType": "Ec2Instance",
+                "scope": {"name": SCOPE_RESOURCE_ARN, "value": instance_arn("i-00a0b0c0d0e0f0002")},
+                "preferredResources": preferred,
+            }),
+            empty_member: "preferredResources",
+            survivor: ("preferredResources", preferred.clone()),
+            after_deletion: None,
         },
     ]
 }
 
-/// An update that leaves NOTHING set on a key already held drops the record, and one that
-/// leaves another preference set keeps it: what is stored follows from what the merged
-/// record holds, not from whether the key existed.
+/// A list member carrying NO entries states no preference, so it leaves the stored one where
+/// it is: the record survives, its list preference reads back unchanged, and the preference
+/// goes only when `DeleteRecommendationPreferences` names it.
 #[tokio::test]
-async fn an_update_that_leaves_nothing_set_drops_the_record() {
-    for ClearingUpdate {
+async fn an_empty_list_leaves_a_stored_list_preference_alone() {
+    for EmptyListUpdate {
         case,
         written,
-        cleared_member,
-        survivor,
-    } in clearing_updates()
+        empty_member,
+        survivor: (member, value),
+        after_deletion,
+    } in empty_list_updates()
     {
         let router = emulator();
         opt_in(&router).await;
@@ -322,39 +354,99 @@ async fn an_update_that_leaves_nothing_set_drops_the_record() {
             .to_string();
         let scope = written.get("scope").cloned();
 
-        let mut clearing = json!({"resourceType": resource_type});
+        let mut emptying = json!({"resourceType": resource_type});
         if let Some(scope) = &scope {
-            clearing["scope"] = scope.clone();
+            emptying["scope"] = scope.clone();
         }
-        clearing[cleared_member] = json!([]);
-        let (status, body) = call(&router, "PutRecommendationPreferences", clearing.clone()).await;
+        emptying[empty_member] = json!([]);
+        let (status, body) = call(&router, "PutRecommendationPreferences", emptying.clone()).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected {clearing} to be accepted, got {status}: {body}"
+            "case {case:?}: expected {emptying} to be accepted, got {status}: {body}"
         );
 
         let read = get_preferences(&router, &resource_type, scope.as_ref()).await;
-        let Some((member, value)) = survivor else {
+        assert_eq!(
+            reported(&read),
+            1,
+            "case {case:?}: a member stating no preference must leave the stored record \
+             where it is, got {read}"
+        );
+        let detail = &read["recommendationPreferencesDetails"][0];
+        assert_stored_list(case, detail, member, &value);
+        // And nothing else on the record moved: a member stating no preference is not a
+        // write of any kind, so every other preference reads back as it was written.
+        if let Some((other, other_value)) = &after_deletion {
+            assert_stored_list(case, detail, other, other_value);
+        }
+
+        // The documented deletion path is the other operation, and it is what takes the
+        // preference off the record.
+        let mut deletion = json!({
+            "resourceType": resource_type,
+            "recommendationPreferenceNames": [preference_name_of(member)],
+        });
+        if let Some(scope) = &scope {
+            deletion["scope"] = scope.clone();
+        }
+        let (status, body) = call(&router, "DeleteRecommendationPreferences", deletion).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the named deletion to be accepted, got {status}: {body}"
+        );
+        let read = get_preferences(&router, &resource_type, scope.as_ref()).await;
+        let Some((other, other_value)) = after_deletion else {
             assert_eq!(
                 reported(&read),
                 0,
-                "case {case:?}: a record left holding no preference must be dropped, got {read}"
+                "case {case:?}: the named deletion left the record holding no preference, so \
+                 it must be dropped, got {read}"
             );
             continue;
         };
         assert_eq!(
             reported(&read),
             1,
-            "case {case:?}: a record still holding a preference must survive, got {read}"
+            "case {case:?}: the record still holds {other}, so it must survive the named \
+             deletion, got {read}"
         );
         let detail = &read["recommendationPreferencesDetails"][0];
-        assert_eq!(
-            detail[member], value,
-            "case {case:?}: expected {member} {value} to survive, got {read}"
-        );
         assert!(
-            detail[cleared_member].is_null(),
-            "case {case:?}: expected {cleared_member} to be cleared, got {read}"
+            detail[member].is_null(),
+            "case {case:?}: expected the named deletion to remove {member}, got {read}"
+        );
+        assert_stored_list(case, detail, other, &other_value);
+    }
+}
+
+/// The `RecommendationPreferenceName` that names the preference a request member carries,
+/// as `DeleteRecommendationPreferences` takes it: the model's own names for the two list
+/// preferences (`RecommendationPreferenceName`: `PreferredResources`,
+/// `UtilizationPreferences`).
+fn preference_name_of(member: &str) -> &'static str {
+    match member {
+        "preferredResources" => "PreferredResources",
+        "utilizationPreferences" => "UtilizationPreferences",
+        other => panic!("{other:?} is not one of this suite's list preference members"),
+    }
+}
+
+/// Assert that `detail` reports the stored list preference `member` as `value`.
+///
+/// `preferredResources` is reported as `EffectivePreferredResource` — the stored lists plus
+/// the `effectiveIncludeList` expansion — so the stored lists are what is compared.
+fn assert_stored_list(case: &str, detail: &Value, member: &str, value: &Value) {
+    if member != "preferredResources" {
+        assert_eq!(
+            detail[member], *value,
+            "case {case:?}: expected the stored {member} {value} to be read back, got {detail}"
+        );
+        return;
+    }
+    for field in ["name", "includeList", "excludeList"] {
+        assert_eq!(
+            detail[member][0][field], value[0][field],
+            "case {case:?}: expected the stored {field} of {value}, got {detail}"
         );
     }
 }

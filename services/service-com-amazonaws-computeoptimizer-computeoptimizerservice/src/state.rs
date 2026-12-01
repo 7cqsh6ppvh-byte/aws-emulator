@@ -707,10 +707,27 @@ pub struct PreferenceRecord {
     pub savings_estimation_mode: Option<String>,
 }
 
+/// The preference a list-valued `PutRecommendationPreferences` member STATES, or `None`
+/// when it states none.
+///
+/// A member the request leaves out and one it carries with NO entries both state no
+/// preference value, so every half of that request's handling reads such a member the same
+/// way: it sets no preference, and it takes no preference off a record already stored.
+/// `DeleteRecommendationPreferences` is what removes a stored preference, by
+/// `RecommendationPreferenceName` ([`PreferenceRecord::clear_preference`]), and nothing a
+/// write supplies removes one.
+pub fn stated_preference_list<T>(member: Option<&[T]>) -> Option<&[T]> {
+    member.filter(|values| !values.is_empty())
+}
+
 impl PreferenceRecord {
     /// Apply a `PutRecommendationPreferences` request: "Creates a new recommendation
     /// preference or updates an existing recommendation preference" — so a supplied
     /// field replaces the stored one and a field the request omits is left alone.
+    ///
+    /// A list member carrying no entries supplies no value ([`stated_preference_list`]):
+    /// it leaves the stored list where it is rather than clearing it, which is the same
+    /// reading the request's own admission rules give it.
     pub fn apply(&mut self, input: &PutRecommendationPreferencesInput) {
         if input.enhanced_infrastructure_metrics.is_some() {
             self.enhanced_infrastructure_metrics = input.enhanced_infrastructure_metrics.clone();
@@ -724,11 +741,12 @@ impl PreferenceRecord {
         if input.look_back_period.is_some() {
             self.look_back_period = input.look_back_period.clone();
         }
-        if let Some(preferences) = &input.utilization_preferences {
-            self.utilization_preferences = preferences.clone();
+        if let Some(preferences) = stated_preference_list(input.utilization_preferences.as_deref())
+        {
+            self.utilization_preferences = preferences.to_vec();
         }
-        if let Some(resources) = &input.preferred_resources {
-            self.preferred_resources = resources.clone();
+        if let Some(resources) = stated_preference_list(input.preferred_resources.as_deref()) {
+            self.preferred_resources = resources.to_vec();
         }
         if input.savings_estimation_mode.is_some() {
             self.savings_estimation_mode = input.savings_estimation_mode.clone();
@@ -2359,8 +2377,11 @@ pub fn fingerprint<T: std::fmt::Debug>(value: &T) -> String {
 /// digest to ONE fingerprint. Digesting the raw `Option` instead renders them differently,
 /// and a token one spelling minted is then refused when the walk is resumed with the other
 /// instead of resuming the same sequence.
+///
+/// Which spellings carry no value is [`stated_preference_list`]'s reading, so the rule lives
+/// in one place for a reader and a writer alike.
 pub fn selected_list<T>(member: Option<&[T]>) -> &[T] {
-    member.unwrap_or_default()
+    stated_preference_list(member).unwrap_or_default()
 }
 
 /// The opaque `nextToken` an offset-paged reader hands out: the cursor itself, hex-encoded,

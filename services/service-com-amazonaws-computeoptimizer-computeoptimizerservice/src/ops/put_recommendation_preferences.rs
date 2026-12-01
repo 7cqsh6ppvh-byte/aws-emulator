@@ -5,7 +5,9 @@
 //! IMPLEMENTED: creates or updates (upserts) the one stored preference record for the
 //! requested (resourceType, scope) key, merging the supplied preference fields into it —
 //! and storing no record at all when the merged result holds no preference, so a request
-//! that sets none creates none — and refuses with `InvalidParameterValueException` a request that breaks a preference
+//! that sets none creates none, while a member stating no preference (absent, or a list
+//! with no entries) leaves what is stored for it alone, since only
+//! `DeleteRecommendationPreferences` removes a stored preference — and refuses with `InvalidParameterValueException` a request that breaks a preference
 //! rule this service applies — the resource types each preference member may be set for,
 //! the scope levels a resource type admits, the scope levels the CALLER may create a
 //! preference at, and the well-formedness of the preference values themselves.
@@ -291,9 +293,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.apply(&input);
 
         // A record holding no preference is not a preference: a request that sets none
-        // creates none, and one that leaves nothing set on a key already held drops it, so
-        // no later read can report or inherit a preference nobody set. The same invariant
-        // `DeleteRecommendationPreferences` keeps, stated here for the other writer.
+        // creates none, so no later read can report or inherit a preference nobody set. The
+        // same invariant `DeleteRecommendationPreferences` keeps from the other side, which
+        // is the only path that takes a preference off a record — this merge sets values and
+        // removes none ([`crate::state::PreferenceRecord::apply`]), so a key already holding
+        // a preference still holds one here and keeps its record.
         if !record.holds_any_preference() {
             guard.preferences.remove(&key);
             return Ok(PutRecommendationPreferencesOutput {});
@@ -389,19 +393,14 @@ fn request_rejection(input: &PutRecommendationPreferencesInput) -> Option<String
         ),
         (
             "PreferredResources",
-            input
-                .preferred_resources
-                .as_deref()
-                .is_some_and(|resources| !resources.is_empty()),
+            crate::state::stated_preference_list(input.preferred_resources.as_deref()).is_some(),
             PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES,
             PREFERENCE_AT_RESOURCE_LEVEL_RESOURCE_TYPES,
         ),
         (
             "UtilizationPreferences",
-            input
-                .utilization_preferences
-                .as_deref()
-                .is_some_and(|preferences| !preferences.is_empty()),
+            crate::state::stated_preference_list(input.utilization_preferences.as_deref())
+                .is_some(),
             UTILIZATION_PREFERENCES_RESOURCE_TYPES,
             UTILIZATION_PREFERENCES_RESOURCE_TYPES,
         ),
