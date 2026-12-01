@@ -285,15 +285,3 @@ pub fn permission_quota_reached(workspace_id: &str, requested: usize) -> Validat
     }
 }
 
-/// The `ValidationException` payload for a `nextToken` that is not one `ListPermissions`
-/// issues ([`PermissionHolder::token`]).
-pub fn not_a_permission_token(token: &str) -> ValidationException {
-    ValidationException {
-        message: format!("nextToken {token:?} is not a token returned by ListPermissions"),
-        reason: "FIELD_VALIDATION_FAILED".to_string(),
-        field_list: Some(vec![ValidationExceptionField {
-            name: "nextToken".to_string(),
-            message: "must be a token returned by a previous ListPermissions call".to_string(),
-        }]),
-    }
-}

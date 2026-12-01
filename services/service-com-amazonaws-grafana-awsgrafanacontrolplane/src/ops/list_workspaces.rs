@@ -68,6 +68,9 @@
 //!   Retry the request.
 //! * `ThrottlingException` (HTTP 429) — The request was denied because of request throttling.
 //!   Retry the request.
+//! * `ValidationException` (HTTP 400) — The value of a parameter in the request caused an
+//!   error. Widened onto the error enum through `extra_errors` (see below): this SERVICE
+//!   models the shape, which this operation's own `errors` list does not repeat.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -83,12 +86,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-grafana-awsgrafanacontr
 // here — hence the `ListWorkspacesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.grafana#ListWorkspaces")]
+// `ValidationException` — a shape this SERVICE models (`@error client`, `@httpError` 400)
+// that this operation's own `errors` list does not repeat — is widened in through
+// `extra_errors`, so the refusal of a `nextToken` below is answered from the model rather
+// than from the synthetic shape outside it: the modelled one carries the `reason` the
+// model marks `@required` and the `fieldList` naming the member at fault, both of which a
+// client reads and neither of which the synthetic shape has.
+#[smithy_macros::operation_error(
+    "com.amazonaws.grafana#ListWorkspaces",
+    extra_errors = ["ValidationException"]
+)]
 #[derive(Debug)]
 pub enum ListWorkspacesErrorModeled {
     AccessDeniedException(AccessDeniedException),
     InternalServerException(InternalServerException),
     ThrottlingException(ThrottlingException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -164,14 +177,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The token is the id the next page starts at. This operation models no
-        // `ValidationException`, so a token that is not a workspace id is
-        // refused through the service's own 400 channel.
+        // The token is the id the next page starts at, so the only tokens this operation
+        // issues — and accepts — are workspace ids. Anything else is a parameter value it
+        // cannot honour, which is what the modelled `ValidationException` reports.
         if let Some(token) = input.next_token.as_deref() {
             if !crate::state::is_workspace_id(token) {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "nextToken {token:?} is not a token returned by ListWorkspaces"
-                )));
+                return Err(ListWorkspacesErrorModeled::ValidationException(
+                    crate::state::not_a_pagination_token(Self::NAME, token),
+                )
+                .into());
             }
         }
 

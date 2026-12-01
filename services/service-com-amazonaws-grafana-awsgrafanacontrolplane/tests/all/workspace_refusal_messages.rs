@@ -45,6 +45,21 @@ use serde_json::{json, Value};
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
+/// The same question asked of this service's PAGINATED reads: the shape it refuses a
+/// `nextToken` none of them issued with.
+///
+/// It is a CHILD module of this suite rather than a suite of its own because this crate
+/// still declares each suite by hand in `tests/all.rs`, which a fix may not edit; a module
+/// declared from a declared suite needs no entry there, and keeps the same place once the
+/// crate adopts the `automod` layout. It shares this suite's `emulator`, `call` and
+/// `Answer`, so a refusal is read the same way here as above.
+///
+/// The `#[path]` is what points it into `workspace_refusal_messages/`: this suite is itself
+/// declared with a `#[path]` from `tests/all.rs`, so a bare `mod` would be looked up
+/// beside it.
+#[path = "workspace_refusal_messages/pagination_token_refusals.rs"]
+mod pagination_token_refusals;
+
 /// A SigV4 credential scope naming this service: it is what routes a request here.
 const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \

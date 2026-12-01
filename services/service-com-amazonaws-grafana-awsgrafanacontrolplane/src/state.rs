@@ -31,10 +31,9 @@ pub use announced_endpoint::{
 /// `ListPermissions` reports.
 pub mod permissions;
 pub use permissions::{
-    apply_instruction, not_a_permission_token, one_identity_only, page as permission_page,
-    permission_quota_reached, PermissionFilter, PermissionHolder, ADD_ACTION,
-    ONE_IDENTITY_MEMBERS, PERMISSION_PAGE_LIMIT, PERMISSION_QUOTA, REVOKE_ACTION, SSO_GROUP,
-    SSO_USER,
+    apply_instruction, one_identity_only, page as permission_page, permission_quota_reached,
+    PermissionFilter, PermissionHolder, ADD_ACTION, ONE_IDENTITY_MEMBERS, PERMISSION_PAGE_LIMIT,
+    PERMISSION_QUOTA, REVOKE_ACTION, SSO_GROUP, SSO_USER,
 };
 
 /// The Grafana versions this emulator supports, OLDEST FIRST.
@@ -1532,6 +1531,36 @@ pub fn not_a_workspace_arn(arn: &str) -> ValidationException {
             name: "resourceArn".to_string(),
             message: format!(
                 "must be an ARN of the form arn:aws:grafana:<region>:<account>:/{WORKSPACE_ARN_RESOURCE_TYPE}/<workspaceId>"
+            ),
+        }]),
+    }
+}
+
+/// The modelled `ValidationException` for a `nextToken` that `operation` never issued.
+///
+/// Every paginated read of this service resumes at a value it put in the token it handed
+/// out, so a `nextToken` of some other form is a member value the read cannot honour:
+/// `reason` is `FIELD_VALIDATION_FAILED`, the value this service states for a member whose
+/// value it could not honour, and the field list names `nextToken`. The sentence is built
+/// from the request (the token sent) and the operation that was called, so one refusal
+/// names which read it came from; this is the one construction all of them refuse through,
+/// so a client that branches on `reason` or reads `fieldList` gets the same answer from
+/// each.
+///
+/// The field entry states the whole condition on the member: a token resumes the ordering
+/// of the set the SAME request parameters select — the workspace a listing is scoped to,
+/// the versions one workspace can upgrade to, the identities a filter admits — so a token
+/// from a call made with other parameters is no more usable than one this service never
+/// issued.
+pub fn not_a_pagination_token(operation: &str, token: &str) -> ValidationException {
+    ValidationException {
+        message: format!("nextToken {token:?} is not a token returned by {operation}"),
+        reason: "FIELD_VALIDATION_FAILED".to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: "nextToken".to_string(),
+            message: format!(
+                "must be a token returned by a previous {operation} call made with the same \
+                 parameters"
             ),
         }]),
     }

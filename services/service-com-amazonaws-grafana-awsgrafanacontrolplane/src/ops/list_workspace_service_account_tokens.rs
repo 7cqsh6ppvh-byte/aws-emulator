@@ -215,19 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let Some(order) = crate::state::decimal_id_order(token) else {
                     return Err(
                         ListWorkspaceServiceAccountTokensErrorModeled::ValidationException(
-                            ValidationException {
-                                message: format!(
-                                    "nextToken {token:?} is not a token returned by \
-                                     ListWorkspaceServiceAccountTokens"
-                                ),
-                                reason: "FIELD_VALIDATION_FAILED".to_string(),
-                                field_list: Some(vec![ValidationExceptionField {
-                                    name: "nextToken".to_string(),
-                                    message: "must be a token returned by a previous \
-                                              ListWorkspaceServiceAccountTokens call"
-                                        .to_string(),
-                                }]),
-                            },
+                            crate::state::not_a_pagination_token(Self::NAME, token),
                         )
                         .into(),
                     );

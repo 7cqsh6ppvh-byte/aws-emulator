@@ -223,7 +223,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => {
                 let Some(holder) = crate::state::PermissionHolder::from_token(token) else {
                     return Err(ListPermissionsErrorModeled::ValidationException(
-                        crate::state::not_a_permission_token(token),
+                        crate::state::not_a_pagination_token(Self::NAME, token),
                     )
                     .into());
                 };
