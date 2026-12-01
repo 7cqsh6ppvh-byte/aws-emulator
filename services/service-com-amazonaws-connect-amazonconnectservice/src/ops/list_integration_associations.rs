@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListIntegrationAssociations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListIntegrationAssociations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListIntegrationAssociations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Projects the integration associations the addressed instance holds onto
+//! `IntegrationAssociationSummary`, in association-id order, one `MaxResults`-sized page at
+//! a time, narrowed by the two filters the request may carry: an `IntegrationType` keeps the
+//! associations made under that type and an `IntegrationArn` those of that resource. An
+//! instance that holds none reports the empty list, an unknown `InstanceId` is a 404, a
+//! label this service cannot read and a filter value in no catalog are 400, and a
+//! `NextToken` this service did not issue is a 400. Reporting only: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +155,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListIntegrationAssociations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListIntegrationAssociationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListIntegrationAssociations"))
+        let _ = ctx;
+        // The whole request is read BEFORE any state is resolved, so a request this service
+        // cannot act on is answered as the client-input fault it is whatever the store holds:
+        // first the instance-plane path label, by the one rule every operation addressing an
+        // instance applies (`crate::state::instance_label_refusal`).
+        if let Some(refusal) = crate::state::instance_label_refusal(&input.instance_id) {
+            return Err(
+                ListIntegrationAssociationsErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+        // Then the enum-valued filter, against the catalog the model declares for it: a value
+        // no member of that set matches names no subset of what the instance holds, so it is
+        // refused here rather than read as a filter that keeps nothing, in the words
+        // `crate::state::invalid_enum_value` gives for a member this service cannot read.
+        if input
+            .integration_type
+            .as_deref()
+            .is_some_and(|integration_type| !INTEGRATION_TYPE_VALUES.contains(&integration_type))
+        {
+            return Err(
+                ListIntegrationAssociationsErrorModeled::InvalidRequestException(
+                    crate::state::invalid_enum_value(crate::state::INTEGRATION_TYPE_PARAMETER),
+                )
+                .into(),
+            );
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListIntegrationAssociationsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // A cursor this service never issued names no position in the scan, so it is refused
+        // as the malformed request it is rather than read as a restart from the beginning.
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
+                ListIntegrationAssociationsErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some("NextToken is not a token this service issued".to_string()),
+                        reason: None,
+                    },
+                )
+            })?),
+            None => None,
+        };
+
+        let store = state.lock();
+        // An association hangs off an instance, so there is nothing to enumerate until that
+        // instance exists — including an identifier that named one until a delete retired it.
+        // Connect states ONE not-found sentence for a resource inside an instance
+        // (`crate::state::resource_not_found`), quoting nothing the request carried.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            ListIntegrationAssociationsErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+        // Reporting only: every value is projected from what the create stored, so reading the
+        // set changes nothing a later caller sees. An instance that has associated nothing
+        // reports the empty page, which is what its store says.
+        let entries =
+            instance.integration_association_entries(crate::state::IntegrationAssociationFilters {
+                integration_arn: input.integration_arn.as_deref(),
+                integration_type: input.integration_type.as_deref(),
+            });
+        drop(store);
+
+        let (summaries, next_token) = crate::state::paginate(
+            entries,
+            cursor.as_deref(),
+            input.max_results,
+            crate::state::LIST_INTEGRATION_ASSOCIATIONS_DEFAULT_PAGE_SIZE,
+        );
+
+        Ok(ListIntegrationAssociationsOutput {
+            // Always serialized, so a page beyond the last association is reported as the
+            // empty list rather than as an absent member.
+            integration_association_summary_list: Some(summaries),
+            next_token,
+        })
     }
 }

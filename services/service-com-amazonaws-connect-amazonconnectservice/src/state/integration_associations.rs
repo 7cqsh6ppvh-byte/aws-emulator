@@ -29,6 +29,15 @@ use super::{tags_out, to_date_time, InstanceRecord};
 /// operation grow the map until the host ran out of memory.
 pub const INTEGRATION_ASSOCIATIONS_PER_INSTANCE_QUOTA: usize = 1_000;
 
+/// The page size `ListIntegrationAssociations` uses when the caller sends no `MaxResults`:
+/// its page-size member documents no default
+/// (`smithy_query(query="doc",shape="ListIntegrationAssociationsRequest",member="MaxResults")`
+/// -> "The maximum number of results to return per page."), so the modelled maximum of the
+/// shape it targets stands in (`MaxResult100` -> range 1..100), for the reason
+/// [`super::LIST_INSTANCES_DEFAULT_PAGE_SIZE`] gives: an unpaginated caller sees as much as
+/// one page can legally hold.
+pub const LIST_INTEGRATION_ASSOCIATIONS_DEFAULT_PAGE_SIZE: usize = 100;
+
 /// The `IntegrationType` whose request carries the external application's own members, from
 /// `com.amazonaws.connect#IntegrationType`
 /// (`smithy_query(query="shape",shape="IntegrationType")`).
@@ -162,7 +171,47 @@ impl IntegrationAssociationRecord {
     }
 }
 
+/// The filters a listing of integration associations narrows an instance's records by, as the
+/// request carried them.
+///
+/// Both members are optional and each is applied independently, so a request that carries
+/// neither pages over every association of the instance. Each is compared for equality with
+/// the stored member of the same name, which is what makes a filter a narrowing of the set
+/// the instance holds rather than a lookup of its own.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct IntegrationAssociationFilters<'a> {
+    /// `IntegrationArn`: keep only the associations of that resource.
+    pub integration_arn: Option<&'a str>,
+    /// `IntegrationType`: keep only the associations made under that type.
+    pub integration_type: Option<&'a str>,
+}
+
 impl InstanceRecord {
+    /// This instance's integration associations that `filters` keeps, each projected to the
+    /// modelled summary and paired with its association id as the pagination key, in
+    /// ascending id order.
+    ///
+    /// A pure read of the store: the page a listing reports is cut out of this by
+    /// [`super::paginate`], and nothing here changes what a later caller sees.
+    #[must_use]
+    pub fn integration_association_entries(
+        &self,
+        filters: IntegrationAssociationFilters<'_>,
+    ) -> Vec<(String, IntegrationAssociationSummary)> {
+        self.integration_associations
+            .iter()
+            .filter(|(_, association)| {
+                filters
+                    .integration_arn
+                    .is_none_or(|wanted| association.integration_arn == wanted)
+                    && filters
+                        .integration_type
+                        .is_none_or(|wanted| association.integration_type == wanted)
+            })
+            .map(|(id, association)| (id.clone(), association.to_summary()))
+            .collect()
+    }
+
     /// This instance's association of the resource `integration_arn` under
     /// `integration_type`, if it has one.
     ///

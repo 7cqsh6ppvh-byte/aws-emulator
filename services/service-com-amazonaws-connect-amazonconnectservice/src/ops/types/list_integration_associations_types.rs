@@ -11,7 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#ListIntegrationAssociationsRequest")]
+// `skip_validation` names the path label and the enum-valued filter: this operation refuses
+// each of them itself, in this service's own words and with its OWN modelled
+// `InvalidRequestException` (`crate::state::instance_label_refusal` for the label, and
+// `crate::state::invalid_enum_value` for a filter value in no catalog), the way the create
+// beside it does, so the boundary validator must not refuse either of them first with a
+// framework `ValidationException` this operation does not model. `skip_validation` drops only
+// those members' constraint traits; `MaxResults` keeps the modelled `@range` of the page-size
+// shape it targets, and `NextToken` its boundary checks.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#ListIntegrationAssociationsRequest",
+    skip_validation = ["InstanceId", "IntegrationType"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListIntegrationAssociationsInput {
     pub instance_id: String,

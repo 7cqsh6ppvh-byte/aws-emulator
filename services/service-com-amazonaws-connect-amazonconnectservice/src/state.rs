@@ -60,9 +60,10 @@ pub use media_processing::{
 mod integration_associations;
 pub use integration_associations::{
     integration_association_arn, member_required_for_integration_type, missing_event_member,
-    IntegrationAssociationRecord, EVENT_INTEGRATION_TYPE,
+    IntegrationAssociationFilters, IntegrationAssociationRecord, EVENT_INTEGRATION_TYPE,
     INTEGRATION_ASSOCIATIONS_PER_INSTANCE_QUOTA, INTEGRATION_TYPE_PARAMETER,
-    SOURCE_APPLICATION_NAME_PARAMETER, SOURCE_APPLICATION_URL_PARAMETER, SOURCE_TYPE_PARAMETER,
+    LIST_INTEGRATION_ASSOCIATIONS_DEFAULT_PAGE_SIZE, SOURCE_APPLICATION_NAME_PARAMETER,
+    SOURCE_APPLICATION_URL_PARAMETER, SOURCE_TYPE_PARAMETER,
 };
 
 /// What an association's integration ARN points AT, and what associating it takes in the
