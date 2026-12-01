@@ -42,6 +42,15 @@ const ENGINES: [&str; 7] = [
     "sqlserver-ee",
 ];
 
+/// The storage types a MULTI-AZ DB CLUSTER is provisioned on: General Purpose SSD `gp3` and
+/// the two Provisioned IOPS SSD types, as the "Multi-AZ DB cluster deployments" section of the
+/// Amazon RDS User Guide publishes them — the earlier general-purpose type `gp2` and legacy
+/// magnetic storage back no such cluster.
+///
+/// `pub(crate)` so every suite that asserts `SupportsClusters` reads ONE list rather than its
+/// own copy of it.
+pub(crate) const MULTI_AZ_DB_CLUSTER_STORAGE_TYPES: [&str; 3] = ["gp3", "io1", "io2"];
+
 /// One reported `<OrderableDBInstanceOption>`, as the members this suite asserts on.
 ///
 /// `pub(crate)` so a sibling suite reads an option through this one projection rather than a
@@ -874,11 +883,17 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
         /// `SupportsClusters` — reported for every option of a CLUSTER engine, whose
         /// instance is only ever a member of its cluster (recorded behaviour reports it true
         /// for the Aurora engines and for the engines of another control plane this door
-        /// serves alike), and for the MySQL and PostgreSQL engines on the classes AWS
-        /// publishes Multi-AZ DB clusters for: the general-purpose and memory-optimized
-        /// families that carry local NVMe SSD storage, and neither a burstable class nor a
-        /// compute-optimized one.
+        /// serves alike), and for the MySQL and PostgreSQL engines on the combinations AWS
+        /// publishes Multi-AZ DB clusters for: the compute, general-purpose and
+        /// memory-optimized families that carry local NVMe SSD storage, ordered with one of
+        /// the storage types the deployment is provisioned on (`gp3`, `io1`, `io2`) and never
+        /// a burstable class.
         supports_clusters: bool,
+        /// `SupportsClusters` for an option of the same class ordered with a storage type the
+        /// deployment is NOT provisioned on (`gp2`): the class's own answer for a cluster
+        /// engine, whose storage its cluster manages, and false for an engine whose instance
+        /// owns its volume.
+        supports_clusters_on_other_storage: bool,
     }
 
     const CASES: &[CapabilityCase] = &[
@@ -888,6 +903,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             activity_stream_modes: &["sync", "async"],
             core_count: None,
             supports_clusters: true,
+            supports_clusters_on_other_storage: true,
         },
         CapabilityCase {
             engine: "aurora-mysql",
@@ -895,6 +911,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             activity_stream_modes: &["async"],
             core_count: None,
             supports_clusters: true,
+            supports_clusters_on_other_storage: true,
         },
         CapabilityCase {
             engine: "oracle-se2",
@@ -903,6 +920,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             // 16 vCPUs at two threads per core: eight cores, disabled in pairs.
             core_count: Some(("8", "2,4,6,8")),
             supports_clusters: false,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "oracle-se2",
@@ -911,6 +929,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             // A Graviton core is not multithreaded and its count is not configurable.
             core_count: None,
             supports_clusters: false,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "oracle-se2",
@@ -919,6 +938,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             // A burstable class shares its vCPUs.
             core_count: None,
             supports_clusters: false,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "sqlserver-se",
@@ -926,6 +946,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             activity_stream_modes: &[],
             core_count: Some(("4", "2,4")),
             supports_clusters: false,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "mysql",
@@ -934,8 +955,9 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             // Not a core-licensed engine: no processor feature to configure.
             core_count: None,
             // A general-purpose class WITHOUT local NVMe storage backs no Multi-AZ DB
-            // cluster.
+            // cluster on any storage type.
             supports_clusters: false,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "mysql",
@@ -943,16 +965,18 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             activity_stream_modes: &[],
             core_count: None,
             // The same family WITH local NVMe storage is one of the published Multi-AZ DB
-            // cluster classes.
+            // cluster classes, on the storage types that deployment is provisioned on.
             supports_clusters: true,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "mysql",
             db_instance_class: "db.c6gd.12xlarge",
             activity_stream_modes: &[],
             core_count: None,
-            // A COMPUTE-optimized class, local NVMe storage or not, is not one of them.
-            supports_clusters: false,
+            // A COMPUTE-optimized class with local NVMe storage is one of them too.
+            supports_clusters: true,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "mysql",
@@ -960,6 +984,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             activity_stream_modes: &[],
             core_count: None,
             supports_clusters: false,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "postgres",
@@ -967,6 +992,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             activity_stream_modes: &[],
             core_count: None,
             supports_clusters: false,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "postgres",
@@ -976,6 +1002,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             // The memory-optimized Graviton family with local NVMe storage: the other half
             // of the published Multi-AZ DB cluster class list.
             supports_clusters: true,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "db2-se",
@@ -984,6 +1011,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             // Two vCPUs are ONE core, which leaves nothing to configure.
             core_count: None,
             supports_clusters: false,
+            supports_clusters_on_other_storage: false,
         },
         CapabilityCase {
             engine: "docdb",
@@ -992,6 +1020,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             // Not a core-licensed engine, and its storage is cluster-managed.
             core_count: None,
             supports_clusters: true,
+            supports_clusters_on_other_storage: true,
         },
         CapabilityCase {
             engine: "neptune",
@@ -1000,6 +1029,7 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
             core_count: None,
             // A cluster member whatever its class, burstable included.
             supports_clusters: true,
+            supports_clusters_on_other_storage: true,
         },
     ];
 
@@ -1072,10 +1102,21 @@ async fn an_options_capabilities_follow_its_engine_and_its_class() {
                     );
                 }
             }
+            // The Multi-AZ DB cluster deployment is published per storage type as well as
+            // per engine and class, so the answer is read for the type this option is
+            // ordered with.
+            let storage_type = option.storage_type.clone();
+            let on_cluster_storage =
+                MULTI_AZ_DB_CLUSTER_STORAGE_TYPES.contains(&storage_type.as_str());
+            let expected_clusters = if on_cluster_storage {
+                expected.supports_clusters
+            } else {
+                expected.supports_clusters_on_other_storage
+            };
             assert_eq!(
                 text(&option.xml, "SupportsClusters"),
-                expected.supports_clusters.to_string(),
-                "case {case:?}: SupportsClusters, got {}",
+                expected_clusters.to_string(),
+                "case {case:?}: SupportsClusters on {storage_type:?}, got {}",
                 option.xml
             );
         }

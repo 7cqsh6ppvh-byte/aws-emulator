@@ -12,10 +12,10 @@
 //! rather than over one recorded request:
 //!
 //! 1. A capability Amazon RDS publishes for whole DB instance class FAMILIES — the Multi-AZ DB
-//!    cluster deployment — is offered on the general-purpose (`m`) and memory-optimized (`r`,
-//!    `x`, `z`) families and on neither the burstable (`t`) nor the compute-optimized (`c`)
-//!    ones, and only on the `d` generations of those families, which carry the instance's own
-//!    local NVMe SSD storage.
+//!    cluster deployment — is offered on the compute-optimized (`c`), general-purpose (`m`) and
+//!    memory-optimized (`r`, `x`, `z`) families and on neither the burstable (`t`) ones nor the
+//!    generations without the instance's own local NVMe SSD storage, and only on the storage
+//!    types the deployment is provisioned on (`gp3`, `io1`, `io2`).
 //! 2. `SupportedNetworkTypes` reports the value list `NetworkType` publishes, in the order
 //!    that list names them.
 //! 3. The storage FLOOR an option publishes for a (engine, storage type) pair is the engine's
@@ -33,7 +33,9 @@ use crate::db_instances::{
     call, emulator, expect_error, expect_ok, optional_text, subtrees, text, texts,
 };
 use crate::engine_default_parameters::reported;
-use crate::orderable_db_instance_options::engine_storage_floor;
+// `MULTI_AZ_DB_CLUSTER_STORAGE_TYPES` is the storage types a Multi-AZ DB cluster is
+// provisioned on, read from the suite that owns that list so the two cannot drift.
+use crate::orderable_db_instance_options::{engine_storage_floor, MULTI_AZ_DB_CLUSTER_STORAGE_TYPES};
 
 /// The orderable-options report.
 const OPTIONS_ACTION: &str = "DescribeOrderableDBInstanceOptions";
@@ -73,8 +75,11 @@ struct CapabilityRow {
     case: &'static str,
     engine: &'static str,
     class: &'static str,
-    /// `SupportsClusters`.
-    clusters: &'static str,
+    /// `SupportsClusters` for an option ordered with a storage type a Multi-AZ DB cluster is
+    /// provisioned on ([`MULTI_AZ_DB_CLUSTER_STORAGE_TYPES`]).
+    clusters_on_cluster_storage: &'static str,
+    /// `SupportsClusters` for an option ordered with any other storage type.
+    clusters_on_other_storage: &'static str,
 }
 
 /// The rows: every class PURPOSE this service offers, with and without local NVMe SSD
@@ -82,74 +87,86 @@ struct CapabilityRow {
 /// manages it.
 ///
 /// Source: the published scope of the capability — the Multi-AZ DB cluster deployment of
-/// Amazon RDS for MySQL and PostgreSQL, which AWS publishes for whole general-purpose and
-/// memory-optimized class families. The classes include ones no issue cited (`db.r6gd`,
-/// `db.x2iedn`, `db.m6g`) beside the two that were (`db.c6gd.12xlarge`, `db.t3.2xlarge`).
+/// Amazon RDS for MySQL and PostgreSQL, which AWS publishes per ENGINE, per class FAMILY and
+/// per STORAGE TYPE. The classes include ones no issue cited (`db.r6gd`, `db.x2iedn`,
+/// `db.m6g`) beside the two that were (`db.c6gd.12xlarge`, `db.t3.2xlarge`).
 const CAPABILITY_ROWS: &[CapabilityRow] = &[
     CapabilityRow {
         case: "a compute-optimized class with local NVMe storage",
         engine: "mysql",
         class: "db.c6gd.12xlarge",
-        clusters: "false",
+        clusters_on_cluster_storage: "true",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
         case: "a burstable class",
         engine: "mysql",
         class: "db.t3.2xlarge",
-        clusters: "false",
+        clusters_on_cluster_storage: "false",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
         case: "a memory-optimized class with local NVMe storage",
         engine: "mysql",
         class: "db.r5d.4xlarge",
-        clusters: "true",
+        clusters_on_cluster_storage: "true",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
         case: "a memory-intensive class with local NVMe storage",
         engine: "mysql",
         class: "db.x2iedn.xlarge",
-        clusters: "true",
+        clusters_on_cluster_storage: "true",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
         case: "a general-purpose class without local NVMe storage",
         engine: "mysql",
         class: "db.m6g.large",
-        clusters: "false",
+        clusters_on_cluster_storage: "false",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
         case: "a general-purpose class with local NVMe storage",
         engine: "mysql",
         class: "db.m6gd.2xlarge",
-        clusters: "true",
+        clusters_on_cluster_storage: "true",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
         case: "the other engine that backs a Multi-AZ DB cluster",
         engine: "postgres",
         class: "db.r6gd.large",
-        clusters: "true",
+        clusters_on_cluster_storage: "true",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
         case: "an engine that backs no Multi-AZ DB cluster",
         engine: "mariadb",
         class: "db.r5d.4xlarge",
-        clusters: "false",
+        clusters_on_cluster_storage: "false",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
         case: "an engine with neither capability on a local-NVMe class",
         engine: "oracle-se2",
         class: "db.r5d.4xlarge",
-        clusters: "false",
+        clusters_on_cluster_storage: "false",
+        clusters_on_other_storage: "false",
     },
     CapabilityRow {
+        // An instance of a CLUSTER engine is only ever a member of its cluster, whatever
+        // storage type the cluster manages.
         case: "a cluster engine, whose instance is only ever a cluster member",
         engine: "aurora-mysql",
         class: "db.r6g.large",
-        clusters: "true",
+        clusters_on_cluster_storage: "true",
+        clusters_on_other_storage: "true",
     },
 ];
 
-/// The capability is answered for the class FAMILY's published purpose and local storage,
-/// not for the spelling of one class name.
+/// The capability is answered for the class FAMILY's published purpose and local storage and
+/// for the option's own storage type, not for the spelling of one class name.
 #[tokio::test]
 async fn the_family_scoped_capabilities_follow_the_classs_purpose_and_local_storage() {
     let router = emulator();
@@ -162,17 +179,22 @@ async fn the_family_scoped_capabilities_follow_the_classs_purpose_and_local_stor
             "case {case:?}: the class is one this service offers for this engine, so it must \
              be reported"
         );
-            let member = "SupportsClusters";
-            let expected = row.clusters;
-            for option in &found {
-                let reported = optional_text(option, member);
-                assert_eq!(
-                    reported.as_deref(),
-                    Some(expected),
-                    "case {case:?}: expected {member} {expected:?}, got {reported:?} in \
-                     {option}"
-                );
-            }
+        let member = "SupportsClusters";
+        for option in &found {
+            let storage_type = text(option, "StorageType");
+            let expected = if MULTI_AZ_DB_CLUSTER_STORAGE_TYPES.contains(&storage_type.as_str()) {
+                row.clusters_on_cluster_storage
+            } else {
+                row.clusters_on_other_storage
+            };
+            let reported = optional_text(option, member);
+            assert_eq!(
+                reported.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {member} {expected:?} on {storage_type:?}, got \
+                 {reported:?} in {option}"
+            );
+        }
     }
 }
 

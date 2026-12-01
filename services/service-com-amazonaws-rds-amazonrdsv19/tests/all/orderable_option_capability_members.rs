@@ -193,16 +193,19 @@ const CAPABILITIES: &[CapabilityCase] = &[
         expected: &[
             // No cluster of this engine has a Data API endpoint.
             ("SupportsHttpEndpoint", "false"),
-            // The local NVMe generations of the general-purpose and memory-optimized
-            // families are the ones a Multi-AZ DB cluster is offered on.
-            ("SupportsClusters", "true"),
             ("SupportsKerberosAuthentication", "true"),
+            // `SupportsClusters` is not here: whether a Multi-AZ DB cluster is offered on a
+            // local-NVMe class depends on the option's own storage type, which
+            // `orderable_option_published_scopes.rs` asserts per type; the members above are
+            // the ones every option of the class reports alike.
         ],
         empty_processor_features: true,
         // Database Activity Streams is not offered on this engine.
         activity_stream_modes: &[],
     },
     CapabilityCase {
+        // A class WITHOUT local NVMe storage backs no Multi-AZ DB cluster on any storage
+        // type, so the answer is the class's whatever the option is ordered with.
         case: "an RDS for MySQL option on a class without local NVMe storage",
         engine: "mysql",
         class: "db.m6i.large",
@@ -211,13 +214,14 @@ const CAPABILITIES: &[CapabilityCase] = &[
         activity_stream_modes: &[],
     },
     CapabilityCase {
-        // A COMPUTE-optimized class with local NVMe storage: the capabilities AWS publishes
-        // on whole general-purpose and memory-optimized families are offered on none of
-        // them, local storage or not.
+        // A COMPUTE-optimized class with local NVMe storage: whether a Multi-AZ DB cluster
+        // is offered on it depends on the option's own storage type, which
+        // `orderable_option_published_scopes.rs` asserts per type; the member here is one
+        // every option of the class reports alike.
         case: "an RDS for MySQL option on a compute-optimized class with local NVMe storage",
         engine: "mysql",
         class: "db.c6gd.12xlarge",
-        expected: &[("SupportsClusters", "false")],
+        expected: &[("SupportsHttpEndpoint", "false")],
         empty_processor_features: true,
         activity_stream_modes: &[],
     },

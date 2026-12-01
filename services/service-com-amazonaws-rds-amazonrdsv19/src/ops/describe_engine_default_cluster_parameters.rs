@@ -378,8 +378,11 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "0",
         true,
         "5.7.mysql_aurora.2.04.5",
-        "Maximum number of seconds the binlog dump thread waits for the current binlog file \
-         to be filled with transactions before yielding to other threads.",
+        "For Aurora MySQL versions between 2.04.5 - 2.04.8 and between 2.05 - 2.08.* \
+         (inclusive), the maximum accepted value is 45. You can tune it to a higher value \
+         on 2.04.9 and later versions of 2.04.*, and on 2.09 and later versions. This \
+         parameter works only when the parameter aurora_binlog_use_large_read_buffer is set \
+         to 1.",
     ),
     parameter(
         "aurora_binlog_use_large_read_buffer",
@@ -389,17 +392,23 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "1",
         true,
         "5.7.mysql_aurora.2.04.5",
-        "When this switch is ON, the master dump thread reads from the binlog with a buffer \
-         of aurora_binlog_read_buffer_size bytes.",
+        "Switch for turning on the feature of replication improvement. When it is ON, \
+         aurora_binlog_read_buffer_size (see below) is used by master dump thread for \
+         binlog replication; otherwise default buffer size (8K) is used instead.",
     ),
     parameter(
+        // Hash join is turned off through this parameter on the 8.0-compatible release line,
+        // which introduced it; the earlier line turns the optimization ON through the
+        // engine's own `optimizer_switch` instead and publishes no such parameter, so a
+        // family of that line does not carry this entry
+        // ([`crate::state::family_carries_parameter`]).
         "aurora_disable_hash_join",
         crate::state::APPLY_TYPE_DYNAMIC,
         "boolean",
         "0,1",
         "0",
         true,
-        "",
+        "8.0.mysql_aurora.3.01.0",
         "Turns off the hash join optimization for the DB cluster.",
     ),
     parameter(
@@ -410,8 +419,8 @@ pub(crate) const MYSQL_CLUSTER_PARAMETERS: &[crate::state::ClusterParameterSpec]
         "1",
         true,
         "",
-        "Filters the binlog entries that the replicas of the cluster do not need before \
-         they are replicated.",
+        "Enable filtering of replication records that are unusable by Aurora replicas on \
+         the master.",
     ),
     parameter(
         "aurora_enable_replica_log_compression",

@@ -44,6 +44,9 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::db_instances::{call, emulator, expect_error, expect_ok, subtrees, text, texts};
+// `MULTI_AZ_DB_CLUSTER_STORAGE_TYPES` is the storage types a Multi-AZ DB cluster is
+// provisioned on, read from the suite that owns that list so the two cannot drift.
+use crate::orderable_db_instance_options::MULTI_AZ_DB_CLUSTER_STORAGE_TYPES;
 
 /// The engines this front door reports on behalf of ANOTHER control plane.
 const ENGINES_OF_ANOTHER_CONTROL_PLANE: [&str; 2] = ["docdb", "neptune"];
@@ -647,15 +650,17 @@ async fn an_orderable_option_of_another_control_planes_engine_is_a_cluster_membe
         );
         for option in &options {
             let class = text(option, "DBInstanceClass");
+            let storage_type = text(option, "StorageType");
             let supports_clusters = text(option, "SupportsClusters");
             // An instance of a CLUSTER engine — the Aurora engines, and the DocumentDB and
             // Neptune engines this door serves for another control plane — is only ever a
             // member of its cluster, whatever its class, which recorded behaviour reports
             // this member true for. On the RDS DB instance engines the Multi-AZ DB cluster
-            // deployment is offered for MySQL and PostgreSQL on the general-purpose and
-            // memory-optimized classes that carry local NVMe SSD storage (`db.m5d`,
-            // `db.m6gd`, `db.r5d`, `db.r6gd`), and on neither a burstable (`db.t*`) class
-            // nor a compute-optimized one.
+            // deployment is offered for MySQL and PostgreSQL on the compute,
+            // general-purpose and memory-optimized classes that carry local NVMe SSD storage
+            // (`db.c6gd`, `db.m5d`, `db.m6gd`, `db.r5d`, `db.r6gd`) and on neither a
+            // burstable (`db.t*`) class nor a class without it, and only on the storage
+            // types that deployment is provisioned on (`gp3`, `io1`, `io2`).
             let family = class.strip_prefix("db.").unwrap_or(&class);
             let purpose = family.chars().next().unwrap_or_default();
             let has_local_nvme = family
@@ -664,14 +669,17 @@ async fn an_orderable_option_of_another_control_planes_engine_is_a_cluster_membe
                 .unwrap_or_default()
                 .trim_start_matches(|character: char| character.is_ascii_alphabetic())
                 .contains('d');
+            let on_cluster_storage =
+                MULTI_AZ_DB_CLUSTER_STORAGE_TYPES.contains(&storage_type.as_str());
             let expected = is_cluster_engine(&engine)
                 || (matches!(engine.as_str(), "mysql" | "postgres")
-                    && matches!(purpose, 'm' | 'r' | 'x' | 'z')
-                    && has_local_nvme);
+                    && matches!(purpose, 'c' | 'm' | 'r' | 'x' | 'z')
+                    && has_local_nvme
+                    && on_cluster_storage);
             assert_eq!(
                 supports_clusters,
                 expected.to_string(),
-                "case {case:?}: class {class:?} reported SupportsClusters \
+                "case {case:?}: class {class:?} on {storage_type:?} reported SupportsClusters \
                  {supports_clusters:?}"
             );
             if is_cluster_engine(&engine) {

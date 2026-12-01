@@ -1007,6 +1007,24 @@ pub struct StorageProfile {
     /// Storage a CLUSTER manages takes none either, for the same reason it takes no size and
     /// no IOPS of the instance's own: nothing about that volume is ordered with the instance.
     pub dedicated_log_volume: bool,
+    /// Whether a MULTI-AZ DB CLUSTER can be provisioned on this type of storage, which is
+    /// one of the three things `SupportsClusters` is answered from (the other two are the
+    /// engine and the class — [`offers_multi_az_db_clusters`]).
+    ///
+    /// Source: the "Multi-AZ DB cluster deployments" section of the Amazon RDS User Guide,
+    /// whose storage line publishes that deployment on the General Purpose SSD `gp3` and
+    /// the Provisioned IOPS SSD types and on no other storage — so the EARLIER general
+    /// purpose type and legacy magnetic storage back no such cluster, and storage a cluster
+    /// already manages is not a per-instance volume at all.
+    pub multi_az_db_clusters: bool,
+    /// Whether Amazon RDS on Outposts provisions a DB instance volume on this type of
+    /// storage, which is one of the three things `OutpostCapable` is answered from (the
+    /// other two are the engine and the class — [`offers_rds_on_outposts`]).
+    ///
+    /// Source: the storage line of the "Working with Amazon RDS on Amazon Web Services
+    /// Outposts" section of the Amazon RDS User Guide, which publishes General Purpose SSD
+    /// `gp2` volumes for a DB instance on an Outpost and no other type.
+    pub outposts: bool,
 }
 
 /// General Purpose SSD `gp2`: 20 GiB upwards, with IOPS and throughput derived from the
@@ -1017,6 +1035,8 @@ const GP2: StorageProfile = StorageProfile {
     iops: None,
     throughput: None,
     dedicated_log_volume: false,
+    multi_az_db_clusters: false,
+    outposts: true,
 };
 
 /// General Purpose SSD `gp3`: 20 GiB upwards, with a 3,000 IOPS / 125 MiB/s baseline that
@@ -1038,6 +1058,8 @@ const GP3: StorageProfile = StorageProfile {
         max_per_iops: 0.25,
     }),
     dedicated_log_volume: false,
+    multi_az_db_clusters: true,
+    outposts: false,
 };
 
 /// Provisioned IOPS SSD `io1`: from 100 GiB, 1,000 to 256,000 provisioned IOPS, at a
@@ -1054,6 +1076,8 @@ const IO1: StorageProfile = StorageProfile {
     }),
     throughput: None,
     dedicated_log_volume: true,
+    multi_az_db_clusters: true,
+    outposts: false,
 };
 
 /// Provisioned IOPS SSD `io2` Block Express: the same sizes and IOPS as `io1` at a ratio
@@ -1069,6 +1093,8 @@ const IO2: StorageProfile = StorageProfile {
     }),
     throughput: None,
     dedicated_log_volume: true,
+    multi_az_db_clusters: true,
+    outposts: false,
 };
 
 /// Aurora storage, which the CLUSTER manages: it is not ordered per instance, so the
@@ -1081,6 +1107,8 @@ const AURORA: StorageProfile = StorageProfile {
     iops: None,
     throughput: None,
     dedicated_log_volume: false,
+    multi_az_db_clusters: false,
+    outposts: false,
 };
 
 /// Aurora I/O-Optimized storage, the second type an Aurora cluster is created with
@@ -1094,6 +1122,8 @@ const AURORA_IO_OPTIMIZED: StorageProfile = StorageProfile {
     iops: None,
     throughput: None,
     dedicated_log_volume: false,
+    multi_az_db_clusters: false,
+    outposts: false,
 };
 
 /// The storage an Amazon DocumentDB or Amazon Neptune cluster member reports.
@@ -1108,6 +1138,8 @@ const CLUSTER_STANDARD: StorageProfile = StorageProfile {
     iops: None,
     throughput: None,
     dedicated_log_volume: false,
+    multi_az_db_clusters: false,
+    outposts: false,
 };
 
 /// The IO-OPTIMIZED storage of an Amazon DocumentDB or Amazon Neptune cluster member: the
@@ -1122,6 +1154,8 @@ const CLUSTER_IO_OPTIMIZED: StorageProfile = StorageProfile {
     iops: None,
     throughput: None,
     dedicated_log_volume: false,
+    multi_az_db_clusters: false,
+    outposts: false,
 };
 
 /// The storage types an Aurora DB instance is offered with: one option per type the
@@ -1175,6 +1209,8 @@ const MAGNETIC: StorageProfile = StorageProfile {
     iops: None,
     throughput: None,
     dedicated_log_volume: false,
+    multi_az_db_clusters: false,
+    outposts: false,
 };
 
 /// The storage types a DB instance of `engine` can be ordered with.
@@ -1762,9 +1798,9 @@ fn to_wire(
         // `db.serverless` carries `SupportsClusters` true, as the document engine's own
         // recorded options do for every class — and an instance of an engine that owns its own
         // storage reports it where that engine can back a Multi-AZ DB cluster on that CLASS
-        // ([`offers_multi_az_db_clusters`]).
+        // and on the option's own STORAGE TYPE ([`offers_multi_az_db_clusters`]).
         supports_clusters: Some(
-            is_cluster_engine(engine) || offers_multi_az_db_clusters(engine, &class.name),
+            is_cluster_engine(engine) || offers_multi_az_db_clusters(engine, &class.name, storage),
         ),
         // A dedicated log volume carries the instance's transaction logs, so it is offered
         // on the storage type the ORDER names rather than per engine: the Provisioned IOPS
@@ -1791,10 +1827,16 @@ fn to_wire(
                 .collect(),
             None => reported_network_types(),
         }),
-        // `AvailabilityZoneGroup` names a Local Zone group and `OutpostCapable` an AWS
-        // Outpost; this service offers neither, which is also what the document engine's
-        // own capability set publishes, so no option claims one.
-        outpost_capable: Some(docdb.is_some_and(|capabilities| capabilities.outpost_capable)),
+        // `OutpostCapable` is "whether a DB instance supports RDS on Outposts", which is a
+        // fact about the ENGINE, the CLASS and the STORAGE TYPE the option is ordered with
+        // ([`offers_rds_on_outposts`]) — an engine of another control plane answers from its
+        // own capability set, neither of which publishes an Outpost. `AvailabilityZoneGroup`
+        // names a LOCAL ZONE group, which this service offers no option in, so the member is
+        // left absent rather than naming a group that selects nothing.
+        outpost_capable: Some(docdb.map_or_else(
+            || offers_rds_on_outposts(engine, &class.name, storage),
+            |capabilities| capabilities.outpost_capable,
+        )),
         // Kerberos authentication is published per ENGINE, and AWS answers the capability on
         // every option, so an engine of this door's own control plane reports it too
         // ([`supports_kerberos_authentication`]) rather than leaving it absent; an engine of
@@ -1864,38 +1906,72 @@ fn class_family_purpose(name: &str) -> &str {
     &family[..letters]
 }
 
-/// The family-purpose letters of the classes Amazon RDS publishes its memory- and
-/// compute-intensive capabilities on: GENERAL PURPOSE (`m`) and MEMORY OPTIMIZED (`r`, `x`,
-/// `z`).
+/// The family-purpose letters of the classes Amazon RDS publishes a MULTI-AZ DB CLUSTER on:
+/// COMPUTE OPTIMIZED (`c`), GENERAL PURPOSE (`m`) and MEMORY OPTIMIZED (`r`, `x`, `z`).
 ///
-/// Those capabilities — Multi-AZ DB clusters and the storage features published the same
-/// way — publish their supported classes as whole FAMILIES of those two purposes and never
-/// as a burstable (`t`) or compute-optimized (`c`) family, whose shared or compute-weighted
-/// hosts they are not offered on.
-const CAPABLE_CLASS_FAMILY_PURPOSES: [&str; 4] = ["m", "r", "x", "z"];
+/// The deployment publishes its supported classes as whole FAMILIES of those purposes —
+/// `db.c6gd`, `db.m5d`, `db.m6gd`, `db.r5d`, `db.r6gd` and their siblings — and never as a
+/// burstable (`t`) family, whose shared hosts it is not offered on.
+const MULTI_AZ_DB_CLUSTER_CLASS_PURPOSES: [&str; 5] = ["c", "m", "r", "x", "z"];
 
-/// Whether `name` is a general-purpose or memory-optimized class
-/// ([`CAPABLE_CLASS_FAMILY_PURPOSES`]).
-fn class_is_general_purpose_or_memory_optimized(name: &str) -> bool {
-    CAPABLE_CLASS_FAMILY_PURPOSES.contains(&class_family_purpose(name))
+/// Whether `name` is a class of a family a Multi-AZ DB cluster is published on
+/// ([`MULTI_AZ_DB_CLUSTER_CLASS_PURPOSES`]).
+fn class_purpose_backs_a_multi_az_db_cluster(name: &str) -> bool {
+    MULTI_AZ_DB_CLUSTER_CLASS_PURPOSES.contains(&class_family_purpose(name))
 }
 
-/// Whether an option of `engine` on the class `class_name` reports that a DB instance of it
-/// can be configured as a MULTI-AZ DB CLUSTER (`SupportsClusters`).
+/// Whether an option of `engine` on the class `class_name`, ordered with `storage`, reports
+/// that a DB instance of it can be configured as a MULTI-AZ DB CLUSTER (`SupportsClusters`).
 ///
 /// A Multi-AZ DB cluster is the deployment with two READABLE standby DB instances, which
-/// Amazon RDS publishes for the MySQL and PostgreSQL engines (and for no other engine whose
-/// instance owns its storage), on the general-purpose and memory-optimized classes that carry
-/// LOCAL NVMe SSD storage — `db.m5d`, `db.m6gd`, `db.r5d`, `db.r6gd` and their siblings. A
-/// burstable class is not one of them, and neither is a compute-optimized class with local
-/// storage: the published class list is read as the families of those two purposes
-/// ([`class_is_general_purpose_or_memory_optimized`]) rather than as one spelling of a class
-/// name, so a class of a published family this report offers answers the same way its
+/// Amazon RDS publishes for the MySQL and PostgreSQL engines and for no other engine whose
+/// instance owns its storage. Its published scope has three parts, and an option is one
+/// orderable combination, so all three are read: the ENGINE, the CLASS — the compute,
+/// general-purpose and memory-optimized families that carry LOCAL NVMe SSD storage
+/// ([`class_purpose_backs_a_multi_az_db_cluster`]), never a burstable one — and the option's
+/// own STORAGE TYPE, since the deployment is provisioned on the General Purpose SSD `gp3`
+/// and Provisioned IOPS SSD types alone ([`StorageProfile::multi_az_db_clusters`]). The
+/// class list is read as the families of those purposes rather than as one spelling of a
+/// class name, so a class of a published family this report offers answers the same way its
 /// siblings do.
-fn offers_multi_az_db_clusters(engine: &str, class_name: &str) -> bool {
+fn offers_multi_az_db_clusters(engine: &str, class_name: &str, storage: &StorageProfile) -> bool {
     matches!(engine, "mysql" | "postgres")
-        && class_is_general_purpose_or_memory_optimized(class_name)
+        && class_purpose_backs_a_multi_az_db_cluster(class_name)
         && class_has_local_nvme_storage(class_name)
+        && storage.multi_az_db_clusters
+}
+
+/// The DB instance class FAMILIES Amazon RDS on Outposts publishes a DB instance on.
+///
+/// Source: the "DB instance classes" line of the "Working with Amazon RDS on Amazon Web
+/// Services Outposts" section of the Amazon RDS User Guide, which publishes the `db.m5` and
+/// `db.r5` generations and no other family: an Outpost rack runs those generations' hardware,
+/// so a later or local-NVMe generation of the same purpose is not offered on one.
+const OUTPOST_CLASS_FAMILIES: [&str; 2] = ["m5", "r5"];
+
+/// Whether an option of `engine` on the class `class_name`, ordered with `storage`, reports
+/// that a DB instance of it supports Amazon RDS on Outposts (`OutpostCapable`).
+///
+/// RDS on Outposts runs the managed engine on the caller's own Outpost rack, and its published
+/// scope has the same three parts the Multi-AZ DB cluster deployment's has
+/// ([`offers_multi_az_db_clusters`]): the ENGINE — the MySQL, PostgreSQL and Microsoft SQL
+/// Server engines the same section lists, and neither the engines whose storage a cluster
+/// manages nor the ones it does not list — the CLASS ([`OUTPOST_CLASS_FAMILIES`]), and the
+/// option's own STORAGE TYPE, since a volume on an Outpost is General Purpose SSD `gp2`
+/// ([`StorageProfile::outposts`]).
+fn offers_rds_on_outposts(engine: &str, class_name: &str, storage: &StorageProfile) -> bool {
+    engine_runs_on_outposts(engine)
+        && OUTPOST_CLASS_FAMILIES
+            .iter()
+            .any(|family| family.eq_ignore_ascii_case(class_family(class_name)))
+        && storage.outposts
+}
+
+/// Whether `engine` is one of the engines Amazon RDS on Outposts publishes
+/// ([`offers_rds_on_outposts`]): Amazon RDS for MySQL, Amazon RDS for PostgreSQL and Amazon
+/// RDS for Microsoft SQL Server, in every edition of that last one.
+fn engine_runs_on_outposts(engine: &str) -> bool {
+    matches!(engine, "mysql" | "postgres") || engine.starts_with("sqlserver")
 }
 
 /// `SupportedNetworkTypes` of an option of this door's own engines: the value list
