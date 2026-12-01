@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DisassociateInstanceStorageConfig
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DisassociateInstanceStorageConfig`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DisassociateInstanceStorageConfig::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -176,20 +167,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DisassociateInstanceStorageConfig` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DisassociateInstanceStorageConfigErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DisassociateInstanceStorageConfigErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the Amazon Connect store is unavailable".to_string()),
+                },
+            )
+        })?;
+        // The chat-session store is resolved BEFORE anything is removed, so a
+        // configuration that has to be published to it cannot be dropped here and left
+        // standing there. LOCK ORDER: this service's store first and that one second
+        // (the order `crate::state::chat_session_state` documents), so it is only locked
+        // below.
+        let chats = crate::state::chat_session_state(&*self.engine).ok_or_else(|| {
+            DisassociateInstanceStorageConfigErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the chat-session store is unavailable".to_string()),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+
+        // An EXISTING configuration is removed, so both resources the request names are
+        // resolved first: the instance that holds the configuration, and then the
+        // association that identifies it. Connect states ONE not-found sentence for
+        // every resource (`crate::state::resource_not_found`), quoting nothing the
+        // request carried, so both refusals are the same words as the reads'.
+        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
+            DisassociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+        })?;
+
+        // The association identifies ONE resource type's configuration — the same
+        // pairing `DescribeInstanceStorageConfig` reads it back by and
+        // `UpdateInstanceStorageConfig` writes through — so an association id paired
+        // with another resource type names nothing to remove, and removes nothing.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DisassociateInstanceStorageConfig"))
+        // `ClientToken` deduplicates nothing here: the disassociation removes the
+        // configuration the request names, so a retry of it leaves the very same state.
+        // Once that configuration is gone the association names nothing, which is why a
+        // later read of it, and a later disassociation of it, are refused like any other
+        // association this instance does not hold.
+        let removed = instance
+            .remove_storage_config(&input.association_id, &input.resource_type)
+            .ok_or_else(|| {
+                DisassociateInstanceStorageConfigErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(),
+                )
+            })?;
+
+        // The storage an attached file is kept in is what lets this instance's chats
+        // share attachments, and those operations are the Connect Participant Service's:
+        // removing that storage leaves this instance's chats — the ones already running
+        // included — with nowhere to upload a file to or download one from, so what the
+        // instance is configured with NOW is written onto the chats of it that service is
+        // serving, exactly as associating that storage was.
+        if removed.resource_type == crate::state::ATTACHMENTS_STORAGE_RESOURCE_TYPE {
+            crate::state::publish_chat_file_configuration(instance, &mut chats.lock());
+        }
+
+        Ok(DisassociateInstanceStorageConfigOutput)
     }
 }

@@ -1331,6 +1331,23 @@ impl InstanceRecord {
             .filter(|record| record.resource_type == resource_type)
     }
 
+    /// Take the same pairing [`Self::storage_config`] resolves OUT of this instance:
+    /// what `DisassociateInstanceStorageConfig` removes, handing back the record it
+    /// removed, or `None` when that pairing names nothing — in which case nothing is
+    /// removed.
+    ///
+    /// An association identifies one resource type's configuration, so an association
+    /// id paired with another resource type removes neither that association nor the
+    /// configuration that resource type is stored under.
+    pub fn remove_storage_config(
+        &mut self,
+        association_id: &str,
+        resource_type: &str,
+    ) -> Option<StorageConfigRecord> {
+        self.storage_config(association_id, resource_type)?;
+        self.storage_configs.remove(association_id)
+    }
+
     /// The storage configuration this instance's association with `client_token`
     /// produced for `resource_type`, if that token already made one.
     pub fn storage_config_associated_with_token(
