@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateLicense
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateLicense`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateLicense::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Puts a Grafana Enterprise licence on the workspace the request names and reports that
+//! workspace. The licence lives on the stored workspace record in [`crate::state`] — the
+//! `LicenseType` the request path names, the Grafana Labs token that ties the workspace to
+//! a Grafana Labs account, and the instant a free trial ends — so every later read of the
+//! workspace reports it. A workspace holds at most one licence, so an association replaces
+//! whatever it held, and associating exactly what it already holds writes nothing. The
+//! upgrade is accepted rather than finished, so the workspace reports `UPGRADING`
+//! ("Workspace is being upgraded to enterprise") until the clock owes it `ACTIVE`.
 //!
 //! ## Shape of an operation
 //!
@@ -158,18 +157,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateLicense` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateLicenseErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateLicense"))
+        // AWS takes the authorization decision at the IAM layer, ahead of the service
+        // reading anything, so a caller whose identity-based policies do not allow this
+        // action is refused without being told anything about the workspace it named, and
+        // nothing is written.
+        crate::service::authorization::authorize(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::workspace_arn(
+                &crate::state::request_region(ctx.parts()),
+                &input.workspace_id,
+            ),
+        )
+        .map_err(AssociateLicenseErrorModeled::AccessDeniedException)?;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(AssociateLicenseErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the grafana workspace store is unavailable".to_string(),
+                    retry_after_seconds: None,
+                },
+            )
+            .into());
+        };
+
+        // The full Grafana Enterprise licence is what ties a workspace to a Grafana Labs
+        // account, and this operation documents the requirement: "To upgrade, you must use
+        // ENTERPRISE for the licenseType, and pass in a valid Grafana Labs token for the
+        // grafanaToken." A request that names that licence and carries no token asks for an
+        // upgrade it supplies no account for, so it is refused rather than stored. The
+        // decision is about the REQUEST alone, so it is taken before any workspace is read.
+        if input.license_type == crate::state::LICENSE_ENTERPRISE && input.grafana_token.is_none() {
+            return Err(AssociateLicenseErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "grafanaToken is required when licenseType is {}",
+                        crate::state::LICENSE_ENTERPRISE
+                    ),
+                    reason: "FIELD_VALIDATION_FAILED".to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: "grafanaToken".to_string(),
+                        message: format!(
+                            "required when licenseType is {}",
+                            crate::state::LICENSE_ENTERPRISE
+                        ),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let authority = crate::state::announced_authority(ctx);
+        let mut store = state.lock();
+        let Some(workspace) = store.settled_mut(&input.workspace_id, now) else {
+            return Err(AssociateLicenseErrorModeled::ResourceNotFoundException(
+                crate::state::workspace_not_found(&input.workspace_id),
+            )
+            .into());
+        };
+
+        // A workspace gets ONE free trial of Grafana Enterprise:
+        // `WorkspaceDescription$freeTrialConsumed` reports "whether this workspace has
+        // already fully used its free trial", and a trial that has been used up is not
+        // handed back — by a removal or by a further association. A workspace still IN its
+        // trial is a different matter: the licence it holds is that trial, so naming it
+        // again is the association it already has rather than a second trial.
+        if input.license_type == crate::state::LICENSE_ENTERPRISE_FREE_TRIAL
+            && workspace.free_trial_consumed
+        {
+            return Err(AssociateLicenseErrorModeled::ValidationException(
+                ValidationException {
+                    message: format!(
+                        "workspace {} has already fully used its Grafana Enterprise free trial",
+                        workspace.id
+                    ),
+                    reason: "FIELD_VALIDATION_FAILED".to_string(),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: "licenseType".to_string(),
+                        message: "the free trial of this workspace has already been used up"
+                            .to_string(),
+                    }]),
+                },
+            )
+            .into());
+        }
+
+        // The licence the request path NAMES, tied to the Grafana Labs account the header
+        // names, replaces whatever licence record the workspace held. A request that names
+        // exactly what it already holds leaves the record as it was, so a repeated
+        // association neither changes the workspace again nor restarts the work the first
+        // one began.
+        if workspace.associate_license(&input.license_type, input.grafana_token, now) {
+            workspace.modified = now;
+            // Associating a licence is ACCEPTED, not finished — the model answers 202 for
+            // it — and `WorkspaceStatus` names the work it starts: `UPGRADING`, "Workspace
+            // is being upgraded to enterprise", until the clock owes it `ACTIVE` again.
+            //
+            // A workspace whose DELETION is already in flight keeps the status and the
+            // removal that deletion owes it: this call puts a licence on the workspace, it
+            // does not take its place in the lifecycle.
+            if !workspace.deletion_in_flight() {
+                workspace.status = crate::state::WORKSPACE_UPGRADING.to_string();
+                workspace.pending = Some(crate::state::PendingTransition {
+                    due: now + crate::state::LIFECYCLE_TRANSITION,
+                    owed: crate::state::OwedChange::Status(
+                        crate::state::WORKSPACE_ACTIVE.to_string(),
+                    ),
+                });
+            }
+        }
+
+        Ok(AssociateLicenseOutput {
+            workspace: workspace.to_description(&authority),
+        })
     }
 }

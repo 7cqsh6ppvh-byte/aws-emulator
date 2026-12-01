@@ -99,6 +99,25 @@ pub const DEFAULT_IP_ADDRESS_TYPE: &str = "IPv4";
 /// ([`Workspace::has_consumed_free_trial`]).
 pub const LICENSE_ENTERPRISE_FREE_TRIAL: &str = "ENTERPRISE_FREE_TRIAL";
 
+/// `LicenseType$ENTERPRISE` ("Grafana Enterprise License"): the FULL Grafana
+/// Enterprise licence, the one `AssociateLicense` documents the upgrade with ("To
+/// upgrade, you must use ENTERPRISE for the licenseType, and pass in a valid
+/// Grafana Labs token for the grafanaToken") — so it is the licence whose
+/// association requires a Grafana Labs token.
+pub const LICENSE_ENTERPRISE: &str = "ENTERPRISE";
+
+/// How long a workspace that has just been given a free-trial licence stays in
+/// that trial.
+///
+/// Neither the model nor any request member carries a trial length, so the span is
+/// this emulator's OWN choice — 30 days — and it is what makes
+/// `WorkspaceDescription$freeTrialExpiration` ("when that free trial ends") an
+/// instant a caller can read rather than a member nothing ever fills. The instant
+/// is stored on the record and materialised by whichever later call reads it
+/// ([`Workspace::settle`]) — nothing sleeps — and a trial that has run out stays
+/// consumed.
+pub const FREE_TRIAL_PERIOD: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
 /// The `AuthenticationProviderTypes` value naming SAML 2.0 authentication, one
 /// of the two that enum admits (`AWS_SSO`, `SAML`).
 pub const SAML_PROVIDER: &str = "SAML";
@@ -135,6 +154,11 @@ pub const WORKSPACE_UPDATING: &str = "UPDATING";
 /// create is accepted until it is up.
 pub const WORKSPACE_CREATING: &str = "CREATING";
 
+/// `WorkspaceStatus$UPGRADING` ("Workspace is being upgraded to enterprise"): the
+/// status a workspace carries while an accepted Grafana Enterprise licence
+/// association is in flight.
+pub const WORKSPACE_UPGRADING: &str = "UPGRADING";
+
 /// The `WorkspaceStatus` values naming work on a workspace that is still IN
 /// FLIGHT: the statuses a `202 Accepted` leaves the workspace in, each of which
 /// the clock owes a further change out of.
@@ -148,7 +172,7 @@ pub const IN_FLIGHT_WORKSPACE_STATUSES: &[&str] = &[
     WORKSPACE_CREATING,
     WORKSPACE_DELETING,
     WORKSPACE_UPDATING,
-    "UPGRADING",
+    WORKSPACE_UPGRADING,
     "VERSION_UPDATING",
 ];
 
@@ -377,6 +401,19 @@ pub struct Workspace {
     /// answer a read reports is [`Workspace::has_consumed_free_trial`] rather than
     /// this field alone.
     pub free_trial_consumed: bool,
+    /// The Grafana Labs token `AssociateLicense` tied this workspace to a Grafana
+    /// Labs account with, when the licence it holds carries one: what
+    /// `WorkspaceDescription$grafanaToken` and `WorkspaceSummary$grafanaToken`
+    /// report ("The token that ties this workspace to a Grafana Labs account"). It
+    /// belongs to the licence, so it is written with it
+    /// ([`Workspace::associate_license`]) and goes with it
+    /// ([`Workspace::remove_license`]).
+    pub grafana_token: Option<String>,
+    /// When the free trial this workspace is CURRENTLY in ends, if it is in one:
+    /// `WorkspaceDescription$freeTrialExpiration`. Past that instant the trial is
+    /// over and the workspace holds no licence, which [`Workspace::settle`]
+    /// materialises.
+    pub free_trial_expiration: Option<SystemTime>,
     /// This workspace's Grafana API keys, keyed by their name: what
     /// `CreateWorkspaceApiKey` mints and `DeleteWorkspaceApiKey` removes. They
     /// live on the workspace record, so deleting the workspace forgets them too.
@@ -429,6 +466,18 @@ impl Workspace {
         // `secondsToLive` ran out is when it stopped being a key of this
         // workspace.
         self.api_keys.retain(|_, key| now < key.expires);
+        // A free trial is over at the instant it ends, whether or not anybody
+        // called: from then on the workspace holds no licence, and the trial it
+        // has now fully used stays consumed.
+        if self
+            .free_trial_expiration
+            .is_some_and(|expiration| now >= expiration)
+        {
+            self.free_trial_consumed = true;
+            self.license_type = None;
+            self.grafana_token = None;
+            self.free_trial_expiration = None;
+        }
     }
 
     /// Whether this workspace has already fully used its Grafana Enterprise free
@@ -444,19 +493,60 @@ impl Workspace {
             || self.license_type.as_deref() == Some(LICENSE_ENTERPRISE_FREE_TRIAL)
     }
 
+    /// Put the Grafana Enterprise licence `license_type` on this workspace, tied to
+    /// the Grafana Labs account the token `grafana_token` names, answering whether
+    /// the stored record CHANGED.
+    ///
+    /// A workspace holds at most one licence, so associating one replaces whatever it
+    /// held: the licence, the token that ties it to a Grafana Labs account and — for a
+    /// free trial — the instant that trial ends ([`FREE_TRIAL_PERIOD`]) are one
+    /// record, written whole. Associating exactly what the workspace already holds
+    /// changes nothing, so a repeated association neither restarts the upgrade the
+    /// first one began nor gives a free trial a second span; and a free trial the
+    /// workspace was in stays consumed once something replaces it.
+    pub fn associate_license(
+        &mut self,
+        license_type: &str,
+        grafana_token: Option<String>,
+        now: SystemTime,
+    ) -> bool {
+        if self.license_type.as_deref() == Some(license_type)
+            && self.grafana_token == grafana_token
+        {
+            return false;
+        }
+        // A free trial this workspace was IN has been used, and it is not handed
+        // back by what replaces it any more than by a removal
+        // ([`Workspace::has_consumed_free_trial`]): the consumption is recorded
+        // before the new licence is written over it.
+        self.free_trial_consumed = self.has_consumed_free_trial();
+        self.license_type = Some(license_type.to_string());
+        self.grafana_token = grafana_token;
+        // Only a free trial ENDS on its own: a licence held through a Grafana Labs
+        // account is "valid until the license is removed"
+        // (`WorkspaceDescription$licenseExpiration`).
+        self.free_trial_expiration =
+            (license_type == LICENSE_ENTERPRISE_FREE_TRIAL).then(|| now + FREE_TRIAL_PERIOD);
+        true
+    }
+
     /// Remove the Grafana Enterprise licence of type `license_type` from this
     /// workspace, answering whether it held one of that type for this call to remove.
     ///
     /// A workspace holds at most one licence, so the type the request NAMES is removed
     /// only when it is the one stored; for any other type the record keeps every member
-    /// it had, there being no licence of that type on it to remove. A removed free trial
-    /// stays consumed ([`Workspace::has_consumed_free_trial`]).
+    /// it had, there being no licence of that type on it to remove. Everything that
+    /// licence carried goes with it — the Grafana Labs token it was tied to, and the
+    /// trial span a free trial was running — while a removed free trial stays consumed
+    /// ([`Workspace::has_consumed_free_trial`]).
     pub fn remove_license(&mut self, license_type: &str) -> bool {
         if self.license_type.as_deref() != Some(license_type) {
             return false;
         }
         self.free_trial_consumed = self.has_consumed_free_trial();
         self.license_type = None;
+        self.grafana_token = None;
+        self.free_trial_expiration = None;
         true
     }
 
@@ -719,16 +809,24 @@ impl Workspace {
             workspace_role_arn: self.workspace_role_arn.clone(),
             license_type: self.license_type.clone(),
             free_trial_consumed: Some(self.has_consumed_free_trial()),
-            // Both expirations belong to an associated Grafana Enterprise
-            // licence; `AssociateLicense` is the operation that would set one.
+            // `licenseExpiration` is when a licence "purchased through Amazon Web
+            // Services Marketplace ... ends and will need to be renewed", and this
+            // emulator models no Marketplace purchase: a licence associated through
+            // `AssociateLicense` ties the workspace to a Grafana Labs account, which
+            // "does not have an expiration. It is valid until the license is
+            // removed."
             license_expiration: None,
-            free_trial_expiration: None,
+            // Reported for a workspace that is currently IN a free trial, which is
+            // what holding a free-trial licence is.
+            free_trial_expiration: self
+                .free_trial_expiration
+                .map(::aws_smithy_types::DateTime::from),
             authentication: self.authentication(),
             tags: Some(self.tag_map()),
             vpc_configuration: self.vpc_configuration.clone(),
             network_access_control: self.network_access_control.clone(),
-            // The Grafana Labs token is minted by `AssociateLicense`.
-            grafana_token: None,
+            // The Grafana Labs token the associated licence ties this workspace to.
+            grafana_token: self.grafana_token.clone(),
             ip_address_type: Some(self.ip_address_type.clone()),
             kms_key_id: self.kms_key_id.clone(),
             // Only reported "if the workspace is in the DEGRADED status".
@@ -752,7 +850,7 @@ impl Workspace {
             authentication: self.authentication(),
             tags: Some(self.tag_map()),
             license_type: self.license_type.clone(),
-            grafana_token: None,
+            grafana_token: self.grafana_token.clone(),
         }
     }
 }

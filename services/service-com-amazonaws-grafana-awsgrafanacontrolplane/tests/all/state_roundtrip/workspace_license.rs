@@ -1,37 +1,44 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `DisassociateLicense`, end to end over HTTP.
+//! `AssociateLicense` and `DisassociateLicense`, end to end over HTTP.
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the same path a
 //! client takes.
 //!
-//! THE RULE UNDER TEST: a removal takes the Grafana Enterprise licence the request path
-//! NAMES off the workspace the request path names and reports that workspace, and a
+//! THE REMOVAL RULE UNDER TEST: a removal takes the Grafana Enterprise licence the request
+//! path NAMES off the workspace the request path names and reports that workspace, and a
 //! workspace holding no licence of the named type keeps every member it had. What was
 //! removed is removed from the stored record, so every later read of the workspace reports
 //! it without the licence — and a free trial that has been used up stays used up, because
 //! removing a licence does not hand the trial back. A workspace id naming no workspace
 //! removes nothing and is refused with the modelled 404 `ResourceNotFoundException`.
 //!
-//! The table spans what the rule generalises over: every value of the model's `LicenseType`
-//! as the licence the workspace HOLDS (and holding none at all), crossed with every value
-//! as the licence the request NAMES — so both the matching and the mismatching pairings are
-//! rows — plus the lifecycle the accepted removal leaves behind and the ids that name no
-//! workspace.
+//! THE ASSOCIATION RULE UNDER TEST: an association writes the licence record the request
+//! names onto the workspace it names — the `LicenseType` the path names, the Grafana Labs
+//! token the `Grafana-Token` header carries and, for a free trial, the instant that trial
+//! ends — replacing whatever licence the workspace held, reports that workspace, and leaves
+//! it `UPGRADING` until the clock owes it `ACTIVE`; an association naming exactly what the
+//! workspace already holds writes nothing.
 //!
-//! The licence a case starts from is written straight into the store: `AssociateLicense`,
-//! the operation that associates one, is still a scaffold stub with an issue of its own, so
-//! there is no request that puts a licence on a workspace yet.
+//! The tables span what each rule generalises over: every value of the model's
+//! `LicenseType` as the licence the workspace HOLDS (and holding none at all), crossed with
+//! every value as the licence the request NAMES — so both the matching and the mismatching
+//! pairings are rows — plus the Grafana Labs token at each published bound of its length,
+//! the lifecycle an accepted call leaves behind and the ids that name no workspace.
+//!
+//! The licence a REMOVAL case starts from is written straight into the store, so each of
+//! those cases starts from exactly one licence state and no association rule of its own
+//! decides which states are reachable; every ASSOCIATION case goes through the operation.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::ops::types::LICENSE_TYPE_VALUES;
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::state::{
-    service_state, LIFECYCLE_TRANSITION,
+    service_state, FREE_TRIAL_PERIOD, LIFECYCLE_TRANSITION,
 };
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -109,15 +116,45 @@ impl Answer {
     fn workspace_status(&self) -> &str {
         self.workspace()["status"].as_str().unwrap_or_default()
     }
+
+    /// That workspace's reported `grafanaToken`, or `None` when it reports none.
+    fn grafana_token(&self) -> Option<String> {
+        self.workspace()["grafanaToken"].as_str().map(str::to_string)
+    }
+
+    /// That workspace's reported `freeTrialExpiration`, in epoch seconds.
+    fn free_trial_expiration(&self) -> Option<f64> {
+        self.workspace()["freeTrialExpiration"].as_f64()
+    }
+
+    /// That workspace's reported `modified`, in epoch seconds.
+    fn modified(&self) -> Option<f64> {
+        self.workspace()["modified"].as_f64()
+    }
 }
 
 async fn control(emulator: &Emulator, method: &str, uri: &str, body: Option<Value>) -> Answer {
+    control_with_headers(emulator, method, uri, body, &[]).await
+}
+
+/// Like [`control`], carrying the extra `headers` an operation's `@httpHeader` members
+/// travel in.
+async fn control_with_headers(
+    emulator: &Emulator,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    headers: &[(&str, &str)],
+) -> Answer {
     let payload = body.map(|value| value.to_string()).unwrap_or_default();
     let mut builder = ::http::Request::builder()
         .method(method)
         .uri(uri)
         .header("host", "grafana.eu-west-1.amazonaws.com")
         .header("authorization", SIGNED_FOR_EU_WEST_1);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
     if !payload.is_empty() {
         builder = builder.header("content-type", "application/json");
     }
@@ -170,8 +207,8 @@ async fn active_workspace(emulator: &Emulator) -> String {
 
 /// Put the licence `license_type` on the stored workspace `id`.
 ///
-/// Written straight into the store because no request can do it yet: `AssociateLicense` is
-/// still a scaffold stub (see the module docs).
+/// Written straight into the store, not through `AssociateLicense`, so a removal case
+/// starts from exactly the licence state it names (see the module docs).
 fn hold_license(emulator: &Emulator, id: &str, license_type: &str) {
     let state = service_state(&*emulator.engine).expect("the grafana store is reachable");
     let mut store = state.lock();
@@ -248,7 +285,14 @@ async fn await_removed(emulator: &Emulator, id: &str) {
 fn apart_from_the_license(workspace: &Value) -> Value {
     let mut workspace = workspace.clone();
     if let Some(members) = workspace.as_object_mut() {
-        for moved in ["licenseType", "freeTrialConsumed", "status", "modified"] {
+        for moved in [
+            "licenseType",
+            "freeTrialConsumed",
+            "grafanaToken",
+            "freeTrialExpiration",
+            "status",
+            "modified",
+        ] {
             members.remove(moved);
         }
     }
@@ -568,6 +612,691 @@ async fn a_workspace_id_naming_no_workspace_is_refused() {
                 "case {case:?} / {license_type:?}: the refusal must name the workspace, \
                  got {:?}",
                 refused.body
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `AssociateLicense`: the operation that WRITES the licence record read above.
+// ---------------------------------------------------------------------------
+
+/// Two Grafana Labs tokens, well within `GrafanaToken`'s published length bounds
+/// (`@length(min: 1, max: 36)`), so a case can tell the token it associated from another.
+/// Source: `smithy_query(query="operation",operation="AssociateLicense")`.
+const FIRST_GRAFANA_TOKEN: &str = "glc-workspace-token-0001";
+const SECOND_GRAFANA_TOKEN: &str = "glc-workspace-token-0002";
+
+/// A Grafana Labs token of exactly `GrafanaToken`'s published length MINIMUM, 1 character.
+const SHORTEST_GRAFANA_TOKEN: &str = "g";
+
+/// A Grafana Labs token of exactly `GrafanaToken`'s published length MAXIMUM, 36
+/// characters: 4 + 32.
+const LONGEST_GRAFANA_TOKEN: &str = "glc-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// A Grafana Labs token one character PAST that maximum, 37 characters.
+const OVERLONG_GRAFANA_TOKEN: &str = "glc-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// `AssociateLicense` on `id` for the licence `license_type`, carrying `grafana_token` in
+/// the modelled `Grafana-Token` header when the case names one.
+async fn associate(
+    emulator: &Emulator,
+    id: &str,
+    license_type: &str,
+    grafana_token: Option<&str>,
+) -> Answer {
+    let headers: Vec<(&str, &str)> = grafana_token
+        .map(|token| vec![("grafana-token", token)])
+        .unwrap_or_default();
+    control_with_headers(
+        emulator,
+        "POST",
+        &format!("/workspaces/{id}/licenses/{license_type}"),
+        None,
+        &headers,
+    )
+    .await
+}
+
+/// The `grafanaToken` the store holds for the workspace `id`, as persisted.
+fn stored_grafana_token(emulator: &Emulator, id: &str) -> Option<String> {
+    let state = service_state(&*emulator.engine).expect("the grafana store is reachable");
+    let store = state.lock();
+    store
+        .workspaces
+        .get(id)
+        .and_then(|workspace| workspace.grafana_token.clone())
+}
+
+/// Move the end of the free trial the stored workspace `id` is in to an instant already
+/// past, so the next read of the workspace materialises a trial the clock has ended.
+///
+/// Written straight into the store because the trial's own span is far longer than any
+/// test: what is under test is that the record's end instant is what decides, not that a
+/// case can wait for it.
+fn end_free_trial_of(emulator: &Emulator, id: &str) {
+    let state = service_state(&*emulator.engine).expect("the grafana store is reachable");
+    let mut store = state.lock();
+    let workspace = store
+        .workspaces
+        .get_mut(id)
+        .unwrap_or_else(|| panic!("the store holds the workspace {id} this case created"));
+    assert!(
+        workspace.free_trial_expiration.is_some(),
+        "the workspace {id} this case associated a free trial with must carry its end"
+    );
+    workspace.free_trial_expiration = Some(SystemTime::now() - Duration::from_secs(1));
+}
+
+/// One row of the association table: the association the case makes FIRST (if any), the
+/// licence and token the request under test names, and the licence record the workspace
+/// holds afterwards.
+struct AssociationRow {
+    case: &'static str,
+    /// The licence and Grafana Labs token the case associates before the one under test.
+    prior: Option<(&'static str, Option<&'static str>)>,
+    requested: &'static str,
+    token: Option<&'static str>,
+    license_after: &'static str,
+    token_after: Option<&'static str>,
+    /// Whether the workspace is in a free trial afterwards, which is what makes
+    /// `freeTrialExpiration` an instant the read reports.
+    in_free_trial_after: bool,
+    free_trial_consumed_after: bool,
+    /// Whether this association changes the stored record at all.
+    writes: bool,
+}
+
+/// Every pairing of a licence a workspace can already hold with a licence a request can
+/// associate.
+///
+/// The licence values are the model's `LicenseType` value set, so the rows cover
+/// associating each of them with a workspace holding none, with a workspace holding the
+/// OTHER one, and with a workspace already holding it — the last of which is the pairing
+/// that must write nothing. The coverage is asserted against the catalogue in
+/// [`the_association_rows_cover_every_license_type_the_model_admits`].
+fn association_rows() -> Vec<AssociationRow> {
+    vec![
+        AssociationRow {
+            case: "a full enterprise licence onto a workspace holding none",
+            prior: None,
+            requested: ENTERPRISE,
+            token: Some(FIRST_GRAFANA_TOKEN),
+            license_after: ENTERPRISE,
+            token_after: Some(FIRST_GRAFANA_TOKEN),
+            in_free_trial_after: false,
+            free_trial_consumed_after: false,
+            writes: true,
+        },
+        AssociationRow {
+            case: "a free trial onto a workspace holding none, naming no token",
+            prior: None,
+            requested: ENTERPRISE_FREE_TRIAL,
+            token: None,
+            license_after: ENTERPRISE_FREE_TRIAL,
+            token_after: None,
+            in_free_trial_after: true,
+            free_trial_consumed_after: true,
+            writes: true,
+        },
+        AssociationRow {
+            case: "a free trial carrying a Grafana Labs token",
+            prior: None,
+            requested: ENTERPRISE_FREE_TRIAL,
+            token: Some(FIRST_GRAFANA_TOKEN),
+            license_after: ENTERPRISE_FREE_TRIAL,
+            token_after: Some(FIRST_GRAFANA_TOKEN),
+            in_free_trial_after: true,
+            free_trial_consumed_after: true,
+            writes: true,
+        },
+        AssociationRow {
+            case: "a full licence replacing the free trial the workspace holds",
+            prior: Some((ENTERPRISE_FREE_TRIAL, None)),
+            requested: ENTERPRISE,
+            token: Some(FIRST_GRAFANA_TOKEN),
+            license_after: ENTERPRISE,
+            token_after: Some(FIRST_GRAFANA_TOKEN),
+            // The trial is over once the licence that was the trial is replaced, and the
+            // trial it used stays used.
+            in_free_trial_after: false,
+            free_trial_consumed_after: true,
+            writes: true,
+        },
+        AssociationRow {
+            case: "a free trial onto a workspace holding a full licence",
+            prior: Some((ENTERPRISE, Some(FIRST_GRAFANA_TOKEN))),
+            requested: ENTERPRISE_FREE_TRIAL,
+            token: None,
+            license_after: ENTERPRISE_FREE_TRIAL,
+            token_after: None,
+            in_free_trial_after: true,
+            free_trial_consumed_after: true,
+            writes: true,
+        },
+        AssociationRow {
+            case: "a different Grafana Labs token for the licence the workspace holds",
+            prior: Some((ENTERPRISE, Some(FIRST_GRAFANA_TOKEN))),
+            requested: ENTERPRISE,
+            token: Some(SECOND_GRAFANA_TOKEN),
+            license_after: ENTERPRISE,
+            token_after: Some(SECOND_GRAFANA_TOKEN),
+            in_free_trial_after: false,
+            free_trial_consumed_after: false,
+            writes: true,
+        },
+        AssociationRow {
+            case: "the enterprise licence and token the workspace already holds",
+            prior: Some((ENTERPRISE, Some(FIRST_GRAFANA_TOKEN))),
+            requested: ENTERPRISE,
+            token: Some(FIRST_GRAFANA_TOKEN),
+            license_after: ENTERPRISE,
+            token_after: Some(FIRST_GRAFANA_TOKEN),
+            in_free_trial_after: false,
+            free_trial_consumed_after: false,
+            writes: false,
+        },
+        AssociationRow {
+            case: "the free trial the workspace is already in, named again",
+            prior: Some((ENTERPRISE_FREE_TRIAL, None)),
+            requested: ENTERPRISE_FREE_TRIAL,
+            token: None,
+            license_after: ENTERPRISE_FREE_TRIAL,
+            token_after: None,
+            in_free_trial_after: true,
+            free_trial_consumed_after: true,
+            writes: false,
+        },
+    ]
+}
+
+/// The catalogue the association rows are built from is the model's own, and every value in
+/// it is exercised from each side — onto a workspace holding nothing, onto one holding
+/// another licence, and onto one already holding it.
+#[test]
+fn the_association_rows_cover_every_license_type_the_model_admits() {
+    for license_type in LICENSE_TYPE_VALUES {
+        assert!(
+            association_rows()
+                .iter()
+                .any(|row| row.prior.is_none() && row.requested == *license_type),
+            "case {license_type:?}: no row associates this licence with a workspace \
+             holding none"
+        );
+        assert!(
+            association_rows().iter().any(|row| row
+                .prior
+                .is_some_and(|(held, _)| held != *license_type)
+                && row.requested == *license_type),
+            "case {license_type:?}: no row associates this licence with a workspace \
+             holding another one"
+        );
+        assert!(
+            association_rows().iter().any(|row| row
+                .prior
+                .is_some_and(|(held, _)| held == *license_type)
+                && row.requested == *license_type),
+            "case {license_type:?}: no row associates this licence with a workspace \
+             already holding it"
+        );
+    }
+}
+
+/// THE RULE: an association writes the licence the request names, the Grafana Labs token it
+/// carries and — for a free trial — the instant that trial ends onto the workspace, and
+/// reports it; an association naming exactly what the workspace already holds writes
+/// nothing.
+#[tokio::test]
+async fn an_association_writes_the_license_record_the_request_names() {
+    for row in association_rows() {
+        // A fresh store per row: no row can pass on another's write.
+        let emulator = emulator();
+        let id = active_workspace(&emulator).await;
+        if let Some((license_type, token)) = row.prior {
+            let first = associate(&emulator, &id, license_type, token).await;
+            assert_eq!(
+                first.status, 202,
+                "case {:?}: the licence this case starts from must be associated, got {} \
+                 with {:?}",
+                row.case, first.status, first.body
+            );
+            await_status(&emulator, &id, "ACTIVE").await;
+        }
+        let before = describe(&emulator, &id).await;
+
+        let associated = associate(&emulator, &id, row.requested, row.token).await;
+        assert_eq!(
+            associated.status, 202,
+            "case {:?}: expected HTTP 202, got {} with {:?}",
+            row.case, associated.status, associated.body
+        );
+        assert_eq!(
+            associated.license_type().as_deref(),
+            Some(row.license_after),
+            "case {:?}: expected the answer to report licenseType {:?}, got {:?}",
+            row.case,
+            row.license_after,
+            associated.license_type()
+        );
+        assert_eq!(
+            associated.grafana_token().as_deref(),
+            row.token_after,
+            "case {:?}: expected the answer to report grafanaToken {:?}, got {:?}",
+            row.case,
+            row.token_after,
+            associated.grafana_token()
+        );
+        assert_eq!(
+            associated.free_trial_consumed(),
+            Some(row.free_trial_consumed_after),
+            "case {:?}: expected freeTrialConsumed {}, got {:?}",
+            row.case,
+            row.free_trial_consumed_after,
+            associated.free_trial_consumed()
+        );
+        assert_eq!(
+            associated.free_trial_expiration().is_some(),
+            row.in_free_trial_after,
+            "case {:?}: expected a reported freeTrialExpiration: {}, got {:?}",
+            row.case,
+            row.in_free_trial_after,
+            associated.workspace()
+        );
+        // A licence associated through this operation ties the workspace to a Grafana Labs
+        // account, which has no end: only a free trial reports one.
+        assert_eq!(
+            associated.workspace()["licenseExpiration"],
+            Value::Null,
+            "case {:?}: a licence associated here must report no licenseExpiration, \
+             got {:?}",
+            row.case,
+            associated.workspace()
+        );
+
+        // The licence record is in the STORE, so every later read reports it.
+        assert_eq!(
+            stored_license_type(&emulator, &id).as_deref(),
+            Some(row.license_after),
+            "case {:?}: expected the store to hold licenseType {:?}",
+            row.case,
+            row.license_after
+        );
+        assert_eq!(
+            stored_grafana_token(&emulator, &id).as_deref(),
+            row.token_after,
+            "case {:?}: expected the store to hold grafanaToken {:?}",
+            row.case,
+            row.token_after
+        );
+        let after = describe(&emulator, &id).await;
+        assert_eq!(
+            (
+                after.license_type().as_deref(),
+                after.grafana_token().as_deref(),
+                after.free_trial_consumed(),
+                after.free_trial_expiration().is_some(),
+            ),
+            (
+                Some(row.license_after),
+                row.token_after,
+                Some(row.free_trial_consumed_after),
+                row.in_free_trial_after,
+            ),
+            "case {:?}: expected DescribeWorkspace to report the licence record the \
+             association stored, got {:?}",
+            row.case,
+            after.body
+        );
+
+        if row.writes {
+            // The upgrade is accepted, not finished.
+            assert_eq!(
+                associated.workspace_status(),
+                "UPGRADING",
+                "case {:?}: expected the accepted association to leave the workspace \
+                 UPGRADING, got {:?}",
+                row.case,
+                associated.workspace()
+            );
+            // Nothing but the licence record moved.
+            assert_eq!(
+                apart_from_the_license(associated.workspace()),
+                apart_from_the_license(before.workspace()),
+                "case {:?}: an association must leave every other member of the \
+                 workspace as it was",
+                row.case
+            );
+            if row.in_free_trial_after {
+                // The trial ends one trial span after the call that started it, read off
+                // the answer itself rather than off any clock this case can see.
+                let expiration = associated
+                    .free_trial_expiration()
+                    .expect("a workspace in a free trial reports when it ends");
+                let modified = associated
+                    .modified()
+                    .expect("every workspace reports when it was last modified");
+                let span = expiration - modified;
+                assert!(
+                    (span - FREE_TRIAL_PERIOD.as_secs_f64()).abs() < 1.0,
+                    "case {:?}: expected the free trial to end {} seconds after the \
+                     association, got {span}",
+                    row.case,
+                    FREE_TRIAL_PERIOD.as_secs()
+                );
+            }
+        } else {
+            // There was nothing to associate that the workspace did not already hold, so
+            // nothing — `modified` and `status` included — was written.
+            assert_eq!(
+                associated.workspace(),
+                before.workspace(),
+                "case {:?}: an association that changes no licence record must write \
+                 nothing",
+                row.case
+            );
+        }
+    }
+}
+
+/// THE RULE from the clock's side: the workspace an accepted association left `UPGRADING`
+/// settles back to `ACTIVE` still holding the licence, and every read of the workspace —
+/// the description and the summary `ListWorkspaces` pages — reports that licence record.
+#[tokio::test]
+async fn an_accepted_association_settles_and_every_read_reports_it() {
+    for license_type in LICENSE_TYPE_VALUES {
+        let emulator = emulator();
+        let id = active_workspace(&emulator).await;
+
+        let associated = associate(&emulator, &id, license_type, Some(FIRST_GRAFANA_TOKEN)).await;
+        assert_eq!(
+            (associated.status, associated.workspace_status()),
+            (202, "UPGRADING"),
+            "case {license_type:?}: expected an accepted association, got {} with {:?}",
+            associated.status,
+            associated.body
+        );
+
+        await_status(&emulator, &id, "ACTIVE").await;
+        let settled = describe(&emulator, &id).await;
+        assert_eq!(
+            (
+                settled.license_type().as_deref(),
+                settled.grafana_token().as_deref()
+            ),
+            (Some(*license_type), Some(FIRST_GRAFANA_TOKEN)),
+            "case {license_type:?}: the settled workspace must still hold the licence, \
+             got {:?}",
+            settled.body
+        );
+
+        let listed = control(&emulator, "GET", "/workspaces", None).await;
+        let summary = listed.body["workspaces"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {license_type:?}: ListWorkspaces answers a list"))
+            .iter()
+            .find(|summary| summary["id"].as_str() == Some(id.as_str()))
+            .unwrap_or_else(|| {
+                panic!("case {license_type:?}: ListWorkspaces must report the workspace {id}")
+            })
+            .clone();
+        assert_eq!(
+            (
+                summary["licenseType"].as_str(),
+                summary["grafanaToken"].as_str()
+            ),
+            (Some(*license_type), Some(FIRST_GRAFANA_TOKEN)),
+            "case {license_type:?}: the summary must report the licence record too, \
+             got {summary:?}"
+        );
+    }
+}
+
+/// THE RULE for the token the upgrade needs: the full Grafana Enterprise licence ties the
+/// workspace to a Grafana Labs account, so a request naming it and carrying no token is
+/// refused with the modelled 400 `ValidationException` and nothing is written.
+#[tokio::test]
+async fn a_full_license_without_a_grafana_labs_token_is_refused() {
+    let emulator = emulator();
+    let id = active_workspace(&emulator).await;
+
+    let refused = associate(&emulator, &id, ENTERPRISE, None).await;
+    assert_eq!(
+        (refused.status, refused.error_code()),
+        (400, "ValidationException"),
+        "expected 400 ValidationException, got {} with {:?}",
+        refused.status,
+        refused.body
+    );
+    assert_eq!(
+        refused.message(),
+        format!("grafanaToken is required when licenseType is {ENTERPRISE}"),
+        "expected the refusal to name the member it needed, got {:?}",
+        refused.message()
+    );
+    assert_eq!(
+        refused.body["fieldList"][0]["name"].as_str(),
+        Some("grafanaToken"),
+        "expected the refusal to list the member at fault, got {:?}",
+        refused.body
+    );
+
+    let described = describe(&emulator, &id).await;
+    assert_eq!(
+        (
+            described.license_type(),
+            described.workspace_status(),
+            stored_license_type(&emulator, &id)
+        ),
+        (None, "ACTIVE", None),
+        "a refused association must write nothing, got {:?}",
+        described.body
+    );
+}
+
+/// THE RULE for the token's own bounds: a token at either published bound of
+/// `GrafanaToken`'s `@length(min: 1, max: 36)` is associated and reported, and one past
+/// that maximum is refused with HTTP 400.
+#[tokio::test]
+async fn a_grafana_labs_token_is_accepted_at_each_published_bound() {
+    // (case, the token, whether the association is accepted)
+    let rows: [(&str, &str, bool); 3] = [
+        ("a token at the length minimum", SHORTEST_GRAFANA_TOKEN, true),
+        ("a token at the length maximum", LONGEST_GRAFANA_TOKEN, true),
+        (
+            "a token one character past the maximum",
+            OVERLONG_GRAFANA_TOKEN,
+            false,
+        ),
+    ];
+    for (case, token, accepted) in rows {
+        let emulator = emulator();
+        let id = active_workspace(&emulator).await;
+        let answered = associate(&emulator, &id, ENTERPRISE, Some(token)).await;
+        if accepted {
+            assert_eq!(
+                (answered.status, answered.grafana_token().as_deref()),
+                (202, Some(token)),
+                "case {case:?}: expected the token to be associated, got {} with {:?}",
+                answered.status,
+                answered.body
+            );
+        } else {
+            assert_eq!(
+                answered.status, 400,
+                "case {case:?}: expected HTTP 400, got {} with {:?}",
+                answered.status, answered.body
+            );
+            assert_eq!(
+                stored_grafana_token(&emulator, &id),
+                None,
+                "case {case:?}: a refused association must write no token"
+            );
+        }
+    }
+}
+
+/// THE RULE for the one free trial a workspace gets: a trial that has been fully used is
+/// not handed back, so associating one with a workspace whose trial is already used up is
+/// refused with the modelled 400 `ValidationException` and nothing is written.
+///
+/// Both ways a trial is used up are rows: the removal that takes it off the workspace, and
+/// the full licence that replaces it.
+#[tokio::test]
+async fn a_free_trial_already_used_up_is_not_handed_back() {
+    // (case, how the trial the workspace started in is used up)
+    let rows: [(&str, bool); 2] = [
+        ("the trial was removed", true),
+        ("the trial was replaced by a full licence", false),
+    ];
+    for (case, removed) in rows {
+        let emulator = emulator();
+        let id = active_workspace(&emulator).await;
+        assert_eq!(
+            associate(&emulator, &id, ENTERPRISE_FREE_TRIAL, None)
+                .await
+                .status,
+            202,
+            "case {case:?}: the free trial this case starts in must be associated"
+        );
+        await_status(&emulator, &id, "ACTIVE").await;
+        if removed {
+            assert_eq!(
+                disassociate(&emulator, &id, ENTERPRISE_FREE_TRIAL).await.status,
+                202,
+                "case {case:?}: the removal this case needs must be accepted"
+            );
+        } else {
+            assert_eq!(
+                associate(&emulator, &id, ENTERPRISE, Some(FIRST_GRAFANA_TOKEN))
+                    .await
+                    .status,
+                202,
+                "case {case:?}: the full licence this case needs must be associated"
+            );
+        }
+        await_status(&emulator, &id, "ACTIVE").await;
+        let held_before = describe(&emulator, &id).await;
+
+        let refused = associate(&emulator, &id, ENTERPRISE_FREE_TRIAL, None).await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected 400 ValidationException, got {} with {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            format!(
+                "workspace {id} has already fully used its Grafana Enterprise free trial"
+            ),
+            "case {case:?}: expected the refusal to name the workspace and the trial, \
+             got {:?}",
+            refused.message()
+        );
+        assert_eq!(
+            refused.body["fieldList"][0]["name"].as_str(),
+            Some("licenseType"),
+            "case {case:?}: the refusal must list the member at fault, got {:?}",
+            refused.body
+        );
+        let after = describe(&emulator, &id).await;
+        assert_eq!(
+            after.workspace(),
+            held_before.workspace(),
+            "case {case:?}: a refused association must write nothing"
+        );
+    }
+}
+
+/// THE RULE the clock owes a free trial: the trial is over at the instant the record says
+/// it ends, whether or not anybody called — from then on the workspace holds no licence,
+/// the trial stays consumed, and no further trial can be associated with it.
+#[tokio::test]
+async fn a_free_trial_is_over_at_the_instant_the_record_carries() {
+    let emulator = emulator();
+    let id = active_workspace(&emulator).await;
+    assert_eq!(
+        associate(&emulator, &id, ENTERPRISE_FREE_TRIAL, Some(FIRST_GRAFANA_TOKEN))
+            .await
+            .status,
+        202,
+        "the free trial this case runs out must be associated"
+    );
+    await_status(&emulator, &id, "ACTIVE").await;
+    end_free_trial_of(&emulator, &id);
+
+    let described = describe(&emulator, &id).await;
+    assert_eq!(
+        (
+            described.license_type(),
+            described.grafana_token(),
+            described.free_trial_expiration(),
+            described.free_trial_consumed(),
+        ),
+        (None, None, None, Some(true)),
+        "a workspace whose free trial has ended must hold no licence and keep the trial \
+         consumed, got {:?}",
+        described.body
+    );
+    assert_eq!(
+        (
+            stored_license_type(&emulator, &id),
+            stored_grafana_token(&emulator, &id)
+        ),
+        (None, None),
+        "the ended trial must be gone from the stored record too"
+    );
+
+    let refused = associate(&emulator, &id, ENTERPRISE_FREE_TRIAL, None).await;
+    assert_eq!(
+        (refused.status, refused.error_code()),
+        (400, "ValidationException"),
+        "a trial that has run out must not be handed back, got {} with {:?}",
+        refused.status,
+        refused.body
+    );
+}
+
+/// THE RULE for an id that names no workspace: nothing is associated and the call is
+/// refused with the modelled 404 `ResourceNotFoundException`, naming the workspace it
+/// looked for.
+#[tokio::test]
+async fn an_association_with_a_workspace_id_naming_no_workspace_is_refused() {
+    let account = ::engine::emulator_account_id();
+    for license_type in LICENSE_TYPE_VALUES {
+        let emulator = emulator();
+        let gone = active_workspace(&emulator).await;
+        assert_eq!(
+            control(&emulator, "DELETE", &format!("/workspaces/{gone}"), None)
+                .await
+                .status,
+            202,
+            "case {license_type:?}: the delete this case needs must be accepted"
+        );
+        await_removed(&emulator, &gone).await;
+        // (case, the id that names no workspace)
+        let unknown: [(&str, &str); 2] = [
+            ("an id no create ever minted", UNMINTED_WORKSPACE_ID),
+            ("the id of a workspace already removed", gone.as_str()),
+        ];
+
+        for (case, id) in unknown {
+            let refused = associate(&emulator, id, license_type, Some(FIRST_GRAFANA_TOKEN)).await;
+            assert_eq!(
+                (refused.status, refused.error_code()),
+                (404, "ResourceNotFoundException"),
+                "case {case:?} / {license_type:?}: expected 404 \
+                 ResourceNotFoundException, got {} with {:?}",
+                refused.status,
+                refused.body
+            );
+            assert_eq!(
+                refused.message(),
+                format!("Workspace with id={id} of account={account} does not exist."),
+                "case {case:?} / {license_type:?}: expected the refusal to name the \
+                 workspace it looked for, got {:?}",
+                refused.message()
             );
         }
     }

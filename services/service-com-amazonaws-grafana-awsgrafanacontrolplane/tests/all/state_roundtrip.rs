@@ -26,9 +26,9 @@ use std::sync::Arc;
 #[path = "state_roundtrip/permissions.rs"]
 mod permissions;
 
-/// The same contract driven through the operation that owns a workspace's LICENCE record:
-/// `DisassociateLicense` removes the licence and `DescribeWorkspace` reports the workspace
-/// without it.
+/// The same contract driven through the operations that own a workspace's LICENCE record:
+/// `AssociateLicense` writes it, `DisassociateLicense` removes it and `DescribeWorkspace`
+/// reports the workspace either way.
 ///
 /// A CHILD module of this suite for the reason [`permissions`] is one: this crate still
 /// declares each suite by hand in `tests/all.rs`, which a fix may not edit.
