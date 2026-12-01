@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteTimeSeriesDataPoints
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteTimeSeriesDataPoints`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteTimeSeriesDataPoints::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Deletes one time series FORM of an entity — "deletes the specified time series form
+//! for the specified asset" (smithy_query query="doc"
+//! shape="DeleteTimeSeriesDataPoints") — so every data point of that form goes and the
+//! next read of the series serves nothing.
+//!
+//! Deleting a form the entity has no series for is a SUCCESS: the operation is
+//! `@idempotent` and its outcome is the absence of that form, so a retry of a delete
+//! that already landed answers the same way the first one did. A form name is not a
+//! resource of its own, only the domain and the entity are, so those two are what a miss
+//! is reported for.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +154,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteTimeSeriesDataPoints` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteTimeSeriesDataPointsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteTimeSeriesDataPoints"))
+        use crate::state::{
+            entity_type_scope_message, now_ms, time_series_entity_mut, ResourceKind,
+            DOMAIN_STATUS_DELETING, ENTITY_TYPE_ASSET, TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE,
+        };
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteTimeSeriesDataPointsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(DeleteTimeSeriesDataPointsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A time series belongs to the ASSET: the catalog's record of an entity is not
+        // where one lives, so a listing addressed here is refused on the member that
+        // addresses it, exactly as a post addressing one is.
+        if input.entity_type != ENTITY_TYPE_ASSET {
+            return Err(
+                DeleteTimeSeriesDataPointsErrorModeled::ValidationException(ValidationException {
+                    message: entity_type_scope_message(Self::NAME),
+                })
+                .into(),
+            );
+        }
+
+        // A domain already being deleted is gone as far as its contents go — the same
+        // liveness rule every other operation reaches an entity through.
+        let domain = store
+            .domains
+            .get_mut(&input.domain_identifier)
+            .filter(|domain| domain.status != DOMAIN_STATUS_DELETING)
+            .ok_or_else(|| {
+                DeleteTimeSeriesDataPointsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: ResourceKind::Domain.not_found_message(),
+                    },
+                )
+            })?;
+        // The entity whose series this deletes: an asset of this domain, as
+        // `crate::state::time_series_entity` resolves one.
+        let entity = time_series_entity_mut(domain, &input.entity_identifier).ok_or_else(|| {
+            DeleteTimeSeriesDataPointsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+        })?;
+
+        // The whole form goes, every data point of it with it. `clientToken` makes the
+        // call idempotent, and that idempotency needs no record of its own: a repeat
+        // finds the form already absent and leaves the store in that same state.
+        entity.time_series.remove_form(&input.form_name);
+        Ok(DeleteTimeSeriesDataPointsOutput {})
     }
 }

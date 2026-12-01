@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PostTimeSeriesDataPoints
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PostTimeSeriesDataPoints`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PostTimeSeriesDataPoints::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Imports time series data points for an entity and persists them on it
+//! (`crate::state::EntityTimeSeries`), so the next `GetTimeSeriesDataPoint`,
+//! `ListTimeSeriesDataPoints` and asset read serve exactly what this call stored.
+//!
+//! Points are posted "for the specified asset" (smithy_query query="doc"
+//! shape="PostTimeSeriesDataPoints"), and every time series operation applies to that
+//! member of `TimeSeriesEntityType` alone: a listing is the catalog's record of an
+//! entity, not where its series lives, so a call addressing one is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +167,224 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PostTimeSeriesDataPoints` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PostTimeSeriesDataPointsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PostTimeSeriesDataPoints"))
+        use crate::state::{
+            entity_type_scope_message, now_ms, resolved_data_point, time_series_entity,
+            time_series_entity_mut, PostedDataPoint, TimeSeriesCursor, TimeSeriesDataPoint,
+            ENTITY_TYPE_ASSET, MAX_TIME_SERIES_DATA_POINTS_PER_FORM,
+            MAX_TIME_SERIES_FORMS_PER_ENTITY, NOT_FULLY_IDENTICAL_REQUEST_MESSAGE,
+            TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE,
+        };
+        use std::collections::BTreeMap;
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            PostTimeSeriesDataPointsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(PostTimeSeriesDataPointsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // Data points are posted "for the specified asset" (smithy_query query="doc"
+        // shape="PostTimeSeriesDataPoints"), and every time series operation applies to
+        // that member of `TimeSeriesEntityType` alone: the catalog's record of an entity
+        // is not where a series lives, so a call that addresses one is refused on the
+        // member that addresses it.
+        if input.entity_type != ENTITY_TYPE_ASSET {
+            return Err(
+                PostTimeSeriesDataPointsErrorModeled::ValidationException(ValidationException {
+                    message: entity_type_scope_message(Self::NAME),
+                })
+                .into(),
+            );
+        }
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            PostTimeSeriesDataPointsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+        // The entity the points are posted for has to be one this domain holds: a
+        // deleted asset is no longer stored, so a post addressing it is a miss exactly
+        // as one addressing an id that never existed is.
+        let asset = time_series_entity(domain, &input.entity_identifier).ok_or_else(|| {
+            PostTimeSeriesDataPointsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+        })?;
+
+        // Every form in the request, read by the rule `crate::state::resolved_data_point`
+        // states — including the refusal of a form type the domain holds no form type
+        // for, and of a `typeRevision` that names no revision of it.
+        let posted = input
+            .forms
+            .iter()
+            .map(|form| resolved_data_point(domain, form))
+            .collect::<Result<Vec<PostedDataPoint>, String>>()
+            .map_err(|message| {
+                PostTimeSeriesDataPointsErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+            })?;
+
+        // The `@idempotencyToken`: a repeat of the SAME request answers with the points
+        // the first one imported, so a retry never imports them twice; the same token
+        // carrying DIFFERENT forms is a different request, which conflicts with the one
+        // the token already stands for.
+        if let Some(token) = input.client_token.as_deref() {
+            let already = asset.time_series.posted_with_token(token);
+            if !already.is_empty() {
+                let same_request = already.len() == posted.len()
+                    && already
+                        .iter()
+                        .zip(posted.iter())
+                        .all(|(stored, wanted)| stored.records(wanted));
+                if !same_request {
+                    return Err(PostTimeSeriesDataPointsErrorModeled::ConflictException(
+                        ConflictException {
+                            message: NOT_FULLY_IDENTICAL_REQUEST_MESSAGE.to_string(),
+                        },
+                    )
+                    .into());
+                }
+                return Ok(PostTimeSeriesDataPointsOutput {
+                    domain_id: Some(asset.domain_id.clone()),
+                    entity_id: Some(asset.id.clone()),
+                    entity_type: Some(input.entity_type.clone()),
+                    forms: Some(
+                        already
+                            .iter()
+                            .map(|point| point.form_output())
+                            .collect::<Vec<_>>(),
+                    ),
+                });
+            }
+        }
+
+        // The store is bounded, so an import loop cannot grow the emulator's heap
+        // without limit; the refusal is the quota error the operation already models,
+        // and it is answered BEFORE anything is stored, so a refused post imports
+        // nothing at all.
+        let mut added_per_form: BTreeMap<&str, usize> = BTreeMap::new();
+        for point in &posted {
+            *added_per_form.entry(point.form_name.as_str()).or_default() += 1;
+        }
+        for (form_name, added) in &added_per_form {
+            if asset.time_series.point_count(form_name) + added
+                > MAX_TIME_SERIES_DATA_POINTS_PER_FORM
+            {
+                return Err(
+                    PostTimeSeriesDataPointsErrorModeled::ServiceQuotaExceededException(
+                        ServiceQuotaExceededException {
+                            message: format!(
+                                "this emulator stores at most {MAX_TIME_SERIES_DATA_POINTS_PER_FORM} data points in the time series form {form_name}"
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+        let new_forms = added_per_form
+            .keys()
+            .filter(|form_name| !asset.time_series.has_form(form_name))
+            .count();
+        if asset.time_series.form_count() + new_forms > MAX_TIME_SERIES_FORMS_PER_ENTITY {
+            return Err(
+                PostTimeSeriesDataPointsErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this emulator stores at most {MAX_TIME_SERIES_FORMS_PER_ENTITY} time series forms for one entity"
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Each point gets a minted `DataPointIdentifier`, and remembers the token and
+        // the position of its form in this request, so a replay of this call answers
+        // with the same ids in the same order.
+        let mut points: Vec<TimeSeriesDataPoint> = Vec::with_capacity(posted.len());
+        for (posted_index, point) in posted.into_iter().enumerate() {
+            let id = store.mint_id(now);
+            points.push(TimeSeriesDataPoint {
+                id,
+                form_name: point.form_name,
+                type_identifier: point.type_identifier,
+                type_revision: point.type_revision,
+                timestamp_ms: point.timestamp_ms,
+                content: point.content,
+                client_token: input.client_token.clone(),
+                posted_index,
+            });
+        }
+        let imported: Vec<(String, TimeSeriesCursor)> = points
+            .iter()
+            .map(|point| (point.form_name.clone(), point.cursor()))
+            .collect();
+
+        // The domain and the entity were proved present above, under this same lock;
+        // the lookups are answered rather than assumed, so the response is built from
+        // the records that were actually stored.
+        let Some(domain) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(PostTimeSeriesDataPointsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store lost the domain mid-request".to_string(),
+                },
+            )
+            .into());
+        };
+        let asset =
+            time_series_entity_mut(domain, &input.entity_identifier).ok_or_else(|| {
+                PostTimeSeriesDataPointsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the DataZone store lost the entity mid-request".to_string(),
+                    },
+                )
+            })?;
+        for point in points {
+            asset.time_series.import(point);
+        }
+
+        let mut forms = Vec::with_capacity(imported.len());
+        for (form_name, cursor) in &imported {
+            let stored = asset
+                .time_series
+                .point(form_name, &cursor.1)
+                .ok_or_else(|| {
+                    PostTimeSeriesDataPointsErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: "the imported data point is not in the store".to_string(),
+                        },
+                    )
+                })?;
+            forms.push(stored.form_output());
+        }
+        Ok(PostTimeSeriesDataPointsOutput {
+            domain_id: Some(asset.domain_id.clone()),
+            entity_id: Some(asset.id.clone()),
+            entity_type: Some(input.entity_type.clone()),
+            forms: Some(forms),
+        })
     }
 }

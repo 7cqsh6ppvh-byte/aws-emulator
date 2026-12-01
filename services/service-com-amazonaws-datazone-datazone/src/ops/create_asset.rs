@@ -402,6 +402,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Ownership is transferred by `UpdateAssetOwner`; a freshly created asset is
             // owned by the project that created it and has had no transfer.
             ownership_transfer: None,
+            // Time series data points are imported by `PostTimeSeriesDataPoints`; a
+            // freshly created asset has no series yet.
+            time_series: crate::state::EntityTimeSeries::default(),
         };
 
         // The domain was proved present above, but the lookup is answered rather than
@@ -499,7 +502,8 @@ fn asset_output(
         // list, which is how the member is reported, rather than a missing one.
         read_only_forms_output: Some(Vec::new()),
         // Time series data points are imported by `PostTimeSeriesDataPoints`, so a
-        // freshly created asset has none.
+        // freshly created asset has none — the member is omitted rather than reported
+        // as an empty list.
         latest_time_series_data_point_forms_output: None,
         prediction_configuration: revision.prediction_configuration.as_ref().map(|config| {
             PredictionConfiguration {

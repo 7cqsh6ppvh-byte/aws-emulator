@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetTimeSeriesDataPoint
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetTimeSeriesDataPoint`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetTimeSeriesDataPoint::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports ONE data point of one time series form, from the series
+//! `PostTimeSeriesDataPoints` stored on the entity and nothing else. A reporting
+//! operation: it writes only the lifecycle steps the clock already owes
+//! (`crate::state::settle_clock`).
 //!
 //! ## Shape of an operation
 //!
@@ -164,18 +160,87 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetTimeSeriesDataPoint` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetTimeSeriesDataPointErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetTimeSeriesDataPoint"))
+        use crate::state::{
+            entity_type_scope_message, now_ms, time_series_data_point_not_found_message,
+            time_series_entity, ResourceKind, ENTITY_TYPE_ASSET,
+            TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE,
+        };
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetTimeSeriesDataPointErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetTimeSeriesDataPointErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A time series belongs to the ASSET: the catalog's record of an entity is not
+        // where one lives, so a read addressing a listing is refused on the member that
+        // addresses it, exactly as a post addressing one is.
+        if input.entity_type != ENTITY_TYPE_ASSET {
+            return Err(
+                GetTimeSeriesDataPointErrorModeled::ValidationException(ValidationException {
+                    message: entity_type_scope_message(Self::NAME),
+                })
+                .into(),
+            );
+        }
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            GetTimeSeriesDataPointErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+        // The entity the series belongs to: an asset of this domain, as
+        // `crate::state::time_series_entity` resolves one.
+        let entity = time_series_entity(domain, &input.entity_identifier).ok_or_else(|| {
+            GetTimeSeriesDataPointErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+        })?;
+        // A data point is addressed by THREE things: the entity, the form whose series
+        // holds it, and its own id. An id of another form's series, one nothing was ever
+        // imported under, or one a delete has already removed names no point this store
+        // holds — and each of those is the same miss: the address resolves to nothing.
+        let point = entity
+            .time_series
+            .point(&input.form_name, &input.identifier)
+            .ok_or_else(|| {
+                GetTimeSeriesDataPointErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: time_series_data_point_not_found_message(
+                            &input.identifier,
+                            &input.entity_identifier,
+                            &input.form_name,
+                        ),
+                    },
+                )
+            })?;
+
+        Ok(GetTimeSeriesDataPointOutput {
+            domain_id: Some(domain.id.clone()),
+            // The entity the request ADDRESSED, which is what the caller asked about.
+            entity_id: Some(input.entity_identifier.clone()),
+            entity_type: Some(input.entity_type.clone()),
+            form_name: Some(point.form_name.clone()),
+            form: Some(point.form_output()),
+        })
     }
 }

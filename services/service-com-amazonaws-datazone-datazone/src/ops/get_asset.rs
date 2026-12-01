@@ -277,9 +277,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // EMPTY list, which is how the member is reported, rather than a missing
             // one.
             read_only_forms_output: Some(Vec::new()),
-            // Time series data points are imported by `PostTimeSeriesDataPoints`, which
-            // is still a scaffold, so no stored asset has any.
-            latest_time_series_data_point_forms_output: None,
+            // The latest data point of every time series form imported for this asset,
+            // as the asset's own series records them
+            // (`crate::state::latest_data_point_forms`); omitted for an asset nothing
+            // has been imported for.
+            latest_time_series_data_point_forms_output: crate::state::latest_data_point_forms(
+                asset,
+            ),
             // The asset's most recent ownership transfer, as the asset records it: the
             // member is omitted for an asset that has never had one.
             ownership_transfer: asset

@@ -66,6 +66,13 @@ pub use requesters::*;
 mod asset_ownership;
 pub use asset_ownership::*;
 
+/// Time series data points: the points posted for an entity, the series they make up and
+/// the views each is reported with. A concern of its own, so it lives in its own module
+/// beside this one; everything it declares is re-exported here, so a handler reaches it as
+/// `crate::state::…` like the rest of the store.
+mod time_series;
+pub use time_series::*;
+
 /// Metadata generation runs: the record a run of business-metadata generation over one
 /// asset keeps, and the statuses the clock owes it. A concern of its own, so it lives in
 /// its own module beside this one; everything it declares is re-exported here, so a
@@ -382,6 +389,13 @@ pub struct Domain {
     /// The subscription targets of this domain, keyed by their `SubscriptionTargetId` —
     /// the identifier `GetSubscriptionTarget` addresses one by — so they go with the
     /// domain when it is deleted.
+    ///
+    /// Bounded by [`MAX_SUBSCRIPTION_TARGETS_PER_DOMAIN`], the ceiling the create that
+    /// fills it applies. No request can grow this map at all today:
+    /// `CreateSubscriptionTarget` is addressed by an `environmentIdentifier` and this
+    /// store holds no environment, so that handler is still a scaffold with an issue of
+    /// its own, and the ceiling is declared so the handler that lands cannot be written
+    /// without one.
     pub subscription_targets: BTreeMap<String, SubscriptionTarget>,
     /// The metadata generation runs started in this domain, keyed by their
     /// `MetadataGenerationRunIdentifier` — the identifier `GetMetadataGenerationRun` and
@@ -1065,9 +1079,11 @@ pub fn listing_item(
         asset_type: Some(revision.entity_type_name.clone()),
         created_at: Some(date_time(revision.entity_created_at_ms)),
         forms: listing_forms(&revision.forms),
-        // Time series data points are imported by `PostTimeSeriesDataPoints`, which is
-        // still a scaffold, so no published entity has any — an empty list, not a
-        // missing one.
+        // A listing REVISION is the catalog's record of the entity as it stood when that
+        // revision was published, and a data point imported after it is not part of that
+        // record (`ListingRevision` carries the forms the publish captured and nothing
+        // else), so this reports an empty list — not a missing one — whatever the
+        // published entity's series holds now.
         latest_time_series_data_point_forms: Some(Vec::new()),
         glossary_terms: Some(detailed_glossary_terms(&revision.glossary_terms)),
         // Governed glossary terms are attached by `AssociateGovernedTerms`, which is
@@ -1753,6 +1769,13 @@ pub struct Asset {
     /// revision: a transfer moves the asset itself, so adding a revision neither
     /// duplicates nor drops it.
     pub ownership_transfer: Option<OwnershipTransfer>,
+    /// The time series data points imported for this asset by
+    /// `PostTimeSeriesDataPoints`, keyed by the form name each series belongs to
+    /// ([`EntityTimeSeries`]). Kept on the ASSET rather than on a revision: a data point
+    /// is posted for the asset (`PostTimeSeriesDataPointsInput` names no revision,
+    /// smithy_query operation="PostTimeSeriesDataPoints"), so adding a revision neither
+    /// duplicates nor drops one — and the series goes with the asset when it is deleted.
+    pub time_series: EntityTimeSeries,
 }
 
 impl Asset {

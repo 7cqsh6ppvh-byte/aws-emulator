@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTimeSeriesDataPoints
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTimeSeriesDataPoints`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTimeSeriesDataPoints::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the data points of ONE time series form of an entity, from the series
+//! `PostTimeSeriesDataPoints` stored on it and nothing else. A reporting operation: it
+//! writes only the lifecycle steps the clock already owes
+//! (`crate::state::settle_clock`).
+//!
+//! The series is held in instant order, so `startedAt`/`endedAt` select a span of it and
+//! `maxResults`/`nextToken` page through that span; the listing runs from the NEWEST data
+//! point down, which is the end of a series a caller reads first.
 //!
 //! ## Shape of an operation
 //!
@@ -137,6 +137,12 @@ impl From<ListTimeSeriesDataPointsErrorModeled> for ListTimeSeriesDataPointsErro
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`). A request naming no `maxResults` gets the top of the range, and a
+/// value is clamped into it rather than trusted.
+const MIN_MAX_RESULTS: usize = 1;
+const MAX_MAX_RESULTS: usize = 50;
+
 /// The `ListTimeSeriesDataPoints` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -173,18 +179,146 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTimeSeriesDataPoints` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTimeSeriesDataPointsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTimeSeriesDataPoints"))
+        use crate::state::{
+            decode_data_point_token, encode_data_point_token, entity_type_scope_message, now_ms,
+            time_series_entity, time_series_form_not_found_message, ResourceKind,
+            ENTITY_TYPE_ASSET, TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE,
+        };
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTimeSeriesDataPointsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the DataZone store is unavailable".to_string(),
+                },
+            )
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is
+        // denied before any pagination token is decoded or any resource looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListTimeSeriesDataPointsErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A time series belongs to the ASSET: the catalog's record of an entity is not
+        // where one lives, so a listing addressed here is refused on the member that
+        // addresses it, exactly as a post addressing one is.
+        if input.entity_type != ENTITY_TYPE_ASSET {
+            return Err(
+                ListTimeSeriesDataPointsErrorModeled::ValidationException(ValidationException {
+                    message: entity_type_scope_message(Self::NAME),
+                })
+                .into(),
+            );
+        }
+
+        // Resume strictly past the data point the previous page ended on. The listing
+        // runs from the newest point down, so "past" is an EARLIER position in the
+        // series. A token this service never issued satisfies `PaginationToken`'s
+        // modelled length, so it is refused HERE, by the handler and after
+        // authorization, rather than by the validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_data_point_token(token).ok_or_else(|| {
+                ListTimeSeriesDataPointsErrorModeled::ValidationException(ValidationException {
+                    message: "nextToken is not a token this service issued".to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+        // The window the request selects, as the instants the stored points are compared
+        // against: a bound the request leaves out does not bound the listing at all.
+        let started_at = match input.started_at {
+            Some(at) => Some(at.to_millis().map_err(|_| {
+                ListTimeSeriesDataPointsErrorModeled::ValidationException(ValidationException {
+                    message: "startedAt is not an instant this service can compare".to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let ended_at = match input.ended_at {
+            Some(at) => Some(at.to_millis().map_err(|_| {
+                ListTimeSeriesDataPointsErrorModeled::ValidationException(ValidationException {
+                    message: "endedAt is not an instant this service can compare".to_string(),
+                })
+            })?),
+            None => None,
+        };
+
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListTimeSeriesDataPointsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                },
+            )
+        })?;
+        // The entity the series belongs to: an asset of this domain, as
+        // `crate::state::time_series_entity` resolves one.
+        let entity = time_series_entity(domain, &input.entity_identifier).ok_or_else(|| {
+            ListTimeSeriesDataPointsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: TIME_SERIES_ENTITY_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+        })?;
+        // A form is a resource of the entity: a form name nothing has been imported
+        // under — or one a delete has removed — names no series at all, which is a miss
+        // rather than a listing that happens to be empty.
+        if !entity.time_series.has_form(&input.form_name) {
+            return Err(
+                ListTimeSeriesDataPointsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: time_series_form_not_found_message(
+                            &input.form_name,
+                            &input.entity_identifier,
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Newest data point first, inside the window the request selected. The series is
+        // keyed by the instant each point carries, so walking it backwards is the form's
+        // history in reverse chronological order.
+        let selected = entity
+            .time_series
+            .points(&input.form_name)
+            .rev()
+            .filter(|point| started_at.is_none_or(|from| point.timestamp_ms >= from))
+            .filter(|point| ended_at.is_none_or(|until| point.timestamp_ms <= until))
+            .filter(|point| resume_after.as_ref().is_none_or(|after| &point.cursor() < after));
+
+        let mut items = Vec::new();
+        let mut next_token = None;
+        let mut last_cursor: Option<crate::state::TimeSeriesCursor> = None;
+        for point in selected {
+            if items.len() == page_size {
+                // One more point is selected: hand back the cursor the caller resumes
+                // from, which is the position of the last point on THIS page.
+                next_token = last_cursor.as_ref().map(encode_data_point_token);
+                break;
+            }
+            last_cursor = Some(point.cursor());
+            items.push(point.summary_output());
+        }
+
+        Ok(ListTimeSeriesDataPointsOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

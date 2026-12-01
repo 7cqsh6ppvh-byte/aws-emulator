@@ -11,7 +11,18 @@
 //! `CreateSubscriptionTarget` is still a scaffold (it is addressed by
 //! `environmentIdentifier`, and no environment resource exists in this store yet), so
 //! nothing on the wire writes [`super::Domain::subscription_targets`] today. The record
-//! is exactly what that handler will write.
+//! is exactly what that handler will write, and
+//! [`MAX_SUBSCRIPTION_TARGETS_PER_DOMAIN`] is the ceiling it has to apply when it does.
+
+/// How many subscription targets this emulator stores in ONE domain.
+///
+/// AWS publishes no quota for them, so this is a CHOSEN bound, the size the other
+/// per-domain collections of this store take: a create whose key comes from the request is
+/// a caller-driven growth site, so the create that fills
+/// [`super::Domain::subscription_targets`] refuses past this with the quota error its own
+/// model declares rather than letting a create loop grow the emulator's heap without
+/// limit. No handler reads it yet because no handler writes that map yet (see above).
+pub const MAX_SUBSCRIPTION_TARGETS_PER_DOMAIN: usize = 500;
 
 /// One stored subscription target.
 #[derive(Debug, Clone)]
