@@ -121,17 +121,24 @@ pub struct RegisteredTarget<'a> {
 pub struct IdempotentRequest {
     pub arn: String,
     pub fingerprint: String,
-    /// The `TargetAddress` the recorded call subscribed to `arn`, when what that call
-    /// wrote was a SUBSCRIPTION rather than the resource itself.
+    /// The SUBSCRIPTION the recorded call wrote on `arn`, when what that call wrote was
+    /// a subscription rather than the resource itself.
+    ///
+    /// It names the (`TargetAddress`, `TargetType`) pair, because that pair — not the
+    /// address alone — is the subscription this store holds (see
+    /// [`TargetSubscription`]): a rule restating the address with another type drops the
+    /// recorded pair just as surely as detaching the address does.
     ///
     /// A record may only answer a replay while the write it reports is still in the
     /// store, so naming the subscription is what lets the store forget the record the
     /// moment that subscription is dropped — see
-    /// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::unregister_target`].
+    /// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::unregister_target`]
+    /// and
+    /// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::register_target`].
     /// `None` for a record whose write is the resource `arn` itself, which
     /// [`ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::remove_rule`]
     /// forgets instead.
-    pub subscribed_address: Option<String>,
+    pub subscribed_target: Option<RuleTarget>,
 }
 
 /// The most notification rules this account holds in ONE region. The model declares
@@ -189,6 +196,12 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
     /// rule restating an address with another type MOVES between that address's
     /// subscriptions rather than holding two of them; the subscription it leaves behind
     /// lives on exactly as long as another rule still holds it.
+    ///
+    /// A move DROPS this rule's subscription to the type it moved away from, so it forgets
+    /// the idempotency records whose write that subscription was, exactly as
+    /// [`Self::unregister_target`] does for an address that leaves the rule altogether: a
+    /// replay of one of those tokens then subscribes the address with its own type again
+    /// instead of reporting an association the rule no longer carries.
     pub fn register_target(&mut self, rule_arn: &str, target: &RuleTarget) {
         // A subscription the registry already holds keeps the position it entered the
         // registration order at, so a second rule subscribing to it does not move it in a
@@ -209,9 +222,10 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
                 status: TARGET_STATUS_ACTIVE.to_string(),
                 subscriptions: BTreeMap::new(),
             });
+        let mut moved_away: Vec<String> = Vec::new();
         for (target_type, subscription) in entry.subscriptions.iter_mut() {
-            if target_type != &target.target_type {
-                subscription.rules.remove(rule_arn);
+            if target_type != &target.target_type && subscription.rules.remove(rule_arn) {
+                moved_away.push(target_type.clone());
             }
         }
         entry
@@ -226,6 +240,15 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
             })
             .rules
             .insert(rule_arn.to_string());
+        for target_type in moved_away {
+            self.forget_idempotent_subscription(
+                rule_arn,
+                &RuleTarget {
+                    target_address: target.target_address.clone(),
+                    target_type,
+                },
+            );
+        }
     }
 
     /// Drop `rule_arn`'s subscription to `address`, with everything that existed only
@@ -397,17 +420,53 @@ impl ComAmazonawsCodestarnotificationsCodestarnotifications20191015State {
         order.retain(|key| ledger.contains_key(key));
     }
 
-    /// Forget every token whose write was the subscription of `address` to `rule_arn`:
-    /// once that subscription is gone, no token may report it as if it were still there.
+    /// Forget every token whose write was a subscription of `address` to `rule_arn`,
+    /// whatever `TargetType` it subscribed the address with: once that subscription is
+    /// gone, no token may report it as if it were still there. The caller is a path that
+    /// detaches the ADDRESS, so every type it was subscribed with goes with it.
     ///
     /// Narrower than [`Self::forget_idempotent_requests_for`] on purpose: the rule the
     /// subscription hung off is still in the store, so the records whose write is the
     /// rule itself keep their memory and a replayed create still reports it.
     pub fn forget_idempotent_subscriptions(&mut self, rule_arn: &str, address: &str) {
+        self.forget_idempotent_subscriptions_of(rule_arn, address, None);
+    }
+
+    /// Forget every token whose write was EXACTLY this subscription — the (address, type)
+    /// pair `rule_arn` no longer holds — leaving a record that wrote the same address
+    /// under a type the rule DOES still hold its memory.
+    ///
+    /// The counterpart of [`Self::forget_idempotent_subscriptions`] for the one way a
+    /// subscription is dropped while its address stays on the rule: the move
+    /// [`Self::register_target`] makes when the rule restates the address with another
+    /// type.
+    pub fn forget_idempotent_subscription(&mut self, rule_arn: &str, target: &RuleTarget) {
+        self.forget_idempotent_subscriptions_of(
+            rule_arn,
+            &target.target_address,
+            Some(&target.target_type),
+        );
+    }
+
+    /// The one implementation behind both: forget the records of `rule_arn` whose write
+    /// was a subscription of `address`, narrowed to ONE `TargetType` when `dropped_type`
+    /// names it and spanning every type the address was subscribed with when it does not.
+    fn forget_idempotent_subscriptions_of(
+        &mut self,
+        rule_arn: &str,
+        address: &str,
+        dropped_type: Option<&str>,
+    ) {
         let ledger = &mut self.idempotency;
         let order = &mut self.idempotency_order;
         ledger.retain(|_, record| {
-            record.arn != rule_arn || record.subscribed_address.as_deref() != Some(address)
+            let Some(subscribed) = record.subscribed_target.as_ref() else {
+                return true;
+            };
+            if record.arn != rule_arn || subscribed.target_address != address {
+                return true;
+            }
+            dropped_type.is_some_and(|dropped| dropped != subscribed.target_type)
         });
         order.retain(|key| ledger.contains_key(key));
     }
@@ -1203,7 +1262,7 @@ mod tests {
                 IdempotentRequest {
                     arn: format!("arn-{index}"),
                     fingerprint: String::new(),
-                    subscribed_address: None,
+                    subscribed_target: None,
                 },
             );
         }
@@ -1241,7 +1300,7 @@ mod tests {
                 IdempotentRequest {
                     arn: format!("arn-for-{operation}"),
                     fingerprint: operation.to_string(),
-                    subscribed_address: None,
+                    subscribed_target: None,
                 },
             );
         }
@@ -1340,12 +1399,16 @@ mod tests {
         let dropped = "arn:aws:sns:us-east-1:123456789012:dropped";
         let kept = "arn:aws:sns:us-east-1:123456789012:kept";
         // The rows differ in which record the dropped subscription must leave standing:
-        // one whose write is a rule (no address), one that subscribed ANOTHER address to
-        // the same rule, and one that subscribed the SAME address to another rule.
-        for (case, arn, address) in [
+        // one whose write is a rule (no subscription), one that subscribed ANOTHER address
+        // to the same rule, and one that subscribed the SAME address to another rule.
+        for (case, arn, subscribed) in [
             ("a record whose write is the rule", "rule-a", None),
-            ("another address on this rule", "rule-a", Some(kept)),
-            ("the same address on another rule", "rule-b", Some(dropped)),
+            ("another address on this rule", "rule-a", Some((kept, "SNS"))),
+            (
+                "the same address on another rule",
+                "rule-b",
+                Some((dropped, "SNS")),
+            ),
         ] {
             let mut state =
                 ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::default();
@@ -1356,7 +1419,10 @@ mod tests {
                 IdempotentRequest {
                     arn: "rule-a".to_string(),
                     fingerprint: "dropped".to_string(),
-                    subscribed_address: Some(dropped.to_string()),
+                    subscribed_target: Some(RuleTarget {
+                        target_address: dropped.to_string(),
+                        target_type: "SNS".to_string(),
+                    }),
                 },
             );
             state.remember_idempotent_request(
@@ -1366,7 +1432,10 @@ mod tests {
                 IdempotentRequest {
                     arn: arn.to_string(),
                     fingerprint: "other".to_string(),
-                    subscribed_address: address.map(str::to_string),
+                    subscribed_target: subscribed.map(|(address, target_type)| RuleTarget {
+                        target_address: address.to_string(),
+                        target_type: target_type.to_string(),
+                    }),
                 },
             );
 
@@ -1394,6 +1463,81 @@ mod tests {
                  ledger, got {:?}",
                 state.idempotency
             );
+        }
+    }
+
+    #[test]
+    fn retyping_an_address_forgets_only_the_token_that_wrote_the_type_it_left() {
+        let address = "arn:aws:sns:us-east-1:123456789012:retyped";
+        // The rows differ in the type the subscription is moved TO, and so in which of the
+        // records naming this address on this rule is the one the move drops. The types are
+        // `Target$TargetType`'s own documented values.
+        for (case, moved_to) in [
+            ("moved to a Slack client", "AWSChatbotSlack"),
+            ("moved to a Microsoft Teams client", "AWSChatbotMicrosoftTeams"),
+            ("restated with the type it already has", "SNS"),
+        ] {
+            let mut state =
+                ComAmazonawsCodestarnotificationsCodestarnotifications20191015State::default();
+            state.register_target(
+                "rule-a",
+                &RuleTarget {
+                    target_address: address.to_string(),
+                    target_type: "SNS".to_string(),
+                },
+            );
+            for (token, arn, target_type) in [
+                ("sns-on-this-rule", "rule-a", "SNS"),
+                ("moved-to-on-this-rule", "rule-a", moved_to),
+                ("sns-on-another-rule", "rule-b", "SNS"),
+            ] {
+                state.remember_idempotent_request(
+                    "us-east-1",
+                    "Subscribe",
+                    token,
+                    IdempotentRequest {
+                        arn: arn.to_string(),
+                        fingerprint: token.to_string(),
+                        subscribed_target: Some(RuleTarget {
+                            target_address: address.to_string(),
+                            target_type: target_type.to_string(),
+                        }),
+                    },
+                );
+            }
+
+            state.register_target(
+                "rule-a",
+                &RuleTarget {
+                    target_address: address.to_string(),
+                    target_type: moved_to.to_string(),
+                },
+            );
+
+            // Only the subscription this rule moved AWAY from is gone, so only the record
+            // that wrote it is forgotten; the record for the type the rule now holds, and
+            // every record of another rule, keep their memory.
+            let forgotten = moved_to != "SNS";
+            assert_eq!(
+                state
+                    .idempotent_request("us-east-1", "Subscribe", "sns-on-this-rule")
+                    .is_none(),
+                forgotten,
+                "case {case:?}: expected the record of the type left behind to be \
+                 {}, got {:?}",
+                if forgotten { "forgotten" } else { "remembered" },
+                state.idempotency
+            );
+            for token in ["moved-to-on-this-rule", "sns-on-another-rule"] {
+                assert!(
+                    state
+                        .idempotent_request("us-east-1", "Subscribe", token)
+                        .is_some(),
+                    "case {case:?}: {token:?} wrote a subscription the store still holds \
+                     and must keep its memory, got {:?}",
+                    state.idempotency
+                );
+            }
         }
     }
 }

@@ -2819,6 +2819,336 @@ async fn a_subscribe_token_is_remembered_exactly_while_its_subscription_stands()
     }
 }
 
+/// Every way this service moves a subscription from one `TargetType` to another while the
+/// address itself stays on the rule. A rule holds ONE subscription per address, so each of
+/// these drops the (address, type) pair the rule held before.
+#[derive(Clone, Copy, Debug)]
+enum SubscriptionRetype {
+    /// A second `Subscribe` for the same address stating another type, which re-states the
+    /// rule's one subscription to that address.
+    Resubscribe,
+    /// `UpdateNotificationRule` with a `Targets` list that KEEPS the address and states
+    /// another type for it.
+    TargetsRetypedByUpdate,
+}
+
+/// The table the re-typing suites run over: one row per path that moves a subscription,
+/// each moving between a different pair of `Target$TargetType`'s documented values
+/// ("Amazon Q Developer in chat applications topics are specified as `SNS`", Slack clients
+/// as `AWSChatbotSlack`, Microsoft Teams clients as `AWSChatbotMicrosoftTeams`), so
+/// neither the path nor the types it moves between changes the outcome.
+const SUBSCRIPTION_RETYPES: [(&str, SubscriptionRetype, &str, &str); 4] = [
+    (
+        "a second Subscribe, an SNS topic re-typed to a Slack client",
+        SubscriptionRetype::Resubscribe,
+        "SNS",
+        "AWSChatbotSlack",
+    ),
+    (
+        "a second Subscribe, a Microsoft Teams client re-typed to an SNS topic",
+        SubscriptionRetype::Resubscribe,
+        "AWSChatbotMicrosoftTeams",
+        "SNS",
+    ),
+    (
+        "a Targets retype by UpdateNotificationRule, a Slack client re-typed to a Microsoft Teams client",
+        SubscriptionRetype::TargetsRetypedByUpdate,
+        "AWSChatbotSlack",
+        "AWSChatbotMicrosoftTeams",
+    ),
+    (
+        "a Targets retype by UpdateNotificationRule, an SNS topic re-typed to a Slack client",
+        SubscriptionRetype::TargetsRetypedByUpdate,
+        "SNS",
+        "AWSChatbotSlack",
+    ),
+];
+
+/// Drive one of the re-typing paths, which must all succeed: `address` stays on
+/// `rule_arn`, now subscribed with `target_type`, beside `kept_targets`.
+async fn retype_subscription(
+    emulator: &Emulator,
+    case: &str,
+    retype: SubscriptionRetype,
+    rule_arn: &str,
+    address: &str,
+    target_type: &str,
+    kept_targets: &[Value],
+) {
+    let retyped = json!({ "TargetType": target_type, "TargetAddress": address });
+    let (path, body) = match retype {
+        SubscriptionRetype::Resubscribe => {
+            ("/subscribe", json!({ "Arn": rule_arn, "Target": retyped }))
+        }
+        SubscriptionRetype::TargetsRetypedByUpdate => {
+            let mut targets = kept_targets.to_vec();
+            targets.push(retyped);
+            (
+                "/updateNotificationRule",
+                json!({ "Arn": rule_arn, "Targets": targets }),
+            )
+        }
+    };
+    emulator.ok(case, path, &body).await;
+}
+
+/// The (address, `TargetType`) pairs a `Targets` list reports, sorted so a case asserts
+/// the SET of subscriptions rather than the order they arrived in.
+fn sorted_target_pairs(body: &Value) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = body
+        .get("Targets")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .map(|summary| {
+                    (
+                        string(summary, "TargetAddress"),
+                        string(summary, "TargetType"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    pairs.sort();
+    pairs
+}
+
+/// The subscriptions one rule reports.
+async fn rule_subscriptions(
+    emulator: &Emulator,
+    case: &str,
+    rule_arn: &str,
+) -> Vec<(String, String)> {
+    let described = emulator
+        .ok(
+            case,
+            "/describeNotificationRule",
+            &json!({ "Arn": rule_arn }),
+        )
+        .await;
+    sorted_target_pairs(&described)
+}
+
+/// The subscriptions the region's target registry reports.
+async fn registry_subscriptions(emulator: &Emulator, case: &str) -> Vec<(String, String)> {
+    let listed = emulator.ok(case, "/listTargets", &json!({})).await;
+    sorted_target_pairs(&listed)
+}
+
+/// RULE: an idempotency record may answer a replay only while the write it reports is
+/// still in the store, and what a `Subscribe` writes is the (address, `TargetType`) pair —
+/// so re-typing the address on that rule drops the recorded subscription and forgets the
+/// token, whose replay subscribes the address with its own type again rather than
+/// reporting an association the rule no longer carries.
+///
+/// The rows differ in the path that re-types the address and in the types it moves
+/// between.
+#[tokio::test]
+async fn a_retyped_subscription_forgets_the_subscribe_token_that_wrote_it() {
+    for (case, retype, first_type, second_type) in SUBSCRIPTION_RETYPES {
+        let emulator = Emulator::new();
+        let kept = subscription_address("SNS", "kept");
+        let address = subscription_address(first_type, "retyped");
+        let kept_targets = vec![json!({ "TargetType": "SNS", "TargetAddress": kept })];
+
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &json!({
+                    "Name": "token-after-a-retype",
+                    "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+                    "DetailType": "BASIC",
+                    "EventTypeIds": ["codecommit-repository-pull-request-created"],
+                    "Targets": kept_targets,
+                }),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+
+        let subscribe = json!({
+            "Arn": arn,
+            "Target": { "TargetType": first_type, "TargetAddress": address },
+            "ClientRequestToken": "subscribe-token",
+        });
+        emulator.ok(case, "/subscribe", &subscribe).await;
+        let mut as_written = vec![
+            (kept.clone(), "SNS".to_string()),
+            (address.clone(), first_type.to_string()),
+        ];
+        as_written.sort();
+        let attached = rule_subscriptions(&emulator, case, &arn).await;
+        assert_eq!(
+            attached, as_written,
+            "case {case:?}: expected {as_written:?} subscribed, got {attached:?}"
+        );
+
+        retype_subscription(
+            &emulator,
+            case,
+            retype,
+            &arn,
+            &address,
+            second_type,
+            &kept_targets,
+        )
+        .await;
+        let mut as_retyped = vec![
+            (kept.clone(), "SNS".to_string()),
+            (address.clone(), second_type.to_string()),
+        ];
+        as_retyped.sort();
+        let retyped = rule_subscriptions(&emulator, case, &arn).await;
+        assert_eq!(
+            retyped, as_retyped,
+            "case {case:?}: the re-type must move the subscription, expected \
+             {as_retyped:?}, got {retyped:?}"
+        );
+        let registered = registry_subscriptions(&emulator, case).await;
+        assert_eq!(
+            registered, as_retyped,
+            "case {case:?}: the registry must report the new type, expected \
+             {as_retyped:?}, got {registered:?}"
+        );
+
+        // The subscription the token wrote is gone, so the token has no memory left: the
+        // replay performs its write again, exactly as the same request without a token
+        // would.
+        let replayed = emulator.ok(case, "/subscribe", &subscribe).await;
+        assert_eq!(
+            string(&replayed, "Arn"),
+            arn,
+            "case {case:?}: the replayed subscribe answers for the same rule, got {replayed}"
+        );
+        let after_replay = rule_subscriptions(&emulator, case, &arn).await;
+        assert_eq!(
+            after_replay, as_written,
+            "case {case:?}: a replayed subscribe token must write its subscription again, \
+             expected {as_written:?}, got {after_replay:?}"
+        );
+        let registered = registry_subscriptions(&emulator, case).await;
+        assert_eq!(
+            registered, as_written,
+            "case {case:?}: the registry must report the re-applied type, expected \
+             {as_written:?}, got {registered:?}"
+        );
+    }
+}
+
+/// RULE, from the other side: a re-type drops exactly ONE subscription, so it forgets
+/// exactly the token that wrote that (address, `TargetType`) pair — a token whose own
+/// subscription still stands keeps its memory and still refuses to be reused with other
+/// parameters.
+///
+/// The rows differ in the path that re-types the address and in the types it moves
+/// between.
+#[tokio::test]
+async fn a_retype_forgets_only_the_token_whose_subscription_it_dropped() {
+    for (case, retype, first_type, second_type) in SUBSCRIPTION_RETYPES {
+        let emulator = Emulator::new();
+        let retyped_address = subscription_address(first_type, "retyped");
+        let untouched = subscription_address("SNS", "untouched");
+        let fresh = subscription_address(first_type, "fresh");
+
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &json!({
+                    "Name": "two-tokens-and-one-retype",
+                    "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+                    "DetailType": "BASIC",
+                    "EventTypeIds": ["codecommit-repository-pull-request-created"],
+                    "Targets": [],
+                }),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+
+        for (token, target_type, address) in [
+            ("retyped-token", first_type, &retyped_address),
+            ("untouched-token", "SNS", &untouched),
+        ] {
+            emulator
+                .ok(
+                    case,
+                    "/subscribe",
+                    &json!({
+                        "Arn": arn,
+                        "Target": { "TargetType": target_type, "TargetAddress": address },
+                        "ClientRequestToken": token,
+                    }),
+                )
+                .await;
+        }
+
+        let kept_targets = vec![json!({ "TargetType": "SNS", "TargetAddress": untouched })];
+        retype_subscription(
+            &emulator,
+            case,
+            retype,
+            &arn,
+            &retyped_address,
+            second_type,
+            &kept_targets,
+        )
+        .await;
+
+        // The untouched subscription still stands, so its token is still remembered and
+        // refuses to buy a second write.
+        let (status, refused) = emulator
+            .post(
+                "/subscribe",
+                &json!({
+                    "Arn": arn,
+                    "Target": { "TargetType": first_type, "TargetAddress": fresh },
+                    "ClientRequestToken": "untouched-token",
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a token whose subscription still stands must refuse other \
+             parameters, got {status} with {refused}"
+        );
+        assert_eq!(
+            error_code(&refused),
+            "ValidationException",
+            "case {case:?}: got {refused}"
+        );
+
+        // The re-typed subscription is gone, so ITS token is free to write a new one.
+        let accepted = emulator
+            .ok(
+                case,
+                "/subscribe",
+                &json!({
+                    "Arn": arn,
+                    "Target": { "TargetType": first_type, "TargetAddress": fresh },
+                    "ClientRequestToken": "retyped-token",
+                }),
+            )
+            .await;
+        assert_eq!(
+            string(&accepted, "Arn"),
+            arn,
+            "case {case:?}: the forgotten token answers for the rule it subscribed, \
+             got {accepted}"
+        );
+        let mut expected = vec![
+            (untouched.clone(), "SNS".to_string()),
+            (retyped_address.clone(), second_type.to_string()),
+            (fresh.clone(), first_type.to_string()),
+        ];
+        expected.sort();
+        let attached = rule_subscriptions(&emulator, case, &arn).await;
+        assert_eq!(
+            attached, expected,
+            "case {case:?}: expected {expected:?} subscribed, got {attached:?}"
+        );
+    }
+}
+
 /// A bad enum value is refused rather than stored.
 #[tokio::test]
 async fn an_unmodelled_enum_value_is_refused() {
