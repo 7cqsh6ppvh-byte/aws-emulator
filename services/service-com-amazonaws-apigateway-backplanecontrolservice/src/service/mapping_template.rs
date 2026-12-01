@@ -1009,11 +1009,21 @@ enum Step {
     Call(String, Vec<Argument>),
 }
 
-/// One argument of a called method: a quoted literal, or another reference.
+/// One argument of a called method: a literal the language spells (a quoted string, a number,
+/// a boolean), or another reference.
 #[derive(Debug)]
 enum Argument {
-    Literal(String),
+    Literal(::serde_json::Value),
     Reference(Reference),
+}
+
+/// The TEXT a literal argument stands for, which is what the variable surface's methods take:
+/// a string as itself, and a number or a boolean as the language spells it.
+fn literal_text(value: &::serde_json::Value) -> String {
+    match value {
+        ::serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 /// The reference the template writes at `at` (the index of its `$`) and the index just
@@ -1146,8 +1156,10 @@ fn quoted_key_at(glyphs: &[char], at: usize) -> Option<(String, usize)> {
 /// The arguments of a method call opened at `at` (just past its `(`), and the index just
 /// past the closing `)`.
 ///
-/// Each argument is a quoted literal or another reference, which are the two forms a
-/// mapping template's documented methods take. Anything else leaves the whole text
+/// Each argument is a literal the language spells — a quoted string, a number, a boolean — or
+/// another reference. Those are the forms a mapping template's methods are called with: a
+/// variable's own method takes a name or a path as text, and a method of the VALUE a
+/// reference reached may take a position as well. Anything else leaves the whole text
 /// unread, so a template this module cannot take apart is never rendered from a partial
 /// reading of it. `depth` bounds how far a nested argument is followed
 /// ([`MAX_REFERENCE_DEPTH`]).
@@ -1176,16 +1188,46 @@ fn arguments_at(glyphs: &[char], at: usize, depth: usize) -> Option<(Vec<Argumen
                     }
                     literal.push(glyph);
                 }
-                arguments.push(Argument::Literal(literal));
+                arguments.push(Argument::Literal(::serde_json::Value::String(literal)));
             }
             '$' => {
                 let (reference, next) = reference_at(glyphs, index, depth + 1)?;
                 arguments.push(Argument::Reference(reference));
                 index = next;
             }
-            _ => return None,
+            // An UNQUOTED argument, which the language spells a number and a boolean as — what
+            // a method taking a POSITION is called with (`substring(1, 3)`, `charAt(0)`). The
+            // run of glyphs is read by the one reader of those two forms, the JSON reader,
+            // whose number and boolean grammar is the language's, so a run that is neither (a
+            // bare name, say) leaves the whole reference unread, exactly as it did before
+            // either form was read at all.
+            _ => {
+                let (spelled, next) = unquoted_at(glyphs, index)?;
+                arguments.push(Argument::Literal(spelled));
+                index = next;
+            }
         }
     }
+}
+
+/// The UNQUOTED literal at `at` and the index just past it: the run of glyphs up to the next
+/// separator, read as a number or a boolean, or `None` for a run that is neither.
+fn unquoted_at(glyphs: &[char], at: usize) -> Option<(::serde_json::Value, usize)> {
+    let mut index = at;
+    let mut spelled = String::new();
+    while let Some(glyph) = glyphs.get(index) {
+        if *glyph == ')' || *glyph == ',' || glyph.is_whitespace() {
+            break;
+        }
+        spelled.push(*glyph);
+        index += 1;
+    }
+    let read = ::serde_json::from_str::<::serde_json::Value>(&spelled).ok()?;
+    matches!(
+        read,
+        ::serde_json::Value::Number(_) | ::serde_json::Value::Bool(_)
+    )
+    .then_some((read, index))
 }
 
 impl Render<'_> {
@@ -1238,19 +1280,10 @@ impl Render<'_> {
         let (steps, calls) = value_methods::split(&reference.steps);
         let mut value = self.evaluated_steps(&reference.variable, steps, &reference.source)?;
         for (method, arguments) in calls {
-            // The argument, where the method takes one: resolved against this same call, as
+            // The arguments the call was written with, each resolved against this same call, as
             // every other method's argument is.
-            let argument = match arguments {
-                [] => None,
-                _ => Some(self.one_argument(arguments)?.ok_or_else(|| Unrendered {
-                    reason: format!(
-                        "it names {}, whose {method} is called with arguments this emulator \
-                         does not read",
-                        reference.source
-                    ),
-                })?),
-            };
-            value = value_methods::called(&value, method, argument.as_deref()).ok_or_else(|| {
+            let arguments = self.argument_values(arguments)?;
+            value = value_methods::called(&value, method, &arguments).ok_or_else(|| {
                 Unrendered {
                     reason: format!(
                         "it names {}, and {method} is no method this emulator evaluates over \
@@ -1524,13 +1557,37 @@ impl Render<'_> {
     /// `None` when it was called with no argument or with several.
     fn one_argument(&mut self, arguments: &[Argument]) -> Result<Option<String>, Unrendered> {
         match arguments {
-            [Argument::Literal(literal)] => Ok(Some(literal.clone())),
+            [Argument::Literal(literal)] => Ok(Some(literal_text(literal))),
             // An argument that is itself a reference is resolved first, so
             // `$input.params($stageVariables.name)` names the parameter that variable
             // names.
             [Argument::Reference(reference)] => self.resolved(reference).map(Some),
             _ => Ok(None),
         }
+    }
+
+    /// Every argument a method was called with, each as the VALUE it comes to, in the order the
+    /// call wrote them.
+    ///
+    /// What a method of the value's own type takes is a value rather than text — a position is a
+    /// number — so these are the values the shared reading is handed, and each is charged
+    /// against this rendering's budget the way a binding is. An argument that is itself a
+    /// reference is resolved against this same call first, exactly as a single one is
+    /// ([`Self::one_argument`]).
+    fn argument_values(
+        &mut self,
+        arguments: &[Argument],
+    ) -> Result<Vec<::serde_json::Value>, Unrendered> {
+        let mut values = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let value = match argument {
+                Argument::Literal(literal) => literal.clone(),
+                Argument::Reference(reference) => self.evaluated(reference)?,
+            };
+            self.spend(weight(&value))?;
+            values.push(value);
+        }
+        Ok(values)
     }
 
     /// The node `path` selects in the payload, or `None` for a payload or a path this
@@ -1597,8 +1654,8 @@ fn named(reference: &::service_common::velocity_template::Reference) -> Option<R
                 let mut taken = Vec::with_capacity(arguments.len());
                 for argument in arguments {
                     match argument {
-                        Expr::Literal(Value::String(text)) => {
-                            taken.push(Argument::Literal(text.clone()));
+                        Expr::Literal(literal) => {
+                            taken.push(Argument::Literal(literal.clone()));
                         }
                         Expr::Reference(inner) => {
                             taken.push(Argument::Reference(named(inner)?));
