@@ -1390,6 +1390,24 @@ pub fn lambda_parameter_sets_message() -> String {
     )
 }
 
+/// How a refusal names a `Parameters` key the catalog's `DataCatalogType` REQUIRES and the
+/// request did not set.
+///
+/// `DataCatalog$Parameters` documents one required key for each of the types that take a
+/// single one — the metadata function for the `HIVE` type, the catalog id for the `GLUE`
+/// type — and Athena states that absence as one sentence per missing key: fixed text
+/// around the `DataCatalogType` spelled as a sentence spells it (the enum value
+/// capitalised, as on [`data_catalog_parameters_empty`]) and the name of the key that is
+/// required. Stated here once so the create path and the update path refuse the same map
+/// with the same words, and so a type whose required key is another one is refused in the
+/// same sentence with that key named.
+pub fn data_catalog_parameter_required(catalog_type: &str, parameter: &str) -> String {
+    format!(
+        "{} catalog parameter {parameter} is required, but not set.",
+        capitalised(catalog_type)
+    )
+}
+
 /// The refusal message a create or update whose `Parameters` map is EMPTY answers with,
 /// for a catalog type whose parameters are required.
 ///
@@ -1453,10 +1471,9 @@ fn data_catalog_parameter_keys_error(
     match catalog_type {
         // "For the HIVE data catalog type ... The metadata-function parameter is
         // required."
-        DATA_CATALOG_TYPE_HIVE if !has(PARAMETER_METADATA_FUNCTION) => Some(format!(
-            "Parameters for a {DATA_CATALOG_TYPE_HIVE} data catalog must contain \
-             {PARAMETER_METADATA_FUNCTION}."
-        )),
+        DATA_CATALOG_TYPE_HIVE if !has(PARAMETER_METADATA_FUNCTION) => Some(
+            data_catalog_parameter_required(DATA_CATALOG_TYPE_HIVE, PARAMETER_METADATA_FUNCTION),
+        ),
         // "For the LAMBDA data catalog type, use one of the following sets of required
         // parameters, but not both": metadata-function with record-function, or
         // function on its own.
@@ -1472,10 +1489,9 @@ fn data_catalog_parameter_keys_error(
             (!satisfied).then(lambda_parameter_sets_message)
         }
         // "The GLUE type takes a catalog ID parameter and is required."
-        DATA_CATALOG_TYPE_GLUE if !has(PARAMETER_CATALOG_ID) => Some(format!(
-            "Parameters for a {DATA_CATALOG_TYPE_GLUE} data catalog must contain \
-             {PARAMETER_CATALOG_ID}."
-        )),
+        DATA_CATALOG_TYPE_GLUE if !has(PARAMETER_CATALOG_ID) => Some(
+            data_catalog_parameter_required(DATA_CATALOG_TYPE_GLUE, PARAMETER_CATALOG_ID),
+        ),
         // "The FEDERATED data catalog type uses one of the following parameters, but not
         // both": connection-arn, or connection-type (with connection-properties).
         DATA_CATALOG_TYPE_FEDERATED => {

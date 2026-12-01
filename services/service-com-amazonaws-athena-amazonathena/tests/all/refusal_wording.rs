@@ -208,13 +208,13 @@ async fn an_empty_parameters_map_is_refused_as_empty_and_a_lacking_one_by_its_ke
             "HIVE with only the optional sdk version",
             DATA_CATALOG_TYPE_HIVE,
             json!({ "sdk-version": "1.0" }),
-            format!("Parameters for a {DATA_CATALOG_TYPE_HIVE} data catalog must "),
+            "Hive catalog parameter metadata-function is required, ".to_string(),
         ),
         (
             "GLUE without its catalog id",
             DATA_CATALOG_TYPE_GLUE,
             json!({ "sdk-version": "1.0" }),
-            format!("Parameters for a {DATA_CATALOG_TYPE_GLUE} data catalog must "),
+            "Glue catalog parameter catalog-id is required, ".to_string(),
         ),
         (
             "FEDERATED with neither connection parameter",

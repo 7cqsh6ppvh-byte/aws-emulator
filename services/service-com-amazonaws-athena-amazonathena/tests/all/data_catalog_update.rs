@@ -561,7 +561,7 @@ async fn an_update_whose_parameters_do_not_describe_the_stated_type_is_refused()
                 "Type": DATA_CATALOG_TYPE_GLUE,
                 "Parameters": { "function": lambda_arn("composite") },
             }),
-            expected: "Parameters for a GLUE data catalog must contain catalog-id."
+            expected: "Glue catalog parameter catalog-id is required, but not set."
                 .to_string(),
         },
         RefusalCase {
