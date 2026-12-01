@@ -49,6 +49,18 @@ pub const CONFIG_CHANGE_PENDING: &str = "Pending";
 /// change as a whole.
 pub const CHANGE_STATUS_PENDING: &str = "PENDING";
 
+/// `ConfigChangeStatus`'s `Initializing` (one of
+/// `crate::ops::types::CONFIG_CHANGE_STATUS_VALUES`): the service has BEGUN taking the
+/// change up, rather than merely having accepted it.
+///
+/// It is the status the answer to the call that STARTED a domain's provisioning reports for
+/// the change establishing that domain: by the time that call answers, the service has begun
+/// initializing the cluster the configuration will be applied to. A later read of the same
+/// still-provisioning domain finds the change accepted and waiting for that cluster, which is
+/// [`CONFIG_CHANGE_PENDING`] (recorded behaviour — the model states which values exist, not
+/// which of them a call reports).
+pub const CONFIG_CHANGE_INITIALIZING: &str = "Initializing";
+
 // ---------------------------------------------------------------------------
 // The configuration the service provisions a domain with
 //
@@ -466,6 +478,37 @@ pub fn reported_status(domain: &Domain) -> DomainStatus {
     status.change_progress_details = reported_change_progress_details(domain);
     status.modifying_properties = Some(reported_modifying_properties(domain));
     status.service_software_options = Some(reported_service_software(domain));
+    status
+}
+
+/// This domain as the `DomainStatus` the call that STARTED its provisioning answers with —
+/// what `CreateDomain` reports, for the domain it minted and for a repeat create that
+/// resolved to a domain already being provisioned.
+///
+/// The same projection every reader of the domain gets ([`reported_status`]), save for the
+/// status of the change that is establishing the domain: the service has begun INITIALIZING
+/// the cluster by the time this call answers ([`CONFIG_CHANGE_INITIALIZING`]), while a later
+/// read of the same domain finds that change accepted and waiting for the cluster
+/// ([`CONFIG_CHANGE_PENDING`]). A create that resolved to a domain with nothing in flight
+/// reports the change exactly as a read does.
+///
+/// `CreateDomain` is the only call that reports such a change, which is why it is the only
+/// caller: the distinction is between the two statuses a change AWAITING a cluster is
+/// reported in ([`awaits_provisioning`]), and a create is the only call that can start one —
+/// a change on a cluster that is already up is `ApplyingChanges` to its own answer and to
+/// every read alike ([`ConfigChange::config_change_status`]), and an `UpdateDomainConfig` of
+/// a domain whose cluster is NOT up is refused for the work already in flight rather than
+/// answered.
+pub fn accepted_status(domain: &Domain) -> DomainStatus {
+    let mut status = reported_status(domain);
+    let awaits = domain
+        .latest_change()
+        .is_some_and(|change| awaits_provisioning(domain, change));
+    if awaits {
+        if let Some(details) = status.change_progress_details.as_mut() {
+            details.config_change_status = Some(CONFIG_CHANGE_INITIALIZING.to_string());
+        }
+    }
     status
 }
 

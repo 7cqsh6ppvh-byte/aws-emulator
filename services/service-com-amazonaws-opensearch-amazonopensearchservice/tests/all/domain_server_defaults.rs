@@ -522,11 +522,13 @@ async fn a_change_waits_while_the_cluster_is_provisioned_and_then_applies() {
 
     // A configuration cannot be applied to a cluster that does not exist yet, so the
     // change the create starts WAITS, and says so through every descriptor of the
-    // domain.
+    // domain. The answer to the CALL that started it reports the service taking the change
+    // up rather than waiting on it.
     assert_eq!(
         status["ChangeProgressDetails"]["ConfigChangeStatus"].as_str(),
-        Some("Pending"),
-        "case CreateDomain({name:?}): the change a create starts waits for the cluster, got {:?}",
+        Some("Initializing"),
+        "case CreateDomain({name:?}): the call that starts the change reports the service \
+         taking it up, got {:?}",
         status["ChangeProgressDetails"]
     );
     let config = configured(&emulator, name).await;

@@ -683,7 +683,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .settled_mut(&name, now)
                 .ok_or_else(crate::state::state_unavailable)?;
             return Ok(CreateDomainOutput {
-                domain_status: Some(crate::service::domain_configuration::reported_status(held)),
+                domain_status: Some(crate::service::domain_configuration::accepted_status(held)),
             });
         }
 
@@ -1036,7 +1036,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .domains
             .get(&name)
             .ok_or_else(crate::state::state_unavailable)?;
-        let domain_status = crate::service::domain_configuration::reported_status(stored);
+        let domain_status = crate::service::domain_configuration::accepted_status(stored);
         // A domain encrypted at rest uses its key through the create's whole life and long
         // after it: its storage is encrypted under a data key the service asks the key for,
         // so the service takes the permission it needs on that key — the grant KMS reports
@@ -1080,13 +1080,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ADDRESS this domain's data plane is published at: a listener of its own, opened
         // here — with this store released, as the two steps above are — so the address a
         // client is handed is one it can dial as the HOST `DomainStatus$Endpoint` is
-        // ([`crate::state::domain_plane`]). AWAITED rather than spawned, because the clock
-        // owes this domain's provisioning from the instant this call answers
-        // ([`crate::state::DOMAIN_PROVISIONING`]): the very next call reports the domain
-        // provisioned, so the address it publishes has to be the listener's by then, and
-        // readiness and a dialable address become observable at the same instant. The open
-        // itself needs no store, and nothing is published on an engine that vends no listener
-        // or cannot bind — the domain then keeps the prefixed path-style address.
+        // ([`crate::state::domain_plane`]). AWAITED rather than spawned, because a client is
+        // handed the address the moment the provisioning the clock owes this domain falls due
+        // ([`crate::state::DOMAIN_PROVISIONING`]): the reader that first publishes it has to
+        // find the listener already open, so an address a caller reads is one that answers. The
+        // open itself needs no store, and nothing is published on an engine that vends no
+        // listener or cannot bind — the domain then keeps the prefixed path-style address.
         crate::state::domain_plane::publish(
             ::std::sync::Arc::clone(&self.engine),
             &state,

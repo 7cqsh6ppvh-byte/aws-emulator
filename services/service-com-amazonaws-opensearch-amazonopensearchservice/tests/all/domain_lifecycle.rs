@@ -1001,13 +1001,13 @@ pub(crate) fn hold_work(emulator: &Emulator, name: &str, span: Duration) {
 /// address published, no node to report — is observable to the reads a case takes next, and
 /// lands on the clock while the case waits for it ([`settled_domain`], [`poll_until`]).
 ///
-/// The clock owes the provisioning a create starts from the instant that create ANSWERS
-/// (`crate::state::DOMAIN_PROVISIONING`): that answer is where a client observes the state
-/// the service minted, and the client's next call reads the provisioned domain — which is
-/// what keeps a client's chain of readiness waits affordable. A case about the in-flight
-/// state itself therefore puts the record into it, the way [`super::domain_activity_gates`]
-/// holds every other kind of work on a domain in flight, instead of racing the call that
-/// would settle it.
+/// The provisioning a create starts is owed its outcome a span after that create
+/// (`crate::state::DOMAIN_PROVISIONING`), so that state IS reachable from a call taken
+/// straight after it — which [`super::provisioning_is_observable_after_a_create`] is the axis
+/// of. A case that only needs the record to REST in that state while it takes a series of
+/// reads re-arms the span here, the way [`super::domain_activity_gates`] holds every other
+/// kind of work on a domain in flight, so its outcome cannot depend on how fast the host
+/// runs.
 pub(crate) fn provisioning_in_flight(emulator: &Emulator, name: &str) {
     hold_work(
         emulator,

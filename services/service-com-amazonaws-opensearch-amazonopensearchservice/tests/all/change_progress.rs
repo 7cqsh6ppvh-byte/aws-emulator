@@ -76,7 +76,10 @@ pub(crate) async fn progress_status(
 }
 
 /// The string members of a list member of a response body.
-fn string_list(body: &Value, member: &str, case: &str) -> Vec<String> {
+///
+/// Raised so a sibling suite reading the same lists reaches it here rather than growing a
+/// second copy ([`crate::provisioning_is_observable_after_a_create`]).
+pub(crate) fn string_list(body: &Value, member: &str, case: &str) -> Vec<String> {
     body[member]
         .as_array()
         .unwrap_or_else(|| panic!("case {case}: expected a list {member}, got {body:?}"))

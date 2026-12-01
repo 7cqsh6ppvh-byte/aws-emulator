@@ -1,33 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What a client that WAITS for a domain it just created observes, driven over the real wire
-//! path: a `restJson1` request through the multi-service router into the mounted service, so
-//! what is asserted is what a polling client sees.
+//! What a client that WAITS for a domain it just created observes on each call it takes,
+//! driven over the real wire path: a `restJson1` request through the multi-service router into
+//! the mounted service, so what is asserted is what a polling client sees.
 //!
 //! ONE rule:
 //!
-//! > the provisioning a `CreateDomain` starts is owed its outcome from the instant that call
-//! > answers — the create's own answer is where the transient status it rests in is published
-//! > (`Created` with `Processing` and the `Creating` processing status) — so the caller's NEXT
-//! > call already reports the provisioned domain, on every reader of it, and every call a
-//! > provisioned domain gates is served from that same call onwards. A client's readiness wait
-//! > therefore costs it one round trip rather than one of its own poll intervals, which is
-//! > what makes a CHAIN of such waits (a domain, then a package on it, then the association,
-//! > then an endpoint for it) affordable to a client whose deadline is in the tens of seconds.
+//! > a domain this control plane answers in a non-terminal status rests in that status until
+//! > the span the clock owes its provisioning has passed, so the call a client takes NEXT
+//! > still reports the domain being created — `Processing` with the `Creating` status and no
+//! > address published, on the single reader and on the batch one — and the first call past
+//! > that span reports the provisioned domain, on every reader of it and on every later read.
 //!
-//! Work on a domain that already EXISTS is the other side of the rule and keeps its own
-//! window: a client that changes a domain it already holds is told the change is in flight and
-//! comes back for it, which the last case here pins by asserting that an update's change is
-//! still in flight on the call after it — the window itself, and the states it keeps
-//! observable, being [`super::successive_domain_transitions`]' and
-//! [`super::domain_activity_gates`]' axis.
+//! Work on a domain that already EXISTS is the same rule on its own window: a client that
+//! changes a domain it already holds is told the change is in flight and comes back for it,
+//! which the last case here pins by asserting that an update's change is still in flight on
+//! the call after it — the window itself, and the states it keeps observable, being
+//! [`super::successive_domain_transitions`]' and [`super::domain_activity_gates`]' axis.
+//! WHAT a domain being provisioned answers each reader of it while it rests there is
+//! [`super::provisioning_is_observable_after_a_create`]'s.
 //!
 //! The rows span what the rule generalises over — what the create CARRIES: nothing at all,
 //! every option container the baseline sends, a cluster of several nodes with dedicated
 //! masters, a domain placed in a VPC, and a legacy Elasticsearch engine — because the span the
 //! clock owes a create is a property of the create and not of the configuration it names.
-//! Nothing here sleeps, polls or looks at the clock: each case takes exactly the ONE look a
-//! client's first poll would take, so the assertions hold on a fast host and on a loaded one.
+//! Nothing here sleeps for a span or asserts on how long one took: the look taken after the
+//! create is the ONE look a client's first poll would take, inside the span the service
+//! itself records for a domain's provisioning (`DOMAIN_PROVISIONING`, seconds) — which is
+//! what a create and one read per reader have to land inside for the first case to hold —
+//! and the wait for the provisioned domain polls the CONDITION
+//! ([`super::domain_lifecycle::settled_domain`]) until it holds, so no assertion depends on
+//! how long the host took to get there.
 //!
 //! The harness comes from [`super::domain_lifecycle`] and the node census from
 //! [`super::domain_nodes`]; this suite adds no second copy of either.
@@ -38,7 +41,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     PROCESSING_STATUS_CREATING, PROCESSING_STATUS_MODIFYING,
 };
 
-use super::domain_lifecycle::{baseline_create, string_member, Emulator, PREFIX};
+use super::domain_lifecycle::{baseline_create, settled_domain, string_member, Emulator, PREFIX};
 use super::domain_nodes::describe_nodes;
 
 /// One create a client makes: the name a failure reports it by, the domain it mints and the
@@ -166,6 +169,17 @@ async fn batched(emulator: &Emulator, domain: &str, case: &str) -> Readiness {
     readiness(&answer.body["DomainStatusList"][0])
 }
 
+/// The readiness a domain still being provisioned reports: created, work in flight, the
+/// `Creating` status and no address published — what a client's wait is told to come back for.
+fn provisioning() -> Readiness {
+    Readiness {
+        created: Some(true),
+        processing: Some(true),
+        processing_status: Some(PROCESSING_STATUS_CREATING.to_string()),
+        endpoint_published: false,
+    }
+}
+
 /// The readiness a provisioned domain reports: created, nothing in flight, `Active`, and an
 /// address published — what a client's wait converges on.
 fn provisioned() -> Readiness {
@@ -177,11 +191,12 @@ fn provisioned() -> Readiness {
     }
 }
 
-/// RULE: the create answers the status its provisioning rests in, and the caller's NEXT call
-/// already reports the provisioned domain — on the single reader and on the batch one, and on
-/// every later read.
+/// RULE: the create answers the status its provisioning rests in, the call a client takes next
+/// reports that same provisioning still in flight, and the domain reports itself provisioned
+/// once the span the clock owes it has passed — on the single reader and on the batch one, and
+/// on every later read.
 #[tokio::test]
-async fn the_call_after_a_create_reports_the_provisioned_domain() {
+async fn a_create_rests_in_its_provisioning_until_the_clock_owes_the_cluster() {
     let emulator = Emulator::new();
 
     for row in rows() {
@@ -200,8 +215,26 @@ async fn the_call_after_a_create_reports_the_provisioned_domain() {
             "case {case}: the create answers the status its provisioning rests in, got {created:?}"
         );
 
-        // The ONE look a client's first poll takes already reports the provisioned domain,
-        // whichever reader takes it — no second poll, and nothing waited out.
+        // The ONE look a client's first poll takes still reports the provisioning in flight,
+        // whichever reader takes it: the span the clock owes it has not passed, so the
+        // client is told to come back — and no address is published for a cluster that is
+        // not up.
+        for (reader, read) in [
+            ("DescribeDomain", described(&emulator, row.domain, case).await),
+            ("DescribeDomains", batched(&emulator, row.domain, case).await),
+        ] {
+            assert_eq!(
+                read,
+                provisioning(),
+                "case {case} ({reader}): the call after the create reports the provisioning \
+                 still in flight, got {read:?}"
+            );
+        }
+
+        // The CONDITION a client waits for, polled until it holds rather than waited out.
+        settled_domain(&emulator, row.domain).await;
+
+        // Once it holds, every reader reports the provisioned domain...
         for (reader, read) in [
             ("DescribeDomain", described(&emulator, row.domain, case).await),
             ("DescribeDomains", batched(&emulator, row.domain, case).await),
@@ -209,12 +242,12 @@ async fn the_call_after_a_create_reports_the_provisioned_domain() {
             assert_eq!(
                 read,
                 provisioned(),
-                "case {case} ({reader}): the call after the create reports the provisioned \
-                 domain, got {read:?}"
+                "case {case} ({reader}): the call past the span reports the provisioned domain, \
+                 got {read:?}"
             );
         }
 
-        // And it stays provisioned: a later read reports the same domain.
+        // ... and it stays provisioned: a later read reports the same domain.
         let again = described(&emulator, row.domain, case).await;
         assert_eq!(
             again,
@@ -222,14 +255,14 @@ async fn the_call_after_a_create_reports_the_provisioned_domain() {
             "case {case}: a later read reports the same provisioned domain, got {again:?}"
         );
 
-        // The change the create was applying has landed with it, and every option it set is
-        // live rather than being applied.
+        // The change the create was applying has landed with the provisioning, and every
+        // option it set is live rather than being applied.
         let config = emulator.describe_config(row.domain).await;
         let config = &config.body["DomainConfig"];
         assert_eq!(
             config["ChangeProgressDetails"]["ConfigChangeStatus"].as_str(),
             Some(CONFIG_CHANGE_COMPLETED),
-            "case {case}: the change the create started has landed with it, got {:?}",
+            "case {case}: the change the create started lands with the provisioning, got {:?}",
             config["ChangeProgressDetails"]
         );
         assert_eq!(
@@ -241,25 +274,27 @@ async fn the_call_after_a_create_reports_the_provisioned_domain() {
     }
 }
 
-/// RULE, continued: every call a provisioned domain gates is served from the call after the
-/// create — the node census it has nodes for, the health of a running cluster, and a further
-/// change, which a domain with work in flight refuses — while the change THAT call starts is
-/// in flight on the call after it, because work on a domain that already exists keeps its own
-/// window.
+/// RULE, continued: every call a provisioned domain gates is served once a client's wait has
+/// converged — the node census it has nodes for, the health of a running cluster, and a
+/// further change, which a domain with work in flight refuses — while the change THAT call
+/// starts is in flight on the call after it, because work on a domain that already exists is
+/// owed the same window.
 #[tokio::test]
-async fn the_calls_a_provisioned_domain_gates_are_served_on_the_call_after_the_create() {
+async fn the_calls_a_provisioned_domain_gates_are_served_once_the_wait_converges() {
     let emulator = Emulator::new();
 
     for row in rows() {
         let case = row.case;
         created(&emulator, &row).await;
+        // The condition those calls are gated on, polled for rather than waited out.
+        settled_domain(&emulator, row.domain).await;
 
         // The nodes exist, so the census is served rather than refused for a cluster that is
         // not up — what it REPORTS is [`super::domain_nodes`]' own axis.
         let nodes = describe_nodes(&emulator, row.domain).await;
         assert_eq!(
             nodes.status, 200,
-            "case {case}: expected the node census to be served on the call after the create, \
+            "case {case}: expected the node census to be served once the wait converged, \
              got {} with {:?}",
             nodes.status, nodes.body
         );
@@ -312,7 +347,7 @@ async fn the_calls_a_provisioned_domain_gates_are_served_on_the_call_after_the_c
             .await;
         assert_eq!(
             updated.status, 200,
-            "case {case}: expected the call after the create to be served a further change, got \
+            "case {case}: expected the settled domain to be served a further change, got \
              {} with {:?}",
             updated.status, updated.body
         );

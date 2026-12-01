@@ -53,9 +53,16 @@ use crate::successive_domain_transitions::{single_node_create, INSTANCE_TYPE};
 /// did NOT land — a validation failure, a change waiting on its caller and a cancelled one —
 /// are off this progression and are deliberately not ranked here, so a case that observed
 /// one of them fails rather than being silently ranked.
+///
+/// The ORDER is the service's, not the enum's listing, and it is recorded behaviour rather
+/// than a choice: in the recorded client session this emulator is held to, the answer to the
+/// call that starts a change reports the service taking that change up (`Initializing`) and
+/// the next read of the same still-provisioning domain reports it waiting for the cluster it
+/// will be applied to (`Pending`) — so a change is initialized before it is pending, and a
+/// later reader must not "correct" this back to the enum's own listing.
 const APPLYING_PROGRESSION: [&str; 5] = [
-    "Pending",
     "Initializing",
+    "Pending",
     "Validating",
     "ApplyingChanges",
     "Completed",

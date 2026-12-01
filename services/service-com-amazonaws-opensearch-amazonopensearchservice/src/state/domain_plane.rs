@@ -101,10 +101,11 @@ impl std::fmt::Debug for DomainPlane {
 /// at.
 ///
 /// Called by the create that stored the domain, after the store's lock is released and BEFORE
-/// it answers: the clock owes that domain's provisioning from the instant the create answers
-/// ([`super::DOMAIN_PROVISIONING`]), so the next call already reports the domain provisioned
-/// and the address it reports then has to be this listener's — readiness and a dialable
-/// address become observable at the same instant. The bind therefore happens with no store
+/// it answers: the address a reader publishes for a domain has to be this listener's, so the
+/// listener exists from the instant the domain does. The descriptors withhold it until the
+/// cluster behind it is up ([`super::Domain::cluster_exists`]), which is when the provisioning
+/// the clock owes the domain falls due ([`super::DOMAIN_PROVISIONING`]) — so an address a
+/// caller reads is one that already answers. The bind therefore happens with no store
 /// held rather than on a task of its own.
 ///
 /// IDEMPOTENT, and checked BEFORE a socket is bound: a domain already published at an address

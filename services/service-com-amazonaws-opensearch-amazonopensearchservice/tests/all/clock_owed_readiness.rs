@@ -12,15 +12,14 @@
 //! > the resource, and stays observable on every later read, while a caller acting inside
 //! > that span still observes the transient status.
 //!
-//! Each kind's span is the service's own. For the DOMAIN it is the instant the create
-//! answers (`DOMAIN_PROVISIONING`): the transient status such a domain rests in is published
-//! by the create itself, and the caller's next call already reports the provisioned domain,
-//! because a client waiting for a domain goes on to wait for everything it creates ON it and
-//! cannot pay one of its own poll intervals per wait. A case about the state a domain being
-//! provisioned rests in holds the record in it
-//! (`super::domain_lifecycle::provisioning_in_flight`), which is
-//! [`super::domain_activity_gates`]' and [`super::domain_endpoint_publication`]'s axis rather
-//! than this one's.
+//! Each kind's span is the service's own, read off the crate's constant rather than spelled
+//! here. For the DOMAIN it is `DOMAIN_PROVISIONING`, the window the provisioning a create
+//! starts rests in before the clock owes it a cluster — which is why a read taken after the
+//! create still reports the `Creating` status the create answered with. WHAT such a domain
+//! answers while it rests there, on every reader of it, is
+//! [`super::provisioning_is_observable_after_a_create`]' axis;
+//! [`super::domain_activity_gates`]' and [`super::domain_endpoint_publication`]' is the state
+//! itself, held in place (`super::domain_lifecycle::provisioning_in_flight`).
 //!
 //! The rows span the kinds, not one recorded call: the DOMAIN itself
 //! (`DomainStatus$Created`/`Processing`/`DomainProcessingStatus`), a PACKAGE
@@ -277,9 +276,23 @@ async fn every_minted_resource_reaches_the_status_the_clock_owes_it() {
         "case {}: the create answers the transient status, expected {:?}, got {answered:?}",
         kind.case, kind.transient
     );
-    // The create's own answer is where the transient status of a domain's provisioning is
-    // published, and the clock owes the outcome from that instant: the read a client takes
-    // next already reports the terminal status, and every later read reports it too.
+    // A read taken inside the span reports the transient status the create answered with:
+    // the provisioning is not owed its outcome yet, so a client polling for the domain is
+    // told to come back for it.
+    let inside = domain_status(&emulator, domain).await;
+    assert_eq!(
+        inside.as_deref(),
+        Some(kind.transient),
+        "case {}: a read inside the span reports the transient status, got {inside:?}",
+        kind.case
+    );
+
+    // The CONDITION the clock owes, looked for again until it holds rather than waited out.
+    poll_until(kind.case, || async {
+        domain_status(&emulator, domain).await.as_deref() == Some(kind.terminal)
+    })
+    .await;
+
     for probe in 1..=2 {
         let settled = domain_status(&emulator, domain).await;
         assert_eq!(

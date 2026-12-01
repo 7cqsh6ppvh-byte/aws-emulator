@@ -43,7 +43,10 @@ use super::domain_lifecycle::{
 const REGION: &str = "us-east-1";
 
 /// `GET /2021-01-01/opensearch/domain/{DomainName}/health`.
-async fn health(emulator: &Emulator, name: &str) -> Answer {
+///
+/// Raised so a sibling suite that reads a domain's health reaches the URI shape here rather
+/// than restating it ([`crate::provisioning_is_observable_after_a_create`]).
+pub(crate) async fn health(emulator: &Emulator, name: &str) -> Answer {
     emulator
         .call("GET", &format!("{PREFIX}/opensearch/domain/{name}/health"), None)
         .await

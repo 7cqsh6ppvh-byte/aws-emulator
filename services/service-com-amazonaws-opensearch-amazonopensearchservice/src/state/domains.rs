@@ -462,8 +462,8 @@ impl Domain {
     /// configuration at all.
     ///
     /// Which span the work is owed is [`domain_status_work_span`]'s to state: the
-    /// provisioning a create starts is owed from the instant that call answers, and work on
-    /// a domain that already exists is owed its own window.
+    /// provisioning a create starts is owed its own window, and so is work on a domain that
+    /// already exists.
     pub fn begin_change(&mut self, status: &str, properties: &[&str], now: SystemTime) {
         let mut properties: Vec<String> =
             properties.iter().map(|option| option.to_string()).collect();
