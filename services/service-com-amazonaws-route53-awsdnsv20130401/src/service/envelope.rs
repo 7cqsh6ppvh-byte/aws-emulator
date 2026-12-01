@@ -37,6 +37,18 @@
 //! router renders OUTSIDE it — a request that names no modelled operation, a
 //! transport-level failure, and a refusal the router makes before any operation runs —
 //! reach [`Route53Definition`], which wraps the generated definition's own renderers.
+//!
+//! Two things are finished on every response, together ([`finished`]): the envelope's
+//! `RequestId` above, and the MEDIA TYPE the document is announced under — Route 53 answers
+//! XML under `text/xml`, where the framework's renderers stamp the type the protocol trait
+//! implies ([`STATED_MEDIA_TYPE`], the shared pair that owns that rule). A client of an
+//! XML-protocol service reads the error code out of the body it is handed, so the label and
+//! the document travel together or neither is usable.
+//!
+//! The definition also wraps the generated entry in the shared restatement of an
+//! AUTHENTICATION refusal ([`super::authentication_refusal`]), so a refusal the emulator's
+//! one authentication layer made is answered with the class this endpoint names for it,
+//! inside this same envelope.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_types::body::SdkBody;
@@ -47,6 +59,16 @@ use smithy_server_runtime::{
 
 /// The envelope element the request-correlation id sits beside `Error` in.
 const REQUEST_ID_ELEMENT: &str = "RequestId";
+
+/// The media type this service announces its XML documents under, against the one the
+/// framework's `restXml` renderers stamp: Route 53's recorded answers carry `text/xml`, where
+/// those renderers label a document with the generic XML type the protocol trait implies.
+///
+/// Stated as the shared pair ([`::service_common::response_media_type`], which owns the rule
+/// and the whole-value comparison that leaves a label its producer chose alone), so a
+/// response labelled anything else — a payload's own type, or no type at all — is untouched.
+const STATED_MEDIA_TYPE: ::service_common::response_media_type::ResponseMediaType =
+    ::service_common::response_media_type::ResponseMediaType::new("application/xml", "text/xml");
 
 /// The envelope root, whose close is where a missing [`REQUEST_ID_ELEMENT`] is added.
 const ERROR_RESPONSE_OPEN: &str = "<ErrorResponse";
@@ -86,11 +108,21 @@ fn request_id_insertion(resp: &RtResponse) -> Option<String> {
 /// A response that is not a restXml error envelope, or one that already names the
 /// request, is handed back untouched — so this is applied to EVERY response without
 /// having to know which ones are errors.
-pub fn with_request_id(resp: RtResponse) -> RtResponse {
+fn with_request_id(resp: RtResponse) -> RtResponse {
     match request_id_insertion(&resp) {
         Some(body) => with_body(resp, body),
         None => resp,
     }
+}
+
+/// Every response this service answers, finished: its error envelope names the request it
+/// answers, and its document is announced under the media type this service answers XML
+/// under ([`STATED_MEDIA_TYPE`]).
+///
+/// The ONE exit this crate's seams hand a rendered response to, so a document and its media
+/// type can never come from two different layers.
+pub fn finished(resp: RtResponse) -> RtResponse {
+    STATED_MEDIA_TYPE.announce(with_request_id(resp))
 }
 
 /// `resp` carrying `body` instead of the document the renderer wrote, with the framing it
@@ -120,15 +152,26 @@ pub fn with_body(mut resp: RtResponse, body: String) -> RtResponse {
 /// Identity, the protocol and the routing table come from the generated
 /// [`crate::ServiceDefinition`] untouched — nothing model-derived is restated here.
 pub struct Route53Definition<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition<
+        crate::ServiceDefinition<Eng>,
+    >,
 }
 
 impl<Eng: Send + Sync + 'static> Route53Definition<Eng> {
     /// Build the definition from the shared engine, which the generated entry threads
     /// into every operation.
+    ///
+    /// The generated entry sits behind the shared wrapper that restates a refusal the
+    /// emulator's authentication layer made in THIS endpoint's vocabulary (see
+    /// [`super::authentication_refusal`]): the layer reports one structural refusal for every
+    /// way a credential can fail, and the three classes AWS splits it into are what a client
+    /// branches on.
     pub fn new(engine: ::std::sync::Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: ::service_common::authentication_refusal::AuthenticationRefusalDefinition::new(
+                crate::ServiceDefinition::new(engine),
+                super::authentication_refusal::STATED,
+            ),
         }
     }
 
@@ -158,7 +201,7 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<E
     }
 
     fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
-        with_request_id(self.entry.routing_error_response(req))
+        finished(self.entry.routing_error_response(req))
     }
 
     fn framework_error_response(
@@ -166,7 +209,7 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<E
         error: aws_smithy_schema_server::ProtocolError,
         req: &RtRequest,
     ) -> RtResponse {
-        with_request_id(self.entry.framework_error_response(error, req))
+        finished(self.entry.framework_error_response(error, req))
     }
 
     fn refusal_response(
@@ -175,7 +218,7 @@ impl<Eng: Send + Sync + 'static> ErasedServiceDefinition for Route53Definition<E
         chosen: Option<smithy_server_runtime::Refused>,
         req: &RtRequest,
     ) -> RtResponse {
-        with_request_id(ErasedServiceDefinition::refusal_response(
+        finished(ErasedServiceDefinition::refusal_response(
             &self.entry,
             error,
             chosen,
@@ -231,7 +274,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             // operation never reaches here: the service claims only the ones its routing
             // table resolves.
             let Some(op) = modelled_operation(svc, req) else {
-                return with_request_id(svc.definition().routing_error_response(req));
+                return finished(svc.definition().routing_error_response(req));
             };
             // The request SCHEMA is checked before the request is read, exactly as
             // the service checks it while parsing the body: an element whose
@@ -249,7 +292,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for ErrorEnvelope<Eng> {
             // The success document of the single-zone read carries the zone's
             // deletion-protection posture, which the serializer cannot write (see
             // `deletion_protection`); every other response passes through untouched.
-            with_request_id(crate::service::deletion_protection::reported(
+            finished(crate::service::deletion_protection::reported(
                 &self.engine,
                 req,
                 crate::service::tag_resource_id::serving(req, op.run(svc, req, ctx)).await,
@@ -278,6 +321,51 @@ mod tests {
     fn request_id(body: &str) -> Option<&str> {
         let after_open = body.split_once("<RequestId>")?.1;
         Some(after_open.split_once("</RequestId>")?.0)
+    }
+
+    /// A document the framework's renderers labelled with the protocol-implied XML type is
+    /// announced under the media type this service answers XML under, and every other label
+    /// is left as the layer that chose it wrote it.
+    ///
+    /// The rows differ along what the rule generalises over: the label (the renderers' own,
+    /// the announced one already, a payload's own type, none at all) and the status, which the
+    /// label does not depend on.
+    #[test]
+    fn a_document_the_renderers_labelled_is_announced_under_the_media_type_this_service_answers()
+    {
+        // (case, the label the response arrives with, the label it leaves with)
+        let rows: [(&str, Option<&str>, Option<&str>); 4] = [
+            (
+                "the renderers' protocol-implied XML type",
+                Some(STATED_MEDIA_TYPE.implied()),
+                Some(STATED_MEDIA_TYPE.announced()),
+            ),
+            (
+                "the announced type already",
+                Some(STATED_MEDIA_TYPE.announced()),
+                Some(STATED_MEDIA_TYPE.announced()),
+            ),
+            (
+                "a type an operation chose",
+                Some("application/octet-stream"),
+                Some("application/octet-stream"),
+            ),
+            ("no label at all", None, None),
+        ];
+        for (case, labelled, expected) in rows {
+            for status in [200u16, 403, 404] {
+                let mut resp = response(status, "<ErrorResponse><Error/></ErrorResponse>");
+                if let Some(labelled) = labelled {
+                    resp.headers_mut().insert("content-type", labelled);
+                }
+                let answered = finished(resp);
+                let actual = answered.headers().get("content-type");
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?} at {status}: expected {expected:?}, got {actual:?}"
+                );
+            }
+        }
     }
 
     /// An error envelope with no `RequestId` gets one, as the LAST child of the

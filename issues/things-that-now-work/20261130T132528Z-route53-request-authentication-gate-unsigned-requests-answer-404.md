@@ -75,3 +75,60 @@ No open issue covers this: the corpus's other unsigned/presigned envelope findin
 3. Cause 2: replay step task#4 of the same fixture — GET /2013-04-01/hostedzone/{HostedZoneId}/rrset with no credentials — and check the same three things (status 403, text/xml, the identical ErrorResponse body).
 4. Cause 3: replay step task#8 of the same fixture — the request variant that presents its SigV4 credentials other than in a plain ASCII Authorization header (query-string/presigned, or a request carrying ISO-8859-1 header bytes). AWS: 200 with the full GetHostedZoneResponse for the zone. Emulator: 403 with no response body. Compare against steps task#5/task#9/task#10 of the same fixture, which the emulator does serve, to isolate which credential presentation the gate rejects.
 5. All three steps must replay with the recorded status, content type and body before this issue is closed.
+
+## Resolution, and what is NOT fixed
+
+FIXED — causes 1 and 2, the credential-less half of the gate, on the rule that a REST
+endpoint attributes a request to its service from the request's own method and URI before
+anything about a credential is read, and then answers a caller its authentication layer
+refused in ITS OWN error envelope with the class AWS's SigV4 front door names for that
+failure:
+
+* `src/service.rs::can_handle` claims a request that names no service at all when this
+  model binds a route for its method and URI — the shared rule
+  `service_common::anonymous_route_claim::claims_unattributed_modeled_route`, read off the
+  generated routing table the router itself dispatches through (`src/service/endpoint_claim.rs`
+  carries why this endpoint takes that form). Claiming opens no surface: the router still
+  authenticates the request it selected, so what changes is which envelope answers it.
+* `src/service/authentication_refusal.rs` names the three codes this endpoint answers the
+  authentication failures with (`MissingAuthenticationToken`, `InvalidClientTokenId`,
+  `SignatureDoesNotMatch`), handed to the shared
+  `service_common::authentication_refusal::AuthenticationRefusalDefinition`, which owns the
+  rule and AWS's fixed sentence for each class; `src/service/envelope.rs` renders it in this
+  service's `<ErrorResponse>` with the envelope's `RequestId`, announced under the media type
+  Route 53 answers XML under (`text/xml`, through
+  `service_common::response_media_type::ResponseMediaType`).
+* Driven over a table in `tests/all/front_door_authentication.rs` with request authentication
+  ON: a zone read, its `rrset` sub-resource, two collection reads, another resource family and
+  a create, on this service's endpoint host and on the emulator's own address, against what
+  the request presented (nothing, another `Authorization` scheme, a key never issued, the
+  account's key under the wrong secret, and the account's own credential in both SigV4
+  presentations, which are served).
+
+Wire keys `route53|ListResourceRecordSets|4xx->4xx|{status,$headers.content-type,$.ErrorResponse}`
+replay clean; the three `route53|GetHostedZone|4xx->4xx|...` keys no longer fail and the unit
+now diverges later, on `$.GetHostedZoneResponse.HostedZone.Features.*`, which is
+20261130T132528Z-route53-gethostedzone-response-projection-diverges-deletion-protection-member.md
+(its cause 3 names steps task#5/#9/#10 of this very fixture) and not this issue's. The media
+type is announced on EVERY XML document this service answers, success documents included,
+because that is this service's wire for all of them rather than a property of the error
+envelope; no success-path content-type key moved in the replay.
+
+NOT FIXED — cause 3 (step task#8, the ISO-8859-1-header variant), left exactly as it was and
+blocked by the read-only core. `vendor/server/src/request_authentication.rs::header_values`
+(lines 388-391, `values.filter_map(move |value| Some((name, value.to_str().ok()?)))`) DROPS
+from the canonical request every header named in the request's `SignedHeaders` whose value
+`http::HeaderValue::to_str` will not yield — and `to_str` yields a `&str` only for visible
+ASCII — while the client signed that header and listed it, so the verifier's canonical request
+and its `SignedHeaders` differ from the client's and no request signing a non-ASCII header
+value can verify. Measured on this checkout with authentication on: the same signed
+`GET /2013-04-01/hostedzone/{Id}` is served with an ASCII-valued extra signed header and
+refused 403 `SignatureDoesNotMatch` when that header's value is `café`, both as UTF-8 and as
+ISO-8859-1 octets. No seam under `services/` can reach it: the router authenticates the
+request's parts as received between selecting the service and running the operation,
+`can_handle` and `override_operation` only READ the request, and the authenticator is
+registered by `MultiServiceRouter::new()` in the same read-only tree. Closing it needs that
+core function to present every signed header to the signer with the octets the client signed
+(HTTP header values are ISO-8859-1 octets) instead of dropping the header when `to_str` fails.
+The wire keys `route53|GetHostedZone|2xx->4xx|{status,$.GetHostedZoneResponse}` therefore
+remain open.

@@ -54,6 +54,14 @@
 
 pub mod envelope;
 
+/// The codes this endpoint names the failures of request authentication — which its model
+/// declares no shape for — handed to the shared restatement of them.
+pub mod authentication_refusal;
+
+/// Which requests this endpoint is the service of, for a request that names no service at
+/// all: the rule an AWS REST front door attributes one by.
+pub mod endpoint_claim;
+
 /// The deletion-protection posture the single-zone read reports beside the zone, which is
 /// a property of that document rather than a member of any shape the model declares.
 pub mod deletion_protection;
@@ -222,10 +230,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
+        if let Some(key) = smithy_server_runtime::resolve_route_key(parts) {
+            return key == self.entry.identity().signing_name();
         }
+        // A request that names NO service is still this endpoint's when its own method and
+        // URI are a route this model binds: a `restXml` endpoint is addressed by its HTTP
+        // route, and AWS decides which service answers a request before it reads anything
+        // about a credential (see [`endpoint_claim`]). Without this, a request carrying no
+        // credential scope reaches no service at all and is answered the router's
+        // "no such service" 404 in an envelope no client of this service can read.
+        endpoint_claim::claims_unattributed_modeled_route(parts, &self.entry)
     }
 
     fn override_operation(
@@ -302,8 +316,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
                     ))?,
                 })
             }
-            // An unauthenticated caller is not an input problem at all: keep the
-            // framework's 403 code and wording.
+            // An unauthenticated caller is not an input problem at all, and this seam
+            // cannot word it: it is handed the structural refusal alone — authentication
+            // refused the caller — and never the layer's own verdict, so WHICH failure it
+            // was is unreadable here. It is stated from that verdict in the definition
+            // instead ([`authentication_refusal`], through the shared wrapper that owns the
+            // rule), which is the one seam handed it.
             Refusal::Unauthenticated => None,
             // A refusal class this crate does not know about keeps the
             // framework's own wording (`Refusal` is `#[non_exhaustive]`).
