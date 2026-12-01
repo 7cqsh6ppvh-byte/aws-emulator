@@ -390,6 +390,19 @@ impl Stream {
         self.status == STATUS_ACTIVE
     }
 
+    /// Whether this stream persists its media at all, i.e. whether it retains data for a
+    /// non-zero number of hours.
+    ///
+    /// A stream whose retention is zero stores no fragment, so an operation that
+    /// configures work over the stream's PERSISTED media — the ones whose model declares
+    /// `NoDataRetentionException` — has nothing to operate on and is refused with that
+    /// error ("The Stream data retention in hours is equal to zero"), reported with
+    /// [`ZERO_DATA_RETENTION_MESSAGE`]. Stated once here so those operations read the
+    /// retention one way.
+    pub fn has_data_retention(&self) -> bool {
+        self.data_retention_in_hours > 0
+    }
+
     /// This record as the modeled `StreamInfo` every reader returns.
     pub fn to_stream_info(&self) -> StreamInfo {
         StreamInfo {

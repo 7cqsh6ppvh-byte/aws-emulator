@@ -232,6 +232,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The retention gate, as on every operation whose model declares
+        // `NoDataRetentionException`: an edge configuration describes how the Edge Agent
+        // records and uploads the stream's PERSISTED media, so a stream that retains
+        // nothing has nothing to configure. That is the condition the error is modeled
+        // for ("The Stream data retention in hours is equal to zero"), carrying this
+        // service's one sentence for the class.
+        if !stream.has_data_retention() {
+            return Err(
+                StartEdgeConfigurationUpdateErrorModeled::NoDataRetentionException(
+                    NoDataRetentionException {
+                        message: Some(crate::state::ZERO_DATA_RETENTION_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // "You will have to wait for the sync status to reach a terminal state such as:
         // IN_SYNC, or SYNC_FAILED, before using this API again. If you invoke this API
         // during the syncing process, a ResourceInUseException will be thrown."

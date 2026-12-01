@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // retention enabled" — a stream that persists nothing cannot store a
             // channel's media, which is the case `NoDataRetentionException` is modeled
             // for.
-            if stream.data_retention_in_hours <= 0 {
+            if !stream.has_data_retention() {
                 return Err(
                     UpdateMediaStorageConfigurationErrorModeled::NoDataRetentionException(
                         NoDataRetentionException {

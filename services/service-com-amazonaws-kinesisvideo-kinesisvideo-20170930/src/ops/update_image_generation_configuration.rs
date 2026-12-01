@@ -192,6 +192,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The retention gate, as on every operation whose model declares
+        // `NoDataRetentionException`: images are generated from the stream's PERSISTED
+        // fragments, so a stream that retains nothing has none to sample. That is the
+        // condition the error is modeled for ("The Stream data retention in hours is
+        // equal to zero"), carrying this service's one sentence for the class. The
+        // condition is the addressed stream's own retention, so it holds for the form
+        // that CLEARS the configuration too.
+        if !stream.has_data_retention() {
+            return Err(
+                UpdateImageGenerationConfigurationErrorModeled::NoDataRetentionException(
+                    NoDataRetentionException {
+                        message: Some(crate::state::ZERO_DATA_RETENTION_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The request REPLACES whatever the stream carried, and a request carrying no
         // structure clears it: "If null, the configuration will be deleted from the
         // stream" (`ImageGenerationConfiguration` docs).
