@@ -90,6 +90,7 @@ pub const OPERATIONS_WHOSE_HANDLER_ANSWERS_NOT_IMPLEMENTED: &[&str] = &[
     "RequestSpotFleet",
     "RequestSpotInstances",
     "RunInstances",
+    "UnassignPrivateIpAddresses",
 ];
 
 /// Whether `request` sets the `DryRun` flag.

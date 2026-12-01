@@ -1,15 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UnassignPrivateIpAddresses
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UnassignPrivateIpAddresses`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: takes the secondary private IPv4 addresses the request names off the named
+//! network interface, so a later `DescribeNetworkInterfaces` reports only the addresses it
+//! still holds and the subnet gets those addresses back in its `AvailableIpAddressCount`.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UnassignPrivateIpAddresses::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
+//!
+//! The exact reverse of `crate::ops::assign_private_ip_addresses`, through the one
+//! taker-off this crate has
+//! ([`crate::state::ComAmazonawsEc2Amazonec2State::unassign_secondary_private_ip`]): the
+//! entry leaves the interface record (`NetworkInterface$PrivateIpAddresses`), the address
+//! goes back to the one pool every subnet address of the account is handed out of, and an
+//! Elastic IP address that was bound to it goes back to being merely allocated.
+//!
+//! What it refuses, and why:
+//!
+//! * `InvalidNetworkInterfaceId.Malformed` (400) — the value is not a network interface id
+//!   at all, so there is nothing to look up
+//!   ([`crate::state::network_interface_id_is_well_formed`]).
+//! * `InvalidNetworkInterfaceID.NotFound` (400) — a well-formed id the account holds no
+//!   interface for.
+//! * `MissingParameter` (400) — a request that names neither addresses nor prefixes asks
+//!   for nothing to be unassigned.
+//! * `InvalidParameterValue` (400) — a value that is not an IPv4 address; the PRIMARY address
+//!   of the interface, which it cannot be left without
+//!   ([`crate::state::primary_private_ip_is_not_unassignable`]); or an address the interface
+//!   does not hold at all — one it never held, one an earlier call already took off, or one
+//!   another resource holds ([`crate::state::private_ips_not_assigned_to_interface`]). The
+//!   whole call is refused and nothing comes off the interface.
+//! * `NotImplemented` (501) — IPv4 Prefix Delegation prefixes, which no interface of this
+//!   store holds, so there is none to take off (the same answer `CreateNetworkInterface` and
+//!   `AssignPrivateIpAddresses` give those members).
 //!
 //! ## Shape of an operation
 //!
@@ -70,6 +92,12 @@ use super::types::*;
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `UnassignPrivateIpAddressesError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-ec2-amazonec2.json");
+
+/// The parameter EC2 names the addresses an unassignment acts on by: the lowerCamel spelling
+/// the ec2Query wire carries `UnassignPrivateIpAddressesRequest$PrivateIpAddresses` under
+/// (its `@xmlName`, `smithy_query(query="operation",operation="UnassignPrivateIpAddresses")`),
+/// which is how EC2's core parameter validator names a parameter.
+const PRIVATE_IP_ADDRESSES_PARAMETER: &str = "privateIpAddress";
 
 #[derive(Debug, Clone, Default)]
 pub struct UnassignPrivateIpAddressesOutput;
@@ -151,18 +179,131 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UnassignPrivateIpAddresses` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UnassignPrivateIpAddressesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UnassignPrivateIpAddresses"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        let network_interface_id = input.network_interface_id.as_str();
+
+        // A value that is not a network interface id at all is refused BEFORE the store is
+        // asked about it, the way the service orders the two: there is nothing to look up.
+        if !state::network_interface_id_is_well_formed(network_interface_id) {
+            return Err(state::invalid_network_interface_id_malformed(
+                network_interface_id,
+            ));
+        }
+
+        // "Unassigns the specified secondary private IP addresses or IPv4 Prefix Delegation
+        // prefixes" (above). A delegated prefix is a RANGE of the subnet taken out of its
+        // addresses, which this slice does not hold for IPv4 — neither
+        // `CreateNetworkInterface` nor `AssignPrivateIpAddresses` records one — so no
+        // interface this store holds has a prefix to take off, and a request that names one
+        // is refused as unwritten rather than answered as though a prefix had been removed.
+        if input
+            .ipv4_prefixes
+            .as_ref()
+            .is_some_and(|prefixes| !prefixes.is_empty())
+        {
+            return Err(Scaffolded::not_implemented(
+                "UnassignPrivateIpAddresses with IPv4 Prefix Delegation prefixes",
+            ));
+        }
+
+        // "The secondary private IP addresses to unassign from the network interface"
+        // (`PrivateIpAddresses`) is what the call acts on, and a request carrying neither
+        // those nor prefixes asks for nothing to be unassigned.
+        let named: Vec<&str> = input
+            .private_ip_addresses
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if named.is_empty() {
+            // Worded through the one site this crate states an absent parameter by, in the
+            // sentence EC2's CORE parameter validator answers for the surfaces of the
+            // original EC2 and VPC objects, which the network interface is one of
+            // ([`crate::state::missing_wire_parameter_message`]) — naming the parameter as
+            // the ec2Query wire spells it, `privateIpAddress`
+            // (`UnassignPrivateIpAddressesRequest$PrivateIpAddresses` carries that
+            // `@xmlName`).
+            return Err(state::missing_parameter(
+                state::missing_wire_parameter_message(PRIVATE_IP_ADDRESSES_PARAMETER),
+            ));
+        }
+
+        // Each value has to BE an IPv4 address, asked before the store is read: the form of
+        // a value is wrong in itself, where an address of the right form the interface does
+        // not hold is a fact about the interface. Worded in EC2's own template for a
+        // member's value — the value, the parameter as the wire spells it, and what is wrong
+        // with it. An address named twice names one address to take off, so the list is
+        // reduced to the set it describes — through a set rather than a scan of what is
+        // already there, so the work this walk does stays proportional to the list a caller
+        // sent (`PrivateIpAddressStringList` carries no `@length`) rather than to its square.
+        let mut seen: ::std::collections::BTreeSet<String> = ::std::collections::BTreeSet::new();
+        let mut wanted: Vec<String> = Vec::new();
+        for address in &named {
+            let Ok(parsed) = address.parse::<::std::net::Ipv4Addr>() else {
+                return Err(state::invalid_parameter_value(format!(
+                    "Value ({address}) for parameter {PRIVATE_IP_ADDRESSES_PARAMETER} is \
+                     invalid. This is not a valid IPv4 address."
+                )));
+            };
+            let canonical = parsed.to_string();
+            if seen.insert(canonical.clone()) {
+                wanted.push(canonical);
+            }
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        // `ctx` carries request metadata only, and nothing about a secondary private address
+        // is a fact of the Region the request was signed for: the interface is named by id.
+        let _ = ctx;
+        let mut store = state_handle.lock();
+        // The clock-owed transitions every path that reads an interface and its subnet
+        // applies, whether or not anybody called.
+        store.materialize_due_transitions();
+
+        // "The ID of the network interface" (`NetworkInterfaceId`): an id the account holds
+        // no interface for is a refusal — there is nothing to unassign from.
+        if !store.network_interfaces.contains_key(network_interface_id) {
+            return Err(state::invalid_network_interface_id_not_found(
+                network_interface_id,
+            ));
+        }
+
+        // What may come off the interface is the set of SECONDARY addresses it holds, and the
+        // two ways a named address can be outside that set are refused SEPARATELY, because
+        // the service answers them differently: the PRIMARY address, which the interface
+        // cannot be left without, and an address the interface does not hold at all — one it
+        // never held, one an earlier call already took off, or one another resource holds.
+        // Both are judged BEFORE anything is written, so a call naming one such address
+        // leaves every address it named exactly where it was.
+        let held = store.secondary_private_ips_of_interface(network_interface_id);
+        let held_all = store.private_ip_addresses_of_interface(network_interface_id);
+        if wanted
+            .iter()
+            .any(|address| held_all.contains(address) && !held.contains(address))
+        {
+            return Err(state::primary_private_ip_is_not_unassignable(
+                network_interface_id,
+            ));
+        }
+        if wanted.iter().any(|address| !held.contains(address)) {
+            return Err(state::private_ips_not_assigned_to_interface(
+                network_interface_id,
+            ));
+        }
+
+        // The writes, under the one lock this handler holds. Each address was read as a
+        // secondary address of this interface a moment ago under this same lock, so a
+        // `false` here is the store losing a record between two reads of one lock.
+        for address in &wanted {
+            if !store.unassign_secondary_private_ip(network_interface_id, address) {
+                return Err(state::internal_error(
+                    "the network interface checked a moment ago no longer holds the \
+                     address the request unassigns",
+                ));
+            }
+        }
+        Ok(UnassignPrivateIpAddressesOutput)
     }
 }

@@ -54,6 +54,44 @@ pub fn address_outside_subnet_range<E>() -> Scaffolded<E> {
     invalid_parameter_value("Address does not fall within the subnet's address range")
 }
 
+/// Refuse an UNASSIGNMENT naming a private IPv4 address the named interface does not hold at
+/// all: HTTP 400 `InvalidParameterValue`.
+///
+/// "Unassigns the specified secondary private IP addresses … from a network interface"
+/// (`UnassignPrivateIpAddresses`), so an address the interface never held, one an earlier
+/// call already took off, and one another resource holds are all addresses this call has
+/// nothing to take off for. AWS words that refusal for the request as a WHOLE — "some of"
+/// the addresses it named — and names the interface it asked about rather than any address,
+/// so the interface is the sentence's only variable part. The PRIMARY address of the
+/// interface is a refusal of its own ([`primary_private_ip_is_not_unassignable`]) rather than
+/// one of these.
+///
+/// The ONE wording site for that refusal, so every path that takes secondary private IPv4
+/// addresses off an interface answers it the same way.
+pub fn private_ips_not_assigned_to_interface<E>(network_interface_id: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "Some of the specified addresses are not assigned to interface {network_interface_id}"
+    ))
+}
+
+/// Refuse an UNASSIGNMENT naming the PRIMARY private IPv4 address of the interface: HTTP 400
+/// `InvalidParameterValue`.
+///
+/// "Unassigns the specified secondary private IP addresses … from a network interface"
+/// (`UnassignPrivateIpAddresses`): the primary address is the one an interface is created with
+/// and cannot be left without — `AssignPrivateIpAddresses` will not move it off one either
+/// (`crate::ops::assign_private_ip_addresses`) — so it is not an address this call can take
+/// off, and the service answers that refusal as its own class rather than as an address the
+/// interface does not hold ([`private_ips_not_assigned_to_interface`]). The sentence states
+/// that rule, with the interface the request named as its only variable part.
+///
+/// The ONE wording site for that refusal.
+pub fn primary_private_ip_is_not_unassignable<E>(network_interface_id: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "The primary IP address of interface {network_interface_id} cannot be unassigned"
+    ))
+}
+
 impl ComAmazonawsEc2Amazonec2State {
     /// Which network interface holds `address` as a private IPv4 address, and whether it
     /// holds it as its PRIMARY one — `None` when no interface of the account does.
@@ -81,6 +119,64 @@ impl ComAmazonawsEc2Amazonec2State {
                         )
                     })
             })
+    }
+
+    /// The SECONDARY private IPv4 addresses the interface `network_interface_id` holds —
+    /// every address on it but the primary one it was created with — in the order the record
+    /// carries them.
+    ///
+    /// A READ ONLY, and the ONE definition of "an address an assignment added to this
+    /// interface": the set an unassignment may take from, read with the same primary-vs-
+    /// secondary question [`Self::interface_holding_private_ip`] answers (an entry that
+    /// carries no `Primary` is primary exactly when it leads the list), so the two cannot
+    /// disagree about which addresses those are. Empty for an interface this store does not
+    /// hold, and for one that holds only its primary address.
+    pub fn secondary_private_ips_of_interface(&self, network_interface_id: &str) -> Vec<String> {
+        self.network_interfaces
+            .get(network_interface_id)
+            .into_iter()
+            .flat_map(|interface| interface.private_ip_addresses.iter().flatten().enumerate())
+            .filter(|(index, entry)| !entry.primary.unwrap_or(*index == 0))
+            .filter_map(|(_, entry)| entry.private_ip_address.clone())
+            .collect()
+    }
+
+    /// Take the SECONDARY private IPv4 address `address` off the interface
+    /// `network_interface_id` as an UNASSIGNMENT does, and answer whether it held it as one.
+    ///
+    /// [`Self::release_secondary_private_ip`] plus the one thing an unassignment owes the
+    /// rest of the account: an Elastic IP address bound to the address goes back to being
+    /// merely allocated ([`Self::detach_elastic_ip`], which ends both halves of one
+    /// association). An address record naming a private address the interface no longer holds
+    /// would be an association one of its two readers could still see, so the two move
+    /// together here — the same rule the one association writer keeps.
+    ///
+    /// `false` — and NOTHING changed — exactly when the release answers `false`: the store
+    /// holds no such interface, the interface does not hold the address, or it holds it as
+    /// its primary one.
+    pub fn unassign_secondary_private_ip(
+        &mut self,
+        network_interface_id: &str,
+        address: &str,
+    ) -> bool {
+        let bound_elastic_ip = self
+            .network_interfaces
+            .get(network_interface_id)
+            .and_then(|interface| interface.private_ip_addresses.as_ref())
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| entry.private_ip_address.as_deref() == Some(address))
+            })
+            .and_then(|entry| entry.association.as_ref())
+            .and_then(|association| association.allocation_id.clone());
+        if !self.release_secondary_private_ip(network_interface_id, address) {
+            return false;
+        }
+        if let Some(allocation_id) = bound_elastic_ip {
+            self.detach_elastic_ip(&allocation_id);
+        }
+        true
     }
 
     /// Record `addresses` on the interface `network_interface_id` as SECONDARY private IPv4
