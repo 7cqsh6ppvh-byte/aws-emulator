@@ -20,8 +20,8 @@
 //! * a milestone records the workload at an instant, so the report of a milestone's review
 //!   is the report of the review that milestone froze;
 //! * the workload and the milestone are RESOLVED (a 404 each), while the lens is a VALUE of
-//!   the request (a 400 naming `LensAlias`), and a `MilestoneNumber` outside the modelled
-//!   range is refused before any of that.
+//!   the request (a 400 naming `LensAlias`); a `MilestoneNumber` outside the modelled range
+//!   is resolved like any other and names no milestone.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
@@ -637,8 +637,9 @@ async fn a_milestone_is_reported_as_the_review_it_froze() {
 /// Rule 6. What the request has to resolve, and what it is refused for: the workload and the
 /// milestone are resources (a 404 each, with the modelled `ResourceType` and the identifier
 /// as sent), the lens is a VALUE of the request (a 400 naming `LensAlias`), and a
-/// `MilestoneNumber` outside `@range(min: 1, max: 100)` is refused before either — while
-/// each published bound of that range is served.
+/// `MilestoneNumber` outside `@range(min: 1, max: 100)` is resolved like any other — it
+/// names no milestone, so it takes the milestone's 404 — while each published bound of that
+/// range is served.
 #[tokio::test]
 async fn the_report_refuses_what_it_cannot_resolve() {
     let client = Client::new();
@@ -681,18 +682,16 @@ async fn the_report_refuses_what_it_cannot_resolve() {
         );
     }
 
-    // One past each published bound of `MilestoneNumber` is refused by the boundary, before
-    // the workload or the lens is resolved.
+    // One past each published bound of `MilestoneNumber` names no milestone either, so it
+    // is the same lookup miss as a number inside the range that nothing recorded.
     for number in [0, 101] {
         let answer = get_report(&client, &workload_id, FRAMEWORK_LENS, Some(number)).await;
-        assert_eq!(
-            answer.status, 400,
-            "case \"milestone-{number}\": a value outside the modelled range is a 400, got \
-             {answer:?}"
-        );
-        assert_eq!(
-            answer.error_code, "ValidationException",
-            "case \"milestone-{number}\": the refusal must be the modelled error, got {answer:?}"
+        assert_not_found(
+            &format!("milestone-{number}"),
+            &answer,
+            "MILESTONE",
+            &format!("{workload_id}.{number}"),
+            &format!("milestone with number {number} in a workload with ID {workload_id}"),
         );
     }
 }

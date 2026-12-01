@@ -121,8 +121,11 @@ struct Row {
 type Entry = (String, String, String, String);
 
 /// The rows: every `SelectedChoices` plan on its own, then each `ChoiceStatus` a
-/// `ChoiceUpdate` may record — with and without the reason and notes it may carry — and a
-/// row that writes a selection and a per-choice update together.
+/// `ChoiceUpdate` may record — with and without the reason and notes it may carry — and two
+/// rows that write a selection and a per-choice update together. Such a row always updates a
+/// choice its selection does NOT name: a request records one answer per choice, so naming
+/// the same choice in both members is refused rather than applied
+/// (`super::answer_refusal_rules`).
 const ROWS: &[Row] = &[
     Row {
         case: "no-member",
@@ -185,9 +188,9 @@ const ROWS: &[Row] = &[
         update: Some((Which::Last, NOT_APPLICABLE, OUT_OF_SCOPE, "")),
     },
     Row {
-        case: "selects-every-choice-and-unselects-the-first",
-        select: Select::Every,
-        update: Some((Which::First, UNSELECTED, "", "")),
+        case: "selects-all-but-the-last-and-unselects-the-last",
+        select: Select::AllButLast,
+        update: Some((Which::Last, UNSELECTED, "", "")),
     },
 ];
 

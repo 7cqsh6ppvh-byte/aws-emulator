@@ -415,20 +415,6 @@ async fn the_members_beside_the_path_id_are_still_refused_at_the_boundary() {
             None,
         ),
         (
-            "list-milestone-number-one-above-the-range",
-            "GET",
-            "/workloads/{workload}/lensReviews".to_string(),
-            "?MilestoneNumber=101".to_string(),
-            None,
-        ),
-        (
-            "answer-milestone-number-one-below-the-range",
-            "GET",
-            format!("/workloads/{{workload}}/lensReviews/{FRAMEWORK_LENS}/answers/{ANSWER_QUESTION_ID}"),
-            "?MilestoneNumber=0".to_string(),
-            None,
-        ),
-        (
             "lens-aliases-empty",
             "PATCH",
             "/workloads/{workload}/associateLenses".to_string(),

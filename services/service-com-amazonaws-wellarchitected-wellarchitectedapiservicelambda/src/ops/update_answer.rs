@@ -270,6 +270,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateAnswerErrorModeled::ValidationException(exception).into());
         }
 
+        // A request records ONE answer per choice, so the choices it speaks about — its
+        // `SelectedChoices` entries and its `ChoiceUpdates` keys — name each choice once: a
+        // choice named twice describes no answer and is refused rather than stored, through
+        // the one place this service words that refusal, shared with
+        // `UpdateReviewTemplateAnswer`.
+        if let Some(exception) = crate::service::lens_content_validation::duplicate_choices(
+            input.selected_choices.as_deref(),
+            input.choice_updates.as_ref(),
+        ) {
+            return Err(UpdateAnswerErrorModeled::ValidationException(exception).into());
+        }
+
         // Every member that writes the answer is optional, so a request that supplies NONE
         // of them asks for no change: it reports the question as it stands — still
         // `UNANSWERED` where nothing has answered it — and leaves the workload's

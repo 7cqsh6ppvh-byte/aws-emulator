@@ -565,8 +565,9 @@ async fn a_review_of_a_lens_without_content_reports_no_pillars() {
 /// The review that is read must exist: the workload is RESOLVED — so an id nothing is
 /// stored under, and a milestone nothing recorded, are each the modelled 404 — while the
 /// lens is a VALUE of the request, so a lens the workload does not carry is the modelled
-/// 400 naming `LensAlias`. A `MilestoneNumber` outside the modelled range is the modelled
-/// 400, checked at each published bound and one past it.
+/// 400 naming `LensAlias`. A `MilestoneNumber` is resolved too, so one outside the modelled
+/// range names no milestone and takes that same 404, checked at each published bound and
+/// one past it.
 #[tokio::test]
 async fn a_review_that_does_not_exist_does_not_resolve() {
     let client = Client::new();
@@ -632,17 +633,18 @@ async fn a_review_that_does_not_exist_does_not_resolve() {
     }
 
     // `MilestoneNumber` is `@range(min: 1, max: 100)`: 1 and 100 are inside the range (and
-    // answered above), 0 and 101 are not and are refused at the boundary.
+    // answered above), 0 and 101 are not — and name no milestone either, so each is the
+    // same lookup miss rather than a refusal.
     for (case, milestone) in [("below-the-minimum", 0), ("above-the-maximum", 101)] {
         let answer = get_lens_review(&client, &workload_id, FRAMEWORK_LENS, Some(milestone)).await;
         assert_eq!(
-            answer.status, 400,
-            "case {case:?}: a MilestoneNumber outside the modelled range is a 400, \
+            answer.status, 404,
+            "case {case:?}: a MilestoneNumber the workload does not hold is a 404, \
              got {answer:?}"
         );
         assert_eq!(
-            answer.error_code, "ValidationException",
-            "case {case:?}: the refusal must be the modelled error, got {answer:?}"
+            answer.error_code, "ResourceNotFoundException",
+            "case {case:?}: the miss must be the modelled error, got {answer:?}"
         );
     }
 

@@ -11,7 +11,16 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-wellarchitected-wellarchitectedapiservicelambda.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.wellarchitected#GetLensReviewReportInput")]
+// `MilestoneNumber` is RESOLVED, not validated; see the notes in `get_workload_types.rs`
+// and `get_milestone_types.rs`. It names a milestone of the workload, which
+// `ops::get_lens_review_report` looks up and answers the modelled 404
+// `ResourceNotFoundException` for when the workload recorded none under it. Every other
+// member keeps its constraint traits, so `WorkloadId`'s `@pattern` and `LensAlias`'s
+// `@length` are still refused at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.wellarchitected#GetLensReviewReportInput",
+    skip_validation = ["MilestoneNumber"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetLensReviewReportInput {
     pub workload_id: String,

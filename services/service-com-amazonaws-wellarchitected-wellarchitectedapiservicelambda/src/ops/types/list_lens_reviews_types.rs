@@ -11,13 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-wellarchitected-wellarchitectedapiservicelambda.json");
 
-// `WorkloadId` is a path label this operation RESOLVES; see the note in
-// `get_workload_types.rs`. The paging and filter members keep their constraint traits, so
-// `MilestoneNumber`'s `@range`, `NextToken`'s `@pattern` and `MaxResults`'s `@range` are
-// still refused at the boundary.
+// `WorkloadId` and `MilestoneNumber` are RESOLVED, not validated; see the notes in
+// `get_workload_types.rs` and `get_milestone_types.rs`. A `MilestoneNumber` names a
+// milestone of the workload, which `ops::list_lens_reviews` looks up and answers the
+// modelled 404 `ResourceNotFoundException` for when the workload recorded none under it.
+// The paging members keep their constraint traits, so `NextToken`'s `@pattern` and
+// `MaxResults`'s `@range` are still refused at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.wellarchitected#ListLensReviewsInput",
-    skip_validation = ["WorkloadId"]
+    skip_validation = ["WorkloadId", "MilestoneNumber"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListLensReviewsInput {

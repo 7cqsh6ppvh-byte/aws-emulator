@@ -20,8 +20,11 @@
 //!    that TYPE: `Reason` `FIELD_VALIDATION_FAILED` and one `Fields` entry whose sentence
 //!    `Message` repeats.
 //! 4. What that layer states no finding for keeps the framework's own clause: a `@length`
-//!    broken by a LIST (there is no string to quote) and a value past the framework's echo
-//!    ceiling (the quoted value would contradict the length a finding states).
+//!    broken by a LIST, which has no string to quote.
+//! 5. A finding quotes the value the REQUEST carried, however long it was, and states that
+//!    value's own length — the framework's walk stores an elision of a long value (a
+//!    prefix plus the byte count it names) on the violation, and no finding is built from
+//!    that.
 //!
 //! Every variable part of a message comes from the request or from the model, so the rows
 //! below differ along the member, the bound, the constraint class, the operation and the
@@ -34,6 +37,7 @@
 
 use serde_json::{json, Value};
 
+use super::agent_goals::{create_goal, profile_arn_of};
 use super::workload_harness::{
     encode_path_segment, member, minimal_create, minimal_profile, minimal_template, Client,
 };
@@ -609,29 +613,68 @@ async fn a_collection_length_bound_is_not_reported_as_a_string() {
     );
 }
 
-/// Rule 4 again: a value the framework's echo ceiling elides keeps the framework's clause.
+/// Rule 5: a value longer than the ceiling the framework quotes a refused value up to is
+/// still quoted WHOLE, and the length the finding states is that value's own.
 ///
-/// `CreateWorkload$Notes` is `@length(max: 2084)`, past the ceiling the framework quotes a
-/// refused value up to, so a finding built from the quoted text would state a length its own
-/// text contradicts. No finding is stated for it and the whole message stays the
-/// framework's, rather than being half in one voice and half in the other.
+/// `CreateWorkload$Notes` is `@length(max: 2084)`, far past that ceiling, so every row here
+/// is a value the framework's own walk stored an elision of — a prefix plus its byte count
+/// — which is text no caller sent. Rows differ in how far past the bound they go and in
+/// whether their characters are multi-byte, which is what tells a character count from a
+/// byte count.
 #[tokio::test]
-async fn a_value_past_the_echo_ceiling_is_not_reported_as_a_finding() {
+async fn a_value_past_the_echo_ceiling_is_quoted_whole() {
     let client = Client::new();
-    let mut request = minimal_create("notes-too-long", "tok-notes-long");
-    request["Notes"] = json!("n".repeat(2085));
-    let answer = client.create(request).await;
+    let rows: Vec<Row> = [
+        ("notes-one-past-the-maximum", "n".repeat(2085)),
+        ("notes-far-past-the-maximum", "n".repeat(4000)),
+        ("notes-multi-byte-past-the-maximum", "\u{e9}".repeat(2085)),
+    ]
+    .into_iter()
+    .map(|(case, notes)| Row {
+        case,
+        method: "POST",
+        path: "/workloads".to_string(),
+        body: Some({
+            let mut request = minimal_create(case, &format!("tok-{case}"));
+            request["Notes"] = json!(notes);
+            request
+        }),
+        finding: too_long(&notes, 2084),
+    })
+    .collect();
+
+    for row in &rows {
+        assert_schema_finding(&client, row).await;
+    }
+}
+
+/// Rule 5, the other side: a `@sensitive` member's value is NOT read back into a clause.
+///
+/// `CreateAgentGoal$title` is `@sensitive` and `@length(1, 1000)`, so the validating walk
+/// records no value for it at all; restoring what a request submitted must not undo that
+/// redaction, so the clause names the member and the requirement and quotes nothing.
+#[tokio::test]
+async fn a_withheld_value_is_not_read_back_into_a_clause() {
+    let client = Client::new();
+    let profile_arn = profile_arn_of(&client, "withheld-value-host", 1).await;
+    let title = "t".repeat(1001);
+    let answer = create_goal(
+        &client,
+        &profile_arn,
+        json!({ "pillars": ["SECURITY"], "title": title }),
+    )
+    .await;
     assert_eq!(
         answer.status, 400,
-        "Notes past its maximum must be refused, got {answer:?}"
+        "a title past its maximum must be refused, got {answer:?}"
     );
     let message = member(&answer, "Message");
     assert!(
         message.contains("failed to satisfy constraint"),
-        "an elided value keeps the framework's clause, got {answer:?}"
+        "a withheld value keeps the framework's clause, got {answer:?}"
     );
     assert!(
-        !message.contains("maximum allowed"),
-        "no finding may state a length the message's own text contradicts, got {answer:?}"
+        !message.contains(&title),
+        "a withheld value must not reach a message, got {answer:?}"
     );
 }

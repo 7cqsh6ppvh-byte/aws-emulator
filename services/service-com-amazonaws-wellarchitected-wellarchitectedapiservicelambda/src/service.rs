@@ -466,7 +466,47 @@ fn modelled_refusal<Op: Operation>(
         }
     };
     let violations = constraints::validate(&input, Op::INPUT_SCHEMA);
-    (!violations.is_empty()).then(|| constraint_refusal(&violations, Op::INPUT_SCHEMA))
+    if violations.is_empty() {
+        return None;
+    }
+    let violations = with_submitted_values_but_the_withheld(violations, &input, Op::INPUT_SCHEMA);
+    Some(constraint_refusal(&violations, Op::INPUT_SCHEMA))
+}
+
+/// `violations` with the value each clause states restored to the value the REQUEST
+/// carried, except where the validating walk WITHHELD it.
+///
+/// A finding about a value states that value, however long it was: the framework's walk
+/// stores its own elision of a long one into the violation (a byte-bounded prefix plus the
+/// byte count it names), which is text no finding of this service's ever states, so the
+/// echo is read back from the SAME built input that walk measured
+/// ([`service_common::validation::with_submitted_values`], the one place a request is
+/// re-read for this and the owner of every bound on what one message may carry).
+///
+/// A value the walk withheld — a `@sensitive` member's, dropped as the violation was
+/// recorded — stays withheld: what this service discloses about such a member is the
+/// constraint and no value, so the clause keeps the shape it had and the restoring walk
+/// does not undo the redaction.
+fn with_submitted_values_but_the_withheld(
+    violations: Vec<Violation>,
+    input: &dyn aws_smithy_schema::serde::SerializableStruct,
+    input_schema: &Schema,
+) -> Vec<Violation> {
+    let withheld: Vec<bool> = violations
+        .iter()
+        .map(|violation| violation.sensitive)
+        .collect();
+    let mut restored =
+        service_common::validation::with_submitted_values(violations, input, input_schema);
+    // The walk returns the violations it was handed, in order, so each flag still describes
+    // the clause at its own position.
+    for (violation, withheld) in restored.iter_mut().zip(withheld) {
+        if withheld {
+            violation.value = None;
+            violation.sensitive = true;
+        }
+    }
+    restored
 }
 
 /// The property an absent-member finding names: the member as the SCHEMA declares it
@@ -579,7 +619,7 @@ fn schema_finding(violation: &Violation, input_schema: &Schema) -> Option<String
             if !is_string_member(&violation.path, input_schema) {
                 return None;
             }
-            let length = value.chars().count();
+            let length = measured_length(value)?;
             ((length as i64) < *min)
                 .then(|| service_common::validation_message::string_too_short(value, length, *min))
         }
@@ -587,15 +627,27 @@ fn schema_finding(violation: &Violation, input_schema: &Schema) -> Option<String
             if !is_string_member(&violation.path, input_schema) {
                 return None;
             }
-            // The quoted value is the framework's echo of it, which elides a value past
-            // its ceiling: a finding is stated only while the value it quotes still shows
-            // the length it states, so no message states a length its own text contradicts.
-            let length = value.chars().count();
+            let length = measured_length(value)?;
             ((length as i64) > *max)
                 .then(|| service_common::validation_message::string_too_long(value, length, *max))
         }
         _ => None,
     }
+}
+
+/// The length a length finding states for the value it quotes: the CHARACTERS of that
+/// value, which is what `@length` counts on a string.
+///
+/// `None` for a value that is not the one the request carried but the framework's elision
+/// of a longer one — a prefix plus the byte count it names, which survives the restoring
+/// walk only for a value past the bounds that walk states
+/// ([`service_common::validation::named_byte_count`] is how an elision is told from a
+/// value). A finding is stated only about a value it quotes in full, so no message states
+/// a length that is not the submitted value's.
+fn measured_length(value: &str) -> Option<usize> {
+    service_common::validation::named_byte_count(value)
+        .is_none()
+        .then(|| value.chars().count())
 }
 
 /// Whether `path` names a member the input itself declares as a STRING shape — the one

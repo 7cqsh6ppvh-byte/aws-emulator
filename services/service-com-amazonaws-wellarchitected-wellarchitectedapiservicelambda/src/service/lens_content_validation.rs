@@ -38,14 +38,16 @@
 //! caller has to fix. Both put the finding in `Message` too, so a client that attributes a
 //! failure from `Message` reads the same diagnostic as one that reads `Fields`.
 //!
-//! A BODY member carrying a LIST of values matched against that content — the choices of
-//! the question being answered — is the one class worded the other way round
+//! A BODY member carrying a LIST of values the service judges for the question being
+//! answered — the choices an answer puts in place, whether one of them names no choice of
+//! that question ([`undefined_choices`]) or the same choice is named twice
+//! ([`duplicate_choices`]) — is the one class worded the other way round
 //! ([`fields_failed`]): `Message` states only the class of the failure, and the `Fields`
-//! entry carries the rule the value broke together with the values that content DOES
-//! define, which are what the caller needs to repair the request and are not discoverable
-//! from the refusal otherwise.
+//! entry carries the rule the value broke, together with the values that content DOES
+//! define where they are what the caller needs to repair the request and are not
+//! discoverable from the refusal otherwise.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::ops::types::{ChoiceUpdate, ValidationException, ValidationExceptionField};
 use crate::state;
@@ -242,6 +244,61 @@ fn invalid_choices(member: &str, question: &state::ReviewQuestion) -> Validation
             valid.join(", ")
         ),
     )
+}
+
+/// The refusal for a request that names the SAME choice of the question more than once —
+/// or `None` when every choice it speaks about is named once, which includes a request that
+/// speaks about none.
+///
+/// A request records ONE answer per choice: `SelectedChoices` states the choices that are in
+/// place ("the values entered replace the previously selected choices", `SelectedChoices`
+/// doc) and each `ChoiceUpdates` entry carries one choice's answer in full, so the choices
+/// the request speaks about are its `SelectedChoices` entries together with its
+/// `ChoiceUpdates` keys. A choice named twice among them \u2014 repeated inside the list, or
+/// carried by both members \u2014 states two answers for one choice, which is not an answer the
+/// service records. The model declares no `@uniqueItems` for the list, so the rule is the
+/// service's and is enforced here, beside the check that every id names a choice of the
+/// question at all ([`undefined_choices`]) and worded the same way: it is the same member
+/// carrying the same kind of value.
+///
+/// The finding names the member that carried the REPEAT, which is the one a caller has to
+/// fix: the members are judged in a fixed order — the list of choices in place, then the
+/// per-choice updates — so the member a refusal names does not depend on the request map's
+/// iteration order.
+///
+/// Shared by both operations that record an answer, so they cannot word it differently.
+pub fn duplicate_choices(
+    selected_choices: Option<&[String]>,
+    choice_updates: Option<&HashMap<String, ChoiceUpdate>>,
+) -> Option<ValidationException> {
+    // Membership is tested against a set rather than by scanning the ids already seen: the
+    // number of choices a request speaks about is the caller's to choose, so a scan per id
+    // would make the check cost work quadratic in it.
+    let mut named: BTreeSet<&str> = BTreeSet::new();
+    for choice_id in selected_choices.unwrap_or_default() {
+        if !named.insert(choice_id.as_str()) {
+            return Some(repeated_choices(state::SELECTED_CHOICES_MEMBER));
+        }
+    }
+    // A map keys each choice once, so an update can only repeat a choice the list above
+    // already named. Every entry is walked rather than the walk stopping at the first, so
+    // the answer does not depend on the order the map's entries are visited in.
+    let mut repeated = false;
+    for choice_id in choice_updates
+        .into_iter()
+        .flat_map(|updates| updates.keys())
+    {
+        repeated |= !named.insert(choice_id.as_str());
+    }
+    repeated.then(|| repeated_choices(state::CHOICE_UPDATES_MEMBER))
+}
+
+/// The finding [`duplicate_choices`] reports: the member that carried the REPEAT, and the
+/// rule it broke. The sentence carries NO value from the request — the ids the caller sent
+/// are what it already has — so it has no variable part beyond the member's own name, which
+/// is how this service's recorded refusal of a repeated choice words it.
+fn repeated_choices(member: &str) -> ValidationException {
+    fields_failed(member, format!("{member} contains duplicate choices."))
 }
 
 /// The envelope a BODY member carrying a LIST of values matched against lens content and

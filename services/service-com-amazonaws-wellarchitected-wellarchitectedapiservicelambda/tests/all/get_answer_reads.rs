@@ -24,8 +24,8 @@
 //!   echoes the milestone it was scoped to; a read of the live review names no milestone.
 //! * a read that resolves no workload, no lens review of it, no question of that lens or
 //!   no milestone of that workload is a 404 over the modelled resource type of whatever was
-//!   missing, and a `MilestoneNumber` outside the published range is a 400 before any
-//!   lookup.
+//!   missing, and a `MilestoneNumber` outside the published range is that same milestone
+//!   lookup rather than a refusal.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
@@ -653,16 +653,18 @@ async fn a_read_that_resolves_nothing_is_refused_over_the_resource_that_was_miss
     }
 }
 
-/// A `MilestoneNumber` outside the range the model publishes is refused as a field
-/// validation, before any lookup: `MilestoneNumber` is `@range(min: 1, max: 100)` — "A
-/// workload can have a maximum of 100 milestones"
-/// (`smithy_query(query="operation", operation="GetAnswer")`).
+/// A `MilestoneNumber` is RESOLVED against the milestones the workload recorded, not
+/// format-checked: a number no milestone of it carries is the modelled 404, whatever the
+/// `@range(min: 1, max: 100)` the model publishes for the member says — "A workload can
+/// have a maximum of 100 milestones" (`smithy_query(query="operation",
+/// operation="GetAnswer")`) describes how many a workload can hold, and a number past it
+/// simply names none of them. The same lookup `GetMilestone` resolves the number through.
 ///
-/// Each published bound is tested ON the bound — where the request is accepted, so what it
-/// then answers is about the milestone and not about the value — and one step past it,
-/// beside a value far outside the range on each side.
+/// Rows run one step past each published bound and far outside the range on each side,
+/// beside the bounds themselves — where the number is resolved too, and names either the
+/// recorded milestone or none.
 #[tokio::test]
-async fn a_milestone_number_outside_the_published_range_is_refused() {
+async fn a_milestone_number_outside_the_published_range_is_a_lookup() {
     let client = Client::new();
     let lens = state::FRAMEWORK_LENS_ALIAS;
     let workload_id = workload_reviewing(&client, lens).await;
@@ -673,34 +675,20 @@ async fn a_milestone_number_outside_the_published_range_is_refused() {
         "the first milestone of a workload must be number 1, got {recorded}"
     );
 
-    for number in [-1, 0, 101, 1_000] {
+    for number in [-1_000, -1, 0, 101, 1_000] {
         let answer = get_answer(&client, &workload_id, lens, question_id, Some(number)).await;
-        assert_eq!(
-            answer.status, 400,
-            "case {number}: a MilestoneNumber outside the published range must be refused, got \
-             {answer:?}"
-        );
-        assert_eq!(
-            answer.error_code, "ValidationException",
-            "case {number}: expected ValidationException, got {answer:?}"
-        );
-        assert_eq!(
-            answer.body.get("Reason").and_then(Value::as_str),
-            Some("FIELD_VALIDATION_FAILED"),
-            "case {number}: a value outside a published range is a field validation, got {answer:?}"
-        );
-        assert_eq!(
-            answer.body.get("Fields"),
-            Some(&json!([{
-                "Name": "MilestoneNumber",
-                "Message": "MilestoneNumber must be between 1 and 100.",
-            }])),
-            "case {number}: Fields must name the member and its bounds, got {answer:?}"
+        let missing = i32::try_from(number).expect("a milestone number is modelled an i32");
+        assert_not_found(
+            &format!("milestone-{number}"),
+            &answer,
+            state::MILESTONE_RESOURCE_TYPE,
+            &state::milestone_resource_id(&workload_id, missing),
+            &format!("milestone with number {number} in a workload with ID {workload_id}"),
         );
     }
 
-    // ON the lower bound the value is accepted and reads the milestone that exists; ON the
-    // upper bound it is accepted too and answers the lookup miss asserted above.
+    // ON the lower bound the number names the milestone that exists; ON the upper bound it
+    // names none, which is the same lookup miss as the rows above.
     let read = get_answer(&client, &workload_id, lens, question_id, Some(recorded)).await;
     assert_eq!(
         read.status, 200,

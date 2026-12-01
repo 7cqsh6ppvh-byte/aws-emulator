@@ -688,9 +688,10 @@ async fn a_milestone_scoped_listing_reports_the_reviews_that_milestone_recorded(
 }
 
 /// Rules 3 and 4: what the listing refuses. The workload and the milestone are RESOLVED, so
-/// a miss is the modelled 404 rather than an empty page; `MilestoneNumber` and `MaxResults`
-/// are checked at each published bound and one past it; and a `NextToken` this service did
-/// not issue — including one another paginated operation issued — is the modelled 400.
+/// a miss is the modelled 404 rather than an empty page — a `MilestoneNumber` outside the
+/// published range included, since it names no milestone either; `MaxResults` is checked at
+/// each published bound and one past it; and a `NextToken` this service did not issue —
+/// including one another paginated operation issued — is the modelled 400.
 #[tokio::test]
 async fn a_listing_that_does_not_resolve_is_refused() {
     let client = Client::new();
@@ -725,6 +726,16 @@ async fn a_listing_that_does_not_resolve_is_refused() {
             workload_id.as_str(),
             "MilestoneNumber=100",
         ),
+        (
+            "milestone-below-the-range-minimum",
+            workload_id.as_str(),
+            "MilestoneNumber=0",
+        ),
+        (
+            "milestone-above-the-range-maximum",
+            workload_id.as_str(),
+            "MilestoneNumber=101",
+        ),
     ] {
         let answer = list_lens_reviews(&client, workload, query).await;
         assert_eq!(
@@ -737,8 +748,8 @@ async fn a_listing_that_does_not_resolve_is_refused() {
         );
     }
 
-    // `MilestoneNumber` is `@range(min: 1, max: 100)` and `MaxResults` `@range(min: 1,
-    // max: 50)`: each bound is inside the range (and answered below), one past it is not.
+    // `MaxResults` is `@range(min: 1, max: 50)`: each bound is inside the range (and
+    // answered below), one past it is not.
     let milestone_token = {
         let answer = client
             .send(
@@ -755,8 +766,6 @@ async fn a_listing_that_does_not_resolve_is_refused() {
             .to_string()
     };
     for (case, query) in [
-        ("milestone-below-the-minimum", "MilestoneNumber=0".to_string()),
-        ("milestone-above-the-maximum", "MilestoneNumber=101".to_string()),
         ("max-results-below-the-minimum", "MaxResults=0".to_string()),
         (
             "max-results-above-the-maximum",
