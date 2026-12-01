@@ -687,11 +687,14 @@ const LOAD_FAILED: &str = "stateful rule is invalid, reason: Loading signatures 
 
 /// The diagnostics a failed load answers for one rule it could not load: the
 /// duplicate signature, then the loader's parse error for that same rule, each
-/// naming the rule as the service loaded it.
+/// naming the rule as the service loaded it, with that reason's own quoting of
+/// it — the duplicate-signature reason encloses the rule in a leading and a
+/// trailing double quote, the parse-error reason opens the quote and leaves it
+/// unterminated.
 fn rejected(rule: &str) -> String {
     format!(
         "stateful rule is invalid, reason: Duplicate signature \"{rule}\"\n\
-         stateful rule is invalid, reason: error parsing signature \"{rule}\""
+         stateful rule is invalid, reason: error parsing signature \"{rule}"
     )
 }
 

@@ -27,8 +27,10 @@
 //! * a rules string whose rules each read cleanly is LOADED, and a load that
 //!   fails is reported with the loader's own diagnostics
 //!   ([`load_diagnostics`]): per rule it could not load, in load order, the
-//!   reason that rule failed and then the loader's parse error for it, and
-//!   finally the one summary line that terminates a failed load.
+//!   reason that rule failed and then the loader's parse error for it, each
+//!   worded as the loader words it — that reason's own quoting of the offending
+//!   signature included — and finally the one summary line that terminates a
+//!   failed load.
 //!
 //! A rule group carrying such a rule is refused rather than retained: a stored
 //! rule nothing can load would inspect no traffic while the rule group reports
@@ -64,14 +66,21 @@ const SIGNATURE_ID_OPTION: &str = "sid";
 /// Why a rule the engine could not load is refused: it assigns no signature id.
 const SID_NOT_ASSIGNED: &str = "sid not assigned";
 
-/// What the loader answers for a signature whose id is already loaded, before
-/// the quoted rule.
-const DUPLICATE_SIGNATURE: &str = "Duplicate signature";
+/// What the loader answers for a signature whose id is already loaded: the stem,
+/// then the offending rule enclosed in a leading AND a trailing double quote —
+/// this diagnostic names the signature as a complete quoted string.
+fn duplicate_signature(rule: &str) -> String {
+    format!("Duplicate signature \"{rule}\"")
+}
 
-/// What the loader answers for a signature it could not parse, before the quoted
-/// rule: the diagnostic of the stage that reads a rule the loader has rejected,
-/// distinct from the reason it was rejected for.
-const SIGNATURE_PARSE_ERROR: &str = "error parsing signature";
+/// What the loader answers for a signature it could not parse: the diagnostic of
+/// the stage that reads a rule the loader has rejected, distinct from the reason
+/// it was rejected for — the stem, then the offending rule after an OPENING
+/// double quote that this diagnostic does not close, the loader reporting the
+/// text it had got to rather than a terminated string.
+fn signature_parse_error(rule: &str) -> String {
+    format!("error parsing signature \"{rule}")
+}
 
 /// What the loader answers once, after its per-signature diagnostics, when the
 /// load it was asked for did not complete: the summary that terminates the list.
@@ -182,12 +191,15 @@ fn rule_defect(scanned: &ScannedRule) -> Option<String> {
 /// once however many copies follow the first.
 ///
 /// Each rule the loader could not load contributes the DISTINCT diagnostics of
-/// the stages it failed at — the reason the signature was rejected, and then the
-/// loader failing to parse the signature it had rejected — each naming the rule
-/// as the service loaded it ([`loaded_rule`]) inside the reason, which is how a
+/// the stages it failed at — the reason the signature was rejected
+/// ([`duplicate_signature`]), and then the loader failing to parse the signature
+/// it had rejected ([`signature_parse_error`]) — each naming the rule as the
+/// service loaded it ([`loaded_rule`]) inside the reason, which is how a
 /// diagnostic the loader itself produced is reported, as against a defect this
-/// service read in one rule's text ([`refusal_naming`]). A load that produced
-/// any diagnostic at all is a load that did not complete, so the single
+/// service read in one rule's text ([`refusal_naming`]). Each reason states the
+/// rule with ITS OWN quoting rather than one wrapping applied to all of them, a
+/// diagnostic being reproduced as the loader words it. A load that produced any
+/// diagnostic at all is a load that did not complete, so the single
 /// [`LOAD_FAILED`] summary terminates the list.
 fn load_diagnostics(scanned: &[(&str, ScannedRule)]) -> Vec<String> {
     let mut loaded: HashSet<&str> = HashSet::new();
@@ -200,8 +212,8 @@ fn load_diagnostics(scanned: &[(&str, ScannedRule)]) -> Vec<String> {
             continue;
         }
         let rule = loaded_rule(rule);
-        diagnostics.push(refusal(&format!("{DUPLICATE_SIGNATURE} \"{rule}\"")));
-        diagnostics.push(refusal(&format!("{SIGNATURE_PARSE_ERROR} \"{rule}\"")));
+        diagnostics.push(refusal(&duplicate_signature(&rule)));
+        diagnostics.push(refusal(&signature_parse_error(&rule)));
     }
     if !diagnostics.is_empty() {
         diagnostics.push(refusal(LOAD_FAILED));
@@ -426,9 +438,9 @@ mod tests {
     /// RULE: a load reports, per rule whose signature id an earlier rule of the
     /// same string already loaded, the DISTINCT diagnostics of the stages it
     /// failed at — the duplicate signature, then the loader's parse error for
-    /// that same rule — and terminates the list with the one summary line; the
-    /// rule that loaded the id first is not reported, and a string of distinct
-    /// ids loads.
+    /// that same rule, each stating the rule with that reason's own quoting —
+    /// and terminates the list with the one summary line; the rule that loaded
+    /// the id first is not reported, and a string of distinct ids loads.
     ///
     /// The rows span: two rules sharing an id; a rule written twice; three rules
     /// sharing one id; two separate clashes; a clash beside a unique id; and a
@@ -439,7 +451,7 @@ mod tests {
         fn rejected(loaded: &str) -> String {
             format!(
                 "stateful rule is invalid, reason: Duplicate signature \"{loaded}\"\n\
-                 stateful rule is invalid, reason: error parsing signature \"{loaded}\""
+                 stateful rule is invalid, reason: error parsing signature \"{loaded}"
             )
         }
         /// The line that terminates a failed load.
