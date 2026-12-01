@@ -4746,6 +4746,11 @@ pub use member_kinds::*;
 mod wire_request;
 pub(crate) use wire_request::*;
 
+/// Which input members the invoked operation leaves to the CLIENT to generate, and the
+/// token one of them is filled with.
+mod idempotency_tokens;
+use idempotency_tokens::*;
+
 /// WHERE an integration's request names the resource its call acts on, and the access
 /// request over it the execution role is judged by.
 mod target_resources;

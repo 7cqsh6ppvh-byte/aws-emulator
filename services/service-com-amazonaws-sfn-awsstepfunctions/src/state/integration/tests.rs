@@ -673,12 +673,35 @@ fn a_request_carries_each_member_as_the_invoked_model_spells_it() {
 
     for (case, resource, built, expected) in rows {
         let call = read(resource).expect("every row names a call");
-        let sent = wire_request(&call, &built);
+        let sent = without_generated_tokens(&call, wire_request(&call, &built), case);
         assert_eq!(
             sent, expected,
             "case {case:?}: expected the request {expected}, got {sent}"
         );
     }
+}
+
+/// `document` with every member the invoked operation leaves to its CLIENT to mint taken
+/// out of it, each asserted to have been minted.
+///
+/// The call is made with an AWS SDK client, which generates such a member's value when the
+/// state's parameters leave it unset ([`generate_idempotency_tokens`], whose own tests hold
+/// a generated token to the member's bounds and to being one per call), so its value is not
+/// a request a row can state: a row states the members the request carries BESIDE it.
+fn without_generated_tokens(call: &Call, mut document: Value, case: &str) -> Value {
+    for member in idempotency_tokens_of(call.api, &call.operation) {
+        let minted = document
+            .as_object_mut()
+            .and_then(|members| members.remove(*member));
+        assert!(
+            minted
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|token| !token.is_empty()),
+            "case {case:?}: expected the client to have minted {member}, got {minted:?}"
+        );
+    }
+    document
 }
 
 /// An AWS SDK integration converts nothing: its parameters ARE the invoked
@@ -1868,6 +1891,7 @@ fn a_rest_operation_with_no_payload_member_carries_its_members_as_the_document()
                 )
             })),
         };
+        let sent = sent.map(|document| without_generated_tokens(&call, document, case));
         assert_eq!(
             sent, body,
             "case {case:?}: expected the body {body:?}, got {sent:?}"

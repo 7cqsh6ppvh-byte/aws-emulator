@@ -103,7 +103,7 @@ const CURRENT_STAGE: &str = "AWSCURRENT";
 /// `STANDARD` execution is started and read back, while an EXPRESS one is answered by the
 /// call that starts it ("StartSyncExecution is not available for STANDARD workflows").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Workflow {
+pub(crate) enum Workflow {
     Standard,
     Express,
 }
@@ -316,7 +316,7 @@ impl Chain {
     /// A state machine of `workflow`'s type under `role_arn`, whose one `Task` state calls
     /// `resource` with `parameters` and has no `Retry` and no `Catch`, so the task's
     /// outcome is the run's; answers its ARN.
-    async fn created(
+    pub(crate) async fn created(
         &self,
         name: &str,
         workflow: Workflow,
@@ -352,7 +352,7 @@ impl Chain {
     /// answer for an EXPRESS workflow, and the `DescribeExecution` of a settled `STANDARD`
     /// one — looked at again until it has left `RUNNING` rather than waited a fixed time
     /// for.
-    async fn ran(
+    pub(crate) async fn ran(
         &self,
         machine_arn: &str,
         workflow: Workflow,

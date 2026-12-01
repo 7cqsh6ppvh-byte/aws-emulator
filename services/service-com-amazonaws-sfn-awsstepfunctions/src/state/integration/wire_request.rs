@@ -31,6 +31,10 @@ use super::*;
 /// operation's own model rather than of the request's shape. A value already a string
 /// is left as it is, so a member written as the text the operation types goes through
 /// untouched.
+///
+/// A member the invoked operation leaves to the CLIENT to generate and the request leaves
+/// unset is filled here, because this is the document the call is made with
+/// ([`generate_idempotency_tokens`]).
 pub(super) fn wire_request(call: &Call, request: &Value) -> Value {
     let Some(members) = request.as_object() else {
         return request.clone();
@@ -44,6 +48,11 @@ pub(super) fn wire_request(call: &Call, request: &Value) -> Value {
         };
         wire.insert(member, value);
     }
+    // The call is made with an AWS SDK client, which mints the value of an input member
+    // the invoked operation leaves to the client to generate and the request left unset
+    // ([`generate_idempotency_tokens`]), so the request that goes out is the one that
+    // client would have sent.
+    generate_idempotency_tokens(call.api, &call.operation, &mut wire);
     let mut document = Value::Object(wire);
     for path in call.json_text_at {
         as_json_text(&mut document, path);
