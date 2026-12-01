@@ -1064,6 +1064,69 @@ impl ComAmazonawsSignerWallabyserviceState {
             .ok_or(TaggingArnProblem::NoSuchProfile)
     }
 
+    /// The identifiers of the entities a revocation check names that this store
+    /// holds a revocation for which leaves a signature made at
+    /// `signature_timestamp` untrusted.
+    ///
+    /// The WHOLE answer of the `/revocations` route, computed in one place: AWS
+    /// Signer publishes that route at its control-plane endpoint and at its
+    /// data-plane one, and the revocations `RevokeSigningProfile` and
+    /// `RevokeSignature` wrote live HERE — so every endpoint that serves the route
+    /// reports these records rather than a registry of its own, and the two cannot
+    /// come to answer differently about one signature.
+    ///
+    /// `region` is the region whose endpoint is answering, which is the only
+    /// region whose resources it holds. Each revoked entity is reported by the
+    /// identifier the REQUEST carried for it, in the order the route's input names
+    /// them — the profile version, then the signing job. A value that is not a
+    /// well-formed ARN of the resource its own member names, and one naming a
+    /// resource this endpoint holds none of (another account's, another region's,
+    /// a name or id nothing was created under), resolves to no record at all and
+    /// is therefore simply not revoked.
+    ///
+    /// No certificate hash is ever reported: this service revokes signing profiles
+    /// and signing jobs' signatures and models no revocation of a certificate, so
+    /// there is no record one of a request's hashes could resolve to.
+    pub fn revoked_entities(
+        &self,
+        region: &str,
+        signature_timestamp: &::aws_smithy_types::DateTime,
+        profile_version_arn: &str,
+        job_arn: &str,
+    ) -> Vec<String> {
+        let mut revoked: Vec<String> = Vec::new();
+        // A profile's revocation names the instant it becomes effective, so it
+        // covers the signatures the revoked version produced at or after that
+        // instant and leaves an earlier one trusted
+        // ([`SigningProfileRecord::version_revoked_at`]). The ARN has to be the
+        // one the stored profile's version carries, so a version ARN naming
+        // another account's or another partition's profile of the same name names
+        // no version this endpoint can report on.
+        let profile_revoked = profile_version_in_arn(profile_version_arn).is_some_and(
+            |(_, profile_name, profile_version)| {
+                self.profile(region, profile_name).is_some_and(|profile| {
+                    profile.version_arn(profile_version) == profile_version_arn
+                        && profile.version_revoked_at(profile_version, signature_timestamp)
+                })
+            },
+        );
+        if profile_revoked {
+            revoked.push(profile_version_arn.to_string());
+        }
+        // A revoked signature is revoked outright: `SigningJobRevocationRecord`
+        // carries when the signature was revoked and by whom, and no instant from
+        // which the revocation takes effect, so the one signature that job
+        // produced is untrusted whenever it was made.
+        let job_revoked = job_region_and_id_in_arn(job_arn).is_some_and(|(_, job_id)| {
+            self.job(region, job_id)
+                .is_some_and(|job| job.arn() == job_arn && job.is_revoked())
+        });
+        if job_revoked {
+            revoked.push(job_arn.to_string());
+        }
+        revoked
+    }
+
     /// The profile name a tagging call's `resourceArn` names, for a call `region`
     /// could serve at all.
     fn tagged_profile_name<'a>(

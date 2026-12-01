@@ -26,10 +26,6 @@ use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use serde_json::Value;
 
-use service_com_amazonaws_signerdata_signerdataplane::state::{
-    RevocationRecord, RevokedEntityKind,
-};
-
 use crate::revocation_status::{
     base_instant, certificate_hash, job_arn, params, profile_version_arn, revoked_entities,
     timestamp_param, Emulator, PLATFORM,
@@ -115,13 +111,13 @@ fn forms() -> Vec<Form> {
     ]
 }
 
-/// Every form binds the instant it names: a revocation effective at an instant applies to
-/// a signature made AT it and not to one made a second earlier, whichever form the
-/// timestamp was sent in.
+/// Every form binds the instant it names: a signing profile's revocation, effective at an
+/// instant, applies to a signature made AT it and not to one made a second earlier,
+/// whichever form the timestamp was sent in.
 ///
-/// The recorded identifier is deliberately not the registry key, so an answer echoing the
-/// request's own values cannot pass; and the request is otherwise valid, so a form that
-/// did not bind would be visible as a refusal rather than as the wrong list.
+/// The revocation is the one the Signer control plane recorded, so a form that did not
+/// bind would be visible as the wrong list rather than as a refusal; and the request is
+/// otherwise valid.
 #[tokio::test]
 async fn the_signature_timestamp_binds_in_every_wire_form_of_an_instant() {
     let emulator = Emulator::new();
@@ -130,19 +126,18 @@ async fn the_signature_timestamp_binds_in_every_wire_form_of_an_instant() {
         .checked_sub(Duration::from_secs(1))
         .expect("an instant one second before the base is representable");
 
-    let profile = profile_version_arn("timestamp-forms");
-    let job = job_arn("timestamp-forms");
+    let profile = emulator.put_profile("timestamp_forms", PLATFORM).await;
+    emulator.revoke_profile(&profile, effective).await;
+    let job = job_arn("timestamp-forms-nothing-started");
     let hash = certificate_hash("timestamp-forms");
-    let entity = "revoked-profile-version-timestamp-forms";
-    emulator.revoke(
-        RevokedEntityKind::ProfileVersion,
-        &profile,
-        RevocationRecord::new(entity, effective),
-    );
 
     for form in forms() {
         for (at, when, expected) in [
-            (effective, "on the effective time", vec![entity.to_string()]),
+            (
+                effective,
+                "on the effective time",
+                vec![profile.version_arn.clone()],
+            ),
             (
                 one_second_earlier,
                 "one second before the effective time",
@@ -153,7 +148,7 @@ async fn the_signature_timestamp_binds_in_every_wire_form_of_an_instant() {
             let request: Vec<(&str, String)> = params(
                 at,
                 PLATFORM,
-                &profile,
+                &profile.version_arn,
                 &job,
                 std::slice::from_ref(&hash),
             )

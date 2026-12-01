@@ -74,10 +74,15 @@ impl<Eng: Send + Sync + 'static> smithy_server_runtime::Operation for CreateThin
 
 ## State
 
-A handler reaches this service's store through the engine held on `self`
-(constructor-injected). The framework builds ONE shared engine and hands it to every
-operation of this crate through its `new(engine)` constructor, so every handler in
-this crate sees the same store:
+This endpoint holds NO record of its own: a revocation enters the emulator only through
+the AWS Signer CONTROL plane (`RevokeSigningProfile`, `RevokeSignature`), which keeps it
+on the profile and job records in its own store, and this endpoint's one read reports
+that store (see `src/state.rs` and `src/ops/get_revocation_status.rs`).
+
+A handler reaches a store through the engine held on `self` (constructor-injected). The
+framework builds ONE shared engine and hands it to every operation of this crate through
+its `new(engine)` constructor, and the control plane's own accessor takes that same
+engine — so the records this endpoint reports are the ones its revoke operations wrote:
 
 ```rust
 async fn handle(
@@ -85,11 +90,11 @@ async fn handle(
     input: Self::Input,
     ctx: &smithy_server_runtime::OperationContext<'_>,
 ) -> Result<Self::Output, Self::Error> {
-    let Some(state) = crate::state::service_state(&*self.engine) else {
-        return Err(/* mounted on an engine that holds no state: a modelled server error */);
+    let Some(state) = signer_revocations::service_state(&*self.engine) else {
+        return Err(/* mounted on an engine that holds no records: a modelled server error */);
     };
-    // A LOCKABLE handle, not the value — read and mutate through the guard:
-    state.lock().your_field = /* ... */;
+    // A LOCKABLE handle, not the value — read through the guard:
+    let answer = state.lock().revoked_entities(/* ... */);
 }
 ```
 
@@ -99,8 +104,8 @@ async fn handle(
 > looks like it succeeded and the next call sees nothing. Reach the shared store
 > through `self.engine`, never a fresh engine.
 
-State lives in the SINGLE shared engine, keyed by type. Reach it through
-`crate::state::service_state`, which `src/state.rs` generates.
+State lives in the SINGLE shared engine, keyed by type, which is what lets this endpoint
+read the records the control plane wrote through that service's own `service_state`.
 
 Do not add a second engine crate — the router and every service must share
 one `InMemoryEngine` type or the engine the router injects cannot be handed to this

@@ -2,18 +2,23 @@
 
 //! End-to-end tests for `GetRevocationStatus`, this service's only operation.
 //!
-//! The rule under test: the response lists the identifier of every entity the request
-//! names — the signing-profile version, the signing job, and each certificate hash —
-//! that the revocation registry holds a revocation for whose effective time is at or
-//! before the signature's timestamp and whose platform scope (when it has one) is the
-//! signature's platform; and nothing else, so the list is empty when no candidate
-//! matches.
+//! The rule under test: this endpoint reports the revocations AWS SIGNER RECORDED. A
+//! revocation enters the emulator only through the Signer CONTROL plane
+//! (`RevokeSigningProfile` on a signing profile, `RevokeSignature` on a signing job's
+//! signature), and this endpoint holds none of its own — so the answer lists, of the
+//! entities the request names, exactly those whose records leave a signature made at
+//! the request's `signatureTimestamp` untrusted, each reported by the identifier the
+//! REQUEST carried for it and in the order the input names them, and the list is
+//! present and empty when none of them is revoked. The two endpoints of the one route
+//! therefore answer one request alike.
 //!
-//! Every assertion is driven over a TABLE so nothing here can pass against an answer
-//! built for one shape: the rows vary which registry holds the revocation, how many
-//! candidates match, how many certificate hashes the request carries, where the
-//! signature's timestamp falls relative to the effective time (including on it, and one
-//! millisecond either side), and whether the revocation is scoped to a platform.
+//! Every revocation below is created the way a client creates one: a call at the control
+//! plane's own endpoint, over the same router. Every assertion is driven over a TABLE so
+//! nothing here can pass against an answer built for one shape: the rows vary which
+//! entity is revoked and how many, how many certificate hashes the request carries,
+//! where the signature's timestamp falls relative to the instant a profile's revocation
+//! became effective (including on it, and one millisecond either side), and which member
+//! of the request carries a revoked identifier.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,23 +28,30 @@ use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_signerdata_signerdataplane::state::{
-    RevocationRecord, RevokedEntityKind,
-};
-use service_com_amazonaws_signerdata_signerdataplane::{
-    ComAmazonawsSignerdataSignerdataplaneState, EmulatedService,
-};
+use service_com_amazonaws_signer_wallabyservice::EmulatedService as SignerControlPlane;
+use service_com_amazonaws_signerdata_signerdataplane::EmulatedService;
 
-/// The region the test's ARNs are built for.
+/// The region every request below is signed for: the region whose endpoint is addressed,
+/// and the one whose resources the control plane's calls create and this endpoint reports
+/// on.
 pub(crate) const REGION: &str = "us-east-1";
 
 /// A platform id that satisfies the model's `^[a-zA-Z0-9_-]+$` pattern. Taken from the
-/// `GetRevocationStatus` example embedded in the service's Smithy model.
+/// `GetRevocationStatus` example embedded in the service's Smithy model, and a platform
+/// AWS Signer publishes whose signatures can be revoked.
 pub(crate) const PLATFORM: &str = "Notation-OCI-SHA384-ECDSA";
 
-/// A second, different platform id — also pattern-valid — so platform scoping is
-/// exercised against a platform the scoped revocation does not name.
-const OTHER_PLATFORM: &str = "AWSLambda-SHA384-ECDSA";
+/// The platform a seeded SIGNING JOB is started on: a published platform that signs
+/// through the signing-job workflow (`StartSigningJob`) and whose signatures can be
+/// revoked, which the container-image platform above does not.
+const JOB_PLATFORM: &str = "AWSLambda-SHA384-ECDSA";
+
+/// The ACM certificate ARN a seeded profile names as its `signingMaterial`.
+const CERTIFICATE_ARN: &str = "arn:aws:acm:us-east-1:000000000000:certificate/abc";
+
+/// The status a revoking call at the control plane answers with: its modelled output is
+/// `smithy.api#Unit`, so the reply has nothing to report and is `204 No Content`.
+const NO_CONTENT_STATUS: u16 = 204;
 
 /// The instant the tables hang their offsets off: the epoch second the model's own
 /// example uses for `signatureTimestamp`.
@@ -61,14 +73,26 @@ fn at_offset_millis(millis: i64) -> SystemTime {
     }
 }
 
-/// A signing-profile version ARN (model shape `Arn`, length 20..2048).
+/// The epoch second of `at`, as a revoking call's `effectiveTime` carries it.
+fn epoch_secs(at: SystemTime) -> i64 {
+    let since = at
+        .duration_since(UNIX_EPOCH)
+        .expect("the test's instants are after the epoch");
+    i64::try_from(since.as_secs()).expect("seconds fit in i64")
+}
+
+/// A well-formed signing-profile version ARN (model shape `Arn`, length 20..2048) that
+/// names no profile version anything created — for the rows about an entity no record
+/// covers. The ARN of a version that EXISTS is read back off the control plane's own
+/// answer ([`SeededProfile::version_arn`]).
 pub(crate) fn profile_version_arn(name: &str) -> String {
     engine::emulator_arn("signer", REGION, &format!("/signing-profiles/{name}/v1"))
 }
 
-/// A signing-job ARN (model shape `Arn`, length 20..2048).
-pub(crate) fn job_arn(name: &str) -> String {
-    engine::emulator_arn("signer", REGION, &format!("/signing-jobs/{name}"))
+/// A signing-job ARN (model shape `Arn`, length 20..2048) — the form a `jobArn` carries,
+/// built from a job id: `arn:aws:signer:<region>:<account>:/signing-jobs/<jobId>`.
+pub(crate) fn job_arn(job_id: &str) -> String {
+    engine::emulator_arn("signer", REGION, &format!("/signing-jobs/{job_id}"))
 }
 
 /// A signing-job ARN of exactly `total` characters, padded in its id segment, so a case
@@ -120,11 +144,33 @@ pub(crate) fn certificate_hash(name: &str) -> String {
     )
 }
 
-/// The emulator under test: the shared engine (the only store), plus a router with this
-/// one service mounted, driven through the same `dispatch` the production front door
-/// uses.
+/// A SigV4 `Authorization` header whose credential scope names `signing_name` in
+/// [`REGION`]: the router resolves which service a request is for from that scope, and
+/// each endpoint reads the region it answers for from it. The signature itself is never
+/// checked — request authentication is off on this router.
+fn authorization(signing_name: &str) -> String {
+    format!(
+        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/aws4_request, \
+         SignedHeaders=host, Signature=abc"
+    )
+}
+
+/// One signing profile the control plane created, as its own answer reported it.
+pub(crate) struct SeededProfile {
+    /// The `profileName` it was created under.
+    pub(crate) name: String,
+    /// The version the service minted for it, which a revoking call names.
+    pub(crate) version: String,
+    /// The `profileVersionArn` the service minted — the identifier a revocation check
+    /// names that version by, and the one an answer reports.
+    pub(crate) version_arn: String,
+}
+
+/// The emulator under test: the shared engine (the only store), plus a router carrying
+/// BOTH views of AWS Signer's one API — the control plane that records a revocation and
+/// this data plane that reports it — driven through the same `dispatch` the production
+/// front door uses.
 pub(crate) struct Emulator {
-    engine: Arc<engine::InMemoryEngine>,
     router: MultiServiceRouter,
 }
 
@@ -133,27 +179,154 @@ impl Emulator {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(Arc::clone(&engine)));
-        Self { engine, router }
+        // Mounted on ONE engine, exactly as `core/router/src/lib.rs` mounts them: the
+        // control plane holds the profiles and jobs its revoke operations write, and
+        // this endpoint reports those records.
+        router.register_service(SignerControlPlane::new(Arc::clone(&engine)));
+        router.register_service(EmulatedService::new(engine));
+        Self { router }
     }
 
-    /// Record a revocation in the shared engine state — the seam that stands in for the
-    /// Signer control plane's `RevokeSignature` / `RevokeSigningProfile`, since the data
-    /// plane models no write.
-    pub(crate) fn revoke(&self, kind: RevokedEntityKind, key: &str, record: RevocationRecord) {
-        self.engine
-            .state::<ComAmazonawsSignerdataSignerdataplaneState>()
-            .lock()
-            .revoke(kind, key, record);
+    /// One restJson1 call at the Signer CONTROL plane's endpoint, as the status and the
+    /// body it answered — the way a client records a revocation.
+    async fn control_plane(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+        let host = format!("signer.{REGION}.amazonaws.com");
+        let payload = match body {
+            Some(value) => bytes::Bytes::from(value.to_string()),
+            None => bytes::Bytes::new(),
+        };
+        let mut builder = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path}"))
+            .header("host", &host)
+            .header("authorization", authorization("signer"));
+        if !payload.is_empty() {
+            builder = builder.header("content-type", "application/json");
+        }
+        let request = builder
+            .body(payload)
+            .expect("build the control-plane request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let answered = response.into_body();
+        let parsed = if answered.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&answered).unwrap_or_else(|error| {
+                panic!(
+                    "{method} {path} answered a body that is not JSON ({error}): {:?}",
+                    String::from_utf8_lossy(&answered)
+                )
+            })
+        };
+        (status, parsed)
     }
 
-    /// Drop a revocation from the registry.
-    fn unrevoke(&self, kind: RevokedEntityKind, key: &str) -> bool {
-        self.engine
-            .state::<ComAmazonawsSignerdataSignerdataplaneState>()
-            .lock()
-            .unrevoke(kind, key)
-            .is_some()
+    /// `PutSigningProfile` at the control plane: a signing profile of `name` on
+    /// `platform_id`, with the version and the version ARN read back off the service's
+    /// own answer rather than built here.
+    pub(crate) async fn put_profile(&self, name: &str, platform_id: &str) -> SeededProfile {
+        let (status, body) = self
+            .control_plane(
+                "PUT",
+                &format!("/signing-profiles/{name}"),
+                Some(json!({
+                    "platformId": platform_id,
+                    "signingMaterial": { "certificateArn": CERTIFICATE_ARN },
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "seeding the profile {name} on {platform_id}: got {status} with {body}"
+        );
+        SeededProfile {
+            name: name.to_string(),
+            version: string_member(&body, "profileVersion", name),
+            version_arn: string_member(&body, "profileVersionArn", name),
+        }
+    }
+
+    /// `RevokeSigningProfile` at the control plane: the signatures the profile's version
+    /// produced at or after `effective` stop being trusted.
+    pub(crate) async fn revoke_profile(&self, profile: &SeededProfile, effective: SystemTime) {
+        let (status, body) = self
+            .control_plane(
+                "PUT",
+                &format!("/signing-profiles/{}/revoke", profile.name),
+                Some(json!({
+                    "profileVersion": profile.version,
+                    "reason": "the profile's material is no longer trusted",
+                    "effectiveTime": epoch_secs(effective),
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, NO_CONTENT_STATUS,
+            "revoking the profile {}: got {status} with {body}",
+            profile.name
+        );
+    }
+
+    /// `StartSigningJob` at the control plane, answering the `jobId` the service minted.
+    pub(crate) async fn start_job(&self, profile: &SeededProfile) -> String {
+        let (status, body) = self
+            .control_plane(
+                "POST",
+                "/signing-jobs",
+                Some(json!({
+                    "source": { "s3": { "bucketName": "src", "key": "code.bin", "version": "1" } },
+                    "destination": { "s3": { "bucketName": "dst" } },
+                    "profileName": profile.name,
+                    "clientRequestToken": format!("token-{}", profile.name),
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "starting a signing job from {}: got {status} with {body}",
+            profile.name
+        );
+        string_member(&body, "jobId", &profile.name)
+    }
+
+    /// `RevokeSignature` at the control plane: the signature that job produced is no
+    /// longer trusted, whenever it was made.
+    pub(crate) async fn revoke_signature(&self, job_id: &str) {
+        let (status, body) = self
+            .control_plane(
+                "PUT",
+                &format!("/signing-jobs/{job_id}/revoke"),
+                Some(json!({ "reason": "the signing key was compromised" })),
+            )
+            .await;
+        assert_eq!(
+            status, NO_CONTENT_STATUS,
+            "revoking the signature of job {job_id}: got {status} with {body}"
+        );
+    }
+
+    /// `GetSigningProfile` at the control plane, so a test can read back the profile a
+    /// revocation check asked about.
+    pub(crate) async fn get_profile(&self, name: &str) -> (u16, Value) {
+        self.control_plane("GET", &format!("/signing-profiles/{name}"), None)
+            .await
+    }
+
+    /// The same `GET /revocations` read, at the CONTROL plane's endpoint: one request,
+    /// asked at the other endpoint of the one route.
+    pub(crate) async fn get_at_control_plane(&self, params: &[(&str, String)]) -> (u16, Value) {
+        let query = params
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>()
+            .join("&");
+        let path = if query.is_empty() {
+            "/revocations".to_string()
+        } else {
+            format!("/revocations?{query}")
+        };
+        self.control_plane("GET", &path, None).await
     }
 
     /// `GET /revocations?…`, returning the whole response.
@@ -178,6 +351,9 @@ impl Emulator {
             .method("GET")
             .uri(&uri)
             .header("host", format!("data-signer.{REGION}.amazonaws.com"))
+            // Signed for THIS endpoint's own name, which is the key the router resolves
+            // the data plane from and the scope this endpoint reads its region off.
+            .header("authorization", authorization("data-signer"))
             .body(bytes::Bytes::new())
             .expect("build the GetRevocationStatus request");
         self.router.dispatch(request).await
@@ -224,6 +400,15 @@ fn parse_body(params: &[(&str, String)], body: &[u8]) -> Value {
             String::from_utf8_lossy(body)
         )
     })
+}
+
+/// A string member of an answer the control plane gave while seeding, so a seed reads
+/// the identifiers the SERVICE minted rather than building them here.
+fn string_member(body: &Value, member: &str, case: &str) -> String {
+    body.get(member)
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case}: the answer must carry {member}, got {body}"))
+        .to_string()
 }
 
 
@@ -310,84 +495,72 @@ fn error_of(body: &Value, case: &str) -> (String, String) {
 // The tests
 // ---------------------------------------------------------------------------
 
-/// Every subset of the three candidate kinds: the response lists exactly the
-/// identifiers of the candidates the registry holds a revocation for, in the order the
-/// request names them (profile version, job, then each certificate hash), and is empty
-/// when none is revoked.
+/// Every subset of the two entities AWS Signer records a revocation on: the response
+/// lists exactly the identifiers of the entities whose records leave this signature
+/// untrusted, in the order the request names them (the profile version, then the signing
+/// job), and is empty when neither is revoked — however many certificate hashes the
+/// request carries along.
 ///
-/// The recorded identifier is deliberately NOT the registry key, so an answer echoing
-/// the request's own values cannot pass.
+/// No certificate hash is ever reported: Signer revokes signing profiles and signing
+/// jobs' signatures and models no revocation of a certificate, so there is no record one
+/// of the hashes could resolve to. Every row seeds its own profile and job through the
+/// control plane, so an answer built from anything but those records cannot pass.
 #[tokio::test]
-async fn revoked_entities_are_the_revoked_candidates_and_only_those() {
+async fn revoked_entities_are_the_revoked_entities_and_only_those() {
     let emulator = Emulator::new();
     let effective = at_offset_millis(-3_600_000);
     let signed_at = base_instant();
 
-    // Eight rows, one per subset of {profile version, job, certificate}: the rule
-    // generalises over WHICH candidates are revoked and HOW MANY, so every combination
-    // is a row.
-    for mask in 0_u8..8 {
+    // Four rows, one per subset of {profile version, signing job}, each carrying a
+    // different number of certificate hashes: the rule generalises over WHICH entities
+    // are revoked, HOW MANY, and how many hashes the request asks about beside them.
+    for mask in 0_u8..4 {
         let profile_revoked = mask & 1 != 0;
         let job_revoked = mask & 2 != 0;
-        let certificate_revoked = mask & 4 != 0;
+        let hash_count = usize::from(mask) + 1;
 
-        let profile = profile_version_arn(&format!("profile-{mask}"));
-        let job = job_arn(&format!("job-{mask}"));
-        // Three hashes; only the middle one is ever revoked, so a response that
-        // reported the whole list, or the first entry, cannot pass.
-        let hashes: Vec<String> = (0..3)
-            .map(|i| certificate_hash(&format!("cert-{mask}-{i}")))
+        let profile = emulator
+            .put_profile(&format!("subset_{mask}"), JOB_PLATFORM)
+            .await;
+        let job_id = emulator.start_job(&profile).await;
+        let job = job_arn(&job_id);
+        let hashes: Vec<String> = (0..hash_count)
+            .map(|index| certificate_hash(&format!("subset-{mask}-{index}")))
             .collect();
 
-        let profile_entity = format!("revoked-profile-version-{mask}");
-        let job_entity = format!("revoked-signing-job-{mask}");
-        let certificate_entity = format!("revoked-certificate-{mask}");
-
         if profile_revoked {
-            emulator.revoke(
-                RevokedEntityKind::ProfileVersion,
-                &profile,
-                RevocationRecord::new(&profile_entity, effective).with_reason("key compromise"),
-            );
+            emulator.revoke_profile(&profile, effective).await;
         }
         if job_revoked {
-            emulator.revoke(
-                RevokedEntityKind::SigningJob,
-                &job,
-                RevocationRecord::new(&job_entity, effective),
-            );
-        }
-        if certificate_revoked {
-            emulator.revoke(
-                RevokedEntityKind::Certificate,
-                &hashes[1],
-                RevocationRecord::new(&certificate_entity, effective),
-            );
+            emulator.revoke_signature(&job_id).await;
         }
 
         let mut expected: Vec<String> = Vec::new();
         if profile_revoked {
-            expected.push(profile_entity);
+            expected.push(profile.version_arn.clone());
         }
         if job_revoked {
-            expected.push(job_entity);
-        }
-        if certificate_revoked {
-            expected.push(certificate_entity);
+            expected.push(job.clone());
         }
 
         let case = format!(
             "profile_revoked={profile_revoked} job_revoked={job_revoked} \
-             certificate_revoked={certificate_revoked}"
+             certificate_hashes={hash_count}"
         );
         let (status, body) = emulator
-            .get(&params(signed_at, PLATFORM, &profile, &job, &hashes))
+            .get(&params(
+                signed_at,
+                PLATFORM,
+                &profile.version_arn,
+                &job,
+                &hashes,
+            ))
             .await;
         assert_eq!(
             revoked_entities(status, &body, &case),
             expected,
-            "case {case}: revokedEntities must be exactly the revoked candidates' \
-             recorded identifiers, got {body}"
+            "case {case}: revokedEntities must be exactly the entities the control plane \
+             recorded a revocation on, got {body}"
         );
     }
 }
@@ -398,13 +571,14 @@ async fn revoked_entities_are_the_revoked_candidates_and_only_those() {
 #[tokio::test]
 async fn nothing_revoked_is_an_empty_list_not_an_absent_member() {
     let emulator = Emulator::new();
-    // Revoke something the requests below never name, so the registry is non-empty and
-    // "empty answer" cannot come from an empty store.
-    emulator.revoke(
-        RevokedEntityKind::SigningJob,
-        &job_arn("unrelated"),
-        RevocationRecord::new("revoked-unrelated-job", at_offset_millis(-1)),
-    );
+    // Revoke a profile and a signature the requests below never name, so the control
+    // plane's records are non-empty and an empty answer cannot come from an empty store.
+    let unrelated = emulator.put_profile("unrelated", JOB_PLATFORM).await;
+    let unrelated_job = emulator.start_job(&unrelated).await;
+    emulator
+        .revoke_profile(&unrelated, at_offset_millis(-1))
+        .await;
+    emulator.revoke_signature(&unrelated_job).await;
 
     for hash_count in [1_usize, 2, 5] {
         let case = format!("certificateHashes count={hash_count}");
@@ -432,32 +606,20 @@ async fn nothing_revoked_is_an_empty_list_not_an_absent_member() {
     }
 }
 
-/// A revocation applies to a signature made AT or AFTER its effective time, and to no
-/// earlier one. Rows straddle the effective instant, including one millisecond either
+/// A signing profile's revocation takes effect at the `effectiveTime` the revoking call
+/// named: a signature made AT or AFTER that instant is revoked, one made before it keeps
+/// its validity. Rows straddle the effective instant, including one millisecond either
 /// side of it and the instant itself.
 #[tokio::test]
-async fn a_revocation_applies_only_from_its_effective_time() {
+async fn a_profile_revocation_applies_only_from_its_effective_time() {
     let emulator = Emulator::new();
     let effective = base_instant();
-    let profile = profile_version_arn("timed");
-    let job = job_arn("timed");
+    let profile = emulator.put_profile("timed", PLATFORM).await;
+    emulator.revoke_profile(&profile, effective).await;
+    // A job ARN nothing started and a hash naming no record, so what the rows move is
+    // the profile version alone.
+    let job = job_arn("timed-nothing-started");
     let hash = certificate_hash("timed");
-
-    emulator.revoke(
-        RevokedEntityKind::ProfileVersion,
-        &profile,
-        RevocationRecord::new("revoked-timed-profile-version", effective),
-    );
-    emulator.revoke(
-        RevokedEntityKind::SigningJob,
-        &job,
-        RevocationRecord::new("revoked-timed-job", effective),
-    );
-    emulator.revoke(
-        RevokedEntityKind::Certificate,
-        &hash,
-        RevocationRecord::new("revoked-timed-certificate", effective),
-    );
 
     // (description, signature offset from the effective time in ms, revoked?)
     let cases: &[(&str, i64, bool)] = &[
@@ -477,164 +639,201 @@ async fn a_revocation_applies_only_from_its_effective_time() {
             .get(&params(
                 at_offset_millis(*offset_millis),
                 PLATFORM,
-                &profile,
+                &profile.version_arn,
                 &job,
                 std::slice::from_ref(&hash),
             ))
             .await;
         let expected: Vec<String> = if *expected_revoked {
-            vec![
-                "revoked-timed-profile-version".to_string(),
-                "revoked-timed-job".to_string(),
-                "revoked-timed-certificate".to_string(),
-            ]
+            vec![profile.version_arn.clone()]
         } else {
             Vec::new()
         };
         assert_eq!(
             revoked_entities(status, &body, &case),
             expected,
-            "case {case}: a revocation must apply from its effective time onward, \
-             got {body}"
+            "case {case}: a profile's revocation must apply from its effective time \
+             onward, got {body}"
         );
     }
 }
 
-/// A revocation scoped to one signing platform applies only to a signature made on
-/// that platform; an unscoped one applies on every platform.
+/// A signing job's signature, once `RevokeSignature` has revoked it, is untrusted
+/// whenever it was made: its record names no instant from which the revocation takes
+/// effect, so no `signatureTimestamp` leaves it trusted. The rows walk the signature's
+/// instant decades either side of the signing, cross each platform id the request may
+/// carry, and ask about a job whose signature nobody revoked beside the revoked one.
 #[tokio::test]
-async fn a_platform_scoped_revocation_applies_only_on_that_platform() {
+async fn a_revoked_signature_is_untrusted_whenever_it_was_made() {
     let emulator = Emulator::new();
-    let effective = at_offset_millis(-1_000);
+    let profile = emulator.put_profile("signature", JOB_PLATFORM).await;
+    let revoked_job_id = emulator.start_job(&profile).await;
+    let revoked_job = job_arn(&revoked_job_id);
+    emulator.revoke_signature(&revoked_job_id).await;
 
-    let scoped_job = job_arn("scoped");
-    emulator.revoke(
-        RevokedEntityKind::SigningJob,
-        &scoped_job,
-        RevocationRecord::new("revoked-scoped-job", effective).for_platform(PLATFORM),
-    );
-    let unscoped_job = job_arn("unscoped");
-    emulator.revoke(
-        RevokedEntityKind::SigningJob,
-        &unscoped_job,
-        RevocationRecord::new("revoked-unscoped-job", effective),
-    );
+    // A second job, of a second profile, whose signature nobody revoked — so a row that
+    // reported every job the store holds cannot pass. Neither profile is revoked, so the
+    // job's record is the only one the answers below can come from.
+    let other = emulator.put_profile("untouched", JOB_PLATFORM).await;
+    let trusted_job = job_arn(&emulator.start_job(&other).await);
 
-    // (job named by the request, platform of the signature, expected answer)
-    let cases: &[(&str, &str, &[&str])] = &[
-        (&scoped_job, PLATFORM, &["revoked-scoped-job"]),
-        (&scoped_job, OTHER_PLATFORM, &[]),
-        (&unscoped_job, PLATFORM, &["revoked-unscoped-job"]),
-        (&unscoped_job, OTHER_PLATFORM, &["revoked-unscoped-job"]),
-    ];
-
-    for (job, platform, expected) in cases {
-        let case = format!("job={job} platform={platform}");
-        let (status, body) = emulator
-            .get(&params(
-                base_instant(),
-                platform,
-                &profile_version_arn("scoping"),
-                job,
-                &[certificate_hash("scoping")],
-            ))
-            .await;
-        assert_eq!(
-            revoked_entities(status, &body, &case),
-            expected.iter().map(|e| (*e).to_string()).collect::<Vec<_>>(),
-            "case {case}: a platform-scoped revocation must apply only on its own \
-             platform, got {body}"
-        );
-    }
-}
-
-/// Each candidate is looked up in the registry for ITS OWN kind: a revocation recorded
-/// in one registry under the identifier another candidate carries is not reported for
-/// that candidate, and so on for every ordered pair of kinds.
-#[tokio::test]
-async fn a_candidate_is_looked_up_only_in_its_own_registry() {
-    let effective = at_offset_millis(-1_000);
-
-    // The three identifiers one request carries, each in the form its own member takes:
-    // a signing-profile version ARN, a signing-job ARN and a certificate hash.
-    let profile = profile_version_arn("isolated");
-    let job = job_arn("isolated");
-    let hash = certificate_hash("isolated");
-
-    // (the identifier, the kind of candidate that carries it)
-    let identifiers: [(&str, RevokedEntityKind); 3] = [
-        (&profile, RevokedEntityKind::ProfileVersion),
-        (&job, RevokedEntityKind::SigningJob),
-        (&hash, RevokedEntityKind::Certificate),
-    ];
-
-    // Every ordered pair of (identifier, registry): the revocation is reported only when
-    // the registry holding it is the one that identifier's own candidate is looked up in.
-    for (identifier, own_kind) in identifiers {
-        for registry in RevokedEntityKind::ALL {
-            let emulator = Emulator::new();
-            let entity = format!("revoked-in-{}", registry.input_member());
-            emulator.revoke(
-                registry,
-                identifier,
-                RevocationRecord::new(entity.clone(), effective),
-            );
-
-            let case = format!(
-                "the {} identifier revoked in the {} registry",
-                own_kind.input_member(),
-                registry.input_member()
-            );
-            let (status, body) = emulator
-                .get(&params(
-                    base_instant(),
-                    PLATFORM,
-                    &profile,
-                    &job,
-                    std::slice::from_ref(&hash),
-                ))
-                .await;
-            let expected: Vec<String> = if registry == own_kind {
-                vec![entity]
-            } else {
-                Vec::new()
-            };
-            assert_eq!(
-                revoked_entities(status, &body, &case),
-                expected,
-                "case {case}: a candidate must be reported only from the registry of its \
-                 own kind, got {body}"
-            );
+    let hash = certificate_hash("signature");
+    for (what, offset_millis) in [
+        ("decades before the signing", -1_600_000_000_000_i64),
+        ("a year before the signing", -31_536_000_000),
+        ("at the base instant", 0),
+    ] {
+        for platform in [PLATFORM, JOB_PLATFORM] {
+            for (named, job, expected) in [
+                ("the revoked job", &revoked_job, vec![revoked_job.clone()]),
+                ("a job nobody revoked", &trusted_job, Vec::new()),
+            ] {
+                let case =
+                    format!("{named}, signature {what} (offset {offset_millis}ms), {platform}");
+                let (status, body) = emulator
+                    .get(&params(
+                        at_offset_millis(offset_millis),
+                        platform,
+                        &profile.version_arn,
+                        job,
+                        std::slice::from_ref(&hash),
+                    ))
+                    .await;
+                assert_eq!(
+                    revoked_entities(status, &body, &case),
+                    expected,
+                    "case {case}: a revoked signature must be untrusted whenever it was \
+                     made, and one nobody revoked must not be reported, got {body}"
+                );
+            }
         }
     }
 }
 
-/// The read does not mutate: repeating the identical request answers byte-identically
-/// and leaves the registry exactly as it was. A revocation added afterwards becomes
-/// visible to the next read, and one removed becomes invisible — so the answer is
-/// computed from persisted state rather than canned.
+/// An identifier is reported only when it is the ARN the stored record itself carries:
+/// an ARN of another account, another region or another partition names a resource this
+/// endpoint holds no record of, so it is answered as one nothing revoked. (A value that
+/// is no ARN of the kind its own member names is refused instead — see
+/// `a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused`.)
 #[tokio::test]
-async fn reads_are_repeatable_and_follow_the_registry() {
+async fn an_identifier_is_reported_only_where_it_names_a_record() {
     let emulator = Emulator::new();
-    let effective = at_offset_millis(-1_000);
-    let profile = profile_version_arn("followed");
-    let job = job_arn("followed");
+    let profile = emulator.put_profile("placement", JOB_PLATFORM).await;
+    let job_id = emulator.start_job(&profile).await;
+    let job = job_arn(&job_id);
+    emulator
+        .revoke_profile(&profile, at_offset_millis(-1_000))
+        .await;
+    emulator.revoke_signature(&job_id).await;
+    let hash = certificate_hash("placement");
+
+    // The same two revoked identifiers, with one field of an ARN changed per row: the
+    // resource a field names is another one, which this endpoint holds no record of.
+    let elsewhere = |arn: &str, field: &str, replacement: &str| -> String {
+        let moved = arn.replace(field, replacement);
+        assert_ne!(moved, arn, "the row must change the ARN it moves elsewhere");
+        moved
+    };
+    let account = engine::emulator_account_id().to_string();
+    let both = vec![profile.version_arn.clone(), job.clone()];
+
+    // (case, profileVersionArn, jobArn, the identifiers the answer must list)
+    let rows: Vec<(String, String, String, Vec<String>)> = vec![
+        (
+            "each identifier in the member that names it".to_string(),
+            profile.version_arn.clone(),
+            job.clone(),
+            both.clone(),
+        ),
+        (
+            "a profile version of another account".to_string(),
+            elsewhere(&profile.version_arn, &account, "210987654321"),
+            job.clone(),
+            vec![job.clone()],
+        ),
+        (
+            "a profile version of another region".to_string(),
+            elsewhere(&profile.version_arn, REGION, "eu-west-1"),
+            job.clone(),
+            vec![job.clone()],
+        ),
+        (
+            "a profile version of another partition".to_string(),
+            elsewhere(&profile.version_arn, "arn:aws:", "arn:aws-cn:"),
+            job.clone(),
+            vec![job.clone()],
+        ),
+        (
+            "a job of another account".to_string(),
+            profile.version_arn.clone(),
+            elsewhere(&job, &account, "210987654321"),
+            vec![profile.version_arn.clone()],
+        ),
+        (
+            "a job of another region".to_string(),
+            profile.version_arn.clone(),
+            elsewhere(&job, REGION, "eu-west-1"),
+            vec![profile.version_arn.clone()],
+        ),
+    ];
+
+    for (case, named_profile_version, named_job, expected) in &rows {
+        let (status, body) = emulator
+            .get(&params(
+                base_instant(),
+                PLATFORM,
+                named_profile_version,
+                named_job,
+                std::slice::from_ref(&hash),
+            ))
+            .await;
+        assert_eq!(
+            &revoked_entities(status, &body, case),
+            expected,
+            "case {case}: only an identifier naming a record this endpoint holds may be \
+             reported, got {body}"
+        );
+    }
+}
+
+/// The read reports what the control plane RECORDED, and changes nothing: a revocation
+/// the control plane records after the first read becomes visible to the next one, the
+/// identical request answers byte-identically, and the profile the question named reads
+/// back as the control plane left it.
+///
+/// Every answer is asked of BOTH endpoints of the one route — this endpoint, which holds
+/// no records of its own, and the control plane, which wrote them — so one request gets
+/// one list wherever it is sent.
+#[tokio::test]
+async fn the_read_follows_the_records_the_control_plane_wrote() {
+    let emulator = Emulator::new();
+    let profile = emulator.put_profile("followed", JOB_PLATFORM).await;
+    let job_id = emulator.start_job(&profile).await;
+    let job = job_arn(&job_id);
     let hash = certificate_hash("followed");
     let request = params(
         base_instant(),
         PLATFORM,
-        &profile,
+        &profile.version_arn,
         &job,
         std::slice::from_ref(&hash),
     );
 
-    emulator.revoke(
-        RevokedEntityKind::SigningJob,
-        &job,
-        RevocationRecord::new("revoked-followed-job", effective),
-    );
+    // Nothing is revoked yet, so the documented empty list is the answer.
+    assert_answers_alike(&emulator, &request, &[], "nothing revoked yet").await;
 
-    // Repeating the read answers identically, three times over.
+    // The control plane revokes the signature: the next read reports it.
+    emulator.revoke_signature(&job_id).await;
+    assert_answers_alike(
+        &emulator,
+        &request,
+        std::slice::from_ref(&job),
+        "the signature revoked",
+    )
+    .await;
+
+    // Repeating the read answers identically, three times over: the asking consumes
+    // nothing.
     let (first_status, first) = emulator.get_raw(&request).await;
     for attempt in 2..=3 {
         let (status, body) = emulator.get_raw(&request).await;
@@ -644,55 +843,59 @@ async fn reads_are_repeatable_and_follow_the_registry() {
             "case attempt={attempt}: an identical read must answer identically"
         );
     }
-    // And the revocation it reported is still in the registry, untouched.
-    assert_eq!(
-        emulator
-            .engine
-            .state::<ComAmazonawsSignerdataSignerdataplaneState>()
-            .lock()
-            .revocation(RevokedEntityKind::SigningJob, &job)
-            .map(|record| record.entity_id.clone()),
-        Some("revoked-followed-job".to_string()),
-        "a read must not consume the revocation it reported"
-    );
 
-    // Adding a revocation becomes visible to the next read…
-    emulator.revoke(
-        RevokedEntityKind::Certificate,
-        &hash,
-        RevocationRecord::new("revoked-followed-certificate", effective),
-    );
-    let (status, body) = emulator.get(&request).await;
-    assert_eq!(
-        revoked_entities(status, &body, "after adding a certificate revocation"),
-        vec![
-            "revoked-followed-job".to_string(),
-            "revoked-followed-certificate".to_string(),
-        ],
-        "a revocation added to the registry must be reported by the next read, got {body}"
-    );
+    // The profile is revoked as well: both records are reported, in the order the request
+    // names them.
+    emulator
+        .revoke_profile(&profile, at_offset_millis(-1_000))
+        .await;
+    assert_answers_alike(
+        &emulator,
+        &request,
+        &[profile.version_arn.clone(), job.clone()],
+        "the profile revoked too",
+    )
+    .await;
 
-    // … and removing one becomes invisible to it.
-    assert!(
-        emulator.unrevoke(RevokedEntityKind::Certificate, &hash),
-        "the certificate revocation must have been in the registry to remove"
-    );
-    let (status, body) = emulator.get(&request).await;
+    // And the profile the question named reads back as the control plane left it: the
+    // reads reported its revocation without touching the record.
+    let (status, body) = emulator.get_profile(&profile.name).await;
     assert_eq!(
-        revoked_entities(status, &body, "after removing the certificate revocation"),
-        vec!["revoked-followed-job".to_string()],
-        "a revocation removed from the registry must not be reported, got {body}"
+        status, 200,
+        "the profile must read back at the control plane, got {status} with {body}"
     );
+    assert_eq!(
+        body.get("status").and_then(Value::as_str),
+        Some("Revoked"),
+        "the profile must still carry the revocation the control plane recorded, got {body}"
+    );
+    assert_eq!(
+        body.get("profileVersionArn").and_then(Value::as_str),
+        Some(profile.version_arn.as_str()),
+        "the profile's version must be the one the reads asked about, got {body}"
+    );
+}
 
-    assert!(
-        emulator.unrevoke(RevokedEntityKind::SigningJob, &job),
-        "the job revocation must have been in the registry to remove"
-    );
-    let (status, body) = emulator.get(&request).await;
+/// Both endpoints of the one route answer `request` with `expected`: this endpoint, which
+/// holds no revocation of its own, and the control plane, which recorded them.
+async fn assert_answers_alike(
+    emulator: &Emulator,
+    request: &[(&str, String)],
+    expected: &[String],
+    case: &str,
+) {
+    let (status, body) = emulator.get(request).await;
     assert_eq!(
-        revoked_entities(status, &body, "after removing every revocation"),
-        Vec::<String>::new(),
-        "an empty registry must answer an empty revokedEntities, got {body}"
+        revoked_entities(status, &body, case).as_slice(),
+        expected,
+        "case {case}: the data plane must report the revocations the control plane \
+         recorded, got {body}"
+    );
+    let (status, body) = emulator.get_at_control_plane(request).await;
+    assert_eq!(
+        revoked_entities(status, &body, case).as_slice(),
+        expected,
+        "case {case}: the control plane must answer the same request alike, got {body}"
     );
 }
 
@@ -1414,18 +1617,18 @@ async fn a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused() {
 
     // The refusal is not an answer dressed up: a request whose OTHER identifier IS
     // revoked is still refused for the malformed one, so no caller reads "nothing you
-    // named is revoked" out of a request this endpoint could not resolve.
-    emulator.revoke(
-        RevokedEntityKind::SigningJob,
-        &well_formed_job,
-        RevocationRecord::new("revoked-arn-shape-job", at_offset_millis(-1)),
-    );
+    // named is revoked" out of a request this endpoint could not resolve. The revocation
+    // is the one the control plane recorded, which is where this endpoint reads them.
+    let revoked = emulator.put_profile("arn_shape", JOB_PLATFORM).await;
+    let revoked_job_id = emulator.start_job(&revoked).await;
+    emulator.revoke_signature(&revoked_job_id).await;
+    let revoked_job = job_arn(&revoked_job_id);
     let (status, body) = emulator
         .get(&arn_request(
             "profileVersionArn",
             &not_an_arn,
             &well_formed_profile,
-            &well_formed_job,
+            &revoked_job,
             &hash,
         ))
         .await;

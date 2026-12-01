@@ -2,12 +2,15 @@
 
 //! @op GetRevocationStatus
 //! Reports which of the entities a signature depends on have been revoked, by looking
-//! each one up in this service's revocation registry (`crate::state`). The data plane
-//! holds no revocation of its own: the Signer CONTROL plane's `RevokeSignature` /
-//! `RevokeSigningProfile` write that registry, and this read reports it.
+//! each one up in the revocations AWS Signer recorded. The data plane holds no
+//! revocation of its own and keeps no registry of its own: the Signer CONTROL plane's
+//! `RevokeSignature` / `RevokeSigningProfile` write the records
+//! ([`signer_revocations`]), its endpoint answers this same `/revocations` route from
+//! them, and this read reports that one store — so the two endpoints of one route
+//! report the same revocations for the same signature.
 //!
-//! The VALUES a request carries are held to this route's published contract before the
-//! registry is read, by the rules the control plane owns ([`signer_input_rules`]): a
+//! The VALUES a request carries are held to this route's published contract before any
+//! record is read, by the rules the control plane owns ([`signer_input_rules`]): a
 //! `signatureTimestamp` the service's present time has not reached names no signature
 //! that can exist, a `profileVersionArn` or `jobArn` that is not an ARN of the kind of
 //! resource its own member names addresses no such resource, and a `certificateHashes`
@@ -22,16 +25,19 @@
 //! `GetRevocationStatus::new(engine)` and drives it through the centralized request walk:
 //! deserialize → validate → `handle` → serialize. You write ONLY the `handle` body.
 //!
-//! ## Reaching this service's state
+//! ## Reaching the state this read reports
 //!
 //! The engine is held on `self` (constructor-injected), NOT passed per request — so
-//! engine access is guaranteed by the time any request runs. Reach the store through
-//! [`crate::state::service_state`] and read and write it through the guard it hands back:
+//! engine access is guaranteed by the time any request runs. The scaffold's pattern
+//! reaches THIS service's own store through `crate::state::service_state`; this endpoint
+//! holds no record of its own (see [`crate::state`]), so it reaches the store that holds
+//! the revocations — the Signer control plane's — through that service's own accessor,
+//! which takes the same shared engine and hands back the same kind of guard:
 //!
 //! ```ignore
-//!     let state = crate::state::service_state(&*self.engine)
+//!     let state = signer_revocations::service_state(&*self.engine)
 //!         .ok_or(/* a modelled server error */)?;
-//!     state.lock().your_field = /* ... */;
+//!     let answer = state.lock().revoked_entities(/* ... */);
 //! ```
 //!
 //! `ctx` ([`smithy_server_runtime::OperationContext`]) carries request metadata only —
@@ -100,6 +106,18 @@ use ::service_com_amazonaws_signer_wallabyservice::state::authorization as signe
 /// endpoints publish ONE contract for this route, so a rule stated twice could come to
 /// refuse — or admit — different requests at the two of them.
 use ::service_com_amazonaws_signer_wallabyservice::state as signer_input_rules;
+
+/// The RECORDS this read reports, and the one reading of them that answers this route.
+///
+/// AWS Signer records a revocation on the signing profile or the signing job it was
+/// taken on (`RevokeSigningProfile` / `RevokeSignature`), and those records live in the
+/// control plane's store — the only place in this emulator a revocation of Signer's is
+/// ever written. This endpoint therefore reports THAT store, through the same
+/// `revoked_entities` reading the control plane's own endpoint answers this route with,
+/// rather than through a registry of its own that nothing writes: a store private to
+/// this crate could only ever answer that nothing is revoked, which on a revocation
+/// check is a fail-open answer.
+use ::service_com_amazonaws_signer_wallabyservice::state as signer_revocations;
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -173,7 +191,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // A revocation check is a security decision, so IAM decides the call
-        // before this endpoint reads its registry: the action is
+        // before this endpoint reads any record: the action is
         // `signer:GetRevocationStatus` — this endpoint publishes AWS Signer's own
         // IAM action namespace (`smithy_query(query="service_info")` reads
         // `arnNamespace: signer`) — and the resource is the signing profile the
@@ -204,10 +222,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let state = crate::state::service_state(&*self.engine)
-            .ok_or_else(|| server_error(crate::state::NO_STORE))?;
+        let state = signer_revocations::service_state(&*self.engine)
+            .ok_or_else(|| server_error(crate::state::NO_REVOCATION_RECORDS))?;
 
-        // Every value this read is held to is judged before the registry is read, in
+        // Signer is regional: the profile version and the signing job a request names
+        // are the ones held by the region whose endpoint it was signed for, and no other
+        // region's — resolved the way the control plane resolves it, so one request
+        // addresses one region's resources at either endpoint.
+        let region = signer_input_rules::request_region(ctx.parts());
+
+        // Every value this read is held to is judged before any record is read, in
         // the order the model declares the members — with one exception, noted where it
         // is taken below: a `certificateHashes` that carries nothing is the SAME request
         // as one that omits the parameter, so it earns the required-member refusal,
@@ -247,7 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // SHAPE is all that is judged: the identifiers inside an ARN a caller was
         // handed are not held to the bounds the model puts on the members that carry a
         // profile name or a version directly, so an ARN-shaped value naming a resource
-        // no revocation was recorded for is answered by the registry read below as a
+        // no revocation was recorded for is answered by the record read below as a
         // resource that is simply not revoked.
         if signer_input_rules::profile_version_in_arn(&input.profile_version_arn).is_none() {
             return Err(validation(signer_input_rules::invalid_member_message(
@@ -274,9 +298,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(validation(message));
         }
 
-        // `@readonly`: the guard is taken, the answer is computed from what the
-        // registry holds, and nothing is written — so repeating the call answers the
-        // same list, and a later caller sees exactly what this one saw.
+        // `@readonly`: the guard is taken, the answer is computed from the records the
+        // control plane wrote, and nothing is written — so repeating the call answers
+        // the same list, and a later caller sees exactly what this one saw.
+        //
+        // Computed by the ONE reading of those records both endpoints of this route
+        // share, so a revocation the control plane recorded is reported here and
+        // neither endpoint can report an entity the other does not. The certificate
+        // hashes the request asks about name no record that reading could resolve —
+        // Signer revokes signing profiles and signing jobs' signatures and models no
+        // revocation of a certificate — so they are answered on the entities that do
+        // have records rather than refused for asking.
         //
         // Every modelled constraint (the `platformId` pattern, the 20..2048 ARN
         // lengths, the required query parameters) has already been refused with a 400
@@ -284,11 +316,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the rules above mean each identifier addresses a resource of the kind
         // its member names.
         let revoked_entities = state.lock().revoked_entities(
+            &region,
             &input.signature_timestamp,
-            &input.platform_id,
             &input.profile_version_arn,
             &input.job_arn,
-            &input.certificate_hashes,
         );
 
         // Always present, even when nothing is revoked: the model documents
@@ -300,8 +331,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// A 500 `InternalServiceErrorException`: this service's own registry could not be
-/// reached, which is a fault of the emulator rather than of the request.
+/// A 500 `InternalServiceErrorException`: the store holding Signer's revocation records
+/// could not be reached, which is a fault of the emulator rather than of the request.
 fn server_error(message: impl Into<String>) -> GetRevocationStatusError {
     GetRevocationStatusErrorModeled::InternalServiceErrorException(InternalServiceErrorException {
         message: Some(message.into()),

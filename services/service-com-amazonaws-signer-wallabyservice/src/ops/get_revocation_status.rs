@@ -287,20 +287,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no not-found, so one naming a resource this endpoint holds none of —
         // another account's, another region's, a name or id nothing was created
         // under — is answered as a resource that is simply not revoked.
-        let Some((_, profile_name, profile_version)) =
-            crate::state::profile_version_in_arn(&input.profile_version_arn)
-        else {
+        if crate::state::profile_version_in_arn(&input.profile_version_arn).is_none() {
             return Err(validation(crate::state::invalid_member_message(
                 PROFILE_VERSION_ARN_QUERY,
                 &input.profile_version_arn,
             )));
-        };
-        let Some((_, job_id_named)) = crate::state::job_region_and_id_in_arn(&input.job_arn) else {
+        }
+        if crate::state::job_region_and_id_in_arn(&input.job_arn).is_none() {
             return Err(validation(crate::state::invalid_member_message(
                 JOB_ARN_QUERY,
                 &input.job_arn,
             )));
-        };
+        }
 
         // `certificateHashes` last, as the model declares the member last. An
         // entry IDENTIFIES a certificate — the subject certificate's TBS hash
@@ -329,40 +327,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A REPORT of what the store holds: the guard is taken for reading only
         // and nothing is written, so repeating the call answers the same list and
         // a later caller sees exactly what this one saw.
-        let store = state.lock();
-
+        //
         // "A list of revoked entities … supplied as input to the API": each one is
         // reported by the identifier the REQUEST carried for it, in the order the
         // input names them — the profile version, then the job, then the
-        // certificate hashes.
-        let mut revoked_entities: Vec<String> = Vec::new();
-
-        // The ARN has to be the one the stored profile's version carries, so a
-        // version ARN naming another account's or another partition's profile of
-        // the same name names no version this endpoint can report on.
-        if store.profile(&region, profile_name).is_some_and(|profile| {
-            profile.version_arn(profile_version) == input.profile_version_arn
-                && profile.version_revoked_at(profile_version, &input.signature_timestamp)
-        }) {
-            revoked_entities.push(input.profile_version_arn.clone());
-        }
-
-        // A revoked signature is revoked outright: `SigningJobRevocationRecord`
-        // carries when the signature was revoked and by whom, and no instant from
-        // which the revocation takes effect, so the one signature that job
-        // produced is untrusted whenever it was made.
-        if store
-            .job(&region, job_id_named)
-            .is_some_and(|job| job.arn() == input.job_arn && job.is_revoked())
-        {
-            revoked_entities.push(input.job_arn.clone());
-        }
-
+        // certificate hashes. The answer is computed by the ONE reading of these
+        // records every endpoint that serves this route shares
+        // ([`crate::state::ComAmazonawsSignerWallabyserviceState::revoked_entities`]),
+        // so Signer's data-plane endpoint reports the same revocations for the
+        // same request.
+        //
         // No certificate hash is ever reported: this service revokes signing
         // profiles and signing jobs' signatures and models no revocation of a
         // certificate, so there is no record one of these hashes could resolve
         // to. A request carrying them is answered on the entities that do have
         // records rather than refused for asking (see this module's header).
+        let revoked_entities = state.lock().revoked_entities(
+            &region,
+            &input.signature_timestamp,
+            &input.profile_version_arn,
+            &input.job_arn,
+        );
 
         // Always present, and empty when nothing the request named is revoked:
         // the member reports "zero or more" of the input entities, so a caller
