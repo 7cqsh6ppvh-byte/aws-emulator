@@ -38,17 +38,25 @@
 //!   has, `tools`.
 //! * `tools/list` — the tools of the gateway's `READY` targets, aggregated under the
 //!   qualified name a gateway reports them as, `<targetName>___<toolName>`
-//!   ([`crate::state::qualified_tool_name`]). Only tools a target DECLARES are listed:
-//!   the inline tool schema of a Lambda MCP target. A target whose schema lives in S3,
-//!   and every other target shape, declares none here, so nothing is listed for it.
+//!   ([`crate::state::qualified_tool_name`]). A target's tools are the ones it DECLARES —
+//!   the inline tool schema of a Lambda MCP target — and, for a target configured over an
+//!   API Gateway REST API stage, the operations of that api its configuration exposes,
+//!   projected from the api itself ([`rest_api_stage`]). A target whose schema lives in
+//!   S3, and every other target shape, declares none here, so nothing is listed for it.
 //! * `tools/call` — validated against the schema the called tool is DECLARED with
-//!   ([`missing_required_arguments`]) and then translated into an invocation of the
-//!   target's own `lambdaArn`, through the in-process callback into this same emulator
-//!   ([`crate::state::invoke_lambda_tool`]). The tool's result is what the function
-//!   returned, in the JSON envelope a tool result carries ([`payload_text`]); an
-//!   invocation that did not produce one is reported as a tool error, never as a result
-//!   nothing produced, and carries nothing of the target's own failure detail
-//!   ([`TOOL_INVOCATION_FAILED`]).
+//!   ([`missing_required_arguments`]) and then translated into the call the called tool's
+//!   TARGET is reached by, through the in-process callback into this same emulator: an
+//!   invocation of a Lambda target's own `lambdaArn`
+//!   ([`crate::state::invoke_lambda_tool`]), and the request the method describes at the
+//!   stage of a REST-API-stage target ([`rest_api_stage::invoke`]). The tool's result is
+//!   what the target answered, in the JSON envelope a tool result carries
+//!   ([`payload_text`]); an invocation that did not produce one is reported as a tool
+//!   error, never as a result nothing produced, and carries nothing of the target's own
+//!   failure detail ([`TOOL_INVOCATION_FAILED`]). A target that ANSWERED and did not serve
+//!   the call is reported as the tool error RELAYING that answer — its status, that status's
+//!   reason phrase and the body it carried ([`relayed_answer`]) — because that answer, the
+//!   authorization a stage refused the gateway's role among them, is what the caller has to
+//!   act on.
 //! * `ping` — the JSON-RPC liveness call, an empty result.
 //!
 //! A JSON-RPC notification is answered `202` with no body, as a request that expects no
@@ -81,8 +89,15 @@ use aws_smithy_types::body::SdkBody;
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
-use crate::ops::types::{SchemaDefinition, ToolDefinition};
+use crate::ops::types::{
+    ApiGatewayTargetConfiguration, McpTargetConfiguration, SchemaDefinition, TargetConfiguration,
+    ToolDefinition,
+};
 use crate::state;
+
+/// The tools a target over an API GATEWAY REST API STAGE contributes, and the request a
+/// call of one of them makes at that stage; in a file of its own.
+mod rest_api_stage;
 
 /// The media type JSON-RPC travels as on this wire when the client did not negotiate the
 /// event stream, and the one every endpoint-level answer carries.
@@ -297,28 +312,45 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
         match request.method {
             METHOD_INITIALIZE => jsonrpc_result(transport, id, gateway.initialize_result()),
             METHOD_PING => jsonrpc_result(transport, id, json!({})),
-            METHOD_TOOLS_LIST => jsonrpc_result(transport, id, gateway.tools_list_result()),
-            METHOD_TOOLS_CALL => match gateway.tool_call(request.params) {
-                Ok(call) => {
-                    let outcome = state::invoke_lambda_tool(
-                        ctx,
-                        &call.lambda_arn,
-                        call.payload,
-                        Some(call.client_context),
-                    )
-                    .await;
-                    jsonrpc_result(transport, id, tool_call_result(outcome))
+            METHOD_TOOLS_LIST => {
+                let projected = gateway.projected_tools(ctx).await;
+                jsonrpc_result(transport, id, gateway.tools_list_result(&projected))
+            }
+            METHOD_TOOLS_CALL => {
+                let projected = gateway.projected_tools(ctx).await;
+                match gateway.tool_call(request.params, &projected) {
+                    Ok(ResolvedCall::Lambda(call)) => {
+                        let outcome = state::invoke_lambda_tool(
+                            ctx,
+                            &call.lambda_arn,
+                            call.payload,
+                            Some(call.client_context),
+                        )
+                        .await;
+                        jsonrpc_result(transport, id, tool_call_result(outcome))
+                    }
+                    Ok(ResolvedCall::RestStage(call)) => {
+                        let answer = rest_api_stage::invoke(
+                            &*self.engine,
+                            ctx,
+                            &gateway.region,
+                            &gateway.role_arn,
+                            &call,
+                        )
+                        .await;
+                        jsonrpc_result(transport, id, stage_call_result(answer))
+                    }
+                    // A call the TOOL's own contract refuses is a tool failure, which MCP
+                    // reports inside the result; one the JSON-RPC exchange cannot read at
+                    // all is a protocol failure.
+                    Err(ToolCallRefusal::Tool(message)) => {
+                        jsonrpc_result(transport, id, tool_error_result(message))
+                    }
+                    Err(ToolCallRefusal::Protocol(message)) => {
+                        jsonrpc_error(transport, 200, id, INVALID_PARAMS, &message)
+                    }
                 }
-                // A call the TOOL's own contract refuses is a tool failure, which MCP
-                // reports inside the result; one the JSON-RPC exchange cannot read at all
-                // is a protocol failure.
-                Err(ToolCallRefusal::Tool(message)) => {
-                    jsonrpc_result(transport, id, tool_error_result(message))
-                }
-                Err(ToolCallRefusal::Protocol(message)) => {
-                    jsonrpc_error(transport, 200, id, INVALID_PARAMS, &message)
-                }
-            },
+            }
             // Everything else, including a notification method that arrived WITH an id:
             // a request for something that has no response is no method to call.
             other => jsonrpc_error(
@@ -398,6 +430,15 @@ struct ServingGateway {
     /// Every tool the gateway's `READY` targets declare, in the deterministic order the
     /// target store holds them in.
     tools: Vec<GatewayTool>,
+    /// Every `READY` target configured over an API Gateway REST API stage, whose tools are
+    /// projected from that api rather than declared on the target
+    /// ([`rest_api_stage::projected_tools`]).
+    rest_api_stage_targets: Vec<(String, ApiGatewayTargetConfiguration)>,
+    /// The Region the gateway was created in, which is where the resources its targets name
+    /// live and the Region a call it makes is signed for.
+    region: String,
+    /// The role the gateway makes a call to a target as (`roleArn`).
+    role_arn: String,
 }
 
 /// One tool of one target, as the gateway aggregates it.
@@ -429,6 +470,7 @@ impl ServingGateway {
     /// Snapshot `gateway` as it stands at `now`.
     fn of(gateway: &state::GatewayRecord, now: SystemTime) -> Self {
         let mut tools = Vec::new();
+        let mut rest_api_stage_targets = Vec::new();
         for target in gateway.targets.values() {
             // A target that is not READY is not serving: its tools are not aggregated
             // into the gateway's listing, and a call naming one of them resolves to no
@@ -437,6 +479,15 @@ impl ServingGateway {
                 continue;
             }
             let configuration = &target.target_configuration;
+            // A target over an API Gateway REST API stage declares no tool of its own: its
+            // tools are the operations of that api its configuration exposes, which are
+            // read from the api when the gateway is asked.
+            if let TargetConfiguration::Mcp(McpTargetConfiguration::apiGateway(stage)) =
+                configuration
+            {
+                rest_api_stage_targets.push((target.name.clone(), stage.clone()));
+                continue;
+            }
             let Some(lambda_arn) = state::mcp_lambda_arn(configuration) else {
                 continue;
             };
@@ -458,6 +509,12 @@ impl ServingGateway {
             protocol_type: gateway.protocol_type.clone(),
             authorizer_type: gateway.authorizer_type.clone(),
             tools,
+            rest_api_stage_targets,
+            region: gateway
+                .region()
+                .unwrap_or(state::DEFAULT_REGION)
+                .to_string(),
+            role_arn: gateway.role_arn.clone(),
         }
     }
 
@@ -513,9 +570,10 @@ impl ServingGateway {
     }
 
     /// `tools/list`'s result: every tool of the gateway's `READY` targets, under the
-    /// qualified name the gateway reports it as.
-    fn tools_list_result(&self) -> Value {
-        let tools: Vec<Value> = self
+    /// qualified name the gateway reports it as — the ones its targets DECLARE, then the
+    /// ones projected from the apis its REST-API-stage targets expose.
+    fn tools_list_result(&self, projected: &[rest_api_stage::RestStageTool]) -> Value {
+        let mut tools: Vec<Value> = self
             .tools
             .iter()
             .map(|tool| {
@@ -537,11 +595,45 @@ impl ServingGateway {
                 Value::Object(entry)
             })
             .collect();
+        for tool in projected {
+            let mut entry = Map::new();
+            entry.insert("name".to_string(), json!(tool.qualified_name));
+            // Carried only for a tool the target's configuration describes: a method of a
+            // REST API carries no description of its own, and MCP leaves one optional.
+            if let Some(description) = &tool.description {
+                entry.insert("description".to_string(), json!(description));
+            }
+            entry.insert("inputSchema".to_string(), tool.input_schema());
+            tools.push(Value::Object(entry));
+        }
         json!({"tools": tools})
     }
 
+    /// The tools the gateway's REST-API-stage targets contribute at this instant, read from
+    /// the apis they name.
+    ///
+    /// A READ: it writes nothing here and nothing in API Gateway, so listing and calling a
+    /// tool leave what a later caller sees unchanged.
+    async fn projected_tools(
+        &self,
+        ctx: &OperationContext<'_>,
+    ) -> Vec<rest_api_stage::RestStageTool> {
+        let mut projected = Vec::new();
+        for (target_name, configuration) in &self.rest_api_stage_targets {
+            projected.extend(
+                rest_api_stage::projected_tools(ctx, &self.region, target_name, configuration)
+                    .await,
+            );
+        }
+        projected
+    }
+
     /// Resolve a `tools/call` against this gateway's tools, or say why it names none.
-    fn tool_call(&self, params: Option<&Value>) -> Result<ToolCall, ToolCallRefusal> {
+    fn tool_call(
+        &self,
+        params: Option<&Value>,
+        projected: &[rest_api_stage::RestStageTool],
+    ) -> Result<ResolvedCall, ToolCallRefusal> {
         let name = params
             .and_then(|params| params.get("name"))
             .and_then(Value::as_str)
@@ -550,16 +642,11 @@ impl ServingGateway {
                     "Invalid params: tools/call requires a tool name".to_string(),
                 )
             })?;
-        let tool = self
-            .tools
-            .iter()
-            .find(|tool| tool.qualified_name == name)
-            .ok_or_else(|| {
-                ToolCallRefusal::Protocol(format!(
-                    "Invalid params: this gateway serves no tool named {}",
-                    bounded(name)
-                ))
-            })?;
+        let declared = self.tools.iter().find(|tool| tool.qualified_name == name);
+        let stage_tool = projected.iter().find(|tool| tool.qualified_name == name);
+        if declared.is_none() && stage_tool.is_none() {
+            return Err(ToolCallRefusal::Protocol(unknown_tool(name)));
+        }
         // "arguments" is the tool's input object, which is what the target's handler is
         // invoked with; a call that carries none invokes it with an empty one.
         let arguments = params
@@ -574,18 +661,47 @@ impl ServingGateway {
         // The schema the gateway ADVERTISES for this tool is the one its arguments have to
         // satisfy, and it is enforced here — before anything is invoked — so a target
         // function is never handed an input its own declaration forbids.
+        if let Some(tool) = stage_tool {
+            let missing = tool.missing_required(&arguments);
+            if !missing.is_empty() {
+                return Err(ToolCallRefusal::Tool(missing_required_fields_message(
+                    &missing,
+                )));
+            }
+            return Ok(ResolvedCall::RestStage(tool.call(&arguments)));
+        }
+        let tool = declared.ok_or_else(|| ToolCallRefusal::Protocol(unknown_tool(name)))?;
         let missing = missing_required_arguments(&tool.definition.input_schema, &arguments);
         if !missing.is_empty() {
             return Err(ToolCallRefusal::Tool(missing_required_fields_message(
                 &missing,
             )));
         }
-        Ok(ToolCall {
+        Ok(ResolvedCall::Lambda(ToolCall {
             lambda_arn: tool.lambda_arn.clone(),
             payload: arguments.to_string().into_bytes(),
             client_context: tool_client_context(&tool.tool_name),
-        })
+        }))
     }
+}
+
+/// Which TARGET a resolved `tools/call` reaches, and what it is reached with.
+#[derive(Debug)]
+enum ResolvedCall {
+    /// An invocation of a Lambda target's own function.
+    Lambda(ToolCall),
+    /// A request at the stage of a REST-API-stage target.
+    RestStage(rest_api_stage::StageCall),
+}
+
+/// Why a `tools/call` naming a tool this gateway does not serve is refused: the sentence a
+/// gateway answers such a call with, naming the tool that was called and nothing else.
+///
+/// The CALLED NAME is the only variable part, bounded as every message here bounds a
+/// caller's own text ([`bounded`]). It is a JSON-RPC `error` rather than a tool error: no
+/// tool was reached, so there is no tool to report a failure of.
+fn unknown_tool(name: &str) -> String {
+    format!("Unknown tool: {}", bounded(name))
 }
 
 /// Why a `tools/call` was not invoked, and therefore which envelope says so.
@@ -684,6 +800,61 @@ fn tool_call_result(outcome: Result<state::LambdaInvocation, String>) -> Value {
 /// What a gateway reports for a tool invocation that produced no response: the fixed
 /// sentence AWS answers a failed tool call with, carrying no value of its own.
 const TOOL_INVOCATION_FAILED: &str = "An internal error occurred. Please retry later.";
+
+/// A `tools/call` result built from what the STAGE behind a REST-API-stage tool answered.
+///
+/// A stage that SERVED the call is reported as the response it served, which is the tool's
+/// result. A stage that ANSWERED WITHOUT SERVING it — the authorization it refused the
+/// gateway's role, a request no method serves — is a TOOL failure RELAYING that answer: the
+/// status it answered, the reason phrase of that status, and the body it carried, because
+/// what a caller has to act on is what the stage said and nothing here can say it better. A
+/// call NOTHING answered produced no response at all, so it is the one sentence every failed
+/// invocation of this surface reports ([`TOOL_INVOCATION_FAILED`]), with the detail logged
+/// instead.
+fn stage_call_result(answer: rest_api_stage::StageAnswer) -> Value {
+    match answer {
+        rest_api_stage::StageAnswer::Answered { status, body } => {
+            let text = payload_text(&body);
+            if (LOWEST_SUCCESS_STATUS..FIRST_UNSUCCESSFUL_STATUS).contains(&status) {
+                return json!({"content": [{"type": "text", "text": text}], "isError": false});
+            }
+            ::tracing::warn!(
+                status,
+                "the API Gateway stage behind a gateway tool did not serve the call"
+            );
+            tool_error_result(relayed_answer(status, &text))
+        }
+        rest_api_stage::StageAnswer::Unreached(detail) => {
+            ::tracing::warn!(
+                detail = %detail,
+                "the request behind a gateway tool was not answered by the stage"
+            );
+            tool_error_result(TOOL_INVOCATION_FAILED.to_string())
+        }
+    }
+}
+
+/// What a target's unsuccessful answer is relayed as: the status it answered, that status's
+/// own reason phrase (`::http::StatusCode::canonical_reason`, so nothing here words one) and
+/// the body it carried.
+///
+/// Every part is read off the answer; none of it is written here.
+fn relayed_answer(status: u16, text: &str) -> String {
+    let reason = ::http::StatusCode::from_u16(status)
+        .ok()
+        .and_then(|status| status.canonical_reason())
+        .unwrap_or_default();
+    match reason.is_empty() {
+        true => format!("{status}: {text}"),
+        false => format!("{status} {reason}: {text}"),
+    }
+}
+
+/// The lowest and the first-unsuccessful HTTP status an endpoint SERVED a request with: the
+/// 2xx range, outside which it answered without serving the request.
+const LOWEST_SUCCESS_STATUS: u16 = 200;
+/// See [`LOWEST_SUCCESS_STATUS`].
+const FIRST_UNSUCCESSFUL_STATUS: u16 = 300;
 
 /// A `tools/call` result reporting a TOOL failure: the one text item saying what went
 /// wrong, with `isError` set.
@@ -1092,6 +1263,73 @@ mod tests {
                 json!({"content": [{"type": "text", "text": expected}], "isError": is_error}),
                 "case {case:?}: expected the one text item {expected:?} with isError \
                  {is_error}, got {result}"
+            );
+        }
+    }
+
+    /// RULE: a call naming a tool the gateway does not serve is refused by name, and an
+    /// answer the target did not serve the call with is relayed as the status, the reason
+    /// phrase of that status and the body it carried.
+    #[test]
+    fn an_answer_the_target_did_not_serve_is_relayed_as_the_answer_it_is() {
+        // (case, the status the target answered, the body text, the relayed text)
+        //
+        // The rows differ along the answer: a status with a reason phrase, another one,
+        // a status that has none, and a body that is empty.
+        let rows: Vec<(&str, u16, &str, &str)> = vec![
+            (
+                "an authorization the target refused",
+                403,
+                r#"{"Message":"User: x is not authorized"}"#,
+                r#"403 Forbidden: {"Message":"User: x is not authorized"}"#,
+            ),
+            (
+                "a request the target serves nothing for",
+                404,
+                r#"{"message":"Not Found"}"#,
+                r#"404 Not Found: {"message":"Not Found"}"#,
+            ),
+            (
+                "a status with no reason phrase of its own",
+                599,
+                "unreadable",
+                r#"599: {"content":"unreadable"}"#,
+            ),
+            ("an answer carrying no body", 500, "", r#"500 Internal Server Error: {"content":""}"#),
+        ];
+        for (case, status, body, expected) in rows {
+            let result = stage_call_result(rest_api_stage::StageAnswer::Answered {
+                status,
+                body: body.as_bytes().to_vec(),
+            });
+            assert_eq!(
+                result,
+                json!({"content": [{"type": "text", "text": expected}], "isError": true}),
+                "case {case:?}: expected the relayed answer {expected:?}, got {result}"
+            );
+        }
+        // A call nothing answered carries the one fixed sentence instead.
+        let unreached = stage_call_result(rest_api_stage::StageAnswer::Unreached(
+            "nothing serves that invoke url".to_string(),
+        ));
+        assert_eq!(
+            unreached,
+            json!({
+                "content": [{"type": "text", "text": TOOL_INVOCATION_FAILED}],
+                "isError": true,
+            }),
+            "case \"a call nothing answered\": got {unreached}"
+        );
+        // A tool the gateway does not serve is refused by the name that was called.
+        for (case, called, expected) in [
+            ("a qualified name", "orders___createOrder", "Unknown tool: orders___createOrder"),
+            ("an unqualified name", "createOrder", "Unknown tool: createOrder"),
+            ("a name carrying a control character", "a\nb", "Unknown tool: ab"),
+        ] {
+            let message = unknown_tool(called);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
         }
     }

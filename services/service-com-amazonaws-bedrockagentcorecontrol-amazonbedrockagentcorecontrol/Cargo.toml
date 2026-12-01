@@ -42,6 +42,10 @@ sha2 = { workspace = true }
 # Resolves a gateway target's Lambda function against the emulator's own Lambda,
 # through the in-process callback (src/state.rs).
 aws-sdk-lambda = { version = "1", default-features = false }
+# Reads the resources and methods of the REST API a gateway target over an API
+# Gateway stage names — the operations it exposes as tools — through the in-process
+# callback (src/service/mcp/rest_api_stage.rs).
+aws-sdk-apigateway = { version = "1", default-features = false }
 # Resolves an agent runtime's code artifact against the emulator's own object
 # storage, through the in-process callback (src/state.rs).
 aws-sdk-s3 = { version = "1", default-features = false }
@@ -67,6 +71,10 @@ html-escape = "0.2"
 # Decodes a payment vendor's base64-encoded secret, to check it is a key in the
 # format that vendor issues (src/state/payment_credential_providers.rs).
 base64 = "0.22"
+# Percent-encodes the path segments and query components of the request a gateway tool
+# call makes at an API Gateway stage (src/service/mcp/rest_api_stage.rs), and the ARN a
+# tag suite carries in an `@httpLabel`.
+percent-encoding = "2"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -90,12 +98,13 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # Mounted beside this service in the VPC-placement suite, so the subnets and security
 # groups a create resolves are ones the emulator's own EC2 really holds.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# Mounted beside this service in the REST-API-stage-target suite, so the tools a
+# gateway projects are the methods the emulator's own API Gateway really holds and a
+# tool call reaches that api's deployed stage.
+service-com-amazonaws-apigateway-backplanecontrolservice = { workspace = true }
 # Generates the credential-provider names the API-key-credential-provider deletion
 # suite drives its idempotence property over, from a seed it reports.
 rand = "0.9"
-# Percent-encodes the ARN a tag suite carries in the `@httpLabel` of `/tags/{resourceArn}`
-# and the keys it carries on `UntagResource`'s query string.
-percent-encoding = "2"
 
 [lints]
 workspace = true
