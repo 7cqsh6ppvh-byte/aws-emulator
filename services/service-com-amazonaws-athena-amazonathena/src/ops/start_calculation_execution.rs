@@ -423,6 +423,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         let run_id = calculation_execution_id.clone();
         let held = state.clone();
+        // WHERE the notifications the objects this calculation saves owe are published: this
+        // request's own callback, address and chain, read off it here because the objects are
+        // saved on the task below, after this call has been answered.
+        let publication = crate::state::query_results::Publication::of_request(ctx);
         ::tokio::spawn(async move {
             let run = ::tokio::time::timeout(
                 crate::state::calculation_engine::CALCULATION_CALL_CEILING,
@@ -455,7 +459,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The objects are stored under the destination bucket's own default encryption, as
             // a write that asks for none is, which is the one rule the object store applies to
             // every write another service makes into a bucket.
-            crate::state::query_results::write(&*engine, objects, &None);
+            let recorded = crate::state::query_results::write(&*engine, objects, &None);
+            // And each one is an object CREATED in its bucket, so the bucket's own event
+            // notification configuration is notified of it — the same deliveries an object a
+            // client wrote itself owes.
+            publication.publish(&*engine, &recorded);
         });
 
         Ok(StartCalculationExecutionOutput {

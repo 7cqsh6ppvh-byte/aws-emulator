@@ -85,6 +85,14 @@
 //! Nothing here opens a socket or leaves the host: every destination is reached through
 //! the in-process callback ([`smithy_server_runtime::OperationContext::callback`]), the
 //! way any emulated service reaches another, so this crate names no other service crate.
+//!
+//! WHICH CALL recorded the object decides nothing about any of this. A bucket's configuration
+//! is notified of the objects CREATED in that bucket, so an object another service of this
+//! emulator records there for a caller — the results a query engine saves, a file a delivery
+//! stream lands — owes the same notifications an object written through this service's own
+//! `PutObject` owes. That is [`recorded_write_notifications`], the seam such a service hands
+//! the writes it recorded, and [`publish_on`], which delivers them through the callback of the
+//! call that produced them even once that call has been answered.
 
 use ::std::time::SystemTime;
 
@@ -512,7 +520,7 @@ pub struct Pending {
     /// What to deliver, in the order the events and the configuration produced them.
     deliveries: Vec<Delivery>,
     /// The TRACING header of the call these events came of, where it carried one — the
-    /// chain a delivery that is itself a call belongs to ([`Pending::on_the_chain_of`]).
+    /// chain a delivery that is itself a call belongs to ([`Pending::on_the_chain`]).
     chain: Option<String>,
 }
 
@@ -542,9 +550,28 @@ impl Pending {
     /// AWS Lambda's recursive-loop guardrail detects a function being invoked by an event its
     /// own write produced and stops the loop.
     #[must_use]
-    fn on_the_chain_of(mut self, parts: &::http::request::Parts) -> Self {
-        self.chain = request_chain_header(parts);
+    fn on_the_chain(mut self, chain: Option<String>) -> Self {
+        self.chain = chain;
         self
+    }
+
+    /// Take on the deliveries `other` owes, which the SAME bucket owes, up to the ceiling one
+    /// fan-out carries ([`MAX_DELIVERIES_PER_REQUEST`]).
+    ///
+    /// What lets the several object writes of one piece of work be delivered by one task: the
+    /// bound on a fan-out is the bound on this one too, so merging cannot grow the work — or
+    /// the memory holding it — past what a single call already owes.
+    fn absorb(&mut self, other: Self) {
+        let room = MAX_DELIVERIES_PER_REQUEST.saturating_sub(self.deliveries.len());
+        if other.deliveries.len() > room {
+            ::tracing::warn!(
+                bucket = %self.bucket,
+                dropped = other.deliveries.len() - room,
+                "these object events owe more notifications than one fan-out delivers; \
+                 the rest are dropped"
+            );
+        }
+        self.deliveries.extend(other.deliveries.into_iter().take(room));
     }
 }
 
@@ -561,7 +588,7 @@ const TRACE_HEADER: &str = "x-amzn-trace-id";
 const MAX_TRACE_HEADER_CHARS: usize = 256;
 
 /// The TRACING header the request `parts` carries, or `None` where it carries none — the
-/// chain the deliveries of that request's events belong to ([`Pending::on_the_chain_of`]).
+/// chain the deliveries of that request's events belong to ([`Pending::on_the_chain`]).
 ///
 /// Carried on only when the value IS a tracing header naming a chain, read through the one
 /// reading of that form this tree shares (`service_common::xray_trace`), and only inside the
@@ -691,9 +718,102 @@ pub fn pending(
         bucket: bucket.to_string(),
         deliveries,
         // Named by the request these events came of once the store is released
-        // ([`Pending::on_the_chain_of`]), which is where the request itself is reached.
+        // ([`Pending::on_the_chain`]), which is where the request itself is reached.
         chain: None,
     }
+}
+
+/// One object write THIS EMULATOR recorded in the object store for a caller, outside Amazon
+/// S3's own object API: where the object landed, and which change recording it was.
+///
+/// What a service hands [`recorded_write_notifications`] for each object it stored. A write
+/// that the store did not take records nothing, so it is not one of these.
+#[derive(Debug, Clone)]
+pub struct RecordedWrite {
+    /// The bucket the object was recorded in.
+    pub bucket: String,
+    /// The object's key, as it is stored.
+    pub key: String,
+    /// Which object change recording it was — the event value a configuration has to name to
+    /// be notified of it ([`ObjectEventKind`]).
+    pub kind: ObjectEventKind,
+}
+
+impl RecordedWrite {
+    /// An object recorded at `key` of `bucket` by the change `kind`.
+    #[must_use]
+    pub fn new(bucket: impl Into<String>, key: impl Into<String>, kind: ObjectEventKind) -> Self {
+        Self {
+            bucket: bucket.into(),
+            key: key.into(),
+            kind,
+        }
+    }
+}
+
+/// The notifications the writes `writes` recorded owe, one fan-out per bucket they landed in,
+/// ready to be delivered ([`publish`], [`publish_on`]).
+///
+/// The SEAM for a write another service of this emulator records in a bucket on a caller's
+/// behalf — a query engine saving the results it produced, a delivery stream landing a file.
+/// An event notification is what a bucket's configuration owes for an object CREATED in it,
+/// whichever call recorded the object, so a write that bypasses this service's own object
+/// operations owes the same notifications they do, decided by the same three rules
+/// ([`pending`]) off the version the write left at the key.
+///
+/// Each write names the call Amazon S3 served for it by a correlation pair of its own
+/// ([`RequestCorrelation`]) — each one is a separate write, and no response of this emulator
+/// carries those pairs — and the writes that landed in one bucket are delivered by one
+/// fan-out, inside the ceiling one fan-out carries ([`Pending::absorb`]).
+///
+/// LOCKING: this takes the object store's lock and releases it before returning, so the
+/// publication itself is made with no store held. An engine with no object store on it, and a
+/// bucket with no notifications configured, owe nothing.
+#[must_use]
+pub fn recorded_write_notifications<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    writes: &[RecordedWrite],
+    source_address: &str,
+) -> Vec<Pending> {
+    if writes.is_empty() {
+        return Vec::new();
+    }
+    let Some(state) = super::service_state(engine) else {
+        return Vec::new();
+    };
+    let store = state.lock();
+    let mut owed: Vec<Pending> = Vec::new();
+    for write in writes {
+        // Read off the STORED object, so a record reports the size, ETag and version id the
+        // store actually holds — the one rule every object event of this service is built by
+        // ([`ObjectEvent::of_object`]).
+        let event = ObjectEvent::new(write.kind, &write.key);
+        let event = match store
+            .bucket(&write.bucket)
+            .and_then(|bucket| bucket.object(&write.key))
+        {
+            Some(object) => event.of_object(object),
+            None => event,
+        };
+        let pending = pending(
+            &store,
+            &write.bucket,
+            &[event],
+            &RequestCorrelation::mint(),
+            source_address,
+        );
+        if pending.is_empty() {
+            continue;
+        }
+        match owed
+            .iter_mut()
+            .find(|held| held.bucket == write.bucket.as_str())
+        {
+            Some(held) => held.absorb(pending),
+            None => owed.push(pending),
+        }
+    }
+    owed
 }
 
 /// The Region a destination ARN names, or `None` when the value is not an ARN with one.
@@ -956,6 +1076,28 @@ impl Drop for DeliveryPermit {
 /// [`DELIVERY_DEADLINE`] — so one request's deliveries cannot outlive that deadline, hold
 /// their permit past it, or keep the runtime from shutting down.
 pub fn publish(ctx: &smithy_server_runtime::OperationContext<'_>, pending: Pending) {
+    // The CHAIN these deliveries belong to, read off the request that produced the events
+    // while it is still here to be read: a delivery is a call Amazon S3 makes, and it is one
+    // hop of the chain the producing call belongs to ([`Pending::on_the_chain`]).
+    let chain = request_chain_header(ctx.parts());
+    // The callback is an owned handle into this same emulator, so the task that makes the
+    // deliveries outlives the request that produced them.
+    publish_on(ctx.callback(), chain, pending);
+}
+
+/// Deliver the notifications `pending` owes through `callback`, on the chain `chain` names.
+///
+/// What [`publish`] does, for a publication whose producing REQUEST is no longer in reach: the
+/// write that produced the events was recorded by work this emulator is carrying out for a call
+/// that has already been answered (a run saving the objects it produced), so the handle and the
+/// chain are read off that call while it is being served and the publication is made with them
+/// afterwards. Everything else — the permit, the ceiling and the deadline — is
+/// [`publish`]'s own.
+pub fn publish_on(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    chain: Option<String>,
+    pending: Pending,
+) {
     if pending.is_empty() {
         return;
     }
@@ -975,14 +1117,9 @@ pub fn publish(ctx: &smithy_server_runtime::OperationContext<'_>, pending: Pendi
         );
         return;
     };
-    // The callback is an owned handle into this same emulator, so the task that makes the
-    // deliveries outlives the request that produced them.
-    let callback = ctx.callback().clone();
+    let callback = callback.clone();
     let deliveries = pending.len();
-    // The CHAIN these deliveries belong to, read off the request that produced the events
-    // while it is still here to be read: a delivery is a call Amazon S3 makes, and it is one
-    // hop of the chain the producing call belongs to ([`Pending::on_the_chain_of`]).
-    let pending = pending.on_the_chain_of(ctx.parts());
+    let pending = pending.on_the_chain(chain);
     runtime.spawn(async move {
         // Moved into the task, so the permit is held for exactly as long as the task
         // runs and is released however it ends.
@@ -1102,7 +1239,7 @@ pub async fn deliver(callback: &::smithy_server_runtime::EmbeddedEmulator, pendi
     // number of distinct destinations rather than by the number of events.
     let mut admitted: Vec<(&'static str, String, bool)> = Vec::new();
     // The chain these deliveries are a hop of, which a delivery that is itself a call carries
-    // ([`Pending::on_the_chain_of`]).
+    // ([`Pending::on_the_chain`]).
     let chain = pending.chain.clone();
     for delivery in pending.deliveries {
         if !delivery_admitted(&mut clients, callback, &pending.bucket, &delivery, &mut admitted)
@@ -1195,7 +1332,7 @@ pub async fn deliver(callback: &::smithy_server_runtime::EmbeddedEmulator, pendi
                 //
                 // The invocation is one HOP of the chain the call that produced the event
                 // belongs to, so it carries that call's own tracing header
-                // ([`Pending::on_the_chain_of`]): the chain is what lets Lambda recognise a
+                // ([`Pending::on_the_chain`]): the chain is what lets Lambda recognise a
                 // function being invoked by an event one of its own calls produced, which is
                 // what its recursive-loop guardrail counts — "Lambda can detect certain types
                 // of recursive loops shortly after they occur … it stops your function being

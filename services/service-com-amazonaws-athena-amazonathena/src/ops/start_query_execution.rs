@@ -857,15 +857,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // call that ran the statement rather than left for a client to find missing. The
         // registry's guard is released before the object store's is taken, so no two
         // stores are ever held at once.
-        let results = {
+        let (results, written_by_the_run) = {
             let mut store = state.lock();
             store.complete_query_execution(&id, completion, SystemTime::now());
-            store
-                .query_execution(&id)
-                .map(crate::state::query_results::result_objects)
-                .unwrap_or_default()
+            match store.query_execution(&id) {
+                Some(record) => (
+                    crate::state::query_results::result_objects(record),
+                    // The DATA a statement that writes its output stored during the run
+                    // (`crate::state::catalog_sql::query_output`), which is already in the
+                    // object store by now: those objects were created in their bucket too, so
+                    // the notifications they owe are published beside the results'.
+                    crate::state::query_results::recorded_writes(record.written_objects()),
+                ),
+                None => (Vec::new(), Vec::new()),
+            }
         };
-        crate::state::query_results::write(&*self.engine, results, &result_encryption);
+        let mut recorded = written_by_the_run;
+        recorded.extend(crate::state::query_results::write(
+            &*self.engine,
+            results,
+            &result_encryption,
+        ));
+
+        // Every object this execution recorded is an object CREATED in its bucket, so the
+        // bucket's own event notification configuration is notified of it — the same
+        // deliveries an object a client wrote itself owes, decided and made by the object
+        // store's own emitter. Published with no store of either service held, and after the
+        // objects are there, so a consumer the event reaches finds them.
+        crate::state::query_results::Publication::of_request(ctx).publish(&*self.engine, &recorded);
 
         // Athena ANNOUNCES a query as it moves: the state this submission put the execution
         // in is published onto the account's default event bus, and the clock pump this

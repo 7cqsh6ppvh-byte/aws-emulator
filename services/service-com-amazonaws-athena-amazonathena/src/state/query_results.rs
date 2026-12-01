@@ -47,6 +47,14 @@
 //! That same rendering is what MEASURES how many bytes a run returned
 //! ([`returned_bytes`]), so the size a read of the run's statistics reports is the size of
 //! what the run actually saved rather than a second estimate of it.
+//!
+//! An object saved here is an object CREATED in its bucket, so the bucket's own event
+//! notification configuration is notified of it: the writes this module records are handed to
+//! the object store's own emitter ([`Publication::publish`]), which decides and makes the
+//! deliveries exactly as it does for an object a client wrote through `PutObject`. A client
+//! that wires a results bucket to a queue, a topic or a function to drive what happens next is
+//! told about the result object this service wrote for it, and not only about the ones it wrote
+//! itself.
 
 use ::service_com_amazonaws_s3_amazons3::state as s3_state;
 
@@ -262,7 +270,9 @@ pub fn resolved_encryption<Eng: Send + Sync + 'static>(
     }
 }
 
-/// Save `objects` into the object store on `engine`, each under `encryption`.
+/// Save `objects` into the object store on `engine`, each under `encryption`, and answer the
+/// writes it RECORDED ([`s3_state::notifications::RecordedWrite`]) — what the object events
+/// those writes owe are published from ([`Publication::publish`]).
 ///
 /// Each one is stored at the key its URI names, in the bucket its URI names, through the
 /// one way an object is recorded there — so a saved result counts against the object
@@ -277,16 +287,18 @@ pub fn write<Eng: Send + Sync + 'static>(
     engine: &Eng,
     objects: Vec<ResultObject>,
     encryption: &ResultEncryption,
-) {
+) -> Vec<s3_state::notifications::RecordedWrite> {
     if objects.is_empty() {
-        return;
+        return Vec::new();
     }
     let Some(state) = s3_state::service_state(engine) else {
         ::tracing::warn!(
             "no object store is reachable from this engine, so a query saved no results"
         );
-        return;
+        return Vec::new();
     };
+    let mut recorded: Vec<s3_state::notifications::RecordedWrite> =
+        Vec::with_capacity(objects.len());
     for object in objects {
         // The location is an Amazon S3 URI naming an object: a bucket and the key under
         // it. Anything else names nowhere this service can save results to.
@@ -300,7 +312,9 @@ pub fn write<Eng: Send + Sync + 'static>(
         };
         let written = store_object(&state, &bucket, &key, object, encryption);
         match written {
-            Some(s3_state::ObjectWrite::Created | s3_state::ObjectWrite::Replaced) => {}
+            Some(s3_state::ObjectWrite::Created | s3_state::ObjectWrite::Replaced) => {
+                recorded.push(recorded_write(&bucket, &key));
+            }
             // The object store holds no such bucket, or refused the write for a condition
             // of its own (a key, or a budget of the destination): the results were not
             // saved, and this service invents nothing about a destination it does not own.
@@ -310,6 +324,86 @@ pub fn write<Eng: Send + Sync + 'static>(
                 ?outcome,
                 "the results location did not take a query's results"
             ),
+        }
+    }
+    recorded
+}
+
+/// The write recording an object at `key` of `bucket` is, as the object store's event
+/// notifications are published from.
+///
+/// `s3:ObjectCreated:Put` for every object of a query: each one is a single write of the whole
+/// object, which is the change a `PutObject` records
+/// ([`s3_state::notifications::ObjectEventKind::CreatedByPut`]).
+fn recorded_write(bucket: &str, key: &str) -> s3_state::notifications::RecordedWrite {
+    s3_state::notifications::RecordedWrite::new(
+        bucket,
+        key,
+        s3_state::notifications::ObjectEventKind::CreatedByPut,
+    )
+}
+
+/// The writes the objects `uris` names RECORDED, for the objects a run stored itself
+/// ([`super::catalog_sql::query_output`]) rather than through [`write`] — a URI naming no
+/// object addresses no write.
+pub fn recorded_writes(uris: &[String]) -> Vec<s3_state::notifications::RecordedWrite> {
+    uris.iter()
+        .filter_map(|uri| parse_s3_uri(uri).filter(|(_, key)| !key.is_empty()))
+        .map(|(bucket, key)| recorded_write(&bucket, &key))
+        .collect()
+}
+
+/// Where the object event notifications an execution's writes owe are published: the
+/// submitting call's own in-process callback, and the address and request chain its request
+/// carried.
+///
+/// Held as a value because the publication is made AFTER the call that produced the writes has
+/// been answered — a calculation saves its objects on a task of its own — so the three are read
+/// off that request while it is being served and travel with the work.
+#[derive(Debug, Clone)]
+pub struct Publication {
+    /// The handle into this same emulator every destination is reached through.
+    callback: ::smithy_server_runtime::EmbeddedEmulator,
+    /// The address the submitting call was made from, which a published record states as the
+    /// address the change came from.
+    source_address: String,
+    /// The request chain the submitting call belongs to, which a delivery is one hop of.
+    chain: Option<String>,
+}
+
+impl Publication {
+    /// The publication the call `ctx` is serving owns, read off that request.
+    #[must_use]
+    pub fn of_request(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Self {
+        Self {
+            callback: ctx.callback().clone(),
+            source_address: s3_state::notifications::request_source_address(ctx.parts()),
+            chain: s3_state::notifications::request_chain_header(ctx.parts()),
+        }
+    }
+
+    /// Publish the object event notifications the writes `recorded` owe.
+    ///
+    /// Amazon S3 notifies a bucket's configured destinations of the objects created in that
+    /// bucket, whichever call recorded them, so the objects a query or a calculation saves are
+    /// published exactly as an object a client wrote itself is — through the object store's own
+    /// emitter ([`s3_state::notifications::recorded_write_notifications`]), which reads the
+    /// bucket's configuration and the stored object and decides the deliveries.
+    ///
+    /// Delivery is best effort and changes nothing about what the submission answered; it is
+    /// made with no store held, and after the objects are recorded, so a consumer the event
+    /// reaches finds them.
+    pub fn publish<Eng: Send + Sync + 'static>(
+        &self,
+        engine: &Eng,
+        recorded: &[s3_state::notifications::RecordedWrite],
+    ) {
+        for owed in s3_state::notifications::recorded_write_notifications(
+            engine,
+            recorded,
+            &self.source_address,
+        ) {
+            s3_state::notifications::publish_on(&self.callback, self.chain.clone(), owed);
         }
     }
 }
