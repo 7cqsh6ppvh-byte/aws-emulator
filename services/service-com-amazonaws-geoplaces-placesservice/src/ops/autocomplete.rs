@@ -387,8 +387,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // back to the entry's own, and the sections marked below are
                 // sections of THAT text.
                 let rendered = place.address_rendered_in(view, language);
-                let title = place.title_modeled_in(view, language);
                 let address = place.address_modeled_in(view, language);
+                // `AutocompleteResultItem$Title` is "a formatted string for
+                // display when presenting this result to an end user": the ONE
+                // LINE a completion is presented as, which is the assembled
+                // `Address$Label` — "the correctly formatted address", led by the
+                // place's own name where it has one — and the line every record
+                // renders ([`crate::state::assemble_label`]). The operations that
+                // report the place's name instead say so:
+                // `GeocodeResultItem$Title` is "the localized display name of
+                // this result item" and `SuggestResultItem$Title` "the display
+                // title that should be used when presenting this option to the
+                // end user".
+                let title = address.label.clone().unwrap_or_default();
                 AutocompleteResultItem {
                     // The handle identifies the result as it was SERVED: a place a
                     // requested political view reattributes is reported under that
@@ -430,10 +441,11 @@ fn highlight_list(text: &str, query_tokens: &[String]) -> Option<Vec<Highlight>>
 
 /// `Highlights`: "how the parts of the response element matched the input query by
 /// returning the sections of the response which matched to input query terms" —
-/// the sections of the `Title` and of the address this result reports that the
-/// query's terms accounted for, or `None` when the query named none of the text the
-/// response carries (a match on a category name, say, which no reported member
-/// spells).
+/// the sections of the `Title` this result reports (its whole formatted display
+/// line, so a section may sit past the name that line leads with) and of the
+/// address components it reports that the query's terms accounted for, or `None`
+/// when the query named none of the text the response carries (a match on a
+/// category name, say, which no reported member spells).
 fn highlights(
     title: &str,
     address: &Address,

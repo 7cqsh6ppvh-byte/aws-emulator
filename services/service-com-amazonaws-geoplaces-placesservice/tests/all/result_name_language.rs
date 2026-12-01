@@ -49,7 +49,8 @@ struct NameRow {
     /// `Language`, a `LanguageTag` (`len 2..35`), or `None` for a request that asks
     /// for no language at all.
     asked: Option<&'static str>,
-    /// The name every operation must report as that record's `Title`.
+    /// The name every operation must report that record under: its `Title`, and
+    /// the name leading the one formatted line Autocomplete presents it as.
     name: &'static str,
 }
 
@@ -228,10 +229,19 @@ async fn a_place_found_by_the_name_one_language_gives_it_is_named_in_that_langua
             }
             let case = format!("{}-{operation}", row.case);
             let returned = emulator.post_ok(&case, route, &body).await;
-            let item = titled(&returned, row.name).unwrap_or_else(|| {
+            // Autocomplete presents a completion as the ONE formatted display
+            // line it is shown as — its assembled label, led by the name —
+            // because `AutocompleteResultItem$Title` is "a formatted string for
+            // display when presenting this result to an end user"; the other
+            // operations report the place's display name itself.
+            let expected_title = match operation {
+                "Autocomplete" => format!("{}{tail}", row.name),
+                _ => row.name.to_string(),
+            };
+            let item = titled(&returned, &expected_title).unwrap_or_else(|| {
                 panic!(
-                    "case {case}: expected an item named {:?} for the query {:?}, got {:?}",
-                    row.name,
+                    "case {case}: expected an item named {expected_title:?} for the query {:?}, \
+                     got {:?}",
                     row.query,
                     titles(&returned)
                 )

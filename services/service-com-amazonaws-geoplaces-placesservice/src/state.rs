@@ -67,19 +67,23 @@ pub const TYPE_PLACEMENT_AFTER: &str = "AfterBaseName";
 /// they fall in a different pricing bucket than the default `SingleUse`.
 pub const INTENDED_USE_STORAGE: &str = "Storage";
 
-/// The pricing TIER a Places query is charged in by default.
+/// The pricing TIER the catalog-search queries are charged in.
 ///
 /// `PricingBucket` is "the pricing bucket for which the query is charged at"
 /// (`GeocodeResponse$PricingBucket`), bound to `x-amz-geo-pricing-bucket` and
 /// `@required` on every Places response. The model enumerates no values; recorded
-/// behavior is that every Places response — whichever operation served it —
-/// carries this same tier token, so the bucket names a TIER and never the
-/// operation.
+/// behavior is that the tier is a property of the OPERATION the request was
+/// charged as — the catalog-search operations share this one — so the bucket names
+/// a TIER and never the operation.
 pub const PRICING_BUCKET_CORE: &str = "Core";
+
+/// The tier a type-ahead query is charged in: the suggestion operation is priced
+/// on its own, apart from the catalog-search tier ([`PRICING_BUCKET_CORE`]).
+pub const PRICING_BUCKET_LABEL: &str = "Label";
 
 /// The tier a query that declares `IntendedUse: Storage` is charged in: the
 /// per-operation docs say such requests "will be charged at a higher rate", so
-/// they are a tier of their own rather than the default [`PRICING_BUCKET_CORE`].
+/// they are a tier of their own rather than the operation's default tier.
 pub const PRICING_BUCKET_STORAGE: &str = "Storage";
 
 /// `ParsedQueryComponent$QueryComponent` for a span of a FREE-FORM query: the text
@@ -3178,7 +3182,8 @@ pub struct ComAmazonawsGeoplacesPlacesserviceState {
     pub place_index: BTreeMap<String, PlaceHandle>,
     /// The `PricingBucket` each operation reports, keyed by operation name and —
     /// for the storage-priced variant — `"<operation>/Storage"`. The values are
-    /// pricing TIERS ([`PRICING_BUCKET_CORE`], [`PRICING_BUCKET_STORAGE`]).
+    /// pricing TIERS ([`PRICING_BUCKET_CORE`], [`PRICING_BUCKET_LABEL`],
+    /// [`PRICING_BUCKET_STORAGE`]), seeded from [`PRICED_OPERATIONS`].
     pub pricing_buckets: BTreeMap<String, String>,
 }
 
@@ -3206,13 +3211,16 @@ impl ComAmazonawsGeoplacesPlacesserviceState {
         Some((place, handle.political_view.as_deref()))
     }
 
-    /// The `PricingBucket` for one call.
+    /// The `PricingBucket` for one call: the tier THIS operation's requests are
+    /// charged in, as [`PRICED_OPERATIONS`] records it.
     ///
-    /// The bucket is a pricing TIER, not the operation that served the request:
-    /// every Places operation is charged in the same default tier
-    /// ([`PRICING_BUCKET_CORE`]), and a request that declares `IntendedUse:
-    /// Storage` falls in the storage tier, because the model documents such
-    /// requests as "charged at a higher rate".
+    /// The bucket is a pricing TIER, not the operation that served the request,
+    /// but the tier is resolved PER OPERATION: operations priced alike share a
+    /// tier token while an operation priced on its own carries its own, so the
+    /// header a client reads differs between operations exactly where their
+    /// pricing does. A request that declares `IntendedUse: Storage` falls in the
+    /// storage tier instead, because the model documents such requests as
+    /// "charged at a higher rate".
     pub fn pricing_bucket(&self, operation: &str, intended_use: Option<&str>) -> String {
         let storage = intended_use.is_some_and(|value| value == INTENDED_USE_STORAGE);
         let key = if storage {
@@ -3592,16 +3600,20 @@ pub fn service_state<Eng: Send + Sync + 'static>(
 // The seeded catalog
 // ---------------------------------------------------------------------------
 
-/// The operations whose `PricingBucket` this service seeds. Every one of the
-/// service's modeled operations declares the member as `@required`.
-const PRICED_OPERATIONS: [&str; 7] = [
-    "Autocomplete",
-    "Geocode",
-    "GetPlace",
-    "ReverseGeocode",
-    "SearchNearby",
-    "SearchText",
-    "Suggest",
+/// The tier each operation's `PricingBucket` reports, keyed by operation name:
+/// every one of the service's modeled operations declares the member as
+/// `@required`, and the tier a request is charged in is a property of the
+/// operation that served it. The catalog-search operations share
+/// [`PRICING_BUCKET_CORE`]; the type-ahead suggestion operation is priced on its
+/// own ([`PRICING_BUCKET_LABEL`]).
+const PRICED_OPERATIONS: [(&str, &str); 7] = [
+    ("Autocomplete", PRICING_BUCKET_CORE),
+    ("Geocode", PRICING_BUCKET_CORE),
+    ("GetPlace", PRICING_BUCKET_CORE),
+    ("ReverseGeocode", PRICING_BUCKET_CORE),
+    ("SearchNearby", PRICING_BUCKET_CORE),
+    ("SearchText", PRICING_BUCKET_CORE),
+    ("Suggest", PRICING_BUCKET_LABEL),
 ];
 
 /// A time zone as `(name, offset, offset in seconds)`: the three members the
@@ -4666,8 +4678,8 @@ fn seed_catalog() -> ComAmazonawsGeoplacesPlacesserviceState {
     }
 
     let mut pricing_buckets = BTreeMap::new();
-    for operation in PRICED_OPERATIONS {
-        pricing_buckets.insert(operation.to_string(), PRICING_BUCKET_CORE.to_string());
+    for (operation, bucket) in PRICED_OPERATIONS {
+        pricing_buckets.insert(operation.to_string(), bucket.to_string());
         pricing_buckets.insert(
             format!("{operation}/{INTENDED_USE_STORAGE}"),
             PRICING_BUCKET_STORAGE.to_string(),

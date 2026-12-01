@@ -223,6 +223,40 @@ pub(crate) fn text(value: &Value, member: &str) -> String {
         .to_string()
 }
 
+/// One `HighlightList` entry as the wire reports it: `(StartIndex, EndIndex,
+/// Value)`. Shared by every suite that reads the sections a result marks as
+/// matched (`Highlights` on an Autocomplete or Suggest item).
+pub(crate) type Section = (i64, i64, String);
+
+/// One `HighlightList` as [`Section`] triples. An absent `StartIndex` or
+/// `EndIndex` reads as -1, which no assertion accepts.
+pub(crate) fn sections(list: Option<&Value>) -> Vec<Section> {
+    list.and_then(Value::as_array)
+        .map(|found| {
+            found
+                .iter()
+                .map(|section| {
+                    (
+                        section
+                            .get("StartIndex")
+                            .and_then(Value::as_i64)
+                            .unwrap_or(-1),
+                        section.get("EndIndex").and_then(Value::as_i64).unwrap_or(-1),
+                        text(section, "Value"),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `[start, end)` CHAR span of a piece of text, as a `Highlight` indexes it.
+pub(crate) fn char_span(text: &str, start: i64, end: i64) -> String {
+    let start = start.max(0) as usize;
+    let length = (end - start as i64).max(0) as usize;
+    text.chars().skip(start).take(length).collect()
+}
+
 /// `Distance`, which carries a modeled `@default` of 0, so an absent member reads
 /// as zero.
 pub(crate) fn distance(item: &Value) -> i64 {

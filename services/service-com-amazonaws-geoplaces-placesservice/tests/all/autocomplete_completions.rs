@@ -13,7 +13,9 @@
 
 use serde_json::{json, Value};
 
-use crate::places_catalog::{assert_success, items, text, Emulator, PRICING_BUCKET_HEADER};
+use crate::places_catalog::{
+    assert_success, char_span, items, sections, text, Emulator, Section, PRICING_BUCKET_HEADER,
+};
 
 /// Autocomplete's route (`POST /v2/autocomplete`, this crate's `OPERATIONS.md`).
 const AUTOCOMPLETE: &str = "/v2/autocomplete";
@@ -40,42 +42,9 @@ fn titles(body: &Value) -> Vec<String> {
     items(body).iter().map(|item| text(item, "Title")).collect()
 }
 
-/// One `HighlightList` entry as the wire reports it: `(StartIndex, EndIndex,
-/// Value)`.
-type Section = (i64, i64, String);
-
 /// One highlighted member of a result item: the member path, the text(s) of the
 /// response that member reports, and the sections reported for it.
 type Marked = (String, Vec<String>, Vec<Section>);
-
-/// One `HighlightList` as `(StartIndex, EndIndex, Value)` triples. An absent
-/// `StartIndex` or `EndIndex` reads as -1, which no assertion accepts.
-fn sections(list: Option<&Value>) -> Vec<Section> {
-    list.and_then(Value::as_array)
-        .map(|found| {
-            found
-                .iter()
-                .map(|section| {
-                    (
-                        section
-                            .get("StartIndex")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(-1),
-                        section.get("EndIndex").and_then(Value::as_i64).unwrap_or(-1),
-                        text(section, "Value"),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The `[start, end)` CHAR span of a piece of text, as a `Highlight` indexes it.
-fn char_span(text: &str, start: i64, end: i64) -> String {
-    let start = start.max(0) as usize;
-    let length = (end - start as i64).max(0) as usize;
-    text.chars().skip(start).take(length).collect()
-}
 
 /// The words of a piece of text, normalized the way the service indexes a term:
 /// lowercased, with every non-alphanumeric character a separator.
@@ -227,7 +196,8 @@ fn assert_sections_were_typed(case: &str, item: &Value, query: &str) {
 struct PrefixRow {
     case: &'static str,
     query: &'static str,
-    /// The `Title` the completion list must carry.
+    /// The `Title` the completion list must carry: the one formatted display line
+    /// the place is presented as.
     expected_title: &'static str,
 }
 
@@ -247,39 +217,40 @@ async fn a_partial_query_is_completed_to_the_places_its_words_name() {
         PrefixRow {
             case: "half-typed-last-word",
             query: "Space Need",
-            expected_title: "Space Needle",
+            expected_title: "Space Needle, 400 Broad St, Seattle, WA 98109, United States",
         },
         PrefixRow {
             case: "three-words-last-one-partial",
             query: "Pike Place Mar",
-            expected_title: "Pike Place Market",
+            expected_title: "Pike Place Market, 85 Pike St, Seattle, WA 98101, United States",
         },
         PrefixRow {
             case: "alternate-name",
             query: "La Tour Eif",
-            expected_title: "Tour Eiffel",
+            expected_title: "Tour Eiffel, 5 Av. Anatole France, 75007 Paris, France",
         },
         PrefixRow {
             // Typed in a language the entry holds a name in: the completion spells
             // the name that was typed, not the entry's own.
             case: "localized-name",
             query: "Eiffel Tow",
-            expected_title: "Eiffel Tower",
+            expected_title: "Eiffel Tower, 5 Av. Anatole France, 75007 Paris, France",
         },
         PrefixRow {
             case: "long-name-partial-last-word",
             query: "Golden Gate Brid",
-            expected_title: "Golden Gate Bridge",
+            expected_title: "Golden Gate Bridge, Golden Gate Brg, San Francisco, CA 94129, \
+                             United States",
         },
         PrefixRow {
             case: "name-with-a-short-word",
             query: "Statue of Lib",
-            expected_title: "Statue of Liberty",
+            expected_title: "Statue of Liberty, Liberty Island, New York, NY 10004, United States",
         },
         PrefixRow {
             case: "name-in-another-language",
             query: "Musee du Lou",
-            expected_title: "Musee du Louvre",
+            expected_title: "Musee du Louvre, Rue de Rivoli, 75001 Paris, France",
         },
         PrefixRow {
             case: "street-and-number",
@@ -289,7 +260,8 @@ async fn a_partial_query_is_completed_to_the_places_its_words_name() {
         PrefixRow {
             case: "postal-code",
             query: "20500",
-            expected_title: "White House",
+            expected_title: "White House, 1600 Pennsylvania Ave NW, Washington, DC 20500, \
+                             United States",
         },
     ];
 
@@ -350,7 +322,8 @@ async fn a_partial_query_is_completed_to_the_places_its_words_name() {
 }
 
 /// A completion names a place of the catalog: its `PlaceId` resolves through
-/// GetPlace to the same `Title` and `Address.Label` the completion reported.
+/// GetPlace to the same place, whose formatted address label is the one line the
+/// completion presented as its `Title`.
 #[tokio::test]
 async fn a_completion_resolves_through_get_place_to_the_same_place() {
     let emulator = Emulator::new();
@@ -367,10 +340,15 @@ async fn a_completion_resolves_through_get_place_to_the_same_place() {
             let detail = emulator
                 .get_ok(query, &format!("/v2/place/{place_id}"))
                 .await;
+            let line = detail
+                .get("Address")
+                .map(|address| text(address, "Label"))
+                .unwrap_or_default();
             assert_eq!(
-                text(&detail, "Title"),
                 text(&item, "Title"),
-                "case {query}: expected the completion {place_id} to resolve to its own title"
+                line,
+                "case {query}: expected the completion {place_id} to present the formatted \
+                 display line of the place it resolves to"
             );
             let completed = item
                 .get("Address")
@@ -405,7 +383,8 @@ type ExpectedMember = (&'static str, &'static [ExpectedSection]);
 struct HighlightRow {
     case: &'static str,
     query: &'static str,
-    /// The completion this row inspects, by its reported `Title`.
+    /// The completion this row inspects, by its reported `Title` — the formatted
+    /// display line it presents.
     title: &'static str,
     /// `Highlights.Title`, as `(StartIndex, EndIndex, Value)`.
     title_sections: &'static [ExpectedSection],
@@ -419,15 +398,17 @@ struct HighlightRow {
 /// terms": each section is a `[StartIndex, EndIndex)` CHAR span of the member it
 /// belongs to — of the RESPONSE's text, not of the query — spelling the characters
 /// a typed word accounted for, and two sections with no unmatched word between them
-/// are marked as one.
+/// are marked as one. `Highlights.Title` therefore spans the whole formatted
+/// display line a completion reports as its `Title`, address text included, and not
+/// the place's bare name.
 ///
 /// The rows differ along where in the response's text the typed words sit (at its
-/// start, in the middle of it), how many words they account for, and which members
-/// carry them (the title alone, the title and the label, the address components) —
-/// which is what the highlighting rule generalises over. The
-/// "one-word-of-a-longer-name" row is the one that separates a section of the
-/// RESPONSE from a section of the query: "Louvre" is typed alone and reported as the
-/// third word of the name.
+/// start, in the middle of it, past the name that leads it), how many words they
+/// account for, and which members carry them (the title alone, the title and the
+/// label, the address components) — which is what the highlighting rule generalises
+/// over. The "one-word-of-a-longer-name" row is the one that separates a section of
+/// the RESPONSE from a section of the query: "Louvre" is typed alone and reported as
+/// the third word of the name.
 #[tokio::test]
 async fn a_completion_marks_the_sections_of_its_own_text_the_query_named() {
     let emulator = Emulator::new();
@@ -435,10 +416,10 @@ async fn a_completion_marks_the_sections_of_its_own_text_the_query_named() {
         HighlightRow {
             case: "name-at-the-start",
             query: "Space Need",
-            title: "Space Needle",
+            title: "Space Needle, 400 Broad St, Seattle, WA 98109, United States",
             title_sections: &[(0, 10, "Space Need")],
-            // The assembled label leads with the place's own name, so the same
-            // characters are a section of it.
+            // The title IS the assembled label, so the same characters are a
+            // section of it.
             address_sections: &[("Label", &[(0, 10, "Space Need")])],
         },
         HighlightRow {
@@ -447,7 +428,7 @@ async fn a_completion_marks_the_sections_of_its_own_text_the_query_named() {
             // the query.
             case: "one-word-of-a-longer-name",
             query: "Louvre",
-            title: "Musee du Louvre",
+            title: "Musee du Louvre, Rue de Rivoli, 75001 Paris, France",
             title_sections: &[(9, 15, "Louvre")],
             address_sections: &[("Label", &[(9, 15, "Louvre")])],
         },
@@ -457,7 +438,7 @@ async fn a_completion_marks_the_sections_of_its_own_text_the_query_named() {
             // response carries.
             case: "localized-name",
             query: "Eiffel Tow",
-            title: "Eiffel Tower",
+            title: "Eiffel Tower, 5 Av. Anatole France, 75007 Paris, France",
             title_sections: &[(0, 10, "Eiffel Tow")],
             address_sections: &[("Label", &[(0, 10, "Eiffel Tow")])],
         },
@@ -473,12 +454,12 @@ async fn a_completion_marks_the_sections_of_its_own_text_the_query_named() {
             ],
         },
         HighlightRow {
+            // The query names a word of the display line PAST the name that leads
+            // it, so the title's section starts past the name's last character.
             case: "postal-code",
             query: "98109",
-            title: "Space Needle",
-            // The query names no word of the title, so the title carries no
-            // section at all — an absent member, not an empty list.
-            title_sections: &[],
+            title: "Space Needle, 400 Broad St, Seattle, WA 98109, United States",
+            title_sections: &[(40, 45, "98109")],
             address_sections: &[
                 ("Label", &[(40, 45, "98109")]),
                 ("PostalCode", &[(0, 5, "98109")]),
@@ -811,6 +792,10 @@ async fn the_ways_of_saying_where_are_mutually_exclusive() {
     let box_ = json!([-122.36, 47.60, -122.33, 47.63]);
     let circle = json!({"Center": [-122.349_358, 47.620_506], "Radius": 2_000});
 
+    // The completion the rows below look for, by the formatted display line it
+    // presents as its `Title`.
+    const NEEDLE: &str = "Space Needle, 400 Broad St, Seattle, WA 98109, United States";
+
     let accepted = [
         ("none", json!({"QueryText": "Space Need"})),
         (
@@ -829,7 +814,7 @@ async fn the_ways_of_saying_where_are_mutually_exclusive() {
     for (case, body) in accepted {
         let found = titles(&emulator.post_ok(case, AUTOCOMPLETE, &body).await);
         assert!(
-            found.iter().any(|title| title == "Space Needle"),
+            found.iter().any(|title| title == NEEDLE),
             "case {case}: expected the completion to survive the area asked for, got {found:?}"
         );
     }
