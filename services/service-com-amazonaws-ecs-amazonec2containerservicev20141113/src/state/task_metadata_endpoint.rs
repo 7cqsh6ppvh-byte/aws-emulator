@@ -87,23 +87,27 @@ const TASK_METADATA_VERSION: &str = "v4";
 /// The segment under a container's own path that carries its TASK's document.
 const TASK_DOCUMENT_SEGMENT: &str = "task";
 
-/// The media type the documents are served as.
-const METADATA_MEDIA_TYPE: &str = "application/json";
+/// The media type the documents are served as — shared with the other endpoint served at this
+/// same address inside the task ([`super::container_credentials_endpoint`]), whose document is
+/// of that type too.
+pub(super) const DOCUMENT_MEDIA_TYPE: &str = "application/json";
 
 /// `Container$type` as the endpoint reports it for a container of the task definition itself,
 /// as against one Amazon ECS adds to the task for a feature of its own.
 const CONTAINER_TYPE: &str = "NORMAL";
 
 /// The two methods a document server answers: the document itself, and everything about it but
-/// its body.
-const GET_METHOD: &str = "GET";
-const HEAD_METHOD: &str = "HEAD";
+/// its body. Shared with the other endpoint served at this same address inside the task
+/// ([`super::container_credentials_endpoint`]), so one request of a container's session is read
+/// one way whichever of them answers it.
+pub(super) const GET_METHOD: &str = "GET";
+pub(super) const HEAD_METHOD: &str = "HEAD";
 
-/// The status the endpoint answers for a path it holds no document for.
-const NOT_FOUND_STATUS: u16 = 404;
+/// The status an endpoint inside the task answers for a path it holds no document for.
+pub(super) const NOT_FOUND_STATUS: u16 = 404;
 
 /// The status it answers a document with.
-const OK_STATUS: u16 = 200;
+pub(super) const OK_STATUS: u16 = 200;
 
 /// The labels the agent applies to a container it creates, which the endpoint reports as that
 /// container's `Labels` — the cluster it runs in, the container's own name, its task and the
@@ -230,7 +234,7 @@ impl ServesHttp for TaskMetadataEndpoint {
         };
         Some(AddressAnswer {
             status: OK_STATUS,
-            content_type: Some(METADATA_MEDIA_TYPE.to_string()),
+            content_type: Some(DOCUMENT_MEDIA_TYPE.to_string()),
             // A `HEAD` carries everything about the document but its body, as a document
             // server answers one.
             body: if method == GET_METHOD {

@@ -498,6 +498,12 @@ pub use container_http_client::*;
 mod task_metadata_endpoint;
 pub use task_metadata_endpoint::*;
 
+/// The CONTAINER CREDENTIALS ENDPOINT a container's own process reads the task role's
+/// credentials at: the path Amazon ECS puts in every container's environment for a task that
+/// resolved a task role, and the credential document served there.
+mod container_credentials_endpoint;
+pub use container_credentials_endpoint::*;
+
 /// WHO reaches a task at the address of its own elastic network interface: the security groups
 /// on that interface.
 mod task_reachability;

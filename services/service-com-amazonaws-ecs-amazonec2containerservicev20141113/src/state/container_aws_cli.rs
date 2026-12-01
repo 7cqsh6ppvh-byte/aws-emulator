@@ -69,8 +69,10 @@
 //! subscribers receive, and the observation it published is the one that metric's own readers
 //! answer from.
 //! Nothing is dialled, resolved or opened, and no host file is read or written. The credential
-//! is held HERE and never reaches the program: it is not in the session's variables, in its
-//! filesystem, or in anything the container writes.
+//! this module signs with is held HERE: it is in no variable of the session, in no file of its
+//! filesystem and in nothing the command writes. What a container's own process may read is a
+//! MINTED session of the task role, and only at the credentials endpoint Amazon ECS serves
+//! inside the task ([`super::container_credentials_endpoint`]).
 //!
 //! # Bounds
 //!
@@ -130,9 +132,11 @@ pub struct CliOutcome {
 /// credential this program signs with, vended for the task before any container of it starts
 /// ([`super::task_role_credentials`]).
 ///
-/// It is held by host code and is reachable from nothing a container runs: it is put on the
-/// request this module signs and on nothing else — not in the session's variables, not in its
-/// filesystem, not in anything the container writes, and in no response of this service.
+/// It is held by host code: it is put on the request this module signs and nowhere else — not
+/// in the session's variables, not in its filesystem, not in anything the command writes, and
+/// in no response of this service. A MINTED session of the task role is also what the task's
+/// own credentials endpoint serves to the container's process, which is the one place a
+/// container reads it ([`super::container_credentials_endpoint`]).
 #[derive(Clone)]
 pub enum TaskRoleCredential {
     /// The session minted for the task role this task runs under.
@@ -143,6 +147,11 @@ pub enum TaskRoleCredential {
         secret_access_key: String,
         /// The session token a temporary credential is served only with.
         session_token: String,
+        /// The instant the token service minted the session to last until, kept WITH the vend
+        /// so what the credentials endpoint reports as the credential's expiry is the one it
+        /// really has ([`super::container_credentials_endpoint`]) rather than a span chosen
+        /// anywhere. `None` where this emulator holds no expiry for the session.
+        expires_at: Option<::std::time::SystemTime>,
     },
     /// Nothing could be shown about the task role ([`super::task_role_credentials`]), so the
     /// calls present the credential the framework hands this emulator's handlers, as every
@@ -713,6 +722,7 @@ impl ContainerAwsCli {
                 access_key_id,
                 secret_access_key,
                 session_token,
+                ..
             } => Ok(::service_common::s3_client::s3_client_signed_as(
                 &self.callback,
                 region,
@@ -741,6 +751,7 @@ impl ContainerAwsCli {
                 access_key_id,
                 secret_access_key,
                 session_token,
+                ..
             } => Ok(::service_common::sns_client::sns_client_signed_as(
                 &self.callback,
                 region,
@@ -769,6 +780,7 @@ impl ContainerAwsCli {
                 access_key_id,
                 secret_access_key,
                 session_token,
+                ..
             } => Ok(::service_common::cloudwatch_client::cloudwatch_client_signed_as(
                 &self.callback,
                 region,
@@ -796,6 +808,7 @@ impl ContainerAwsCli {
                 access_key_id,
                 secret_access_key,
                 session_token,
+                ..
             } => Ok(::service_common::xray_segments::xray_client_signed_as(
                 &self.callback,
                 region,
@@ -823,6 +836,7 @@ impl ContainerAwsCli {
                 access_key_id,
                 secret_access_key,
                 session_token,
+                ..
             } => Ok(::service_common::sts_client::sts_client_signed_as(
                 &self.callback,
                 region,
@@ -851,6 +865,7 @@ impl ContainerAwsCli {
                 access_key_id,
                 secret_access_key,
                 session_token,
+                ..
             } => Ok(::service_common::ssm_client::ssm_client_signed_as(
                 &self.callback,
                 region,
@@ -894,6 +909,7 @@ mod tests {
             access_key_id: key_id.to_string(),
             secret_access_key: secret.to_string(),
             session_token: token.to_string(),
+            expires_at: None,
         };
 
         /// A record that holds a credential the way this store's own records do: by DERIVING

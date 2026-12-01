@@ -42,9 +42,14 @@
 //! role holds no credential at all ([`TaskRoleCredential::Absent`]), and its containers'
 //! calls are not signed with anything.
 //!
-//! The credential never reaches the container's program: it is held beside the run, put on the
-//! calls that run makes ([`super::container_aws_cli`]), and in no response, log, environment
-//! variable or file of the task.
+//! WHERE the credential goes: onto the AWS calls the run's own session makes
+//! ([`super::container_aws_cli`]), and — for a MINTED session of the role — to the container's
+//! own process, which reads it at the credentials endpoint Amazon ECS serves inside the task
+//! ([`super::container_credentials_endpoint`]), because that is how a containerised workload
+//! authenticates. The [`TaskRoleCredential::Emulator`] fallback is served to nothing: it signs
+//! any request of this emulator, so a program that read it would carry it into its own log
+//! stream, where any client of the account could read it back. It reaches no response of this
+//! service either, and no debug form of any type holding it.
 //!
 //! # When it is vended
 //!
@@ -165,9 +170,30 @@ fn vended_credential<Eng: Send + Sync + 'static>(
     execution_role_identity(engine, store, &vend.role_arn, &vend.task_id, now).map_or(
         TaskRoleCredential::Emulator,
         |identity| TaskRoleCredential::Session {
+            // WHEN the session stops being valid, read off the registry that minted it — the
+            // token service's own record of this very credential — and kept with the vend, so
+            // what the credentials endpoint reports as its expiry is the instant the credential
+            // really has ([`super::container_credentials_endpoint`]).
+            expires_at: minted_session_expiry(engine, &identity.access_key_id),
             access_key_id: identity.access_key_id,
             secret_access_key: identity.secret_access_key,
             session_token: identity.session_token,
         },
     )
+}
+
+/// The instant the session `access_key_id` names was minted to last until, as the TOKEN
+/// SERVICE's own registry in this same shared engine holds it.
+///
+/// `None` where that registry holds no session under the key — an engine carrying no token
+/// service at all — which is a credential this emulator knows no expiry of rather than one
+/// that expires at an instant chosen here.
+fn minted_session_expiry<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    access_key_id: &str,
+) -> Option<SystemTime> {
+    let registry =
+        ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state::service_state(engine)?;
+    let held = registry.lock();
+    held.session(access_key_id).map(|session| session.expires_at)
 }

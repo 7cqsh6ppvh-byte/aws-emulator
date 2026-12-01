@@ -367,6 +367,18 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             super::super::task_metadata_endpoint::TASK_METADATA_URI_VARIABLE.to_string(),
             super::super::task_metadata_endpoint::container_metadata_uri(container),
         );
+        // And the PATH of the task role's credentials, for the same reason and in the same
+        // place: a session inside the container reads them where the container's own program
+        // does ([`super::super::container_credentials_endpoint`]).
+        if let Some((name, value)) =
+            super::super::container_credentials_endpoint::container_credentials_variable(
+                task.overrides.as_ref(),
+                definition,
+                &task.task_id,
+            )
+        {
+            environment.insert(name, value);
+        }
         for pair in stored.environment.iter().flatten() {
             if let Some(key) = pair.name.clone() {
                 environment.insert(key, pair.value.clone().unwrap_or_default());
@@ -392,6 +404,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         Some(ExecSessionParts {
             command: session.command.clone(),
             container_arn: session.container_arn.clone(),
+            task_arn: session.task_arn.clone(),
             environment,
             mounts: super::super::container_volumes::mount_requests(definition, stored, task),
             working_directory: stored.working_directory.clone(),
@@ -427,6 +440,9 @@ pub(in crate::state) struct ExecSessionParts {
     /// The container the session runs inside, which is the container its own task metadata
     /// endpoint belongs to ([`super::super::task_metadata_endpoint`]).
     container_arn: String,
+    /// The TASK it runs inside, whose credentials endpoint the session reads the task role's
+    /// credentials at ([`super::super::container_credentials_endpoint`]).
+    task_arn: String,
     /// The environment that container's definition and the launch's override give it.
     environment: BTreeMap<String, String>,
     /// The volumes mounted into it, resolved where the session is started.
@@ -537,6 +553,14 @@ pub fn exec_session_shell<Eng: Send + Sync + 'static>(
                 super::super::task_metadata_endpoint::TaskMetadataEndpoint::new(
                     ::engine::ServiceState::clone(&state),
                     parts.container_arn.clone(),
+                ),
+            )
+            // And the credentials endpoint of the task it is inside
+            // ([`super::super::container_credentials_endpoint`]).
+            .with_task_role_credentials(
+                super::super::container_credentials_endpoint::ContainerCredentialsEndpoint::new(
+                    ::engine::ServiceState::clone(&state),
+                    parts.task_arn.clone(),
                 ),
             )
         },

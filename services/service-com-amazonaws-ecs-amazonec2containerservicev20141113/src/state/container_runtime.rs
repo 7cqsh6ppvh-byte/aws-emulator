@@ -230,6 +230,9 @@ struct StartedRun {
 pub struct ContainerLaunch {
     /// The container this run is of.
     container_arn: String,
+    /// The TASK it belongs to, whose credentials endpoint the session inside it reads the task
+    /// role's credentials at ([`super::container_credentials_endpoint`]).
+    task_arn: String,
     /// The program it runs, resolved from the revision's `entryPoint`/`command` and the
     /// launch's own container overrides, and `None` for a container whose launch names no
     /// argument vector at all — one whose image's own entry point would run, which this
@@ -516,6 +519,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     TASK_METADATA_URI_VARIABLE.to_string(),
                     container_metadata_uri(container),
                 );
+                // And the PATH of the credentials of its task role, which Amazon ECS injects
+                // into every container of a task that resolved one, so the container's own
+                // process reads the role it runs as
+                // ([`super::container_credentials_endpoint`]).
+                if let Some((name, value)) = container_credentials_variable(
+                    task.overrides.as_ref(),
+                    &definition,
+                    &task.task_id,
+                ) {
+                    environment.insert(name, value);
+                }
                 environment.extend(environment_of(stored.environment.as_deref()));
                 // `ContainerOverride$environment`: "The environment variables to send to
                 // the container ... This parameter maps to Env in the docker container
@@ -595,6 +609,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 });
                 launches.push(ContainerLaunch {
                     container_arn: container.container_arn.clone(),
+                    task_arn: task.task_arn.clone(),
                     program,
                     environment,
                     log_target,
@@ -1013,6 +1028,13 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
                 .with_task_metadata(TaskMetadataEndpoint::new(
                     ::engine::ServiceState::clone(&state),
                     launch.container_arn.clone(),
+                ))
+                // And the credentials endpoint of its TASK, which answers the one path inside
+                // the task that is its task role's credentials
+                // ([`super::container_credentials_endpoint`]).
+                .with_task_role_credentials(ContainerCredentialsEndpoint::new(
+                    ::engine::ServiceState::clone(&state),
+                    launch.task_arn.clone(),
                 ))
         });
         // The volumes the container's `mountPoints` mount, resolved with NO guard of this

@@ -432,6 +432,10 @@ pub fn aggregate_health_status<'a>(readings: impl IntoIterator<Item = &'a str>) 
 pub struct HealthProbeLaunch {
     /// The container this probe is of.
     container_arn: String,
+    /// The TASK it belongs to, for the same reason: the probe runs INSIDE the container, so it
+    /// reads the task role's credentials at the same endpoint the container's own program does
+    /// ([`super::container_credentials_endpoint`]).
+    task_arn: String,
     /// The program it runs ([`health_probe_program`]).
     program: ContainerProgram,
     /// The environment it runs with: the container's own, because the probe runs inside the
@@ -705,6 +709,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     TASK_METADATA_URI_VARIABLE.to_string(),
                     container_metadata_uri(container),
                 );
+                // And the PATH of the task role's credentials, for the same reason and in the
+                // same place: the probe runs inside the container, so it reads them where the
+                // container's own program does
+                // ([`super::container_credentials_endpoint`]).
+                if let Some((name, value)) = definition.and_then(|definition| {
+                    container_credentials_variable(
+                        task.overrides.as_ref(),
+                        definition,
+                        &task.task_id,
+                    )
+                }) {
+                    environment.insert(name, value);
+                }
                 environment.extend(
                     stored
                         .map(|stored| health_probe_environment(stored.environment.as_deref()))
@@ -717,6 +734,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 in_flight += 1;
                 due.push(HealthProbeLaunch {
                     container_arn: container.container_arn.clone(),
+                    task_arn: task.task_arn.clone(),
                     program,
                     environment,
                     timeout: health.timeout,
@@ -1094,6 +1112,12 @@ pub fn settle_container_health<Eng: Send + Sync + 'static>(
                 .with_task_metadata(TaskMetadataEndpoint::new(
                     ::engine::ServiceState::clone(&state),
                     probe.container_arn.clone(),
+                ))
+                // And the credentials endpoint of the task it is inside
+                // ([`super::container_credentials_endpoint`]).
+                .with_task_role_credentials(ContainerCredentialsEndpoint::new(
+                    ::engine::ServiceState::clone(&state),
+                    probe.task_arn.clone(),
                 ))
         });
         let handle = runtime

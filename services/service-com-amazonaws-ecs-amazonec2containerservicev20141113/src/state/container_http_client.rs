@@ -90,6 +90,7 @@ use ::service_common::instance_metadata_service::{
 };
 use ::service_common::served_http_addresses::{ServedAddresses, ServesHttp};
 
+use super::container_credentials_endpoint::ContainerCredentialsEndpoint;
 use super::task_metadata_endpoint::{is_task_metadata_host, TaskMetadataEndpoint};
 use super::task_reachability::{Reach, TaskNetwork};
 
@@ -453,6 +454,12 @@ pub struct ContainerHttpClient {
     /// `None` for a client given none, which then reaches that address no more than any other
     /// client reaches an address nothing serves.
     metadata: Option<TaskMetadataEndpoint>,
+    /// The CONTAINER CREDENTIALS ENDPOINT of the task this container belongs to, which answers
+    /// the one path under that same address that is its task's credentials
+    /// ([`super::container_credentials_endpoint`]) — `None` for a client given none, whose
+    /// requests to that path are then answered by the endpoint beside it as a path it holds no
+    /// document for.
+    credentials: Option<ContainerCredentialsEndpoint>,
     /// The records the servers of this task's containers are published in.
     addresses: ServedAddresses,
     /// The account's own network, which decides whether a request to ANOTHER workload's
@@ -476,6 +483,7 @@ impl ContainerHttpClient {
         Self {
             address: Some(address),
             metadata: None,
+            credentials: None,
             addresses,
             network: None,
             accounting: ::std::sync::Arc::new(
@@ -493,6 +501,7 @@ impl ContainerHttpClient {
         Self {
             address: None,
             metadata: None,
+            credentials: None,
             addresses,
             network: None,
             accounting: ::std::sync::Arc::new(
@@ -506,6 +515,18 @@ impl ContainerHttpClient {
     #[must_use]
     pub fn with_task_metadata(mut self, metadata: TaskMetadataEndpoint) -> Self {
         self.metadata = Some(metadata);
+        self
+    }
+
+    /// This client with the CONTAINER CREDENTIALS ENDPOINT of its own task on it, which is what
+    /// answers its requests to the path that task's credentials are served at
+    /// ([`super::container_credentials_endpoint`]).
+    #[must_use]
+    pub fn with_task_role_credentials(
+        mut self,
+        credentials: ContainerCredentialsEndpoint,
+    ) -> Self {
+        self.credentials = Some(credentials);
         self
     }
 
@@ -546,20 +567,35 @@ impl ContainerHttpClient {
         let downloader = program == HTTP_DOWNLOADER;
         let request = read_request(program, arguments)?;
         let (destination, port, path) = self.addressed(&request.url)?;
-        // WHERE the request is answered from: the container's own task metadata endpoint for
-        // the address that endpoint is served at inside the task, this task's own servers for
+        // WHERE the request is answered from: the task's own endpoints for the link-local
+        // address they are served at inside the task, this task's own servers for
         // its own address and the loopback inside it, and the server published at another
         // workload's address for a packet the account's network delivers there.
         let served_at = match &destination {
-            // The endpoint is in the task's own network namespace, so it answers the request
-            // itself rather than through the records the account's workloads publish servers in
-            // ([`super::task_metadata_endpoint`]).
-            Destination::TaskMetadata => {
-                let metadata = self.metadata.as_ref()?;
+            // Those endpoints are in the task's own network namespace, so one of them answers
+            // the request itself rather than through the records the account's workloads
+            // publish servers in.
+            Destination::TaskLinkLocal => {
+                // TWO endpoints are served at that one address inside the task, each answering
+                // its own paths: the task's credentials, and the metadata of the container and
+                // its task. The credentials endpoint answers nothing for a path that is not its
+                // task's own, so the metadata endpoint beside it answers that request — as the
+                // agent does, which holds no credential document at any other path.
+                if self.credentials.is_none() && self.metadata.is_none() {
+                    return None;
+                }
                 // The request line this client puts on the connection, which is what it sends.
                 self.accounting
                     .record_network_sent(request.method.len().saturating_add(path.len()));
-                let answered = metadata.serve(&request.method, &path);
+                let answered = self
+                    .credentials
+                    .as_ref()
+                    .and_then(|credentials| credentials.serve(&request.method, &path))
+                    .or_else(|| {
+                        self.metadata
+                            .as_ref()
+                            .and_then(|metadata| metadata.serve(&request.method, &path))
+                    });
                 return Some(self.answered(&request, &path, answered, downloader));
             }
             // A task this emulator holds no address for is on no network of this emulator, so
@@ -731,12 +767,14 @@ impl ContainerHttpClient {
                 .as_deref()
                 .is_some_and(|address| host.eq_ignore_ascii_case(address));
         let destination = if is_task_metadata_host(host) && port == HTTP_PORT {
-            // The one address inside a task that is no workload's: the endpoint Amazon ECS
-            // serves the task's own metadata at ([`super::task_metadata_endpoint`]). It answers
-            // on the port the address a container's environment carries names and on no other,
-            // so that address on another port is read below like any other address no workload
-            // of this emulator holds.
-            Destination::TaskMetadata
+            // The one address inside a task that is no workload's: the link-local address
+            // Amazon ECS serves the task's own endpoints at — its metadata
+            // ([`super::task_metadata_endpoint`]) and its credentials
+            // ([`super::container_credentials_endpoint`]). They answer on the port the addresses
+            // a container's environment carries name and on no other, so that address on
+            // another port is read below like any other address no workload of this emulator
+            // holds.
+            Destination::TaskLinkLocal
         } else if own {
             Destination::OwnTask
         } else if host.parse::<::std::net::IpAddr>().is_ok() {
@@ -764,9 +802,11 @@ enum Destination {
     /// task was allocated. Both reach the servers the task's containers started, and no
     /// security group stands between a container and its own task's namespace.
     OwnTask,
-    /// The TASK METADATA ENDPOINT Amazon ECS serves inside the task, which is in that same
-    /// namespace and is no workload's address at all ([`super::task_metadata_endpoint`]).
-    TaskMetadata,
+    /// The LINK-LOCAL address Amazon ECS serves the task's own endpoints at — its metadata
+    /// ([`super::task_metadata_endpoint`]) and the credentials of its task role
+    /// ([`super::container_credentials_endpoint`]) — which is in that same namespace and is no
+    /// workload's address at all.
+    TaskLinkLocal,
     /// Another workload, at the address written here — reached across the account's network,
     /// which decides whether the packet arrives ([`super::task_reachability`]).
     Peer(String),
@@ -1385,12 +1425,12 @@ mod tests {
             (
                 "the metadata endpoint's own address",
                 format!("http://{metadata_host}/v4/t-1"),
-                Some(Destination::TaskMetadata),
+                Some(Destination::TaskLinkLocal),
             ),
             (
                 "the same address with its port written out",
                 format!("http://{metadata_host}:80/v4/t-1/task"),
-                Some(Destination::TaskMetadata),
+                Some(Destination::TaskLinkLocal),
             ),
             (
                 "that address on a port the endpoint does not answer on",
