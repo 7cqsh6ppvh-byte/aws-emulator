@@ -6,13 +6,14 @@
 //! The rule under test: a Firehose stream fed by a Kinesis data stream retrieves its records
 //! under the role its source configuration names ("the ARN of the role that provides access to
 //! the source stream" — `KinesisStreamSourceConfiguration$RoleARN`), and
-//! `CreateDeliveryStream` makes that retrieval's own discovery call under that role BEFORE
-//! anything is written. So the create is refused — HTTP 400, `InvalidArgumentException`
+//! `CreateDeliveryStream` makes the discovery call on the configured stream under that role
+//! BEFORE anything is written. So the create is refused — HTTP 400, `InvalidArgumentException`
 //! ("The specified input parameter has a value that is not valid.") and the sentence naming the
-//! first withheld call, the role and the stream — whenever the permissions in force on that
-//! role do not allow the retrieval's calls on the configured `KinesisStreamARN`, and nothing is
-//! registered under the name the create asked for; a role the permissions DO allow is accepted
-//! and the stream it creates goes on to deliver what the source holds.
+//! withheld call, the role and the stream — whenever the permissions in force on that role do
+//! not allow THAT call on the configured `KinesisStreamARN`, and nothing is registered under the
+//! name the create asked for; a role the permissions DO allow is accepted, whatever they say
+//! about the calls the retrieval goes on to make for itself, and the stream it creates delivers
+//! what the source holds.
 //!
 //! What decides that is IAM's evaluation of the policies in force on the role, not the shape of
 //! the document a client wrote: the first table below spans the FORMS a grant arrives in — an
@@ -57,8 +58,9 @@ const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// The Kinesis Data Streams calls the retrieval from a source stream is made of, in the order
 /// the retrieval makes them — the read-only set a consumer of a stream is granted with (the
-/// `KinesisStreamReadPolicy` of the CloudFormation SAM policy templates). The FIRST one the
-/// role's permissions withhold is the call the refusal names.
+/// `KinesisStreamReadPolicy` of the CloudFormation SAM policy templates). The create makes only
+/// the FIRST of them, so that is the call a refused create names; the two after it are resolved
+/// by the retrieval itself at each attempt.
 const READ_ACTIONS: [&str; 3] = [
     "kinesis:DescribeStream",
     "kinesis:GetShardIterator",
@@ -503,11 +505,16 @@ struct GrantRow {
 ///
 /// They differ along the FORM the permissions arrive in rather than along which calls a plain
 /// `Allow` names: an action wildcard over a service namespace or over everything, a prefix
-/// wildcard that covers the first call of the retrieval and not the next, an explicit `Deny`
-/// beside an `Allow` of the whole read set, a resource wildcard over every stream of the
+/// wildcard that covers the call the create itself makes, an explicit `Deny` of a call after
+/// that one and an explicit `Deny` of that one, a resource wildcard over every stream of the
 /// Region, and a grant carried by an attached managed policy instead of an inline one — plus
 /// the two bare cases either side of them: no policy at all and a managed policy about Amazon
 /// S3 alone.
+///
+/// What a row owes the create is decided by the ONE call the create makes on the source — the
+/// stream's description ([`READ_ACTIONS[0]`](READ_ACTIONS)) — because the calls after it belong
+/// to the RETRIEVAL, which puts its own question at each attempt and reports a refusal through
+/// the stream's logging (`all/delivery_role_refusal.rs` walks that split).
 fn grant_rows() -> Vec<GrantRow> {
     vec![
         GrantRow {
@@ -546,7 +553,10 @@ fn grant_rows() -> Vec<GrantRow> {
                     source,
                 )]))
             },
-            refused: Some(READ_ACTIONS[1]),
+            // The prefix covers the describe the create itself makes, so the create is
+            // accepted; the iterator and the records read it does not cover belong to the
+            // retrieval, which resolves them for itself at each attempt.
+            refused: None,
         },
         GrantRow {
             case: "an inline grant of the read set with an explicit deny of the records read",
@@ -558,7 +568,8 @@ fn grant_rows() -> Vec<GrantRow> {
                     statement("Deny", &[READ_ACTIONS[2]], source),
                 ]))
             },
-            refused: Some(READ_ACTIONS[2]),
+            // The deny is about a call of the retrieval, not about the one the create makes.
+            refused: None,
         },
         GrantRow {
             case: "an inline grant of every Kinesis action with an explicit deny of the \
@@ -620,11 +631,12 @@ const GRANT_FORM_BUCKET: &str = "firehose-source-grant-forms";
 /// The source stream the grant-form rows read.
 const GRANT_FORM_SOURCE: &str = "source-grant-forms";
 
-/// RULE: a `KinesisStreamAsSource` create resolves the retrieval's own calls on the configured
-/// `KinesisStreamARN` under the configured `RoleARN` against IAM's evaluation of the policies
-/// in force on that role — however the grant is written — refusing the create with the sentence
-/// naming the FIRST withheld call, the role and the stream, and registering nothing, while a
-/// role whose permissions allow all of them is accepted and reads back the source it configured.
+/// RULE: a `KinesisStreamAsSource` create resolves the call it MAKES on the configured
+/// `KinesisStreamARN` — the stream's description — under the configured `RoleARN` against IAM's
+/// evaluation of the policies in force on that role, however the grant is written: a role whose
+/// permissions withhold that call is refused with the sentence naming the call, the role and the
+/// stream, and nothing is registered, while a role that may make it is accepted and reads back
+/// the source it configured, whatever the role may do about the calls the retrieval makes later.
 #[tokio::test]
 async fn the_source_role_is_read_as_iam_evaluates_the_policies_in_force_on_it() {
     let aws = Aws::new();

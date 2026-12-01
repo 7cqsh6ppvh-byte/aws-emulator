@@ -1623,8 +1623,11 @@ async fn an_effective_patch_read_reports_the_published_catalogue() {
         kbs.push(kb_number(case, entry));
     }
 
-    // One patch is reported once: the id and the Knowledge Base id each name one patch of
-    // the catalogue, which is what makes the id a page token can resume at.
+    // One patch is reported once: the id names one patch of the catalogue, which is what
+    // makes it an id a page token can resume at. A Knowledge Base id names ONE article, and
+    // one article is published for each product it updates, so a catalogue read reports one
+    // record per product under it — as the published updates of this catalogue do, one per
+    // product the article applies to.
     let mut unique_ids = ids.clone();
     unique_ids.sort();
     unique_ids.dedup();
@@ -1638,13 +1641,30 @@ async fn an_effective_patch_read_reports_the_published_catalogue() {
     let mut unique_kbs = kbs.clone();
     unique_kbs.sort();
     unique_kbs.dedup();
-    assert_eq!(
-        unique_kbs.len(),
-        kbs.len(),
-        "case {case}: every patch carries its own Knowledge Base id, got {} of {}",
-        unique_kbs.len(),
+    assert!(
+        !unique_kbs.is_empty(),
+        "case {case}: the catalogue publishes Knowledge Base ids, got none of {}",
         kbs.len()
     );
+    for kb in &unique_kbs {
+        let products: Vec<&str> = catalogue
+            .iter()
+            .filter(|entry| &kb_number(case, entry) == kb)
+            .map(|entry| {
+                patch_member(case, entry, "Product")
+                    .as_str()
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut distinct = products.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(
+            distinct.len(),
+            products.len(),
+            "case {case}: {kb} names one record per product it applies to, got {products:?}"
+        );
+    }
 
     // A READ: the second read reports the catalogue the first one did, and the baseline
     // itself still reads.

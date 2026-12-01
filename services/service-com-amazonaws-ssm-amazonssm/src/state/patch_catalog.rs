@@ -14,6 +14,12 @@
 //! ([`super::patch_baselines::PREDEFINED_BASELINES`]) and the published documents do, and
 //! no call of this service's model adds a patch to it.
 //!
+//! What a client NAMES a patch by is the id its vendor publishes it under — a Knowledge
+//! Base article, or the security bulletin the update went out in — so the catalogue holds
+//! the updates published under those ids ([`super::published_windows_updates`]) beside the
+//! monthly stand-ins: a baseline naming a published update is evaluated against the record
+//! the vendor published for it rather than against nothing.
+//!
 //! What makes a published patch EFFECTIVE is a patch baseline: "the current effective
 //! patches (the patch and the approval state) for the specified patch baseline"
 //! (`DescribeEffectivePatchesForPatchBaseline`). The approval state is computed from what
@@ -36,6 +42,7 @@ use super::patch_properties::{
     PROPERTY_MSRC_SEVERITY, PROPERTY_PRIORITY, PROPERTY_PRODUCT, PROPERTY_PRODUCT_FAMILY,
     PROPERTY_SEVERITY, PUBLISHED_PATCH_METADATA,
 };
+use super::published_windows_updates::{PublishedWindowsUpdate, PUBLISHED_WINDOWS_UPDATES};
 use crate::ops::types::{EffectivePatch, Patch, PatchFilterGroup, PatchStatus};
 
 /// The patch is approved in the baseline: a rule selected it and the date that rule
@@ -251,8 +258,11 @@ pub struct PublishedPatch {
     pub title: String,
     /// "The description of the patch" (`Patch$Description`): what kind of update it is, the
     /// product it applies to, the release it belongs to and the package it moves on, all
-    /// stated from this patch's own published metadata.
-    pub description: String,
+    /// stated from this patch's own published metadata — and nothing for a patch the
+    /// catalogue publishes under its vendor's own article
+    /// ([`super::published_windows_updates`]), which the vendor publishes a title for and no
+    /// description beside it.
+    pub description: Option<String>,
     /// "The URL where more information can be obtained about the patch"
     /// (`Patch$ContentUrl`): the vendor's own article for this patch, where the vendor
     /// publishes its patches as articles ([`KB_ARTICLE_URL`]), and nothing where the
@@ -329,7 +339,7 @@ impl PublishedPatch {
             id: Some(self.id.clone()),
             kb_number: self.kb_number.clone(),
             title: Some(self.title.clone()),
-            description: Some(self.description.clone()),
+            description: self.description.clone(),
             content_url: self.content_url.clone(),
             msrc_number: self.msrc_number.clone(),
             release_date: Some(crate::state::wire_instant(self.release_date)),
@@ -394,8 +404,16 @@ impl PublishedPatch {
     }
 
     /// Whether `value`, from a baseline's explicitly approved or explicitly rejected
-    /// list, names THIS patch: "A list of explicitly approved patches for the baseline"
-    /// holds patch ids, which for a Windows patch is its Knowledge Base id.
+    /// list, names THIS patch.
+    ///
+    /// "A list of explicitly approved patches for the baseline" holds the ids the patch's
+    /// own VENDOR publishes it under, in the accepted formats "for lists of approved patches
+    /// and rejected patches" (`CreatePatchBaseline$ApprovedPatches`): for a Windows patch,
+    /// the Knowledge Base article it is published as and the security bulletin it is
+    /// published through — and a bulletin names every record published under it, because one
+    /// bulletin goes out for each of the products it covers. The catalogue's own id for the
+    /// patch names it too, so a client that read an id from a catalogue read can name that
+    /// patch back by it.
     fn is_named_by(&self, value: &str) -> bool {
         let value = value.trim();
         self.id.eq_ignore_ascii_case(value)
@@ -403,6 +421,10 @@ impl PublishedPatch {
                 .kb_number
                 .as_deref()
                 .is_some_and(|kb| kb.eq_ignore_ascii_case(value))
+            || self
+                .msrc_number
+                .as_deref()
+                .is_some_and(|bulletin| bulletin.eq_ignore_ascii_case(value))
     }
 
     /// Whether this patch meets EVERY filter of `group`: "A patch filter consists of a
@@ -475,12 +497,15 @@ impl EffectivePatchRecord {
 
 /// The patches Patch Manager publishes for `operating_system`, newest release first.
 ///
-/// One patch per published product per monthly release: the products, product families,
-/// classifications and severities are the ones that operating system's own published
-/// metadata holds ([`PUBLISHED_PATCH_METADATA`]), and the release instants are the last
-/// [`MONTHLY_RELEASES`] monthly releases on or before `at` — so a catalogue read invents
-/// no product and no property value, and a patch released after the instant a read is
-/// made at is not in it.
+/// The Windows catalogue holds the updates the vendor published under its own article ids
+/// ([`super::published_windows_updates`]) — the entries a client names in a baseline and looks up
+/// by Knowledge Base id — beside one stand-in patch per published product per monthly
+/// release: the products, product families, classifications and severities of those are the
+/// ones that operating system's own published metadata holds
+/// ([`PUBLISHED_PATCH_METADATA`]), and their release instants are the last
+/// [`MONTHLY_RELEASES`] monthly releases on or before `at` — so a catalogue read invents no
+/// product and no property value, and a patch released after the instant a read is made at
+/// is not in it.
 pub fn published_patches(operating_system: &str, at: SystemTime) -> Vec<PublishedPatch> {
     let releases = monthly_releases(at, MONTHLY_RELEASES);
     let mut patches = Vec::new();
@@ -499,6 +524,12 @@ pub fn published_patches(operating_system: &str, at: SystemTime) -> Vec<Publishe
             ordinal += 1;
         }
     }
+    // The updates published under the vendor's own article ids, for the one operating
+    // system whose vendor identifies a patch that way ([`PublishedPatch::kb_number`]: "the
+    // Microsoft Knowledge Base ID of the patch. Applies to Windows patches only").
+    if operating_system == PATCH_SET_OPERATING_SYSTEM {
+        patches.extend(published_windows_update_patches(at));
+    }
     // A total order, taken from the patches themselves rather than from the request:
     // newest release first, then by product and by the patch's own id, so two reads report
     // the same sequence and a page resumes at the patch the last one stopped at.
@@ -510,6 +541,77 @@ pub fn published_patches(operating_system: &str, at: SystemTime) -> Vec<Publishe
             .then_with(|| left.id.cmp(&right.id))
     });
     patches
+}
+
+/// The updates the vendor of the Windows catalogue published under its own article ids,
+/// as the patches a read reports — the ones released on or before `at`, the way every other
+/// patch of a catalogue read is.
+fn published_windows_update_patches(at: SystemTime) -> Vec<PublishedPatch> {
+    PUBLISHED_WINDOWS_UPDATES
+        .iter()
+        .filter_map(published_windows_update)
+        .filter(|patch| patch.release_date <= at)
+        .collect()
+}
+
+/// One published Windows update as a patch of the catalogue, or `None` for a record whose
+/// product the published metadata of this operating system does not carry — which is what
+/// decides the patch set and the product family the update belongs to, so a record it holds
+/// no product for is no entry of this catalogue.
+fn published_windows_update(update: &PublishedWindowsUpdate) -> Option<PublishedPatch> {
+    let group = PUBLISHED_PATCH_METADATA.iter().find(|group| {
+        group.operating_system == PATCH_SET_OPERATING_SYSTEM
+            && group.products.contains(&update.product)
+    })?;
+    let (year, month, day) = update.released;
+    // "Patch Manager evaluates patch release dates using Coordinated Universal Time (UTC)"
+    // (`PatchRule$ApproveAfterDays`), so the day the vendor published this update on is
+    // read in UTC, at the hour a release is published at ([`RELEASE_HOUR_UTC`]).
+    let released = ::chrono::NaiveDate::from_ymd_opt(year, month, day)?
+        .and_hms_opt(RELEASE_HOUR_UTC, 0, 0)?
+        .and_utc();
+    Some(PublishedPatch {
+        id: published_update_id(update.product, update.kb_number),
+        kb_number: Some(update.kb_number.to_string()),
+        title: update.title.to_string(),
+        // The vendor publishes this update as an article carrying a title; the catalogue
+        // describes it by nothing beside it.
+        description: None,
+        content_url: Some(kb_article_url(update.kb_number)),
+        msrc_number: update.msrc_number.map(str::to_string),
+        release_date: SystemTime::from(released),
+        vendor: Some(WINDOWS_VENDOR.to_string()),
+        product_family: (!group.product_family.is_empty())
+            .then(|| group.product_family.to_string()),
+        product: update.product.to_string(),
+        classification: Some(update.classification.to_string()),
+        msrc_severity: Some(update.msrc_severity.to_string()),
+        // "The severity level of the patch" (`Patch$Severity`) and the package properties
+        // "Applies to Linux-based managed nodes only" names are published for the patches
+        // of another operating system, not for a Windows update.
+        severity: None,
+        priority: None,
+        language: Some(LANGUAGE_NEUTRAL.to_string()),
+        patch_set: group.patch_set,
+        name: None,
+        version: None,
+        release: None,
+        arch: None,
+        repository: None,
+        advisory_ids: Vec::new(),
+        cve_ids: Vec::new(),
+        bugzilla_ids: Vec::new(),
+    })
+}
+
+/// Where the article a Knowledge Base id names is published: "the URL where more
+/// information can be obtained about the patch" (`Patch$ContentUrl`), addressed by the
+/// digits of that id ([`KB_ARTICLE_URL`]).
+fn kb_article_url(kb_number: &str) -> String {
+    format!(
+        "{KB_ARTICLE_URL}{}",
+        kb_number.strip_prefix("KB").unwrap_or(kb_number)
+    )
 }
 
 /// Which of the patches published for `baseline`'s operating system that baseline makes
@@ -793,20 +895,18 @@ fn published_patch(
         .then(|| advisory_id(group.advisory_prefix, release, position));
     // "The URL where more information can be obtained about the patch": the article the
     // vendor publishes this patch as, which is the one the Knowledge Base id names.
-    let content_url = kb_number
-        .as_deref()
-        .map(|kb| format!("{KB_ARTICLE_URL}{}", kb.strip_prefix("KB").unwrap_or(kb)));
+    let content_url = kb_number.as_deref().map(kb_article_url);
     PublishedPatch {
         id,
         kb_number,
         title,
-        description: published_description(
+        description: Some(published_description(
             classification,
             product,
             vendor.as_deref(),
             release,
             package.zip(package_version.as_deref()),
-        ),
+        )),
         content_url,
         // No patch of this catalogue is published through a numbered bulletin, so none is
         // related to one to name.
@@ -923,6 +1023,26 @@ fn patch_id(operating_system: &str, product: &str, month_ordinal: u64) -> String
     digest.update(product.as_bytes());
     digest.update([0]);
     digest.update(month_ordinal.to_be_bytes());
+    rendered_patch_id(digest)
+}
+
+/// The catalogue's own id for an update published under its vendor's article id, derived
+/// from that identity — the product it applies to and the article it is published as — by
+/// the same rule, because "this ID isn't the same as the Microsoft Knowledge Base ID"
+/// (`Patch$Id`) and one article published for several products is one record per product.
+fn published_update_id(product: &str, kb_number: &str) -> String {
+    let mut digest = Sha256::new();
+    digest.update(PATCH_SET_OPERATING_SYSTEM.as_bytes());
+    digest.update([0]);
+    digest.update(product.as_bytes());
+    digest.update([0]);
+    digest.update(kb_number.as_bytes());
+    rendered_patch_id(digest)
+}
+
+/// A patch id as the catalogue renders one: the digest of the patch's identity, in the
+/// grouping the ids of a published catalogue carry.
+fn rendered_patch_id(digest: Sha256) -> String {
     let rendered = ::hex::encode(digest.finalize());
     format!(
         "{}-{}-{}-{}-{}",

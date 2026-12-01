@@ -366,6 +366,10 @@ pub mod patch_properties;
 /// each of them.
 pub mod patch_catalog;
 
+/// The Windows updates that catalogue holds under the ids their vendor publishes — the
+/// Knowledge Base article and the security bulletin a baseline names a patch by.
+pub mod published_windows_updates;
+
 /// Which `PatchFilter` keys a baseline of one operating system may select on — the patch
 /// properties that operating system's own patches carry, which every write of a baseline is
 /// held to.
