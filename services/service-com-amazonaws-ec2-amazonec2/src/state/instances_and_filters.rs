@@ -722,6 +722,11 @@ impl ComAmazonawsEc2Amazonec2State {
         // called again, and with them the subnet addresses and security group references
         // they held.
         self.delete_interfaces_of_terminated_instances();
+        // And an interface it did NOT take with it is no longer attached to it: the instance
+        // half of the attachment is gone, so the interface survives in its subnet with no
+        // attachment at all and reports `available` — owed at that same instant, whether or
+        // not anybody called again.
+        self.detach_interfaces_of_terminated_instances();
         // And it no longer holds the EBS volumes it was launched with either: "indicates
         // whether the volume is deleted on instance termination"
         // (`EbsBlockDevice$DeleteOnTermination`) was answered at that same instant, so a
@@ -2568,8 +2573,10 @@ impl ComAmazonawsEc2Amazonec2State {
     /// instance report, the interface report and the `subnet-id` filter all answer from one
     /// record.
     ///
-    /// `None` for a TERMINATED instance: its network interfaces were deleted when the
-    /// termination completed ([`Self::delete_interfaces_of_terminated_instances`]), so it is
+    /// `None` for a TERMINATED instance: its network interfaces were taken off it when the
+    /// termination completed — deleted
+    /// ([`Self::delete_interfaces_of_terminated_instances`]) or detached
+    /// ([`Self::detach_interfaces_of_terminated_instances`]) — so it is
     /// attached to no subnet at all and reports none — which is also what keeps it out of a
     /// `subnet-id` or `vpc-id` filtered enumeration of a network it no longer occupies.
     pub fn instance_subnet_id(&self, instance: &InstanceRecord) -> Option<String> {

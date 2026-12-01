@@ -219,8 +219,10 @@ impl ComAmazonawsEc2Amazonec2State {
     /// that has ever reached `terminated`, so freeing an address from it would free one a
     /// new holder has since been given.
     ///
-    /// An interface whose attachment says otherwise is left exactly where it is: it outlives
-    /// the instance it was attached to, which is what `DeleteOnTermination` `false` means.
+    /// An interface whose attachment says otherwise is not deleted: it outlives the instance
+    /// it was attached to, which is what `DeleteOnTermination` `false` means — and it is
+    /// DETACHED from that instance instead
+    /// ([`Self::detach_interfaces_of_terminated_instances`]).
     pub(super) fn delete_interfaces_of_terminated_instances(&mut self) {
         let terminated: Vec<String> = self
             .instances
@@ -272,6 +274,68 @@ impl ComAmazonawsEc2Amazonec2State {
                         instance.public_ip = None;
                     }
                 }
+            }
+        }
+    }
+
+    /// Take every network interface that an instance which has reached `terminated` still
+    /// holds OFF that instance: the attachment is gone, the interface is
+    /// `available` again and the instance holds nothing.
+    ///
+    /// The other half of what a termination does to the interfaces an instance held, and the
+    /// clock's on the same terms as the deletion above
+    /// ([`Self::materialize_due_transitions`], the one caller): an instance that has reached
+    /// `terminated` no longer exists to hold anything, so an interface it did not take with
+    /// it — one whose attachment is not marked `DeleteOnTermination` — survives in its subnet
+    /// with no attachment at all, exactly as the EBS volumes a termination leaves behind are
+    /// detached rather than deleted (`super::terminated_instance_volumes`). An interface in
+    /// that state holds its subnet and its security groups until the caller deletes it, and
+    /// nothing holds it, so `DeleteNetworkInterface` can.
+    ///
+    /// The attachment is dropped outright rather than taken through `detaching`, because the
+    /// instance half of it is already gone — the same reading the volume sweep makes — and
+    /// with it the move the clock still owed that attachment: nothing is owed on an
+    /// attachment the interface no longer has.
+    ///
+    /// Applied AFTER the deletion above, so the only interfaces left to detach are the ones
+    /// that outlive the instance. This sweep sees every instance that has ever reached
+    /// `terminated`, so it is idempotent: an attachment already dropped is not there to drop
+    /// again.
+    pub(super) fn detach_interfaces_of_terminated_instances(&mut self) {
+        let terminated: Vec<String> = self
+            .instances
+            .values()
+            .filter(|instance| instance.state == InstanceStateName::Terminated)
+            .map(|instance| instance.instance_id.clone())
+            .collect();
+        for instance_id in terminated {
+            let held: Vec<String> = self
+                .network_interfaces
+                .iter()
+                .filter(|(_, interface)| {
+                    interface.attachment.as_ref().is_some_and(|attachment| {
+                        attachment.instance_id.as_deref() == Some(instance_id.as_str())
+                    })
+                })
+                .map(|(network_interface_id, _)| network_interface_id.clone())
+                .collect();
+            if held.is_empty() {
+                continue;
+            }
+            // "The public IPv4 address is released when you stop or terminate your instance"
+            // (the EC2 User Guide's "Public IPv4 addresses"): an address Amazon mapped to the
+            // instance is Amazon's rather than the account's, so it does not survive on an
+            // interface that outlives the instance. Through the one seam that releases a
+            // mapped address ([`Self::release_mapped_public_ipv4`]), which leaves an Elastic
+            // IP the ACCOUNT allocated exactly where it is.
+            self.release_mapped_public_ipv4(&instance_id);
+            for network_interface_id in held {
+                self.network_interface_attachment_move_at
+                    .remove(&network_interface_id);
+                // Through the one place a finished detachment is applied, so the interface's
+                // status and the instance's own index of what it holds cannot disagree with
+                // the attachment that has just gone.
+                self.complete_network_interface_detachment(&network_interface_id);
             }
         }
     }
