@@ -242,7 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
 
             // The store lives for the life of the process and is reclaimed only by an
-            // explicit delete, so the record count is capped.
+            // explicit delete, so the record count is capped. This is the EARLY refusal,
+            // which spares a socket for a restore that is already past the cap when it
+            // arrives; the judgement that bounds the store is the one under the guard that
+            // inserts, below.
             state::ensure_cluster_capacity(guard.clusters.len())
                 .map_err(RestoreClusterFromSnapshotErrorModeled::ServiceQuotaExceededException)?;
             // A name already in use is refused as request validation here, not as a state
@@ -286,9 +289,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let cluster = {
             let mut guard = store.lock();
-            // The lock was released while the socket was opened, so the name is judged again:
-            // another call may have taken it in between, and exactly one of the two restores
-            // may hold it.
+            // The lock was released while the socket was opened, so every value read before
+            // it was dropped is judged again here, in the same critical section that
+            // inserts: the count the cap bounds and the name index are both read again, so
+            // a restore that overlapped another cannot act on a count or a name that has
+            // moved since. The cap is asked in the order `CreateCluster` asks it in, before
+            // the name, so a sequential restore and a racing one meet the same refusal.
+            // Returning here drops the plane opened above unused, which closes the port.
+            state::ensure_cluster_capacity(guard.clusters.len())
+                .map_err(RestoreClusterFromSnapshotErrorModeled::ServiceQuotaExceededException)?;
             name_is_free(&guard, &cluster_name, &input.cluster_name)?;
             // Everything the request does not carry comes from the snapshot's record of the
             // cluster it was taken from; the members `RestoreClusterFromSnapshot` models are
