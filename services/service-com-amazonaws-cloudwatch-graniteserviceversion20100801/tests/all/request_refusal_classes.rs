@@ -16,7 +16,8 @@
 //! * **a paginated listing answers a `NextToken` it cannot read a cursor out of in ITS OWN
 //!   terms**: the alarm HISTORY refuses it naming the value at fault, the Contributor Insights
 //!   listings refuse it with their coded sentence, and the alarm listing refuses it not at all
-//!   — such a value belongs to a walk it cannot place, so the empty END of that walk is served;
+//!   — such a value locates no position of the enumeration, so it is disregarded and the first
+//!   page is served;
 //! * **`SetAlarmState` refuses a `StateReasonData` that is not a JSON document with
 //!   `InvalidFormat` and leaves the alarm's state untouched**, whatever the value is wrong
 //!   about;
@@ -279,10 +280,10 @@ async fn a_next_token_a_listing_cannot_read_is_answered_in_that_listings_own_ter
             );
         }
 
-        // The alarm LISTING refuses no token: a value it cannot read a cursor out of names a
-        // position it cannot locate, so it is answered the END of the listing — the empty page
-        // that terminates a walk (`tests/all/paginated_read_cursor.rs` holds that rule over every
-        // listing of this service that serves such a token).
+        // The alarm LISTING refuses no token: a value it cannot read a cursor out of locates no
+        // position at all, so it is DISREGARDED and the first page of the selection is answered
+        // (`tests/all/paginated_read_cursor.rs` holds that rule over every listing of this
+        // service that serves such a token).
         let listed = ok(&router, "DescribeAlarms", &json!({"NextToken": token})).await;
         let named: Vec<String> = listed["MetricAlarms"]
             .as_array()
@@ -294,14 +295,14 @@ async fn a_next_token_a_listing_cannot_read_is_answered_in_that_listings_own_ter
             .collect();
         assert_eq!(
             named,
-            Vec::<String>::new(),
-            "case {case:?}: a token the alarm listing cannot read must be answered the terminal \
-             empty page, got {listed}"
+            vec!["paged-alarm".to_string()],
+            "case {case:?}: a token the alarm listing cannot read must be disregarded and the \
+             first page answered, got {listed}"
         );
         assert_eq!(
             listed.get("NextToken"),
             None,
-            "case {case:?}: the page that terminates a walk owes no token, got {listed}"
+            "case {case:?}: a page holding every alarm owes no token, got {listed}"
         );
         // And the alarm itself is still there to be read without a token.
         let whole = ok(&router, "DescribeAlarms", &json!({})).await;

@@ -98,8 +98,9 @@ pub enum ListAlarmMuteRulesErrorModeled {
     // answer with rather than the scaffold's 501.
     InternalServiceFault(InternalServiceFault),
     // Declared because the model declares it, and not answered by the handler below: a
-    // `NextToken` this listing cannot read a cursor out of names a position it cannot locate,
-    // so it is answered the end of the listing rather than refused ([`ResumedAt`]).
+    // `NextToken` this listing cannot read a cursor out of names no position of the enumeration
+    // at all, so it is disregarded and the first page is answered rather than refused
+    // ([`ResumedAt`]).
     InvalidNextToken(InvalidNextToken),
     ResourceNotFoundException(ResourceNotFoundException),
 }
@@ -182,9 +183,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Where this page resumes from, read off the token the request offered
         // ([`crate::state::ResumedAt`], the one rule every listing of this service that SERVES an
         // unreadable token shares): a value this listing can read a cursor out of names the rule
-        // the page starts at, and one it cannot names a position this listing cannot locate, which
-        // is answered at the END of the listing — the only remainder that hands a walk no rule it
-        // was already served.
+        // the page starts at, and one it cannot names no position of this enumeration at all and
+        // is DISREGARDED, so the first page of the selection is answered.
         let resume = crate::state::ResumedAt::of(input.next_token.as_deref());
 
         let now = crate::state::now_secs();

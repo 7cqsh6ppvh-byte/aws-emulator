@@ -10,11 +10,10 @@
 //! one is served the REMAINDER of the listing from that position on, and an absent (or empty)
 //! member asks for the beginning. Two consequences are asserted here: no page of a walk ever
 //! delivers an item an earlier page delivered, and a value whose position the listing cannot read
-//! at all is a continuation naming a position it cannot locate, so it is answered the only
-//! remainder that re-delivers nothing — the END of the listing, whose page carries no item and no
-//! token ("If this field is absent, there are no more results to retrieve.",
-//! `ListAlarmMuteRulesOutput$NextToken`) — which is likewise what a READABLE cursor naming a key
-//! past every item asks for.
+//! at all locates nothing, so such a listing DISREGARDS it and answers the FIRST page of its
+//! selection — where a READABLE cursor naming a key past every item is answered the END of the
+//! listing instead, a page carrying no item and no token ("If this field is absent, there are no
+//! more results to retrieve.", `ListAlarmMuteRulesOutput$NextToken`).
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the alarm listing
 //! narrowed by a name prefix, the alarm mute rule listing and the metric data query definition
@@ -243,7 +242,7 @@ async fn a_continuation_delivers_the_remainder_after_the_position_its_token_name
 }
 
 #[tokio::test]
-async fn a_token_no_position_can_be_read_out_of_ends_the_walk() {
+async fn a_token_no_position_can_be_read_out_of_is_disregarded() {
     for listing in LISTINGS {
         for total in [1_usize, 3] {
             let case = format!("{listing:?}: {total} items");
@@ -277,22 +276,21 @@ async fn a_token_no_position_can_be_read_out_of_ends_the_walk() {
                 let case = format!("{case} continued with {form} ({token:?})");
                 let (items, owed) = page(&router, listing, None, Some(&token)).await;
                 assert_eq!(
-                    items,
-                    Vec::<String>::new(),
-                    "case {case:?}: expected the terminal empty page, got {items:?}"
+                    items, identities,
+                    "case {case:?}: expected the first page {identities:?}, got {items:?}"
                 );
                 assert_eq!(
                     owed, None,
-                    "case {case:?}: a page at the end of the listing owes no token, got \
+                    "case {case:?}: a page holding the whole selection owes no token, got \
                      {owed:?}"
                 );
-                // Asked for again, and asked for with a page size, the position does not move:
-                // a read of a position consumes nothing.
+                // Asked for again, and asked for with a page size, the value is disregarded just
+                // the same: a read of a position consumes nothing.
                 let (again, _) = page(&router, listing, Some(1), Some(&token)).await;
                 assert_eq!(
                     again,
-                    Vec::<String>::new(),
-                    "case {case:?}: expected the terminal empty page again, got {again:?}"
+                    identities.get(..1).unwrap_or_default().to_vec(),
+                    "case {case:?}: expected the first page of one, got {again:?}"
                 );
             }
 

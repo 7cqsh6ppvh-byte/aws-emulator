@@ -1,30 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The INVARIANT a continuation of a paginated listing of this service keeps: no page a walk is
-//! served ever delivers an item an earlier page of that walk already delivered.
+//! served through the cursors this listing MINTED ever delivers an item an earlier page of that
+//! walk already delivered.
 //!
 //! THE RULE: a `NextToken` names a POSITION the enumeration already REACHED — "The token returned
 //! by a previous call to indicate that there is more data available."
 //! (`DescribeAlarmsInput$NextToken`), "The token returned from a previous call to indicate where
 //! to continue retrieving results." (`ListAlarmMuteRulesInput$NextToken`) — so a request carrying
-//! one is served the REMAINDER of the listing from that position on, while only the ABSENT (or
+//! one is served the REMAINDER of the listing from that position on, while the ABSENT (or
 //! empty) member asks for the beginning. A listing of this service that SERVES such a token rather
-//! than refusing the modelled `InvalidNextToken` therefore answers a value it can read no cursor
-//! out of the END of its enumeration — the item list present and EMPTY with no token, "If this
-//! field is absent, there are no more results to retrieve."
-//! (`ListAlarmMuteRulesOutput$NextToken`) — because that is the only remainder holding no item an
-//! earlier page could have delivered.
+//! than refusing the modelled `InvalidNextToken` DISREGARDS a value it can read no cursor out of,
+//! because such a value locates no position of the enumeration at all: the request is answered the
+//! FIRST page of its selection, exactly as one carrying no token is. A READABLE cursor naming a
+//! key past every item is a position this listing can locate, and is answered there: the item list
+//! present and EMPTY with no token, "If this field is absent, there are no more results to
+//! retrieve." (`ListAlarmMuteRulesOutput$NextToken`).
 //!
-//! What a client gets from it: an SDK paginator that resumes with a token this process did not
-//! mint (one kept from another run, one a proxy rewrote, a tampered value) terminates on the empty
-//! page instead of being handed the walk's first page again, so an inventory diff never sees
-//! duplicates and a resumed walk always reaches the end.
+//! What a client gets from it: an SDK paginator walking with the cursors this listing minted
+//! reaches the end delivering each item exactly once, so an inventory diff never sees duplicates;
+//! one that resumes with a token this process did not mint (one kept from another run, one a proxy
+//! rewrote, a tampered value) reads the listing from its beginning rather than being told it is
+//! empty.
 //!
 //! The rows span what the rule generalises over: WHICH listing is walked (the two reads of this
 //! service that serve such a token), how many items it holds, the page size the walk uses, and the
 //! FORM a continuation this process did not mint takes (a word, a padded base64 blob, an unpadded
 //! URL-safe blob, a blob whose bytes are no text, and a long opaque value) — beside a readable
-//! cursor of this service's own form naming a key past every item, which is the same end of the
+//! cursor of this service's own form naming a key past every item, which is the end of the
 //! enumeration.
 
 use serde_json::{json, Value};
@@ -211,12 +214,10 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 );
             }
 
-            // A continuation this process did not mint, and a readable cursor naming a key past
-            // every item: both name a position the walk had already reached, so both are answered
-            // the END of the enumeration, which re-delivers nothing.
-            let mut terminal = continuations_this_process_did_not_mint();
-            terminal.push(("a cursor past every item", past_every_item()));
-            for (form, token) in terminal {
+            // A continuation this process did not mint names no position of this enumeration, so
+            // it is disregarded and the whole selection is answered — the first page, since no
+            // page size is asked for and the listing holds fewer items than one page.
+            for (form, token) in continuations_this_process_did_not_mint() {
                 let case = format!("{listing:?}: {total} items continued with {form} ({token:?})");
                 let answered = ok(
                     &router,
@@ -225,17 +226,38 @@ async fn a_continuation_never_hands_a_walk_an_item_it_already_delivered() {
                 )
                 .await;
                 assert_eq!(
-                    answered.get(listing.item_member()).and_then(Value::as_array),
-                    Some(&Vec::new()),
-                    "case {case:?}: expected {} present and empty, got {answered}",
-                    listing.item_member()
+                    listing.delivered(&answered),
+                    whole,
+                    "case {case:?}: expected the first page {whole:?}, got {answered}"
                 );
                 assert_eq!(
                     next_token(&answered),
                     None,
-                    "case {case:?}: the page that terminates a walk owes no token, got {answered}"
+                    "case {case:?}: a page holding the whole selection owes no token, got \
+                     {answered}"
                 );
             }
+
+            // A READABLE cursor naming a key past every item names a position this listing can
+            // locate: the end of the enumeration, which re-delivers nothing.
+            let case = format!("{listing:?}: {total} items continued past every item");
+            let answered = ok(
+                &router,
+                listing.operation(),
+                &listing.request(None, Some(&past_every_item())),
+            )
+            .await;
+            assert_eq!(
+                answered.get(listing.item_member()).and_then(Value::as_array),
+                Some(&Vec::new()),
+                "case {case:?}: expected {} present and empty, got {answered}",
+                listing.item_member()
+            );
+            assert_eq!(
+                next_token(&answered),
+                None,
+                "case {case:?}: the page that terminates a walk owes no token, got {answered}"
+            );
 
             // Those readings reported positions; they consumed nothing, so the whole selection is
             // still what a request carrying no token is answered.

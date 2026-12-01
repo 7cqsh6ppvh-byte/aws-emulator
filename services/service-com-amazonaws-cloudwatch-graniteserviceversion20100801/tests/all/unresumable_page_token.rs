@@ -11,10 +11,10 @@
 //! continuation is served the REMAINDER of the listing from that position on, and the ABSENT
 //! (or empty) member asks for the beginning. For **the listings of this service that SERVE such a
 //! token rather than refusing it, a value no position of this enumeration can be read out of
-//! names a position the listing cannot locate and is answered the END of the enumeration**: every
-//! item member present and EMPTY with no `NextToken`, the only remainder that hands the walk no
-//! item it was already served. A token that IS readable is answered at the position it names,
-//! which for a key no item sits at or after is that same end.
+//! locates nothing and is DISREGARDED: the request is answered the FIRST page of its selection**,
+//! the very page it would be answered with no `NextToken` at all, token and all. A token that IS
+//! readable is answered at the position it names, which for a key no item sits at or after is the
+//! end of the enumeration: every item member present and EMPTY with no `NextToken`.
 //!
 //! The rows span what the rule generalises over: both listings of this service that serve such a
 //! token, the FORM an unreadable value takes (a word, a hexadecimal cursor whose bytes are no
@@ -137,7 +137,7 @@ async fn given_rules(router: &MultiServiceRouter, count: usize) {
 }
 
 #[tokio::test]
-async fn a_token_the_alarm_listing_cannot_read_ends_the_walk() {
+async fn a_token_the_alarm_listing_cannot_read_is_disregarded() {
     // (case, how many alarms the prefix holds, the page size the rows ask for)
     let rows: [(&str, usize, Option<i64>); 4] = [
         ("one alarm, no page size asked for", 1, None),
@@ -177,26 +177,32 @@ async fn a_token_the_alarm_listing_cannot_read_ends_the_walk() {
             }
             let listed = ok(&router, "DescribeAlarms", &request).await;
             let case = format!("{case} with {token_case} ({token:?})");
-            // No position of this enumeration can be read out of that value, so the continuation
-            // is answered the END of the listing: the empty page that terminates the walk.
+            // No position of this enumeration can be read out of that value, so it locates
+            // nothing and is disregarded: the answer is the FIRST page of the selection, the one
+            // the same request without a token is served, and it owes that page's own token.
             for member in ["MetricAlarms", "CompositeAlarms", "LogAlarms"] {
-                assert_eq!(
-                    listed.get(member).and_then(Value::as_array),
-                    Some(&Vec::new()),
-                    "case {case:?}: expected {member} present and empty, got {listed}"
+                assert!(
+                    listed.get(member).and_then(Value::as_array).is_some(),
+                    "case {case:?}: expected {member} present, got {listed}"
                 );
             }
             assert_eq!(
+                listed_alarms(&listed),
+                baseline_alarms,
+                "case {case:?}: expected the first page {baseline_alarms:?}, got {listed}"
+            );
+            assert_eq!(
                 next_token(&listed),
-                None,
-                "case {case:?}: the page that terminates a walk owes no token, got {listed}"
+                baseline_token,
+                "case {case:?}: expected the first page's own token {baseline_token:?}, got \
+                 {listed}"
             );
             // Asking for it again answers the same page: a read of a position consumes nothing.
             let again = ok(&router, "DescribeAlarms", &request).await;
             assert_eq!(
                 listed_alarms(&again),
-                Vec::<String>::new(),
-                "case {case:?}: expected the same terminal page twice, got {again}"
+                baseline_alarms,
+                "case {case:?}: expected the same first page twice, got {again}"
             );
         }
 
@@ -292,7 +298,7 @@ async fn a_token_the_alarm_listing_cannot_read_ends_the_walk() {
 }
 
 #[tokio::test]
-async fn a_token_the_mute_rule_listing_cannot_read_ends_the_walk() {
+async fn a_token_the_mute_rule_listing_cannot_read_is_disregarded() {
     // The same rule through the other listing of this service that serves such a token.
     for (case, total) in [("one rule", 1_usize), ("three rules", 3)] {
         let router = build_router();
@@ -312,22 +318,20 @@ async fn a_token_the_mute_rule_listing_cannot_read_ends_the_walk() {
             let listed = ok(&router, "ListAlarmMuteRules", &request).await;
             let case = format!("{case} with {token_case} ({token:?})");
             assert_eq!(
-                listed
-                    .get("AlarmMuteRuleSummaries")
-                    .and_then(Value::as_array),
-                Some(&Vec::new()),
-                "case {case:?}: expected AlarmMuteRuleSummaries present and empty, got {listed}"
+                listed_arns(&listed),
+                whole,
+                "case {case:?}: expected the first page {whole:?}, got {listed}"
             );
             assert_eq!(
                 next_token(&listed),
                 None,
-                "case {case:?}: the page that terminates a walk owes no token, got {listed}"
+                "case {case:?}: a page holding every rule owes no token, got {listed}"
             );
             let again = ok(&router, "ListAlarmMuteRules", &request).await;
             assert_eq!(
                 listed_arns(&again),
-                Vec::<String>::new(),
-                "case {case:?}: expected the same terminal page twice, got {again}"
+                whole,
+                "case {case:?}: expected the same first page twice, got {again}"
             );
         }
 
