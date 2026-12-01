@@ -4730,17 +4730,29 @@ pub fn page_validation_exception(error: &PageError) -> ValidationException {
 /// resource id it was built from) AND a value this listing over this scope did not issue
 /// is refused rather than resumed from. It stays a pure function of the key and the
 /// scope, so the token is stable and carries no server-side cursor state.
+///
+/// One position has exactly ONE token: `::hex::encode` renders the body in lower-case hex
+/// and nothing else, so any other rendering of the same bytes is a value no caller was
+/// ever handed ([`decode_page_token`] refuses it).
 fn encode_page_token(key: &str, listing: Listing<'_>) -> String {
     ::hex::encode(format!("{}{key}", listing.token_prefix()))
 }
 
 /// The inverse of [`encode_page_token`]; `None` for anything this listing, over this
 /// scope, did not issue.
+///
+/// Decoding the bytes is only the first half of reading a token: `::hex::decode` reads
+/// renderings [`encode_page_token`] never writes — the upper-case and mixed-case digits
+/// beside the lower-case ones `::hex::encode` emits — so a value whose bytes carry this
+/// listing's prefix is not yet a value this listing handed out. The read is finished by
+/// minting the token again from the key it understood and keeping that key only when the
+/// token it mints is the one it was given, character for character: a token is this
+/// service's own opaque value, so the one value that resumes a page is the value a caller
+/// was handed, and every other rendering of the same key is a token nothing issued.
 fn decode_page_token(token: &str, listing: Listing<'_>) -> Option<String> {
     let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    decoded
-        .strip_prefix(&listing.token_prefix())
-        .map(str::to_string)
+    let key = decoded.strip_prefix(&listing.token_prefix())?;
+    (encode_page_token(key, listing) == token).then(|| key.to_string())
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

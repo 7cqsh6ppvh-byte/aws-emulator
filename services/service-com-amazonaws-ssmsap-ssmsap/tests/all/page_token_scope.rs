@@ -186,7 +186,11 @@ async fn walk(
 ///
 /// The component types come from the model's own `ComponentType` catalogue, and each
 /// declaration gets its own `Ec2InstanceId` (inside the modelled `^i-[\w\d]{17}$`).
-fn registration(id: &str) -> Value {
+///
+/// `pub(crate)` so the suite pinning what a token may be SPELLED as
+/// (`tests/all/page_token_spelling.rs`) registers the applications its rows page over
+/// through this ONE builder rather than a second copy of it.
+pub(crate) fn registration(id: &str) -> Value {
     let mut body = valid_registration(id, "HANA");
     let object = body
         .as_object_mut()
