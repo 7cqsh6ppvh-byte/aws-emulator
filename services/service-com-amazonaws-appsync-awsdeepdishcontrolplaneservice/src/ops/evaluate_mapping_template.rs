@@ -185,6 +185,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store guard, and a later caller sees exactly what it saw before.
         let _ = (ctx, &self.engine);
 
+        // The two members the model bounds by `@length` are checked FIRST, in the order the
+        // request shape declares them, because these are the request-form checks the
+        // boundary would have taken ahead of the handler — and they are taken HERE, with the
+        // framework's own CONSTRAINT REPORT, because this operation's recordings show that
+        // report for them where the operations that STORE a template answer the service's own
+        // sentence for its size (`crate::state::stated_constraints`,
+        // `crate::state::free_text`). The report travels under this operation's own modelled
+        // `BadRequestException`, as the APPSYNC_JS half of the same sandbox states it.
+        if let Some(message) = crate::state::evaluated_template_refusal(&input.template) {
+            return Err(bad_request(message));
+        }
+        if let Some(message) = crate::state::evaluated_context_refusal(&input.context) {
+            return Err(bad_request(message));
+        }
+
         // "The map that holds all of the contextual information for your resolver
         // invocation": a context that is not a map carries no member a reference could walk
         // into, so it is refused before anything is rendered.

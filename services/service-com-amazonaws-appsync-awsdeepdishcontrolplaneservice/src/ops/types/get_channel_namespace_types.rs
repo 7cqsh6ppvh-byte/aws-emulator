@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#GetChannelNamespaceRequest")]
+// `skip_validation = ["name"]`: the same split the other channel-namespace operations take
+// for this member (`crate::state::channel_namespace_form_refusal`,
+// `crate::state::stated_constraints`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#GetChannelNamespaceRequest",
+    skip_validation = ["name"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetChannelNamespaceInput {
     pub api_id: String,

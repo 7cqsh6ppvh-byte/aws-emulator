@@ -23,8 +23,8 @@
 //!
 //! Two further rows hold the rule's EDGES, so the refusal stays the one the recordings show
 //! per operation rather than becoming the service's answer to every malformed member: a
-//! `name` the request omits entirely keeps AppSync's own `BadRequestException`, and another
-//! operation's `name` outside ITS target shape's expression keeps that code too.
+//! `name` the request omits entirely keeps AppSync's own `BadRequestException`, and a data
+//! source's `name` outside ITS target shape's expression keeps that code too.
 //!
 //! The harness (`call`, `router`, `Answer`) is the error-contract suite's; the `eventConfig`
 //! builder is the Event-API suite's.
@@ -32,7 +32,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::error_contract::{call, router, Answer};
+use crate::error_contract::{call, create_api, router, Answer};
 use crate::event_api::event_config;
 
 /// `ApiName`'s published length bounds (`@length` 1..50,
@@ -352,8 +352,8 @@ async fn a_name_inside_the_declared_form_round_trips_through_both_operations() {
 }
 
 /// RULE's EDGE: the framework's code answers the FORM of this member's value only. A
-/// `name` the request omits altogether, and another operation's `name` outside its own
-/// target shape's expression, keep AppSync's own `BadRequestException`.
+/// `name` the request omits altogether, and a data source's `name` outside its own target
+/// shape's expression, keep AppSync's own `BadRequestException`.
 #[tokio::test]
 async fn the_refusals_this_surface_does_not_restate_keep_the_services_own_error() {
     let router = router();
@@ -386,21 +386,22 @@ async fn the_refusals_this_surface_does_not_restate_keep_the_services_own_error(
     }
 
     // Another operation's `name`, outside the expression ITS target shape declares
-    // (`Namespace`, `^([A-Za-z0-9](?:[A-Za-z0-9\-]{0,48}[A-Za-z0-9])?)$`,
-    // `smithy_query(query="operation", operation="CreateChannelNamespace")`): the same
-    // constraint class on a member of the same name, answered under this service's own
-    // code because that is what its own recordings show.
+    // (`ResourceName`, `^[_A-Za-z][_0-9A-Za-z]*$`,
+    // `smithy_query(query="operation", operation="CreateDataSource")`): the same constraint
+    // class on a member of the same name, answered under this service's own code because
+    // that is what its own recordings show.
+    let graphql_api = create_api(&router, "Api_name_form_edges").await;
     let answer = call(
         &router,
         "POST",
-        &format!("/v2/apis/{api_id}/channelNamespaces"),
-        Some(json!({"name": "bad@namespace"})),
+        &format!("/v1/apis/{graphql_api}/datasources"),
+        Some(json!({"name": "bad-data-source-name", "type": "NONE"})),
     )
     .await;
     assert_eq!(
         (answer.status, answer.error_type.as_str()),
         (REFUSED_STATUS, BAD_REQUEST),
-        "case \"a channel namespace outside its own expression\": expected \
+        "case \"a data source name outside its own expression\": expected \
          {REFUSED_STATUS} {BAD_REQUEST}, got {answer:?}"
     );
 }

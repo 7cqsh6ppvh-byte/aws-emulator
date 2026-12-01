@@ -157,6 +157,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identity is kept, so no request metadata takes part and `ctx` is unused.
         let _ = ctx;
 
+        // The FORM of the members the model constrains is checked FIRST, exactly as the
+        // create's is and for the same reason: the report under the validation layer's own
+        // `ValidationException` (400) is what this surface's recordings show for these
+        // members (`crate::state::channel_namespace_form_refusal`).
+        if let Some(message) = crate::state::channel_namespace_form_refusal(
+            &input.name,
+            input.code_handlers.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateChannelNamespaceErrorModeled::InternalFailureException(
                 InternalFailureException {

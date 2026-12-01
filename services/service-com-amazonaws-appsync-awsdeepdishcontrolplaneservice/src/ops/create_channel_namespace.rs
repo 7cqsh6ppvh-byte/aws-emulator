@@ -160,6 +160,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The FORM of the members the model constrains is checked FIRST, before anything
+        // else of the request is read, because these are the request-form checks the
+        // boundary would have taken ahead of the handler — and they are taken HERE, with
+        // the constraint report under the validation layer's own `ValidationException`
+        // (400), because this surface's recordings show that error for these members where
+        // the rest of the service answers its own `BadRequestException`
+        // (`crate::state::channel_namespace_form_refusal`, shared with every other
+        // operation that carries them).
+        if let Some(message) = crate::state::channel_namespace_form_refusal(
+            &input.name,
+            input.code_handlers.as_deref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(CreateChannelNamespaceErrorModeled::InternalFailureException(
                 InternalFailureException {

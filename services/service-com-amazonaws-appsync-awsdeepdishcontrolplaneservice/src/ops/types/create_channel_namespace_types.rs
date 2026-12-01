@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#CreateChannelNamespaceRequest")]
+// `skip_validation = ["name", "codeHandlers"]`: `Namespace`'s `@length`/`@pattern` and
+// `Code`'s `@length` are checked in the handler instead
+// (`crate::state::channel_namespace_form_refusal`), because this surface answers a value
+// outside them with the VALIDATION LAYER's own constraint error (400 `ValidationException`,
+// the member and the requirement with nothing of the submitted value) where the boundary's
+// refusal seam can only answer the one code this service words for every member at once —
+// see `crate::state::stated_constraints` for why the choice belongs to the operation.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#CreateChannelNamespaceRequest",
+    skip_validation = ["name", "codeHandlers"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateChannelNamespaceInput {
     pub api_id: String,

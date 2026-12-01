@@ -144,6 +144,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // metadata, so `ctx` is unused here.
         let _ = ctx;
 
+        // The FORM of the name this call addresses a namespace by is checked FIRST, as it
+        // is on the operations that write one: a value outside what `Namespace` declares is
+        // the validation layer's own constraint error (400 `ValidationException`) rather
+        // than a namespace this API does not hold
+        // (`crate::state::channel_namespace_form_refusal`).
+        if let Some(message) = crate::state::channel_namespace_form_refusal(&input.name, None) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetChannelNamespaceErrorModeled::InternalFailureException(
                 InternalFailureException {

@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#UpdateChannelNamespaceRequest")]
+// `skip_validation = ["name", "codeHandlers"]`: the same split the create takes, for the
+// same two members and the same reason (`crate::state::channel_namespace_form_refusal`,
+// `crate::state::stated_constraints`) — the member is an `@httpLabel` here, which changes
+// where the value arrives and nothing about the refusal it takes.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#UpdateChannelNamespaceRequest",
+    skip_validation = ["name", "codeHandlers"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateChannelNamespaceInput {
     pub api_id: String,
