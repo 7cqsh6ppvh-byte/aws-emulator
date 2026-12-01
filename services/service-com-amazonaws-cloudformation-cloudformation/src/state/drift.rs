@@ -62,6 +62,12 @@
 //! only the reported document carries is `ADD` ("a value has been added to a resource
 //! property that's an array or list data type").
 //!
+//! What counts as a different VALUE is the value itself, never its rendering: a declaration
+//! and the API member it travels to may each spell one number their own way — an integer
+//! declaration against a member modelled as a double, a quoted template scalar against the
+//! number it names — so a value either side carries as a number is compared as the number it
+//! denotes ([`same_number`]) and only a different number is a difference.
+//!
 //! The two rules are the same rule at two depths, and the difference between them is what
 //! each side's absence means. A TOP-LEVEL property the service's read does not report at all
 //! is no evidence of anything — a service reports the configuration it models, not every
@@ -584,7 +590,10 @@ const MAX_COMPARISON_DEPTH: usize = super::template::MAX_TEMPLATE_DEPTH;
 ///
 /// A scalar is compared on its TEXT, because a configuration a template writes as a number
 /// or a boolean is carried as the string an API member takes (`VisibilityTimeout: 30`
-/// against `"30"`). Two documents are compared member by member and element by element, so
+/// against `"30"`) — and on the NUMBER it denotes where either side carries it as one
+/// ([`same_number`]), since the spelling an integer-valued declaration and a double-valued
+/// member give one number is not a configuration difference. Two documents are compared
+/// member by member and element by element, so
 /// the path names the value that changed; what one side carries and the other does not is a
 /// removal or an addition. The descent stops at [`MAX_COMPARISON_DEPTH`], past which the
 /// two values are compared as the documents they are.
@@ -646,7 +655,8 @@ fn reported_document(expected: &Value, actual: &Value) -> Option<Value> {
 
 /// Whether two configuration values are the same value.
 ///
-/// A scalar is compared on its text. A COMPOSITE the service reports as a STRING is the
+/// A scalar is compared on its text, and a scalar either side carries as a NUMBER on the
+/// number it denotes ([`same_number`]). A COMPOSITE the service reports as a STRING is the
 /// document the create sent it as (an `AWS::SQS::Queue`'s `RedrivePolicy` is declared as
 /// an object and carried as the JSON text of an attribute), so the reported text is PARSED
 /// and compared as the document it is — key order and spacing are the serialiser's
@@ -654,7 +664,9 @@ fn reported_document(expected: &Value, actual: &Value) -> Option<Value> {
 /// falls back to comparing the text.
 fn same_value(expected: &Value, actual: &Value) -> bool {
     match (scalar_text(expected), scalar_text(actual)) {
-        (Some(expected), Some(actual)) => expected == actual,
+        (Some(declared), Some(reported)) => {
+            declared == reported || same_number(expected, actual)
+        }
         (None, Some(reported)) => match ::serde_json::from_str::<Value>(&reported) {
             Ok(document) => *expected == document,
             Err(_) => {
@@ -676,6 +688,81 @@ fn same_value(expected: &Value, actual: &Value) -> bool {
 fn scalar_text(value: &Value) -> Option<String> {
     crate::state::scalar_text(value)
 }
+
+/// Whether two scalars denote the SAME NUMBER, for a value at least one side carries as a
+/// JSON number.
+///
+/// A comparison of configurations asks what each side's value IS, not how it is written: a
+/// template states a count, a cadence or a threshold in whatever spelling its author wrote,
+/// and the API member it travels to models it as an integer or a double, so the service
+/// reports the number in the model's own spelling. The two renderings of one number — a
+/// whole number against the same number with a fractional part, a quoted template scalar
+/// against the number it names, a value padded with zeroes — are one configuration value,
+/// and reporting them as a difference would report drift on a resource nothing has changed.
+///
+/// Only a value one of the two sides really carries as a number is read this way, so a
+/// property whose value is TEXT on both sides stays compared as the text it is — a version,
+/// a label or an identifier that merely reads as a number is not a quantity.
+fn same_number(expected: &Value, actual: &Value) -> bool {
+    if !expected.is_number() && !actual.is_number() {
+        return false;
+    }
+    match (number_denoted(expected), number_denoted(actual)) {
+        (Some(declared), Some(reported)) => declared == reported,
+        _ => false,
+    }
+}
+
+/// The number one scalar denotes, in the form that compares it EXACTLY: a JSON number, and
+/// the text a template quoted one as (`"30"`, which is how a template author and a `Ref` to a
+/// parameter both spell a number).
+///
+/// A whole number is carried as an integer rather than as a float, so two numbers that differ
+/// only past a float's 53-bit exact range — a large quantity, a numeric id a declaration
+/// carries — are still two numbers and are still reported as a difference; only a value one of
+/// the two sides really states with a fractional part or an exponent is carried as the float it
+/// is, and a float naming a whole number no float can misrepresent is read as that whole number
+/// (which is how a double-modelled member reports an integer declaration).
+///
+/// `None` for a scalar that denotes no finite number — a boolean, text that is not a number,
+/// and the infinities and NaN a text could otherwise parse as, none of which any API member
+/// carries as a configured value.
+fn number_denoted(value: &Value) -> Option<Denoted> {
+    let text = match value {
+        // The number's own spelling, which for an integer-valued member is its digits.
+        Value::Number(number) => number.to_string(),
+        Value::String(text) => text.clone(),
+        _ => return None,
+    };
+    if let Ok(whole) = text.parse::<i128>() {
+        return Some(Denoted::Whole(whole));
+    }
+    let parsed = text.parse::<f64>().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
+    // A float that names a whole number is the whole number it names, so the double a member
+    // reports an integer declaration as compares equal to it — but only inside the range a
+    // float holds every integer of, past which the float stands for itself rather than for
+    // digits it cannot carry.
+    if parsed.fract() == 0.0 && parsed.abs() <= MAX_EXACT_FLOAT_INTEGER {
+        return Some(Denoted::Whole(parsed as i128));
+    }
+    Some(Denoted::Fractional(parsed))
+}
+
+/// One scalar's numeric value, in the form it compares exactly in ([`number_denoted`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Denoted {
+    /// A whole number, compared digit for digit.
+    Whole(i128),
+    /// A number stated with a fractional part or an exponent, compared as the float it is.
+    Fractional(f64),
+}
+
+/// The largest whole number a `f64` holds every integer up to: `2^53`, past which two distinct
+/// integers can share one float, so a float past it is not read as the whole number it prints.
+const MAX_EXACT_FLOAT_INTEGER: f64 = 9_007_199_254_740_992.0;
 
 /// Whether a stack whose last operation left it in `status` takes a DRIFT DETECTION, as
 /// `DetectStackDrift` and `DetectStackResourceDrift` both gate on it.
@@ -976,6 +1063,148 @@ mod tests {
                 serde_json::json!({"FifoQueue": true}),
                 serde_json::json!({"FifoQueue": "true"}),
                 vec![],
+            ),
+        ] {
+            let found = differences(&expected, &actual);
+            let rendered: Vec<(&str, &str, &str, &str)> = found
+                .iter()
+                .map(|difference| {
+                    (
+                        difference.property_path.as_str(),
+                        difference.expected_value.as_str(),
+                        difference.actual_value.as_str(),
+                        difference.difference_type.as_str(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                rendered, expected_differences,
+                "case {case:?}: expected {expected_differences:?}, got {rendered:?}"
+            );
+        }
+    }
+
+    /// RULE: a value either side carries as a NUMBER is compared as the number it denotes, so
+    /// the spelling each side renders it in — a whole number against the same number with a
+    /// fractional part (which is how a member modelled as a double reports an integer
+    /// declaration), a quoted template scalar, a padded or exponent-written text — is not a
+    /// difference, while a different number is. A property whose value is TEXT on both sides
+    /// stays compared as text, so a label that merely reads as a number is not read as a
+    /// quantity.
+    ///
+    /// The rows differ along the two spellings one value takes and along the depth it sits at.
+    #[test]
+    fn a_value_either_side_carries_as_a_number_is_compared_as_that_number() {
+        for (case, expected, actual, expected_differences) in [
+            (
+                "an integer declaration of a member modelled as a double",
+                serde_json::json!({"Threshold": 1}),
+                serde_json::json!({"Threshold": 1.0}),
+                Vec::new(),
+            ),
+            (
+                "a whole number the template wrote with a fractional part",
+                serde_json::json!({"Threshold": 2.0}),
+                serde_json::json!({"Threshold": 2}),
+                Vec::new(),
+            ),
+            (
+                "a number the template quoted",
+                serde_json::json!({"Period": "60"}),
+                serde_json::json!({"Period": 60}),
+                Vec::new(),
+            ),
+            (
+                "a quoted number the service reports as a double",
+                serde_json::json!({"Threshold": "3"}),
+                serde_json::json!({"Threshold": 3.0}),
+                Vec::new(),
+            ),
+            (
+                "a quoted number padded with zeroes",
+                serde_json::json!({"Threshold": "007"}),
+                serde_json::json!({"Threshold": 7.0}),
+                Vec::new(),
+            ),
+            (
+                "a quoted number written with an exponent",
+                serde_json::json!({"Threshold": "1e3"}),
+                serde_json::json!({"Threshold": 1000.0}),
+                Vec::new(),
+            ),
+            (
+                "a fractional number both sides carry",
+                serde_json::json!({"Threshold": 15000.5}),
+                serde_json::json!({"Threshold": 15000.5}),
+                Vec::new(),
+            ),
+            (
+                "zero",
+                serde_json::json!({"Threshold": 0}),
+                serde_json::json!({"Threshold": 0.0}),
+                Vec::new(),
+            ),
+            (
+                "a negative number",
+                serde_json::json!({"Threshold": -4}),
+                serde_json::json!({"Threshold": -4.0}),
+                Vec::new(),
+            ),
+            (
+                "the same spelling inside a declared document",
+                serde_json::json!({"Matcher": {"HttpCode": 200}}),
+                serde_json::json!({"Matcher": {"HttpCode": 200.0}}),
+                Vec::new(),
+            ),
+            (
+                "a different number is still a difference",
+                serde_json::json!({"Threshold": 1}),
+                serde_json::json!({"Threshold": 2.0}),
+                vec![("/Threshold", "1", "2.0", difference_type::NOT_EQUAL)],
+            ),
+            (
+                // Two whole numbers one float cannot tell apart are still two numbers: the
+                // comparison is digit for digit, so a real difference past that range is
+                // reported rather than collapsed into one value.
+                "two whole numbers that differ only past a float's exact range",
+                serde_json::json!({"SizeInBytes": 9_007_199_254_740_993i64}),
+                serde_json::json!({"SizeInBytes": 9_007_199_254_740_992i64}),
+                vec![(
+                    "/SizeInBytes",
+                    "9007199254740993",
+                    "9007199254740992",
+                    difference_type::NOT_EQUAL,
+                )],
+            ),
+            (
+                "the same large whole number on both sides",
+                serde_json::json!({"SizeInBytes": 9_007_199_254_740_993i64}),
+                serde_json::json!({"SizeInBytes": "9007199254740993"}),
+                Vec::new(),
+            ),
+            (
+                "a number the service rounded to another number",
+                serde_json::json!({"Threshold": 1.5}),
+                serde_json::json!({"Threshold": 1.0}),
+                vec![("/Threshold", "1.5", "1.0", difference_type::NOT_EQUAL)],
+            ),
+            (
+                "text neither side carries as a number stays compared as text",
+                serde_json::json!({"EngineVersion": "8"}),
+                serde_json::json!({"EngineVersion": "8.0"}),
+                vec![("/EngineVersion", "8", "8.0", difference_type::NOT_EQUAL)],
+            ),
+            (
+                "a boolean is no number",
+                serde_json::json!({"ActionsEnabled": true}),
+                serde_json::json!({"ActionsEnabled": 1}),
+                vec![("/ActionsEnabled", "true", "1", difference_type::NOT_EQUAL)],
+            ),
+            (
+                "text that names no number against a number",
+                serde_json::json!({"Period": "every minute"}),
+                serde_json::json!({"Period": 60}),
+                vec![("/Period", "every minute", "60", difference_type::NOT_EQUAL)],
             ),
         ] {
             let found = differences(&expected, &actual);
