@@ -3142,16 +3142,35 @@ pub fn audit(operation: &str, scope: &str, name: &str, id: &str, outcome: &str) 
     );
 }
 
+/// One slash-separated segment of a protected resource's ARN, as a catalogued form
+/// requires it.
+///
+/// A form is matched segment by segment, so what each segment may hold is stated
+/// here rather than left to the ARN parse: a resource part may carry colons, and a
+/// form that does not publish one does not accept one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FormSegment {
+    /// Text the segment must match exactly — the resource-kind words a form
+    /// publishes (`loadbalancer`, `restapis`, `userpool`, …).
+    Literal(&'static str),
+    /// ONE name or id the owning service minted: any non-empty segment that carries
+    /// no colon, since a colon separates a form's own segments rather than appearing
+    /// inside one.
+    Minted,
+    /// A `<name>:<id>` pair the owning service minted, both parts non-empty — the
+    /// shape the Elastic Load Balancing for Envoy proxy form publishes
+    /// (`proxy/<proxy-name>:<proxy-id>`).
+    MintedPair,
+}
+
 /// One form of protected-resource ARN a web ACL can be put in front of, the
 /// `ResourceType` value that form names, and the `Scope` of the web ACL it takes.
 #[derive(Debug)]
 pub struct ProtectedResourceForm {
     /// The ARN's service-namespace segment (`elasticloadbalancing`, `appsync`, …).
     pub service: &'static str,
-    /// The ARN's resource part, segment by segment: `Some(literal)` must match
-    /// that segment exactly, `None` is any ONE non-empty segment — a name or an
-    /// id the owning service minted.
-    pub segments: &'static [Option<&'static str>],
+    /// The ARN's resource part, segment by segment ([`FormSegment`]).
+    pub segments: &'static [FormSegment],
     /// The `ResourceType` value this form names.
     pub resource_type: &'static str,
     /// The `Scope` a web ACL must have been created in to be put in front of this
@@ -3178,8 +3197,13 @@ impl ProtectedResourceForm {
                 .iter()
                 .zip(self.segments)
                 .all(|(part, segment)| match segment {
-                    Some(literal) => part == literal,
-                    None => !part.is_empty(),
+                    FormSegment::Literal(literal) => part == literal,
+                    FormSegment::Minted => !part.is_empty() && !part.contains(':'),
+                    FormSegment::MintedPair => matches!(
+                        part.split_once(':'),
+                        Some((name, id))
+                            if !name.is_empty() && !id.is_empty() && !id.contains(':')
+                    ),
                 })
     }
 }
@@ -3189,9 +3213,13 @@ impl ProtectedResourceForm {
 /// `AssociateWebACLRequest$ResourceArn` gives the ARN format of each one
 /// (`smithy_query(query="doc",shape="AssociateWebACLRequest",member="ResourceArn")`:
 /// "the ARN must be in one of the following formats"), and `ResourceType`
-/// (`smithy_query(query="shape",shape="ResourceType")`) names the same eight kinds,
-/// so this table is those two lists joined — the catalogue of what a web ACL can
-/// protect, and the only place a protected resource's kind is decided.
+/// (`smithy_query(query="shape",shape="ResourceType")`) names the same kinds, so
+/// this table is those two lists joined — the catalogue of what a web ACL can
+/// protect, and the only place a protected resource's kind is decided. EVERY form
+/// that member documents is an entry here, carrying the `ResourceType` value naming
+/// it and the `Scope` the model states for it, so a form the model publishes is one
+/// this API binds, one a listing selects by kind, and one the malformed-ARN refusal
+/// does not reject.
 ///
 /// A CloudFront distribution is deliberately absent: it is bound to a web ACL
 /// through the distribution's own configuration, not through this API ("use this
@@ -3203,50 +3231,76 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         // `loadbalancer/app/<load-balancer-name>/<load-balancer-id>`: the `app`
         // segment is an APPLICATION Load Balancer, which is the only kind of load
         // balancer the list names.
-        segments: &[Some("loadbalancer"), Some("app"), None, None],
+        segments: &[
+            FormSegment::Literal("loadbalancer"),
+            FormSegment::Literal("app"),
+            FormSegment::Minted,
+            FormSegment::Minted,
+        ],
         resource_type: "APPLICATION_LOAD_BALANCER",
+        scope: SCOPE_REGIONAL,
+    },
+    ProtectedResourceForm {
+        service: "elasticloadbalancing",
+        // `proxy/<proxy-name>:<proxy-id>` — the Elastic Load Balancing for Envoy
+        // proxy form, whose name and id are separated by a COLON rather than by a
+        // slash, so the resource part splits into `proxy` and that pair.
+        segments: &[FormSegment::Literal("proxy"), FormSegment::MintedPair],
+        resource_type: "ELB_PROXY",
         scope: SCOPE_REGIONAL,
     },
     ProtectedResourceForm {
         service: "apigateway",
         // `/restapis/<api-id>/stages/<stage-name>`, whose leading slash is dropped
         // before the parts are compared.
-        segments: &[Some("restapis"), None, Some("stages"), None],
+        segments: &[
+            FormSegment::Literal("restapis"),
+            FormSegment::Minted,
+            FormSegment::Literal("stages"),
+            FormSegment::Minted,
+        ],
         resource_type: "API_GATEWAY",
         scope: SCOPE_REGIONAL,
     },
     ProtectedResourceForm {
         service: "appsync",
         // `apis/<GraphQLApiId>`
-        segments: &[Some("apis"), None],
+        segments: &[FormSegment::Literal("apis"), FormSegment::Minted],
         resource_type: "APPSYNC",
         scope: SCOPE_REGIONAL,
     },
     ProtectedResourceForm {
         service: "cognito-idp",
         // `userpool/<user-pool-id>`
-        segments: &[Some("userpool"), None],
+        segments: &[FormSegment::Literal("userpool"), FormSegment::Minted],
         resource_type: "COGNITO_USER_POOL",
         scope: SCOPE_REGIONAL,
     },
     ProtectedResourceForm {
         service: "apprunner",
         // `service/<apprunner-service-name>/<apprunner-service-id>`
-        segments: &[Some("service"), None, None],
+        segments: &[
+            FormSegment::Literal("service"),
+            FormSegment::Minted,
+            FormSegment::Minted,
+        ],
         resource_type: "APP_RUNNER_SERVICE",
         scope: SCOPE_REGIONAL,
     },
     ProtectedResourceForm {
         service: "ec2",
         // `verified-access-instance/<instance-id>`
-        segments: &[Some("verified-access-instance"), None],
+        segments: &[
+            FormSegment::Literal("verified-access-instance"),
+            FormSegment::Minted,
+        ],
         resource_type: "VERIFIED_ACCESS_INSTANCE",
         scope: SCOPE_REGIONAL,
     },
     ProtectedResourceForm {
         service: "amplify",
         // `apps/<app-id>`
-        segments: &[Some("apps"), None],
+        segments: &[FormSegment::Literal("apps"), FormSegment::Minted],
         resource_type: "AMPLIFY",
         // An Amplify application is served from CloudFront's edge, so its firewall is
         // a web ACL of the global namespace: "for an Amplify application, use
@@ -3254,9 +3308,20 @@ pub const PROTECTED_RESOURCE_FORMS: &[ProtectedResourceForm] = &[
         scope: SCOPE_CLOUDFRONT,
     },
     ProtectedResourceForm {
+        service: "amplifygen3",
+        // `app/<app-name>`: an Amplify Gen 3 application is addressed by its NAME,
+        // where a Gen 1 one is addressed by a minted id under `apps/`.
+        segments: &[FormSegment::Literal("app"), FormSegment::Minted],
+        resource_type: "AMPLIFY_GEN_3",
+        // Served from CloudFront's edge like a Gen 1 application: "for an Amplify or
+        // Amazon Web Services Amplify Gen 3 application, use CLOUDFRONT" (`Scope`'s
+        // own doc).
+        scope: SCOPE_CLOUDFRONT,
+    },
+    ProtectedResourceForm {
         service: "bedrock-agentcore",
         // `gateway/<gateway-id>`
-        segments: &[Some("gateway"), None],
+        segments: &[FormSegment::Literal("gateway"), FormSegment::Minted],
         resource_type: "AGENTCORE_GATEWAY",
         scope: SCOPE_REGIONAL,
     },
@@ -3287,36 +3352,19 @@ pub fn protected_resource_type(arn: &str) -> Option<&'static str> {
 /// the rest of the form as well — the `Scope` of the web ACL that kind takes
 /// ([`ProtectedResourceForm::scope`]).
 pub fn protected_resource_form(arn: &str) -> Option<&'static ProtectedResourceForm> {
-    let mut segments = arn.split(':');
-    let (
-        Some("arn"),
-        Some(partition),
-        Some(service),
-        Some(_region),
-        Some(_account),
-        Some(resource),
-        None,
-    ) = (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    )
-    else {
-        return None;
-    };
-    if partition.is_empty() {
-        return None;
-    }
+    // Read through the ONE parse this tree shares (`::service_common::arn::parse`), which
+    // keeps the whole resource field — colons included — so the Elastic Load Balancing for
+    // Envoy proxy form (`proxy/<proxy-name>:<proxy-id>`, per
+    // `smithy_query(query="doc",shape="AssociateWebACLRequest",member="ResourceArn")`)
+    // arrives intact; which segment may carry a colon is then the form's own statement
+    // ([`FormSegment`]).
+    let parsed = ::service_common::arn::parse(arn)?;
     // An API Gateway stage's resource part begins with a slash
     // (`::/restapis/<api-id>/stages/<stage-name>`); every other form does not.
-    let parts: Vec<&str> = resource.trim_start_matches('/').split('/').collect();
+    let parts: Vec<&str> = parsed.resource.trim_start_matches('/').split('/').collect();
     PROTECTED_RESOURCE_FORMS
         .iter()
-        .find(|form| form.matches(service, &parts))
+        .find(|form| form.matches(parsed.vendor, &parts))
 }
 
 /// One live web ACL association: the web ACL in front of a protected resource, and

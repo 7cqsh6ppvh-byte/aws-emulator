@@ -140,7 +140,7 @@ pub const MISSING_CONDITION_REASON: &str = "You are missing at-least one of cond
 /// rule `OverrideAction` setting, but not both" for a rule's two action settings —
 /// so none and several are the same failure, which is why they carry one reason
 /// ([`EXACTLY_ONE_VALUE_REASON`]).
-fn alternatives_set(present: &[bool]) -> usize {
+pub(super) fn alternatives_set(present: &[bool]) -> usize {
     present.iter().filter(|set| **set).count()
 }
 

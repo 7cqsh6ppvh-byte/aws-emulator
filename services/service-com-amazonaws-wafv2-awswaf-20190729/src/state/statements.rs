@@ -2,7 +2,8 @@
 
 //! What ONE rule statement has to satisfy on its own, wherever in a rule list it
 //! sits: where a statement kind may be written, which values an enumerated setting
-//! may take, and which request components a setting of a statement is defined for.
+//! may take, which request components a setting of a statement is defined for, and
+//! which alternatives a setting of a statement that is a one-of names.
 //!
 //! Each of these is a judgement about a single statement rather than about the list
 //! that holds it ([`rule_set`](super::rule_set) holds the whole-list ones), and none
@@ -16,7 +17,7 @@
 //! ([`invalid_parameter_exception`]).
 
 use super::*;
-use crate::ops::types::PreParseTextTransformation;
+use crate::ops::types::{ManagedRuleGroupConfig, PreParseTextTransformation};
 
 /// The `ParameterExceptionField` value naming a `RateBasedStatement`
 /// (`RATE_BASED_STATEMENT`, as
@@ -31,6 +32,16 @@ pub const FIELD_PRE_PARSE_TEXT_TRANSFORMATION: &str = "PRE_PARSE_TEXT_TRANSFORMA
 /// The shape name a refusal about a pre-parse text transformation carries in
 /// `Parameter`: the setting at fault, as the model names it.
 pub const PARAMETER_PRE_PARSE_TEXT_TRANSFORMATION: &str = "PreParseTextTransformation";
+
+/// The `ParameterExceptionField` value naming the Amazon Bedrock Guardrails setting of
+/// a managed rule group's configuration (`BEDROCK_GUARDRAILS`, as
+/// `smithy_query(query="shape",shape="ParameterExceptionField")` spells it). See
+/// [`FIELD_RESOURCE_ARN`].
+pub const FIELD_BEDROCK_GUARDRAILS: &str = "BEDROCK_GUARDRAILS";
+
+/// The shape name a refusal about that setting carries in `Parameter`: the setting the
+/// one-of is, as the model names it.
+pub const PARAMETER_BEDROCK_GUARDRAILS: &str = "BedrockGuardrails";
 
 /// The `ErrorReason` WAF carries when a statement is written somewhere the kind of
 /// statement it is may not appear, as the recorded WAF responses word it.
@@ -151,6 +162,49 @@ pub fn supports_pre_parse_text_transformations(field_to_match: &FieldToMatch) ->
     field_to_match.single_query_argument.is_some() || field_to_match.all_query_arguments.is_some()
 }
 
+/// The refusal the CONFIGURATIONS a managed rule group statement carries earn from a
+/// setting of one that is a one-of, or `None` when every such setting names exactly one
+/// of its alternatives.
+///
+/// A `ManagedRuleGroupConfig` is "additional information that's used by a managed rule
+/// group", and a setting of one whose own documentation states which of its members may
+/// be set is the same judgement every other one-of of this service gets
+/// ([`EXACTLY_ONE_VALUE_REASON`]): the AI security rule group's `BedrockGuardrails` is
+/// "specify exactly one of the following settings: `Disable`, `ProtectRequestOnly`, or
+/// `ProtectRequestAndResponse`"
+/// (`smithy_query(query="shape",shape="BedrockGuardrails")`), so a configuration naming
+/// none of the three says nothing about whether the rule group inspects with Amazon
+/// Bedrock Guardrails and one naming several says two things, and neither is a
+/// configuration WAF stores or prices. The `Field` is the value
+/// `ParameterExceptionField` carries for the setting ([`FIELD_BEDROCK_GUARDRAILS`]) and
+/// the `Parameter` the setting's own shape name, like every other one-of refusal.
+///
+/// One arm per configuration setting that is a one-of, so a setting the model grows
+/// belongs here — and the configurations of ONE statement are judged together, because
+/// the list is "additional information" about that one statement.
+fn managed_rule_group_config_refusal(
+    configs: &[ManagedRuleGroupConfig],
+) -> Option<WAFInvalidParameterException> {
+    configs
+        .iter()
+        .filter_map(|config| config.aws_managed_rules_ai_security_rule_set.as_ref())
+        .any(|ai_security| {
+            let guardrails = &ai_security.bedrock_guardrails;
+            alternatives_set(&[
+                guardrails.disable.is_some(),
+                guardrails.protect_request_only.is_some(),
+                guardrails.protect_request_and_response.is_some(),
+            ]) != 1
+        })
+        .then(|| {
+            invalid_parameter_exception(
+                FIELD_BEDROCK_GUARDRAILS,
+                PARAMETER_BEDROCK_GUARDRAILS,
+                EXACTLY_ONE_VALUE_REASON,
+            )
+        })
+}
+
 /// The refusal one STATEMENT of `rules` earns from its own settings, or `None` when
 /// every statement in the list is one WAF accepts.
 ///
@@ -174,6 +228,9 @@ pub fn supports_pre_parse_text_transformations(field_to_match: &FieldToMatch) ->
 ///   not defined for ([`supports_pre_parse_text_transformations`]). The member carries
 ///   no `@length(min 1)`, so a list that is present and EMPTY is well formed and
 ///   applies no transformation to anything, which is accepted.
+/// * a `ManagedRuleGroupStatement$ManagedRuleGroupConfigs` entry whose own one-of
+///   setting names none or several of its alternatives
+///   ([`managed_rule_group_config_refusal`]).
 ///
 /// Walked with an explicit worklist, like every other walk over a caller-supplied
 /// rule tree ([`validate_statement_nesting`]), and one rule at a time, so the refusal
@@ -198,6 +255,14 @@ pub fn statement_settings_refusal(rules: &[Rule]) -> Option<WAFInvalidParameterE
                         PARAMETER_NOT_VALID_REASON,
                     ));
                 }
+            }
+            if let Some(refusal) = statement
+                .managed_rule_group_statement
+                .as_deref()
+                .and_then(|managed| managed.managed_rule_group_configs.as_deref())
+                .and_then(managed_rule_group_config_refusal)
+            {
+                return Some(refusal);
             }
             if pre_parse_inspections(statement)
                 .into_iter()

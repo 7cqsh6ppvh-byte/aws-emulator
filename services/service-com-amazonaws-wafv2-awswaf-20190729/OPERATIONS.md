@@ -320,7 +320,7 @@ contents — read that shape in the model above when you need its own members.
 
 ## ListResourcesForWebACL
 
-- **Input:** `WebACLArn` (string, len 20..2048, pattern \S, required), `ResourceType` (ResourceType, one of: AGENTCORE_GATEWAY | AMPLIFY | API_GATEWAY | APPLICATION_LOAD_BALANCER | APPSYNC | APP_RUNNER_SERVICE | COGNITO_USER_POOL | ELB_PROXY | VERIFIED_ACCESS_INSTANCE)
+- **Input:** `WebACLArn` (string, len 20..2048, pattern \S, required), `ResourceType` (ResourceType, one of: AGENTCORE_GATEWAY | AMPLIFY | AMPLIFY_GEN_3 | API_GATEWAY | APPLICATION_LOAD_BALANCER | APPSYNC | APP_RUNNER_SERVICE | COGNITO_USER_POOL | ELB_PROXY | VERIFIED_ACCESS_INSTANCE)
 - **Output:** `ResourceArns` (list<string>)
 - **Errors:** `WAFInternalErrorException (HTTP 500)`, `WAFInvalidOperationException (HTTP 400)`, `WAFInvalidParameterException (HTTP 400)`, `WAFNonexistentItemException (HTTP 400)`
 

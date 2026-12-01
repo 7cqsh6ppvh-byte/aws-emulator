@@ -6,13 +6,14 @@
 //! # The rule
 //!
 //! A protected resource is never WAFv2's own: it is an Application Load Balancer, an
-//! API Gateway stage, an AppSync GraphQL API, an Amazon Cognito user pool, an App
-//! Runner service, a Verified Access instance, an Amplify application or a Bedrock
-//! AgentCore gateway — the eight forms `AssociateWebACLRequest$ResourceArn` documents.
-//! WAF has to RETRIEVE one before it can act on it, and refuses the call when it
-//! cannot: an ARN whose owning service holds nothing is a resource WAF could not
-//! retrieve, which is "WAF couldn't retrieve a resource that you specified for this
-//! operation" (`WAFUnavailableEntityException`) for the ASSOCIATION that has to reach
+//! Elastic Load Balancing for Envoy proxy, an API Gateway stage, an AppSync GraphQL
+//! API, an Amazon Cognito user pool, an App Runner service, a Verified Access
+//! instance, an Amplify or Amplify Gen 3 application or a Bedrock AgentCore gateway —
+//! the forms `AssociateWebACLRequest$ResourceArn` documents. WAF has to RETRIEVE one
+//! before it can act on it, and refuses the call when it cannot: an ARN whose owning
+//! service holds nothing is a resource WAF could not retrieve, which is "WAF couldn't
+//! retrieve a resource that you specified for this operation"
+//! (`WAFUnavailableEntityException`) for the ASSOCIATION that has to reach
 //! the resource itself, while the reads of a BINDING this service holds
 //! (`GetWebACLForResource`, `DisassociateWebACL`) report the binding's own absence as
 //! "WAF couldn't perform the operation because your resource doesn't exist"
@@ -40,9 +41,11 @@
 //! Three outcomes, not two ([`Retrieved`]). A resource is ABSENT only when the service
 //! that owns it says it holds none — that is the answer WAF refuses on. A hop that is
 //! not answered AT ALL says nothing about the resource: an emulator in which the owning
-//! service is not mounted has no one to ask, so WAF cannot report a resource missing
-//! that nothing was asked about, and the call proceeds as the caller asked. Nothing is
-//! invented either way: the only claim this module makes is one an owning service made.
+//! service is not mounted has no one to ask, and a form whose owning service this
+//! emulator has no read to ask with is the same case, so WAF cannot report a resource
+//! missing that nothing was asked about, and the call proceeds as the caller asked.
+//! Nothing is invented either way: the only claim this module makes is one an owning
+//! service made.
 
 use ::service_common::arn::region_label;
 /// What the service that owns a protected resource answered about it.

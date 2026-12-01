@@ -13,10 +13,10 @@
 //! `WAFInvalidParameterException` — all HTTP 400.
 //!
 //! The tables below span the class rather than one recorded case: one row per
-//! resource FORM the API documents (eight kinds, each addressed by its own ARN
-//! layout), and one row per way an ARN can fail the parameter. The harness is the
-//! one in [`crate::web_acl_lifecycle`], so every call goes through the router's
-//! front door and what these tests observe is what an SDK observes.
+//! resource FORM the API documents, each addressed by its own ARN layout, and one
+//! row per way an ARN can fail the parameter. The harness is the one in
+//! [`crate::web_acl_lifecycle`], so every call goes through the router's front door
+//! and what these tests observe is what an SDK observes.
 
 use serde_json::{json, Value};
 
@@ -29,12 +29,12 @@ const ACCOUNT: &str = "123456789012";
 /// One protected resource per form the API documents: `case`, the resource's ARN,
 /// and the `ResourceType` that form is.
 ///
-/// The ARN layouts are the eight the `ResourceArn` member lists
+/// The ARN layouts are the ones the `ResourceArn` member lists
 /// (`smithy_query(query="doc",shape="AssociateWebACLRequest",member="ResourceArn")`
 /// → "the ARN must be in one of the following formats") and the type names are the
 /// `ResourceType` enum's values
-/// (`smithy_query(query="shape",shape="ResourceType")`) — so every kind is
-/// exercised, not only the load balancer the report named.
+/// (`smithy_query(query="shape",shape="ResourceType")`) — every documented form has a
+/// row, so every kind is exercised, not only the load balancer the report named.
 pub(crate) const PROTECTED_RESOURCES: &[(&str, &str, &str)] = &[
     (
         "an Application Load Balancer",
@@ -76,6 +76,16 @@ pub(crate) const PROTECTED_RESOURCES: &[(&str, &str, &str)] = &[
         "arn:aws:bedrock-agentcore:us-west-2:123456789012:gateway/gw-abc123def4",
         "AGENTCORE_GATEWAY",
     ),
+    (
+        "an Elastic Load Balancing for Envoy proxy",
+        "arn:aws:elasticloadbalancing:us-west-2:123456789012:proxy/prod-proxy:prx-0a1b2c3d4e5f6a7b8",
+        "ELB_PROXY",
+    ),
+    (
+        "an Amplify Gen 3 application",
+        "arn:aws:amplifygen3:us-west-2:123456789012:app/storefront",
+        "AMPLIFY_GEN_3",
+    ),
 ];
 
 /// The resource ARNs the web ACL `web_acl_arn` is reported as being in front of,
@@ -108,15 +118,15 @@ pub(crate) async fn listed_resources(
 /// form, by the `ResourceType` that form names.
 ///
 /// `Scope` is what says which: "specifies whether this is for a global resource type,
-/// such as a Amazon CloudFront distribution. For an Amplify application, use
-/// CLOUDFRONT"
+/// such as a Amazon CloudFront distribution. For an Amplify or Amazon Web Services
+/// Amplify Gen 3 application, use CLOUDFRONT"
 /// (`smithy_query(query="doc",shape="CreateWebACLRequest",member="Scope")`). So an
-/// Amplify application, whose traffic is served from the edge, is protected by a
-/// CLOUDFRONT-scoped web ACL, and every other documented form — each serving its
-/// traffic in one Region — by a REGIONAL one.
+/// Amplify application of either generation, whose traffic is served from the edge, is
+/// protected by a CLOUDFRONT-scoped web ACL, and every other documented form — each
+/// serving its traffic in one Region — by a REGIONAL one.
 pub(crate) fn web_acl_scope(resource_type: &str) -> &'static str {
     match resource_type {
-        "AMPLIFY" => "CLOUDFRONT",
+        "AMPLIFY" | "AMPLIFY_GEN_3" => "CLOUDFRONT",
         _ => "REGIONAL",
     }
 }
@@ -476,9 +486,10 @@ async fn associate_binds_each_documented_resource_form_and_the_reads_report_it()
 async fn an_arn_no_web_acl_can_protect_is_refused_on_every_association_operation() {
     // One row per way this parameter fails: not an ARN at all, a resource whose
     // service cannot be protected, a resource of a protectable service whose kind
-    // is not the protectable one, and a protectable layout with a segment missing
-    // or empty. Each is at least the 20 characters `ResourceArn` requires, so the
-    // refusal under test is the handler's and not the length constraint's.
+    // is not the protectable one, a protectable layout with a segment missing or
+    // empty, a field past the resource part, and a form's colon-separated name and
+    // id written short. Each is at least the 20 characters `ResourceArn` requires, so
+    // the refusal under test is the handler's and not the length constraint's.
     let cases: &[(&str, &str)] = &[
         ("a string that is not an ARN", "not-an-arn-but-long-enough"),
         (
@@ -512,6 +523,22 @@ async fn an_arn_no_web_acl_can_protect_is_refused_on_every_association_operation
         (
             "an ARN with no partition",
             "arn::elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/a/b",
+        ),
+        (
+            "an Application Load Balancer ARN with a field past its resource part",
+            "arn:aws:elasticloadbalancing:us-west-2:123456789012:loadbalancer/app/prod-alb/50dc6c495c0c9188:extra",
+        ),
+        (
+            "an Envoy proxy ARN carrying a name but no id",
+            "arn:aws:elasticloadbalancing:us-west-2:123456789012:proxy/prod-proxy",
+        ),
+        (
+            "an Envoy proxy ARN whose id is empty",
+            "arn:aws:elasticloadbalancing:us-west-2:123456789012:proxy/prod-proxy:",
+        ),
+        (
+            "an Amplify Gen 3 ARN carrying the Gen 1 resource word",
+            "arn:aws:amplifygen3:us-west-2:123456789012:apps/storefront",
         ),
     ];
 
