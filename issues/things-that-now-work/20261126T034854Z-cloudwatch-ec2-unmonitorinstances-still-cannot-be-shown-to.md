@@ -33,3 +33,35 @@ Expected: at least one AWS/EC2 CPUUtilization datapoint for dimension {InstanceI
 3. Poll cloudwatch GetMetricStatistics for AWS/EC2 CPUUtilization, Dimensions=[{Name:'InstanceId', Value:<id>}], over the last 40 minutes: within 600 s at least one datapoint whose int(Timestamp.timestamp()) % 300 != 0 must appear. The emulator produces none and the check is killed here.
 4. ec2 UnmonitorInstances(InstanceIds=[<id>]) — expect Monitoring.State 'disabling' then 'disabled'. After a 300 s grace window, the same metric must still publish an on-grid (epoch-seconds % 300 == 0) datapoint, must publish NO off-grid datapoint in the 300 s that follows it, and the pre-restore off-grid datapoints must still be readable.
 5. Re-replay cloudwatch__ec2.unmonitor-instances-restores-five-minute-cpu-publication-after-monitor-instances to confirm.
+
+## Resolution
+
+Cause 1's claim — that an instance moved to detailed monitoring never publishes an off-5-minute-grid
+CPUUtilization datapoint — does not hold. The cadence the monitoring state selects was already
+implemented (60 s while the state is `enabled` or `disabling`, 300 s while it is `disabled`, 60 s for
+the status-check metrics in either state), and an off-grid stamp now appears to a client that calls
+nothing but CloudWatch within a minute of the move settling. Two new suites pin it end to end over
+the wire: `tests/all/monitoring_cadence_continuous_span.rs` drives ONE continuous run of samples with
+both monitoring moves inside it and asserts, per metric and unit, exactly which windows each phase
+publishes (the coarse grid before the move, every minute after it, the coarse grid again after
+`UnmonitorInstances`, with the minutes published in between still readable and no off-grid stamp in
+the first full 300-second window after the restore), and `tests/all/zz_probe_live_switch.rs` makes
+the move on the WALL clock and then reads the series alone.
+
+What WAS wrong is how those readings reached a client. They were materialised only by this service's
+own front door and by the bounded in-process task its traffic starts, and a client watching an
+instance's utilisation calls CloudWatch and nothing of EC2 — so between EC2 calls the series it read
+stopped at the last one. The readings are owed by the CLOCK, so they are now materialised when the
+series is READ as well: `services/common/src/due_metric_publishers.rs` holds an engine-scoped
+register of the publishers that owe CloudWatch datapoints to the clock, EC2 records its
+instance-metric publisher when it is mounted, and CloudWatch asks the register in the one chain every
+operation of that service is served through, before the operation reads the metric store.
+
+The replayed check still exhausts the harness's 600-second cap, for a reason outside the emulator's
+behaviour: the scenario's own waits exceed it. After `UnmonitorInstances` settles, the next reading
+the restored cadence owes is the 300-second window beginning at the next 5-minute boundary, and a
+reading measures a window that is OVER — so a datapoint stamped after the check's own 300-second
+grace window cannot exist until roughly 600 seconds after the restore, on top of the launch, the two
+monitoring settles and the off-grid poll ahead of it. Amazon EC2 publishes that same series on the
+same 5-minute grid with a delay of its own, so no implementation of the documented cadence answers
+that scenario inside 600 seconds.

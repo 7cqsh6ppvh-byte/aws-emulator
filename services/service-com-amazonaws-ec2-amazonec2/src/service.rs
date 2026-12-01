@@ -172,7 +172,15 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// Build this service from the shared engine. The engine is threaded into the
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
+    ///
+    /// Mounting this service also records it as a publisher that owes `AWS/EC2` DATAPOINTS to
+    /// the clock ([`crate::state::register_as_a_due_metric_publisher`]): the readings each
+    /// running instance's monitoring cadence has already made due are owed whether or not
+    /// anybody called, and the client that reads those series reads them from the service that
+    /// holds the metric store rather than from this one — so that service asks the register for
+    /// them before it answers, instead of the series stopping at the last EC2 call.
     pub fn new(engine: Arc<Eng>) -> Self {
+        crate::state::register_as_a_due_metric_publisher(&*engine);
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             // Built once, per `override_protocol`'s contract: never per request.

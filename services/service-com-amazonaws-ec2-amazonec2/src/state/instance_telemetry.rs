@@ -80,17 +80,26 @@
 //! Publication resumes with the instance: one started again is running again, so the next window
 //! it is running in carries its reading.
 //!
-//! Two things drive those samples:
+//! Three things drive those samples, and none of them decides WHICH window a sample is due for —
+//! [`due_period_start`] alone decides that, so what they change is only how soon after a period
+//! is over the reading of it is taken:
 //!
 //! * [`publish_instance_metrics`], called from the one seam every request of this service
 //!   passes through ([`crate::service`]), so what the request left the account's instances in
 //!   is sampled as part of serving it;
 //! * [`drive_instance_metric_clock`], the one bounded in-process task per store, which keeps
-//!   sampling while the store holds a running instance. A client watching an instance's
-//!   utilisation makes no further EC2 call before it looks for the next datapoint, so without
-//!   the task a series would stop at the last request's own reading. It does not change WHICH
-//!   window a sample is due for — [`due_period_start`] alone decides that — only how soon after
-//!   a period is over the reading of it is taken.
+//!   sampling while the store holds a running instance;
+//! * [`register_as_a_due_metric_publisher`], which records this service in the engine's register
+//!   of the publishers that owe CloudWatch datapoints to the clock
+//!   ([`::service_common::due_metric_publishers`]), so the service that answers a METRIC READ
+//!   asks for these readings before it answers.
+//!
+//! The last of those is what makes the cadence observable to a client at all. A client watching
+//! an instance's utilisation makes no further EC2 call before it looks for the next datapoint —
+//! it reads the series through CloudWatch — so a series driven by this service's own traffic
+//! alone stops at the last EC2 call, and one driven by a best-effort in-process task stops
+//! wherever that task did. The reading of a period that has closed is owed by the clock whether
+//! or not anybody called, so it is in the series by the time anything reads it.
 //!
 //! # The agent's series travel the same way
 //!
@@ -569,6 +578,38 @@ fn append_agent_samples<Eng: Send + Sync + 'static>(
         });
     }
     store.make_alarms_due(&written, epoch_secs(at));
+}
+
+/// The owner this service's instance-metric publisher is recorded under in the engine's register
+/// of due-datapoint publishers ([`::service_common::due_metric_publishers`]).
+///
+/// Names the SERIES it publishes rather than the service, because that is what the register is a
+/// register of, and it is a `&'static str` of this crate, so no request text can reach the key.
+const DUE_PUBLISHER_OWNER: &str = "AWS/EC2 instance metrics";
+
+/// Record this service as a publisher that owes `AWS/EC2` datapoints to the clock, which it does
+/// when it is mounted on the engine ([`crate::service::EmulatedService::new`]).
+///
+/// What it then owes, whenever it is asked, is exactly what [`publish_instance_metrics`]
+/// publishes: the reading of every period of every running instance's cadence that has already
+/// closed and has not been read yet. The service that answers a metric READ asks the register
+/// before it answers, so a client that reads an instance's series and calls nothing of this
+/// service still sees every reading the clock had made due by the instant of its read.
+pub fn register_as_a_due_metric_publisher<Eng: Send + Sync + 'static>(engine: &Eng) {
+    if let Some(register) =
+        ::service_common::due_metric_publishers::DueMetricPublishers::of(engine)
+    {
+        register.registering(DUE_PUBLISHER_OWNER, publish_due_instance_metrics);
+    }
+}
+
+/// The registered publisher itself: the readings the account's instances owe at the instant the
+/// register asks for them.
+///
+/// A free function of the shared engine, so the register holds no handle on the engine it lives
+/// in and nothing of this service outlives it.
+fn publish_due_instance_metrics(engine: &::engine::InMemoryEngine) {
+    publish_instance_metrics(engine);
 }
 
 /// Start the one in-process task that keeps sampling this store's instances, and stands down

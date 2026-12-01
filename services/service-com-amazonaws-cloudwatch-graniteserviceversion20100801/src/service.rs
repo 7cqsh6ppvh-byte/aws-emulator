@@ -502,7 +502,7 @@ fn the_way_every_operation_is_served<Eng: Send + Sync + 'static, O: ErasedOperat
 ) -> TheWayEveryOperationIsServed<Eng, O> {
     let metered = TheCborErrorEnvelope::new(QueryCompatibleErrors::new(Metering::new(
         Arc::clone(&engine),
-        operation,
+        ServingTheDatapointsTheClockOwes::new(Arc::clone(&engine), operation),
     )));
     ReportingTheRequestId::new(AuthorizedByIam::new(engine, metered))
 }
@@ -510,7 +510,12 @@ fn the_way_every_operation_is_served<Eng: Send + Sync + 'static, O: ErasedOperat
 /// The chain [`the_way_every_operation_is_served`] builds, named so the field holding it and
 /// that function cannot state it differently.
 type TheWayEveryOperationIsServed<Eng, O> = ReportingTheRequestId<
-    AuthorizedByIam<Eng, TheCborErrorEnvelope<QueryCompatibleErrors<Metering<Eng, O>>>>,
+    AuthorizedByIam<
+        Eng,
+        TheCborErrorEnvelope<
+            QueryCompatibleErrors<Metering<Eng, ServingTheDatapointsTheClockOwes<Eng, O>>>,
+        >,
+    >,
 >;
 
 /// The same chain as a table entry: [`the_way_every_operation_is_served`] boxed for
@@ -1894,6 +1899,69 @@ where
 
     /// The wrapped operation's modelled auth schemes: metering a call must not change which
     /// schemes sign it.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        self.operation.auth_schemes()
+    }
+}
+
+/// Ask the publishers that owe DATAPOINTS to the clock for what they owe, and then serve the
+/// request.
+///
+/// A resource of another service that MEASURES itself — an instance's utilisation, a database's
+/// connections — publishes one reading per period of its own cadence, and those readings are owed
+/// to the CLOCK: the period closed whether or not anybody called, so the reading of it exists
+/// whether or not anybody called. The client that READS such a series calls this service and
+/// nothing else, so without this seam the series it reads would stop wherever the owning
+/// service's own traffic stopped, and a cadence that service's resource had just changed would
+/// never be observable at all.
+///
+/// So every publisher the engine's register holds is asked here, before the operation reads the
+/// metric store ([`::service_common::due_metric_publishers`], which states what a publisher may
+/// do and why it may be asked while a request is being served). It adds no datapoint of its own
+/// and invents none: each publisher writes exactly what its OWN stored due instants had already
+/// made due at this instant, which is the same write it performs on its own requests. An engine
+/// with no publisher recorded is served exactly as it was before.
+///
+/// Inside the metering, so a call is still counted once however many readings it materialised,
+/// and in the one chain every operation of this service is served through: an alarm graded
+/// against such a series reads the same datapoints its reader does, so neither can be ahead of
+/// the other.
+struct ServingTheDatapointsTheClockOwes<Eng, O> {
+    /// The shared engine, which holds both the register and the stores its publishers write.
+    engine: Arc<Eng>,
+    /// The operation whose answer is served from what they published.
+    operation: O,
+}
+
+impl<Eng, O> ServingTheDatapointsTheClockOwes<Eng, O> {
+    /// Serve `operation` from the datapoints the clock owes at the instant of the call.
+    fn new(engine: Arc<Eng>, operation: O) -> Self {
+        Self { engine, operation }
+    }
+}
+
+impl<Eng, O> ErasedOperation for ServingTheDatapointsTheClockOwes<Eng, O>
+where
+    Eng: Send + Sync + 'static,
+    O: ErasedOperation,
+{
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r aws_smithy_runtime_api::http::Request,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, aws_smithy_runtime_api::http::Response> {
+        Box::pin(async move {
+            // Before the operation reads anything: a reading the clock had already made due is
+            // part of the series this call answers from. Nothing of this service's own store is
+            // locked here, so each publisher is free to take the stores it writes.
+            ::service_common::due_metric_publishers::publish_due_datapoints(&*self.engine);
+            self.operation.run(svc, req, ctx).await
+        })
+    }
+
+    /// The wrapped operation's modelled auth schemes: materialising owed datapoints must not
+    /// change which schemes sign the call.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
     }

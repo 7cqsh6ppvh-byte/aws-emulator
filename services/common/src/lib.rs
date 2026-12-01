@@ -500,6 +500,11 @@ pub mod graph_bulk_load;
 /// is handed one in, for every service that reads a table's stream and passes its records on
 /// — so two consumers of the same record are handed the same document.
 pub mod dynamodb_stream_event;
+/// The publishers that owe CloudWatch DATAPOINTS to the clock — recorded by the service whose
+/// resources measure themselves, and asked by the service that answers a metric read, so a
+/// client reading a series sees every reading the clock had already made due whichever service
+/// it last called.
+pub mod due_metric_publishers;
 /// The ONE reading of how a client ADDRESSES an emulated service's DATA plane — the
 /// reserved path namespace, the first path segment, the host without its port, and whether
 /// a host names a service at all — for every service that serves one, so the planes cannot
