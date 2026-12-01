@@ -3149,6 +3149,175 @@ async fn a_retype_forgets_only_the_token_whose_subscription_it_dropped() {
     }
 }
 
+/// The three values `Target$TargetType` documents ("Amazon Q Developer in chat
+/// applications topics are specified as `SNS`", Slack clients as `AWSChatbotSlack`,
+/// Microsoft Teams clients as `AWSChatbotMicrosoftTeams`), so the suite below re-types
+/// over every ORDERED pair of them rather than the few the table above names.
+const RETYPE_TYPE_VALUES: [&str; 3] = ["SNS", "AWSChatbotSlack", "AWSChatbotMicrosoftTeams"];
+
+/// RULE, bounded from both sides: a re-type forgets exactly the records whose own
+/// (address, `TargetType`) subscription it dropped — no more and no fewer. So re-stating
+/// the type a rule already holds drops nothing and forgets nothing, and another RULE's
+/// record for the same address keeps both its subscription and its memory, while the
+/// re-typed rule's own token is free to write again.
+///
+/// The cases span every ordered pair of the documented types, over both paths that
+/// re-type a held address.
+#[tokio::test]
+async fn a_retype_forgets_no_record_beyond_the_subscription_it_dropped() {
+    for retype in [
+        SubscriptionRetype::Resubscribe,
+        SubscriptionRetype::TargetsRetypedByUpdate,
+    ] {
+        for from_type in RETYPE_TYPE_VALUES {
+            for to_type in RETYPE_TYPE_VALUES {
+                if from_type == to_type {
+                    continue;
+                }
+                let case = format!("{retype:?}, {from_type} re-typed to {to_type}");
+                let emulator = Emulator::new();
+                let shared = subscription_address(from_type, "shared");
+                let moved_on = subscription_address(from_type, "moved-on");
+
+                let mut arns = Vec::new();
+                for (index, token) in ["mover-token", "holder-token"].iter().enumerate() {
+                    let created = emulator
+                        .ok(
+                            &case,
+                            "/createNotificationRule",
+                            &json!({
+                                "Name": format!("retype-neighbour-{index}"),
+                                "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+                                "DetailType": "BASIC",
+                                "EventTypeIds": ["codecommit-repository-pull-request-created"],
+                                "Targets": [],
+                            }),
+                        )
+                        .await;
+                    let arn = string(&created, "Arn");
+                    emulator
+                        .ok(
+                            &case,
+                            "/subscribe",
+                            &json!({
+                                "Arn": arn,
+                                "Target": { "TargetType": from_type, "TargetAddress": shared },
+                                "ClientRequestToken": token,
+                            }),
+                        )
+                        .await;
+                    arns.push(arn);
+                }
+                let (mover, holder) = (arns[0].clone(), arns[1].clone());
+
+                // Re-stating the type the rule already holds drops no subscription, so
+                // the record that bought it is still remembered and still refuses other
+                // parameters.
+                retype_subscription(&emulator, &case, retype, &mover, &shared, from_type, &[])
+                    .await;
+                let (status, refused) = emulator
+                    .post(
+                        "/subscribe",
+                        &json!({
+                            "Arn": mover,
+                            "Target": { "TargetType": from_type, "TargetAddress": moved_on },
+                            "ClientRequestToken": "mover-token",
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: re-stating the type a rule already holds must forget \
+                     nothing, got {status} with {refused}"
+                );
+                assert_eq!(
+                    error_code(&refused),
+                    "ValidationException",
+                    "case {case:?}: got {refused}"
+                );
+
+                // The re-type that does move the subscription drops the mover's own and
+                // nothing else: the other rule still holds the address with the type it
+                // subscribed it with.
+                retype_subscription(&emulator, &case, retype, &mover, &shared, to_type, &[]).await;
+                let held = rule_subscriptions(&emulator, &case, &holder).await;
+                assert_eq!(
+                    held,
+                    vec![(shared.clone(), from_type.to_string())],
+                    "case {case:?}: the other rule's subscription must be untouched, \
+                     got {held:?}"
+                );
+
+                // And that rule's token still reports a write that is still in the store,
+                // so it too refuses other parameters.
+                let (status, refused) = emulator
+                    .post(
+                        "/subscribe",
+                        &json!({
+                            "Arn": holder,
+                            "Target": { "TargetType": from_type, "TargetAddress": moved_on },
+                            "ClientRequestToken": "holder-token",
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: another rule's token must keep its memory, got \
+                     {status} with {refused}"
+                );
+                assert_eq!(
+                    error_code(&refused),
+                    "ValidationException",
+                    "case {case:?}: got {refused}"
+                );
+
+                // The mover's own token, whose subscription the re-type dropped, writes
+                // again.
+                let accepted = emulator
+                    .ok(
+                        &case,
+                        "/subscribe",
+                        &json!({
+                            "Arn": mover,
+                            "Target": { "TargetType": from_type, "TargetAddress": moved_on },
+                            "ClientRequestToken": "mover-token",
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    string(&accepted, "Arn"),
+                    mover,
+                    "case {case:?}: the forgotten token answers for the rule it \
+                     subscribed, got {accepted}"
+                );
+                let mut expected = vec![
+                    (shared.clone(), to_type.to_string()),
+                    (moved_on.clone(), from_type.to_string()),
+                ];
+                expected.sort();
+                let attached = rule_subscriptions(&emulator, &case, &mover).await;
+                assert_eq!(
+                    attached, expected,
+                    "case {case:?}: expected {expected:?} on the re-typed rule, got \
+                     {attached:?}"
+                );
+                let mut in_registry = vec![
+                    (shared.clone(), from_type.to_string()),
+                    (shared.clone(), to_type.to_string()),
+                    (moved_on.clone(), from_type.to_string()),
+                ];
+                in_registry.sort();
+                let listed = registry_subscriptions(&emulator, &case).await;
+                assert_eq!(
+                    listed, in_registry,
+                    "case {case:?}: the registry must report every rule's own \
+                     subscription, expected {in_registry:?}, got {listed:?}"
+                );
+            }
+        }
+    }
+}
+
 /// A bad enum value is refused rather than stored.
 #[tokio::test]
 async fn an_unmodelled_enum_value_is_refused() {
