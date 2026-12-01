@@ -39,6 +39,10 @@ pub const DEFAULT_SCAN_FREQUENCY: &str = "P1D";
 /// `EnvironmentConfiguration$patchCreationPolicy` — "Defaults to DISABLED."
 pub const DEFAULT_PATCH_CREATION_POLICY: &str = "DISABLED";
 
+/// Which findings a new environment pursues:
+/// `EnvironmentConfiguration$focusMode` — "Defaults to COMPREHENSIVE."
+pub const DEFAULT_FOCUS_MODE: &str = "COMPREHENSIVE";
+
 /// How many environments one account can hold here, after which
 /// `CreateEnvironment` answers its modelled `ServiceQuotaExceededException`
 /// rather than growing this process's memory for as long as a caller keeps
@@ -117,6 +121,15 @@ impl EnvironmentConfig {
                             .patch_creation_policy
                             .unwrap_or_else(|| DEFAULT_PATCH_CREATION_POLICY.to_string()),
                     ),
+                    focus_mode: Some(
+                        policy
+                            .focus_mode
+                            .unwrap_or_else(|| DEFAULT_FOCUS_MODE.to_string()),
+                    ),
+                    // `issueBudget` documents no default: "Absent, or
+                    // maxIssuesPerScan 0, means no cap", so an omitted budget
+                    // stays omitted rather than being materialised as a cap.
+                    issue_budget: policy.issue_budget,
                 }),
             }),
         }
@@ -128,7 +141,9 @@ impl EnvironmentConfig {
     /// "Omitted members preserve stored values", and a member the request does
     /// carry replaces the stored one — `s3Sources` replaces the environment's S3
     /// source, `repositorySources` its repository selections, `network` its
-    /// network policy, `patchCreationPolicy` and `scanFrequency` their policies.
+    /// network policy, `patchCreationPolicy` and `scanFrequency` their policies,
+    /// `focusMode` which findings the environment pursues, and `issueBudget` the
+    /// per-scan cap on new issues.
     fn apply_update(&mut self, requested: UpdateEnvironmentConfiguration) {
         let Some(code) = requested.code_configuration else {
             return;
@@ -157,6 +172,12 @@ impl EnvironmentConfig {
             }
             if policy.patch_creation_policy.is_some() {
                 stored_policy.patch_creation_policy = policy.patch_creation_policy;
+            }
+            if policy.focus_mode.is_some() {
+                stored_policy.focus_mode = policy.focus_mode;
+            }
+            if policy.issue_budget.is_some() {
+                stored_policy.issue_budget = policy.issue_budget;
             }
         }
     }

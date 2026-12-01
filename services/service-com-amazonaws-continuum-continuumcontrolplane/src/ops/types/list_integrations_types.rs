@@ -35,5 +35,6 @@ pub struct IntegrationSummary {
     pub provider_details: ProviderDetails,
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
+    pub kms_key_id: Option<String>,
 }
 

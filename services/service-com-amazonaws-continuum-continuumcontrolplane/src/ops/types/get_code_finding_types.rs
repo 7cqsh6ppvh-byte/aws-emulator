@@ -71,6 +71,7 @@ pub struct GetCodeFindingOutput {
     pub duplicate_of_issue_id: Option<String>,
     pub created_issue_id: Option<String>,
     pub completed_at: Option<::aws_smithy_types::DateTime>,
+    pub not_pursued_reason: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#AffectedPackage")]

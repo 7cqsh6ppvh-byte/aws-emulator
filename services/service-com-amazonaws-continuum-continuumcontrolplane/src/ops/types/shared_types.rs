@@ -23,12 +23,6 @@ pub struct InternalServerException {
     pub message: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ResourceNotFoundException")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceNotFoundException {
-    pub message: String,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#ThrottlingException")]
 #[derive(Debug, Clone, Default)]
 pub struct ThrottlingException {
@@ -49,9 +43,75 @@ pub struct ValidationExceptionField {
     pub message: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#SupplyChainPolicy")]
+#[derive(Debug, Clone, Default)]
+pub struct SupplyChainPolicy {
+    pub name: String,
+    pub description: Option<String>,
+    pub rules: Vec<Rule>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#Rule")]
+#[derive(Debug, Clone, Default)]
+pub struct Rule {
+    pub rule_id: String,
+    pub enforcement_mode: String,
+    pub deny_when: DenyWhen,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#DenyWhen")]
+#[derive(Debug, Clone, Default)]
+pub struct DenyWhen {
+    pub all_of: Vec<Condition>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#Condition")]
+#[derive(Debug, Clone, Default)]
+pub struct Condition {
+    pub signal: String,
+    pub operator: String,
+    pub value: Option<ConditionValue>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.continuum#ConditionValue")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ConditionValue {
+    packageIdentity(PackageIdentity),
+    Severity(String),
+    stringValue(String),
+    stringSet(Vec<String>),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#PackageIdentity")]
+#[derive(Debug, Clone, Default)]
+pub struct PackageIdentity {
+    pub ecosystem: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub version_range: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#ConflictException")]
 #[derive(Debug, Clone, Default)]
 pub struct ConflictException {
+    pub message: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#SupplyChainPolicyException")]
+#[derive(Debug, Clone)]
+pub struct SupplyChainPolicyException {
+    pub name: String,
+    pub policy_arn: String,
+    pub rule_ids: Vec<String>,
+    pub package: PackageIdentity,
+    pub justification: String,
+    pub expires_at: ::aws_smithy_types::DateTime,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ResourceNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct ResourceNotFoundException {
     pub message: String,
 }
 
@@ -99,12 +159,20 @@ pub struct EnvironmentConfiguration {
     pub network: Option<EnvironmentNetworkConfiguration>,
     pub scan_frequency: Option<String>,
     pub patch_creation_policy: Option<String>,
+    pub focus_mode: Option<String>,
+    pub issue_budget: Option<IssueBudget>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#EnvironmentNetworkConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct EnvironmentNetworkConfiguration {
     pub allowed_domains: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#IssueBudget")]
+#[derive(Debug, Clone, Default)]
+pub struct IssueBudget {
+    pub max_issues_per_scan: i32,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#EnvironmentConfigurationDetails")]
@@ -197,16 +265,32 @@ pub const COLLECTOR_STATUS_VALUES: &[&str] = &["ACTIVE", "PENDING_DELETION"];
 pub const COLLECTOR_TYPE_VALUES: &[&str] = &["AWS_COLLECTOR"];
 
 
+/// The values `DecisionReason` accepts on the wire.
+pub const DECISION_REASON_VALUES: &[&str] = &["MALICIOUS_PACKAGE", "NO_DENY_MATCH", "POLICY_RULE_MATCHED"];
+
+
+/// The values `DeliveredChangeRequestState` accepts on the wire.
+pub const DELIVERED_CHANGE_REQUEST_STATE_VALUES: &[&str] = &["CLOSED", "MERGED", "OPEN"];
+
+
 /// The values `DeliveryReason` accepts on the wire.
-pub const DELIVERY_REASON_VALUES: &[&str] = &["ARTIFACT_READ_FAILED", "ARTIFACT_SOURCE_MISMATCH", "ARTIFACT_SOURCE_MISSING", "BUILD_NOT_FOUND", "BUILD_READ_FAILED", "BUILD_RESULT_SCOPE_MISMATCH", "DELIVERY_NOT_CONFIGURED", "DELIVERY_SOURCE_KIND_CHANGED", "DUPLICATE_LOGICAL_REPOSITORY", "DUPLICATE_OR_INVALID_REPOSITORY", "ENVIRONMENT_DELETED", "ENVIRONMENT_NOT_ACTIVE", "ENVIRONMENT_NOT_FOUND", "ENVIRONMENT_READ_FAILED", "EXPORT_CREDENTIALS_MISSING", "EXPORT_CREDENTIAL_EXPIRY_INVALID", "EXPORT_DESTINATION_INVALID", "EXPORT_EXISTING_OBJECT_MISMATCH", "EXPORT_PUT_FAILED", "EXPORT_RECONCILIATION_READ_FAILED", "EXPORT_ROLE_ASSUMPTION_FAILED", "GITHUB_ACCESS_DENIED", "GITHUB_BASE_NOT_FOUND", "GITHUB_BRANCH_CONFLICT", "GITHUB_NOT_FOUND", "GITHUB_RATE_LIMITED", "GITHUB_REPOSITORY_CHANGED", "GITHUB_REPOSITORY_NOT_FOUND", "GITHUB_REQUEST_FAILED", "GITHUB_REQUEST_REJECTED", "GITHUB_RESPONSE_INVALID", "GREEN_ATTEMPT_NOT_SUCCESSFUL", "GREEN_COMPLETION_NOT_OBSERVED", "INCOMPLETE_SOURCE_REFERENCE", "INVALID_ARCHIVE_DIGEST", "INVALID_ARTIFACT_SOURCE", "INVALID_COMPLETED_MANIFEST", "INVALID_EXPORT_RECEIPT", "INVALID_GITHUB_PROVENANCE", "INVALID_S3_DESTINATION", "INVALID_SERVICE_RECEIPT", "INVALID_SOURCE_INVENTORY", "INVALID_SOURCE_MANIFEST", "INVALID_SOURCE_REFERENCE", "ISSUE_INTEGRITY_FAILURE", "ISSUE_NOT_FOUND", "MANIFEST_INVENTORY_MISMATCH", "MANIFEST_PROVENANCE_CHANGED", "MANIFEST_REPOSITORY_SET_MISMATCH", "MANIFEST_SCOPE_OR_VERSION_MISMATCH", "MISSING_BUILD_RESULT", "MISSING_COMPLETED_MANIFEST", "MISSING_RESULT_DIGEST", "MISSING_SOURCE_MANIFEST", "MISSING_SOURCE_TARGET", "PATCH_NOT_APPLICABLE", "PATCH_NOT_SELECTED", "PATCH_STORAGE_IDENTITY_MISSING", "PATCH_UNSUPPORTED", "PUBLICATION_OUTCOME_UNKNOWN_AFTER_RETRY_LIMIT", "PUBLISHER_DEADLINE_EXCEEDED", "RESULT_COMPLETED_MANIFEST_MISMATCH", "RESULT_SOURCE_BINDING_MISMATCH", "S3_ACCESS_DENIED", "S3_SOURCE_PREFIX_OVERLAP", "SERVICE_COPY_DIGEST_MISMATCH", "SERVICE_OBJECT_READ_FAILED", "SERVICE_OBJECT_TOO_LARGE", "SERVICE_RECEIPT_OUTSIDE_ISSUE", "SOURCE_INTEGRATION_CHANGED", "SOURCE_INTEGRATION_INVALID", "SOURCE_INTEGRATION_READ_FAILED", "SOURCE_INTEGRATION_UNRESOLVED", "SOURCE_OBJECT_DIGEST_MISMATCH", "SOURCE_REFERENCE_OUTSIDE_BUILD", "SOURCE_TARGET_BUILD_MISMATCH", "UNKNOWN_REPOSITORY", "UNKNOWN_SOURCE_PROVIDER", "UNSUPPORTED_ENVIRONMENT_SCHEMA", "github_destination_not_enabled", "patch_creation_policy_disabled"];
+pub const DELIVERY_REASON_VALUES: &[&str] = &["ARTIFACT_READ_FAILED", "ARTIFACT_SOURCE_MISMATCH", "ARTIFACT_SOURCE_MISSING", "BUILD_NOT_FOUND", "BUILD_READ_FAILED", "BUILD_RESULT_SCOPE_MISMATCH", "DELIVERY_NOT_CONFIGURED", "DELIVERY_SOURCE_KIND_CHANGED", "DUPLICATE_LOGICAL_REPOSITORY", "DUPLICATE_OR_INVALID_REPOSITORY", "ENVIRONMENT_DELETED", "ENVIRONMENT_NOT_ACTIVE", "ENVIRONMENT_NOT_FOUND", "ENVIRONMENT_READ_FAILED", "EXPORT_CREDENTIALS_MISSING", "EXPORT_CREDENTIAL_EXPIRY_INVALID", "EXPORT_DESTINATION_INVALID", "EXPORT_EXISTING_OBJECT_MISMATCH", "EXPORT_PUT_FAILED", "EXPORT_RECONCILIATION_READ_FAILED", "EXPORT_ROLE_ASSUMPTION_FAILED", "GITHUB_ACCESS_DENIED", "GITHUB_ACCESS_LOST", "GITHUB_BASE_NOT_FOUND", "GITHUB_BRANCH_CONFLICT", "GITHUB_BRANCH_CREATION_REFUSED", "GITHUB_INSTALLATION_NOT_FOUND", "GITHUB_NOT_FOUND", "GITHUB_RATE_LIMITED", "GITHUB_REPOSITORY_CHANGED", "GITHUB_REPOSITORY_NOT_FOUND", "GITHUB_REQUEST_FAILED", "GITHUB_REQUEST_REJECTED", "GITHUB_RESPONSE_INVALID", "GITLAB_ACCESS_DENIED", "GITLAB_BASE_NOT_FOUND", "GITLAB_BRANCH_CONFLICT", "GITLAB_BRANCH_PROTECTED", "GITLAB_NOT_FOUND", "GITLAB_PROJECT_CHANGED", "GITLAB_PROJECT_NOT_FOUND", "GITLAB_RATE_LIMITED", "GITLAB_REQUEST_FAILED", "GITLAB_REQUEST_REJECTED", "GITLAB_RESPONSE_INVALID", "GREEN_ATTEMPT_NOT_SUCCESSFUL", "GREEN_COMPLETION_NOT_OBSERVED", "INCOMPLETE_SOURCE_REFERENCE", "INVALID_ARCHIVE_DIGEST", "INVALID_ARTIFACT_SOURCE", "INVALID_COMPLETED_MANIFEST", "INVALID_EXPORT_RECEIPT", "INVALID_GITHUB_PROVENANCE", "INVALID_GITLAB_PROVENANCE", "INVALID_S3_DESTINATION", "INVALID_SERVICE_RECEIPT", "INVALID_SOURCE_INVENTORY", "INVALID_SOURCE_MANIFEST", "INVALID_SOURCE_REFERENCE", "ISSUE_INTEGRITY_FAILURE", "ISSUE_NOT_FOUND", "MANIFEST_INVENTORY_MISMATCH", "MANIFEST_PROVENANCE_CHANGED", "MANIFEST_REPOSITORY_SET_MISMATCH", "MANIFEST_SCOPE_OR_VERSION_MISMATCH", "MISSING_BUILD_RESULT", "MISSING_COMPLETED_MANIFEST", "MISSING_RESULT_DIGEST", "MISSING_SOURCE_MANIFEST", "MISSING_SOURCE_TARGET", "PATCH_NOT_APPLICABLE", "PATCH_NOT_SELECTED", "PATCH_STORAGE_IDENTITY_MISSING", "PATCH_UNSUPPORTED", "PUBLICATION_OUTCOME_UNKNOWN_AFTER_RETRY_LIMIT", "PUBLISHER_DEADLINE_EXCEEDED", "RESULT_COMPLETED_MANIFEST_MISMATCH", "RESULT_SOURCE_BINDING_MISMATCH", "S3_ACCESS_DENIED", "S3_SOURCE_PREFIX_OVERLAP", "SERVICE_COPY_DIGEST_MISMATCH", "SERVICE_OBJECT_READ_FAILED", "SERVICE_OBJECT_TOO_LARGE", "SERVICE_RECEIPT_OUTSIDE_ISSUE", "SOURCE_INTEGRATION_CHANGED", "SOURCE_INTEGRATION_INVALID", "SOURCE_INTEGRATION_READ_FAILED", "SOURCE_INTEGRATION_UNRESOLVED", "SOURCE_OBJECT_DIGEST_MISMATCH", "SOURCE_REFERENCE_OUTSIDE_BUILD", "SOURCE_TARGET_BUILD_MISMATCH", "UNKNOWN_REPOSITORY", "UNKNOWN_SOURCE_PROVIDER", "UNSUPPORTED_ENVIRONMENT_SCHEMA", "github_destination_not_enabled", "gitlab_destination_not_enabled", "patch_creation_policy_disabled"];
 
 
 /// The values `DeliveryStatus` accepts on the wire.
 pub const DELIVERY_STATUS_VALUES: &[&str] = &["ABANDONED", "FAILED", "PENDING", "SKIPPED", "SUCCEEDED"];
 
 
+/// The values `EnforcementMode` accepts on the wire.
+pub const ENFORCEMENT_MODE_VALUES: &[&str] = &["AUDIT", "ENFORCE", "NONE"];
+
+
 /// The values `EnvironmentStatus` accepts on the wire.
 pub const ENVIRONMENT_STATUS_VALUES: &[&str] = &["ACTIVE"];
+
+
+/// The values `ExceptionStatus` accepts on the wire.
+pub const EXCEPTION_STATUS_VALUES: &[&str] = &["ACTIVE", "EXPIRED"];
 
 
 /// The values `ExploitEffect` accepts on the wire.
@@ -238,7 +322,7 @@ pub const FINDING_SEVERITY_ID_VALUES: &[&str] = &["CRITICAL", "FATAL", "HIGH", "
 
 
 /// The values `FindingStatus` accepts on the wire.
-pub const FINDING_STATUS_VALUES: &[&str] = &["CONFIRMED", "DISCARDED", "SUBMITTED", "VALIDATING"];
+pub const FINDING_STATUS_VALUES: &[&str] = &["CONFIRMED", "DISCARDED", "NOT_PURSUED", "SUBMITTED", "VALIDATING"];
 
 
 /// The values `FindingType` accepts on the wire.
@@ -253,12 +337,20 @@ pub const FINDING_VERDICT_VALUES: &[&str] = &["BENIGN_TRUE_POSITIVE", "FALSE_POS
 pub const FLOW_VERDICT_VALUE_VALUES: &[&str] = &["CONFIRMED", "DENIED", "INCONCLUSIVE"];
 
 
+/// The values `FocusMode` accepts on the wire.
+pub const FOCUS_MODE_VALUES: &[&str] = &["COMPREHENSIVE", "FOCUSED"];
+
+
 /// The values `GitLabTargetType` accepts on the wire.
 pub const GIT_LAB_TARGET_TYPE_VALUES: &[&str] = &["GROUP", "PROJECT"];
 
 
 /// The values `GitLabTokenRotation` accepts on the wire.
 pub const GIT_LAB_TOKEN_ROTATION_VALUES: &[&str] = &["AUTOMATIC", "NONE"];
+
+
+/// The values `InspectorSeverity` accepts on the wire.
+pub const INSPECTOR_SEVERITY_VALUES: &[&str] = &["CRITICAL", "HIGH", "LOW", "MEDIUM", "UNTRIAGED"];
 
 
 /// The values `IntegrationAuthorizationProviderType` accepts on the wire.
@@ -297,8 +389,20 @@ pub const ISSUE_STATUS_VALUES: &[&str] = &["COMPLETED", "CREATED", "FAILED", "IN
 pub const ISSUE_STATUS_REASON_VALUES: &[&str] = &["INTERNAL_ERROR", "REMEDIATION_FAILED"];
 
 
+/// The values `NotPursuedReason` accepts on the wire.
+pub const NOT_PURSUED_REASON_VALUES: &[&str] = &["FOCUS_MODE", "ISSUE_BUDGET"];
+
+
 /// The values `OAuthCodeChallengeMethod` accepts on the wire.
 pub const O_AUTH_CODE_CHALLENGE_METHOD_VALUES: &[&str] = &["S256"];
+
+
+/// The values `Operator` accepts on the wire.
+pub const OPERATOR_VALUES: &[&str] = &["AT_LEAST", "EQUALS", "IN", "MATCHES", "NOT_EQUALS", "PRESENT"];
+
+
+/// The values `PackageAction` accepts on the wire.
+pub const PACKAGE_ACTION_VALUES: &[&str] = &["ALLOW", "DENY"];
 
 
 /// The values `PatchCreationPolicy` accepts on the wire.
@@ -307,6 +411,10 @@ pub const PATCH_CREATION_POLICY_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 /// The values `PatchFormat` accepts on the wire.
 pub const PATCH_FORMAT_VALUES: &[&str] = &["GIT_BINARY_DIFF", "GIT_DIFF", "GIT_MAILBOX_PATCH"];
+
+
+/// The values `PolicyEnforcementMode` accepts on the wire.
+pub const POLICY_ENFORCEMENT_MODE_VALUES: &[&str] = &["AUDIT", "ENFORCE"];
 
 
 /// The values `ScanFailureStage` accepts on the wire.
@@ -319,6 +427,10 @@ pub const SCAN_ORIGIN_VALUES: &[&str] = &["MANUAL", "SCHEDULED"];
 
 /// The values `ScanStatus` accepts on the wire.
 pub const SCAN_STATUS_VALUES: &[&str] = &["BUILDING", "FAILED", "SCANNING", "SUBMITTED", "SUCCEEDED", "WAITING_FOR_BUILD", "WAITING_FOR_SCAN"];
+
+
+/// The values `Signal` accepts on the wire.
+pub const SIGNAL_VALUES: &[&str] = &["INSPECTOR_SEVERITY", "KEV", "MALICIOUS", "PACKAGE_IDENTITY"];
 
 
 /// The values `SignalAccessLevel` accepts on the wire.
@@ -353,11 +465,27 @@ pub const SIGNAL_STRENGTH_VALUES: &[&str] = &["MODERATE", "NONE", "STRONG", "WEA
 pub const SIGNAL_TARGET_VALUE_VALUES: &[&str] = &["HIGH", "LOW", "MEDIUM"];
 
 
+/// The values `SupplyChainPolicyType` accepts on the wire.
+pub const SUPPLY_CHAIN_POLICY_TYPE_VALUES: &[&str] = &["CUSTOMER_MANAGED", "SERVICE_MANAGED"];
+
+
 /// The values `ValidationConfidenceTier` accepts on the wire.
 pub const VALIDATION_CONFIDENCE_TIER_VALUES: &[&str] = &["BUILD_PROVEN", "RUNTIME_PROVEN", "SOURCE_READ", "STATIC_PROVEN"];
 
 
+/// The values `ValidationProofResultChange` accepts on the wire.
+pub const VALIDATION_PROOF_RESULT_CHANGE_VALUES: &[&str] = &["CREATED", "DELETED", "MODIFIED", "UNCHANGED"];
+
+
 /// The values `ValidationTerminalStatus` accepts on the wire.
 pub const VALIDATION_TERMINAL_STATUS_VALUES: &[&str] = &["COMPLETED", "FAILED", "NO_SOURCE_AVAILABLE", "PARTIAL"];
+
+
+/// The values `VulnerabilityAnalysisState` accepts on the wire.
+pub const VULNERABILITY_ANALYSIS_STATE_VALUES: &[&str] = &["EXPLOITABLE", "FALSE_POSITIVE", "IN_TRIAGE", "NOT_AFFECTED", "RESOLVED", "RESOLVED_WITH_PEDIGREE"];
+
+
+/// The values `VulnerabilitySeverity` accepts on the wire.
+pub const VULNERABILITY_SEVERITY_VALUES: &[&str] = &["CRITICAL", "HIGH", "INFO", "LOW", "MEDIUM", "NONE", "UNKNOWN"];
 
 

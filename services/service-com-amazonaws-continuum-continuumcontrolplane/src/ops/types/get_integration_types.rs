@@ -27,5 +27,7 @@ pub struct GetIntegrationOutput {
     pub provider_details: ProviderDetails,
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
+    pub kms_key_id: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

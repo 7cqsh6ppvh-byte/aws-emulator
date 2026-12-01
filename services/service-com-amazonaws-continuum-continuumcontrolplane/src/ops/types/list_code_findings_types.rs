@@ -50,5 +50,6 @@ pub struct FindingSummary {
     pub severity: String,
     pub category: Option<String>,
     pub file_path: Option<String>,
+    pub not_pursued_reason: Option<String>,
 }
 

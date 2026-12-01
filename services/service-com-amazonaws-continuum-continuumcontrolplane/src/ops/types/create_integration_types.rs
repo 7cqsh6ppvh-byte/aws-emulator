@@ -17,6 +17,8 @@ pub struct CreateIntegrationInput {
     pub client_token: Option<String>,
     pub name: String,
     pub provider_configuration: ProviderConfiguration,
+    pub kms_key_id: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.continuum#ProviderConfiguration")]
@@ -66,5 +68,7 @@ pub struct CreateIntegrationOutput {
     pub integration_id: String,
     pub integration_arn: String,
     pub created_at: ::aws_smithy_types::DateTime,
+    pub kms_key_id: Option<String>,
+    pub tags: Option<std::collections::HashMap<String, String>>,
 }
 

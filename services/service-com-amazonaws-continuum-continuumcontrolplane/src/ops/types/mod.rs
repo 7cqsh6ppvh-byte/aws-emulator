@@ -20,9 +20,14 @@ pub mod create_code_scan_types;
 pub mod create_collector_types;
 pub mod create_environment_types;
 pub mod create_integration_types;
+pub mod create_package_decision_types;
+pub mod create_supply_chain_policy_exception_types;
+pub mod create_supply_chain_policy_types;
 pub mod delete_collector_types;
 pub mod delete_environment_types;
 pub mod delete_integration_types;
+pub mod delete_supply_chain_policy_exception_types;
+pub mod delete_supply_chain_policy_types;
 pub mod disassociate_collector_types;
 pub mod get_code_finding_types;
 pub mod get_code_issue_artifact_types;
@@ -32,7 +37,12 @@ pub mod get_collector_data_access_authorization_types;
 pub mod get_collector_types;
 pub mod get_environment_types;
 pub mod get_integration_types;
+pub mod get_package_decision_types;
 pub mod get_resource_policy_types;
+pub mod get_supply_chain_managed_policy_types;
+pub mod get_supply_chain_policy_exception_types;
+pub mod get_supply_chain_policy_types;
+pub mod get_vulnerability_types;
 pub mod list_associated_collectors_types;
 pub mod list_associated_environments_types;
 pub mod list_code_findings_types;
@@ -40,14 +50,23 @@ pub mod list_code_issue_artifacts_types;
 pub mod list_code_issues_types;
 pub mod list_code_scans_types;
 pub mod list_collectors_types;
+pub mod list_decision_evidence_types;
 pub mod list_environments_types;
 pub mod list_integrations_types;
+pub mod list_package_decisions_types;
+pub mod list_supply_chain_policies_types;
+pub mod list_supply_chain_policy_exceptions_types;
+pub mod list_tags_for_resource_types;
 pub mod put_resource_policy_types;
 pub mod shared_types;
 pub mod start_integration_authorization_types;
+pub mod tag_resource_types;
+pub mod untag_resource_types;
 pub mod update_collector_types;
 pub mod update_environment_types;
 pub mod update_integration_types;
+pub mod update_supply_chain_policy_exception_types;
+pub mod update_supply_chain_policy_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_collector_types::*;
@@ -62,11 +81,21 @@ pub use create_environment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_package_decision_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_supply_chain_policy_exception_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_supply_chain_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_collector_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_environment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_integration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_supply_chain_policy_exception_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_supply_chain_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_collector_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -86,7 +115,17 @@ pub use get_environment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_package_decision_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_resource_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_supply_chain_managed_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_supply_chain_policy_exception_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_supply_chain_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_vulnerability_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_associated_collectors_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -102,9 +141,19 @@ pub use list_code_scans_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_collectors_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_decision_evidence_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_environments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_integrations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_package_decisions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_supply_chain_policies_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_supply_chain_policy_exceptions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -112,9 +161,17 @@ pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_integration_authorization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use tag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use untag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_collector_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_environment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_integration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_supply_chain_policy_exception_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_supply_chain_policy_types::*;
 

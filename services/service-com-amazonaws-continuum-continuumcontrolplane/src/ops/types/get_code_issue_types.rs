@@ -49,5 +49,6 @@ pub struct IssuePatchDelivery {
     pub succeeded_count: i32,
     pub failed_count: i32,
     pub failure_reasons: Option<Vec<String>>,
+    pub skipped_reasons: Option<Vec<String>>,
 }
 

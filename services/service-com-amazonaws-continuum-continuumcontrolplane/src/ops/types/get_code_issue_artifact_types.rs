@@ -82,18 +82,23 @@ pub struct ValidationExecutedProof {
     pub code: ValidationProofCode,
     pub output: Option<ValidationProofOutput>,
     pub observed_effect: Option<String>,
+    pub setting: Option<ValidationProofSetting>,
+    pub result_materials: Option<Vec<ValidationProofResultMaterial>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#ValidationProofCode")]
 #[derive(Debug, Clone, Default)]
 pub struct ValidationProofCode {
     pub proof_code: Vec<ValidationProofMaterial>,
+    pub command: Option<String>,
+    pub working_directory: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#ValidationProofMaterial")]
 #[derive(Debug, Clone, Default)]
 pub struct ValidationProofMaterial {
     pub content: String,
+    pub path: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#ValidationProofOutput")]
@@ -102,11 +107,40 @@ pub struct ValidationProofOutput {
     pub console_output: String,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ValidationProofSetting")]
+#[derive(Debug, Clone, Default)]
+pub struct ValidationProofSetting {
+    pub test_boundary: String,
+    pub conditions: Vec<String>,
+    pub substitutions: Vec<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ValidationProofResultMaterial")]
+#[derive(Debug, Clone, Default)]
+pub struct ValidationProofResultMaterial {
+    pub path: String,
+    pub change: String,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#ValidationSourceAnalysis")]
 #[derive(Debug, Clone, Default)]
 pub struct ValidationSourceAnalysis {
     pub summary: String,
     pub inferred_effect: Option<String>,
+    pub diagram: Option<String>,
+    pub references: Option<Vec<ValidationSourceReference>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#ValidationSourceReference")]
+#[derive(Debug, Clone, Default)]
+pub struct ValidationSourceReference {
+    pub node_id: String,
+    pub path: String,
+    pub start_line: i32,
+    pub end_line: Option<i32>,
+    pub excerpt: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#PerFindingResult")]
@@ -267,6 +301,7 @@ pub struct PatchDelivery {
     pub status: String,
     pub target: Option<DestinationTarget>,
     pub updated_at: ::aws_smithy_types::DateTime,
+    pub change_request: Option<DeliveredChangeRequest>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.continuum#DestinationTarget")]
@@ -275,6 +310,7 @@ pub struct PatchDelivery {
 pub enum DestinationTarget {
     S3(S3Target),
     Github(GitHubTarget),
+    Gitlab(GitLabTarget),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.continuum#S3Target")]
@@ -292,5 +328,23 @@ pub struct GitHubTarget {
     pub repository: String,
     pub pull_request_number: Option<i64>,
     pub head_sha: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#GitLabTarget")]
+#[derive(Debug, Clone, Default)]
+pub struct GitLabTarget {
+    pub project_path: String,
+    pub merge_request_number: Option<i64>,
+    pub merge_request_uri: Option<String>,
+    pub head_sha: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.continuum#DeliveredChangeRequest")]
+#[derive(Debug, Clone)]
+pub struct DeliveredChangeRequest {
+    pub state: String,
+    pub merged_at: Option<::aws_smithy_types::DateTime>,
+    pub closed_at: Option<::aws_smithy_types::DateTime>,
+    pub checked_at: ::aws_smithy_types::DateTime,
 }
 

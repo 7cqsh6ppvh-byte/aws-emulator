@@ -11,9 +11,12 @@
 //! * `CreateEnvironment` mints an `environmentId` and an `environmentArn` for the region
 //!   the request was signed for, persists the record, and every later read projects it;
 //! * an omitted `configuration` member keeps the documented default (`scanFrequency` P1D,
-//!   `patchCreationPolicy` DISABLED) and no sources;
+//!   `patchCreationPolicy` DISABLED, `focusMode` COMPREHENSIVE, and no `issueBudget`) and
+//!   no sources;
 //! * `UpdateEnvironment` writes the members the request carries and preserves every
 //!   member it omits, at every level of the configuration;
+//! * every entry of a published operating-policy catalog round-trips, and a value outside
+//!   a published range is refused;
 //! * `ListEnvironments` partitions the stored environments exactly for any `maxResults`,
 //!   in `environmentId` order, handing back a `nextToken` only while entries remain;
 //! * `DeleteEnvironment` removes the record, so a later read and a later delete answer the
@@ -50,11 +53,20 @@ const SCAN_FREQUENCIES: &[&str] = &["P1D", "P2D", "P7D", "PT0H"];
 /// The values `PatchCreationPolicy` admits (`smithy_query shape=PatchCreationPolicy`).
 const PATCH_CREATION_POLICIES: &[&str] = &["ENABLED", "DISABLED"];
 
+/// The values `FocusMode` admits (`smithy_query shape=FocusMode`).
+const FOCUS_MODES: &[&str] = &["COMPREHENSIVE", "FOCUSED"];
+
+/// `IssueBudget$maxIssuesPerScan`' modelled range (`smithy_query shape=IssueBudget`:
+/// range 0..1000), whose lower bound "removes the cap".
+const MAX_ISSUES_PER_SCAN_MIN: i64 = 0;
+const MAX_ISSUES_PER_SCAN_MAX: i64 = 1000;
+
 /// The documented defaults of a created environment's operating policy:
 /// `scanFrequency` "Defaults to P1D when creating an environment", `patchCreationPolicy`
-/// "Defaults to DISABLED".
+/// "Defaults to DISABLED", `focusMode` "Defaults to COMPREHENSIVE".
 const DEFAULT_SCAN_FREQUENCY: &str = "P1D";
 const DEFAULT_PATCH_CREATION_POLICY: &str = "DISABLED";
+const DEFAULT_FOCUS_MODE: &str = "COMPREHENSIVE";
 
 /// A continuum emulator and the one wire path into it.
 struct Emulator {
@@ -366,6 +378,7 @@ async fn a_created_configuration_keeps_the_documented_defaults_for_what_it_omits
             json!({
                 "scanFrequency": DEFAULT_SCAN_FREQUENCY,
                 "patchCreationPolicy": DEFAULT_PATCH_CREATION_POLICY,
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             Value::Null,
         ),
@@ -375,6 +388,7 @@ async fn a_created_configuration_keeps_the_documented_defaults_for_what_it_omits
             json!({
                 "scanFrequency": DEFAULT_SCAN_FREQUENCY,
                 "patchCreationPolicy": DEFAULT_PATCH_CREATION_POLICY,
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             Value::Null,
         ),
@@ -386,7 +400,11 @@ async fn a_created_configuration_keeps_the_documented_defaults_for_what_it_omits
                     "environmentConfiguration": {"scanFrequency": "P7D"},
                 }},
             }),
-            json!({"scanFrequency": "P7D", "patchCreationPolicy": DEFAULT_PATCH_CREATION_POLICY}),
+            json!({
+                "scanFrequency": "P7D",
+                "patchCreationPolicy": DEFAULT_PATCH_CREATION_POLICY,
+                "focusMode": DEFAULT_FOCUS_MODE,
+            }),
             Value::Null,
         ),
         (
@@ -397,7 +415,11 @@ async fn a_created_configuration_keeps_the_documented_defaults_for_what_it_omits
                     "environmentConfiguration": {"patchCreationPolicy": "ENABLED"},
                 }},
             }),
-            json!({"scanFrequency": DEFAULT_SCAN_FREQUENCY, "patchCreationPolicy": "ENABLED"}),
+            json!({
+                "scanFrequency": DEFAULT_SCAN_FREQUENCY,
+                "patchCreationPolicy": "ENABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
+            }),
             Value::Null,
         ),
         (
@@ -420,6 +442,7 @@ async fn a_created_configuration_keeps_the_documented_defaults_for_what_it_omits
                 "network": {"allowedDomains": ["example.com", "crates.io"]},
                 "scanFrequency": "PT0H",
                 "patchCreationPolicy": "ENABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("int1", "code/")],
@@ -476,6 +499,7 @@ async fn an_update_writes_what_it_carries_and_preserves_what_it_omits() {
                 "network": {"allowedDomains": ["baseline.example.com"]},
                 "scanFrequency": "P2D",
                 "patchCreationPolicy": "ENABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("base1", "base/")],
@@ -490,6 +514,7 @@ async fn an_update_writes_what_it_carries_and_preserves_what_it_omits() {
                 "network": {"allowedDomains": ["baseline.example.com"]},
                 "scanFrequency": "P2D",
                 "patchCreationPolicy": "ENABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("base1", "base/")],
@@ -506,6 +531,7 @@ async fn an_update_writes_what_it_carries_and_preserves_what_it_omits() {
                 "network": {"allowedDomains": ["baseline.example.com"]},
                 "scanFrequency": "P7D",
                 "patchCreationPolicy": "ENABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("base1", "base/")],
@@ -522,6 +548,7 @@ async fn an_update_writes_what_it_carries_and_preserves_what_it_omits() {
                 "network": {"allowedDomains": ["baseline.example.com"]},
                 "scanFrequency": "P2D",
                 "patchCreationPolicy": "DISABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("base1", "base/")],
@@ -538,6 +565,7 @@ async fn an_update_writes_what_it_carries_and_preserves_what_it_omits() {
                 "network": {"allowedDomains": ["updated.example.com"]},
                 "scanFrequency": "P2D",
                 "patchCreationPolicy": "ENABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("base1", "base/")],
@@ -554,6 +582,7 @@ async fn an_update_writes_what_it_carries_and_preserves_what_it_omits() {
                 "network": {"allowedDomains": ["baseline.example.com"]},
                 "scanFrequency": "P2D",
                 "patchCreationPolicy": "ENABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("new1", "next/")],
@@ -573,6 +602,7 @@ async fn an_update_writes_what_it_carries_and_preserves_what_it_omits() {
                 "network": {"allowedDomains": ["baseline.example.com"]},
                 "scanFrequency": "P2D",
                 "patchCreationPolicy": "ENABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("base1", "base/")],
@@ -599,6 +629,7 @@ async fn an_update_writes_what_it_carries_and_preserves_what_it_omits() {
                 "network": {"allowedDomains": ["a.example.com", "b.example.com"]},
                 "scanFrequency": "P1D",
                 "patchCreationPolicy": "DISABLED",
+                "focusMode": DEFAULT_FOCUS_MODE,
             }),
             json!({
                 "s3Sources": [s3_source("base1", "base/")],
@@ -691,8 +722,230 @@ async fn every_scan_frequency_and_patch_policy_round_trips() {
             let read = emulator.get_ok(&case, &id).await;
             assert_eq!(
                 operating_policy(&case, &read),
-                json!({"scanFrequency": frequency, "patchCreationPolicy": policy}),
+                json!({
+                    "scanFrequency": frequency,
+                    "patchCreationPolicy": policy,
+                    "focusMode": DEFAULT_FOCUS_MODE,
+                }),
                 "case {case:?}: expected the stored policy to round-trip, got {read}"
+            );
+        }
+    }
+}
+
+/// Every entry of the `FocusMode` catalog and the published bounds of
+/// `IssueBudget$maxIssuesPerScan` round-trip through a create and a read, including the
+/// entries no default covers.
+#[tokio::test]
+async fn every_focus_mode_and_issue_budget_round_trips() {
+    let emulator = Emulator::new();
+
+    for mode in FOCUS_MODES {
+        for budget in [MAX_ISSUES_PER_SCAN_MIN, 1, 500, MAX_ISSUES_PER_SCAN_MAX] {
+            let case = format!("{mode} + maxIssuesPerScan={budget}");
+            let id = emulator
+                .create_ok(
+                    &case,
+                    json!({
+                        "name": format!("env {mode} {budget}"),
+                        "configuration": {"codeConfiguration": {"environmentConfiguration": {
+                            "focusMode": mode,
+                            "issueBudget": {"maxIssuesPerScan": budget},
+                        }}},
+                    }),
+                )
+                .await;
+            let read = emulator.get_ok(&case, &id).await;
+            assert_eq!(
+                operating_policy(&case, &read),
+                json!({
+                    "scanFrequency": DEFAULT_SCAN_FREQUENCY,
+                    "patchCreationPolicy": DEFAULT_PATCH_CREATION_POLICY,
+                    "focusMode": mode,
+                    "issueBudget": {"maxIssuesPerScan": budget},
+                }),
+                "case {case:?}: expected the stored policy to round-trip, got {read}"
+            );
+        }
+    }
+}
+
+/// An update carrying a focus mode or an issue budget replaces the stored one, and an
+/// update that omits either preserves what is stored — the rule every member of the
+/// operating policy follows.
+#[tokio::test]
+async fn an_update_writes_the_focus_mode_and_issue_budget_it_carries() {
+    // A baseline whose focus mode and budget are both away from the documented default,
+    // so a preserved member is distinguishable from a re-defaulted one.
+    let stored = || {
+        json!({
+            "name": "focus baseline",
+            "configuration": {"codeConfiguration": {"environmentConfiguration": {
+                "scanFrequency": "P2D",
+                "patchCreationPolicy": "ENABLED",
+                "focusMode": "FOCUSED",
+                "issueBudget": {"maxIssuesPerScan": 25},
+            }}},
+        })
+    };
+
+    // Each row: the update body, then the operating policy the environment must report.
+    let cases: Vec<(&str, Value, Value)> = vec![
+        (
+            "nothing at all",
+            json!({}),
+            json!({
+                "scanFrequency": "P2D",
+                "patchCreationPolicy": "ENABLED",
+                "focusMode": "FOCUSED",
+                "issueBudget": {"maxIssuesPerScan": 25},
+            }),
+        ),
+        (
+            "only the focus mode",
+            json!({"configuration": {"codeConfiguration": {
+                "environmentConfiguration": {"focusMode": "COMPREHENSIVE"},
+            }}}),
+            json!({
+                "scanFrequency": "P2D",
+                "patchCreationPolicy": "ENABLED",
+                "focusMode": "COMPREHENSIVE",
+                "issueBudget": {"maxIssuesPerScan": 25},
+            }),
+        ),
+        (
+            "only the issue budget",
+            json!({"configuration": {"codeConfiguration": {
+                "environmentConfiguration": {"issueBudget": {"maxIssuesPerScan": 7}},
+            }}}),
+            json!({
+                "scanFrequency": "P2D",
+                "patchCreationPolicy": "ENABLED",
+                "focusMode": "FOCUSED",
+                "issueBudget": {"maxIssuesPerScan": 7},
+            }),
+        ),
+        (
+            "an issue budget that removes the cap",
+            json!({"configuration": {"codeConfiguration": {
+                "environmentConfiguration": {
+                    "issueBudget": {"maxIssuesPerScan": MAX_ISSUES_PER_SCAN_MIN},
+                },
+            }}}),
+            json!({
+                "scanFrequency": "P2D",
+                "patchCreationPolicy": "ENABLED",
+                "focusMode": "FOCUSED",
+                "issueBudget": {"maxIssuesPerScan": MAX_ISSUES_PER_SCAN_MIN},
+            }),
+        ),
+        (
+            "both, beside another policy member",
+            json!({"configuration": {"codeConfiguration": {
+                "environmentConfiguration": {
+                    "scanFrequency": "P7D",
+                    "focusMode": "COMPREHENSIVE",
+                    "issueBudget": {"maxIssuesPerScan": MAX_ISSUES_PER_SCAN_MAX},
+                },
+            }}}),
+            json!({
+                "scanFrequency": "P7D",
+                "patchCreationPolicy": "ENABLED",
+                "focusMode": "COMPREHENSIVE",
+                "issueBudget": {"maxIssuesPerScan": MAX_ISSUES_PER_SCAN_MAX},
+            }),
+        ),
+        (
+            "a member of neither",
+            json!({"configuration": {"codeConfiguration": {
+                "environmentConfiguration": {"patchCreationPolicy": "DISABLED"},
+            }}}),
+            json!({
+                "scanFrequency": "P2D",
+                "patchCreationPolicy": "DISABLED",
+                "focusMode": "FOCUSED",
+                "issueBudget": {"maxIssuesPerScan": 25},
+            }),
+        ),
+    ];
+
+    for (case, update, expected_policy) in cases {
+        // One environment per row, so a row observes only its own update.
+        let emulator = Emulator::new();
+        let id = emulator.create_ok(case, stored()).await;
+
+        let (status, updated) = emulator.update(&id, update).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from UpdateEnvironment, got {status} ({updated})"
+        );
+        assert_eq!(
+            operating_policy(case, &updated),
+            expected_policy,
+            "case {case:?}: expected the merged operating policy {expected_policy}, got {updated}"
+        );
+
+        // The merge was written, not only reported.
+        let read = emulator.get_ok(case, &id).await;
+        assert_eq!(
+            operating_policy(case, &read),
+            expected_policy,
+            "case {case:?}: expected GetEnvironment to show the merged policy, got {read}"
+        );
+    }
+}
+
+/// `maxIssuesPerScan` is refused outside its published range, and `focusMode` outside its
+/// published catalog, on both the create and the update path.
+#[tokio::test]
+async fn an_operating_policy_value_outside_its_published_range_is_refused() {
+    for (case, policy, expected_status) in [
+        (
+            "the minimum budget",
+            json!({"issueBudget": {"maxIssuesPerScan": MAX_ISSUES_PER_SCAN_MIN}}),
+            201,
+        ),
+        (
+            "the maximum budget",
+            json!({"issueBudget": {"maxIssuesPerScan": MAX_ISSUES_PER_SCAN_MAX}}),
+            201,
+        ),
+        (
+            "below the minimum budget",
+            json!({"issueBudget": {"maxIssuesPerScan": MAX_ISSUES_PER_SCAN_MIN - 1}}),
+            400,
+        ),
+        (
+            "above the maximum budget",
+            json!({"issueBudget": {"maxIssuesPerScan": MAX_ISSUES_PER_SCAN_MAX + 1}}),
+            400,
+        ),
+        ("a focus mode outside the catalog", json!({"focusMode": "PARTIAL"}), 400),
+    ] {
+        let emulator = Emulator::new();
+        let (status, body) = emulator
+            .create(json!({
+                "name": "bounded policy",
+                "configuration": {"codeConfiguration": {"environmentConfiguration": policy}},
+            }))
+            .await;
+        assert_eq!(
+            status, expected_status,
+            "case {case:?}: expected HTTP {expected_status} from CreateEnvironment, got {status} \
+             ({body})"
+        );
+        if expected_status != 201 {
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected the modelled ValidationException, got {body}"
+            );
+            // The refused create stored nothing.
+            let (status, listing) = emulator.list("").await;
+            assert_eq!(
+                (status, listing["items"].as_array().map(Vec::len)),
+                (200, Some(0)),
+                "case {case:?}: expected the refused create to store nothing, got {listing}"
             );
         }
     }

@@ -17,8 +17,8 @@ mod environments;
 
 pub use environments::{
     environment_arn, environment_not_found, CodeConfig, Environment, EnvironmentConfig,
-    DEFAULT_PATCH_CREATION_POLICY, DEFAULT_SCAN_FREQUENCY, ENVIRONMENT_STATUS_ACTIVE,
-    MAX_ENVIRONMENTS,
+    DEFAULT_FOCUS_MODE, DEFAULT_PATCH_CREATION_POLICY, DEFAULT_SCAN_FREQUENCY,
+    ENVIRONMENT_STATUS_ACTIVE, MAX_ENVIRONMENTS,
 };
 
 use std::collections::BTreeMap;
