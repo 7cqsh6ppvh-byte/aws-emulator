@@ -192,6 +192,24 @@ impl RecipeType {
     pub fn served_by(self, operation: &str) -> bool {
         self.operation() == operation
     }
+
+    /// Which personalization input a call against a campaign deploying this recipe type
+    /// needs: "USER_PERSONALIZATION - userId required, itemId not used RELATED_ITEMS
+    /// - itemId required, userId not used" (`GetRecommendations` doc).
+    ///
+    /// The required input is a fact about the RECIPE TYPE, not about the campaign
+    /// record, so an operation that serves exactly one recipe type
+    /// ([`RecipeType::served_by`]) can ask for it without a campaign in hand and
+    /// [`Campaign::required_input`] is this answer for the type the campaign deploys —
+    /// stating the mapping once, in a `match` the compiler forces a new recipe type to
+    /// update.
+    pub fn required_input(self) -> RequiredInput {
+        match self {
+            Self::UserPersonalization | Self::PersonalizedRanking => RequiredInput::User,
+            Self::RelatedItems => RequiredInput::Item,
+            Self::PersonalizedActions => RequiredInput::User,
+        }
+    }
 }
 
 /// Which personalization input a resolved resource needs in the request.
@@ -234,6 +252,34 @@ impl RequiredInput {
     /// interaction dataset any more than by a score.
     pub fn personalizing_user(self, user_id: &str) -> &str {
         self.personalization(user_id, "")
+    }
+
+    /// The REQUEST MEMBER carrying the personalization input `self` names, or `None`
+    /// for a resource that needs neither.
+    pub fn member(self) -> Option<&'static str> {
+        match self {
+            Self::Nothing => None,
+            Self::User => Some("userId"),
+            Self::Item => Some("itemId"),
+        }
+    }
+
+    /// The request member a resource that needs `self` requires and the request did NOT
+    /// supply, out of its `userId` and `itemId` — `None` when the input is there, and
+    /// for a resource that needs neither.
+    ///
+    /// This is the whole "is the personalization input the resolved resource needs
+    /// supplied?" branch, stated once for every inference operation to ask: the input
+    /// the resource USES is [`RequiredInput::personalization`], and the member it comes
+    /// from is [`RequiredInput::member`], so neither the value nor the member name is
+    /// re-derived by a handler. Each argument is the request's member as the caller
+    /// already read it through this crate's one presence rule ([`present`]) — this
+    /// applies no normalization of its own, it reads an empty string as the member not
+    /// being supplied, because an empty string identifies no user and no item — and
+    /// each handler words its own refusal around the member this answers with.
+    pub fn missing_input(self, user_id: &str, item_id: &str) -> Option<&'static str> {
+        self.member()
+            .filter(|_| self.personalization(user_id, item_id).is_empty())
     }
 }
 
@@ -462,17 +508,10 @@ impl Campaign {
         now >= self.active_at
     }
 
-    /// Which personalization input a `GetRecommendations` call against this campaign
-    /// needs: "USER_PERSONALIZATION - userId required, itemId not used RELATED_ITEMS
-    /// - itemId required, userId not used" (`GetRecommendations` doc).
+    /// Which personalization input an inference call against this campaign needs: the
+    /// input the recipe type it deploys asks for ([`RecipeType::required_input`]).
     pub fn required_input(&self) -> RequiredInput {
-        match self.recipe_type {
-            RecipeType::UserPersonalization | RecipeType::PersonalizedRanking => {
-                RequiredInput::User
-            }
-            RecipeType::RelatedItems => RequiredInput::Item,
-            RecipeType::PersonalizedActions => RequiredInput::User,
-        }
+        self.recipe_type.required_input()
     }
 }
 

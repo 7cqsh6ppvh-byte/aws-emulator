@@ -31,7 +31,10 @@
 //!    another operation, so it is `InvalidInputException` (400) here.
 //! 3. **Check the personalization input the resolved resource needs** — "USER_PERSONALIZATION
 //!    - userId required, itemId not used RELATED_ITEMS - itemId required, userId not
-//!    used", and for a recommender the input its domain use case requires.
+//!    used", and for a recommender the input its domain use case requires. WHETHER that
+//!    input was supplied is the registry's one predicate
+//!    ([`crate::state::RequiredInput::missing_input`]), which every inference operation
+//!    asks and whose answer names the member this one's sentence reports.
 //! 4. **Read the catalog.** The resolved resource's stored catalog is what its solution
 //!    version was FITTED to; the INGESTION data plane holds what the same dataset group
 //!    has taken since — items put into its Items dataset, and the interactions its event
@@ -283,23 +286,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             registry::present(input.recommender_arn.as_deref()),
         )?;
 
-        // 3. The personalization input the resolved resource needs.
+        // 3. The personalization input the resolved resource needs, decided by the one
+        //    registry predicate for it ([`RequiredInput::missing_input`]): the member
+        //    the resolved resource requires and this request did not supply, named in
+        //    this operation's own sentence.
         let user_id = registry::present(input.user_id.as_deref()).unwrap_or_default();
         let item_id = registry::present(input.item_id.as_deref()).unwrap_or_default();
-        match resolved.required_input {
-            RequiredInput::User if user_id.is_empty() => {
-                return Err(invalid(format!(
-                    "userId is required to get recommendations from {}.",
-                    resolved.description
-                )))
-            }
-            RequiredInput::Item if item_id.is_empty() => {
-                return Err(invalid(format!(
-                    "itemId is required to get recommendations from {}.",
-                    resolved.description
-                )))
-            }
-            _ => {}
+        if let Some(member) = resolved.required_input.missing_input(user_id, item_id) {
+            return Err(invalid(format!(
+                "{member} is required to get recommendations from {}.",
+                resolved.description
+            )));
         }
 
         // 4. The catalog this call recommends from, and the interactions a filter clause

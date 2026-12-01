@@ -94,9 +94,7 @@ use super::types::*;
 
 use std::time::SystemTime;
 
-use crate::state::{
-    self as registry, scoring, Denied, Entity, InvalidArnWording, RecipeType, RequiredInput,
-};
+use crate::state::{self as registry, scoring, Denied, Entity, InvalidArnWording, RecipeType};
 
 /// How THIS operation words its refusal of a value that names no resource of the kind its
 /// member references: with the member's own resource kind, which is also the sentence a
@@ -249,11 +247,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //    campaign's recipe type asks for
         //    ([`crate::state::Campaign::required_input`]), so it is evaluated once that
         //    campaign is in hand and the refusal names it — exactly as the sibling
-        //    `GetRecommendations` reports the input ITS resolved resource needs.
+        //    `GetRecommendations` reports the input ITS resolved resource needs. WHETHER
+        //    that input was supplied is therefore asked of the registry's one predicate
+        //    ([`crate::state::RequiredInput::missing_input`]), which answers with the
+        //    member this sentence names: this handler does not re-state which member the
+        //    campaign it resolved requires, so a recipe type whose required input is not
+        //    the user cannot be served here without it. This operation models no item
+        //    input at all, so the item member is never supplied.
         let user_id = registry::present(input.user_id.as_deref()).unwrap_or_default();
-        if campaign.required_input() == RequiredInput::User && user_id.is_empty() {
+        if let Some(member) = campaign.required_input().missing_input(user_id, "") {
             return Err(invalid(format!(
-                "userId is required to get action recommendations from campaign {} ({}).",
+                "{member} is required to get action recommendations from campaign {} ({}).",
                 campaign.arn,
                 campaign.recipe_type.as_str()
             )));

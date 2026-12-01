@@ -242,12 +242,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         //    `userId` is a fact about the request too: this operation serves
         //    `PERSONALIZED_RANKING` campaigns only, so the personalization input it
-        //    needs never depends on what the ARN resolves to.
-        if input.user_id.is_empty() {
-            return Err(invalid(
-                "userId is required: it is the user the campaign provides a personalized ranking \
-                 for.",
-            ));
+        //    needs never depends on what the ARN resolves to — it is that recipe type's
+        //    required input ([`RecipeType::required_input`]), read through the one
+        //    predicate every inference operation asks whether the input it needs was
+        //    supplied ([`crate::state::RequiredInput::missing_input`]). The member is
+        //    read through this crate's presence rule first, like the sibling handlers
+        //    read theirs: `userId` is `@required` here, so the boundary has already
+        //    refused a request that leaves it out, but its modelled length starts at 0,
+        //    so an empty string still arrives and names no user. This operation models
+        //    no item input, so the item member is never supplied.
+        let user_id = registry::present(Some(input.user_id.as_str())).unwrap_or_default();
+        if let Some(member) = RecipeType::PersonalizedRanking
+            .required_input()
+            .missing_input(user_id, "")
+        {
+            return Err(invalid(format!(
+                "{member} is required: it is the user the campaign provides a personalized \
+                 ranking for."
+            )));
         }
         //    The remaining request-only `metadataColumns` rule is the map key, which a
         //    map breaking asks for no metadata at all: it leaves the bound above at the
