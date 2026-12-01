@@ -245,9 +245,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Which POSITION of this enumeration the request's `NextToken` names, by the one rule
         // every listing of this service that SERVES such a token shares
         // ([`crate::state::ResumedAt`]). This read refuses no token: a cursor it minted names the
-        // alarm the page resumes at, and a value it can read no cursor out of names a position it
-        // cannot locate, which is answered at the END of the listing — the only remainder that
-        // hands a walk no alarm it was already served.
+        // alarm the page resumes at, and a value it can read no cursor out of names no position of
+        // this enumeration at all, so there is nothing to resume from and it is DISREGARDED — the
+        // request is answered the page it would have been answered carrying no token, which is the
+        // FIRST page of the selection its other filters name.
         let start_at = crate::state::ResumedAt::of(input.next_token.as_deref());
 
         // One page size for every path below, so paging behaves the same whichever filter
