@@ -21,8 +21,9 @@
 //!    whether or not any span this service opens has elapsed.
 //! 2. Reporting follows the record: a class whose delete RETAINS it still reports it
 //!    under the status its deletion moved it to and still reports its tags, a
-//!    class whose delete DROPS it reports neither, and a refused write moves no tag
-//!    map either way.
+//!    class whose delete DROPS it reports neither — its own read refuses the id with
+//!    the refusal its family words an absence with — and a refused write moves no
+//!    tag map either way.
 //! 3. The refusal is scoped to the deleted record: every resource still live accepts
 //!    both writes and reports the result.
 
@@ -33,8 +34,7 @@ use crate::resource_tag_addition::tag_in;
 use crate::resource_tag_removal::{tag_map, tagged_resources, tags_of, untag_in, uri_label, Tagged};
 use service_com_amazonaws_guardduty_guarddutyapiservice::service::refusals::INVALID_RESOURCE_ARN_MESSAGE;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS,
-    THREAT_INTEL_SET_DELETED,
+    IP_SET_DELETED, TAGGED_SUB_RESOURCE_SEGMENTS, THREAT_INTEL_SET_DELETED,
 };
 
 /// The Region every request in this suite is signed for.
@@ -75,7 +75,8 @@ enum OwnRead {
     },
     /// The record is no longer one the detector holds, so its own read refuses with
     /// this HTTP status: the 400 of this service's classified rejection for the
-    /// detector, a filter and a publishing destination.
+    /// detector, a filter and a publishing destination, and the 404 of the modelled
+    /// not-found class for an entity set.
     Refused(u16),
 }
 
@@ -90,13 +91,13 @@ struct Class {
     own_read: OwnRead,
     /// Whether the tag REPORT still resolves it. The tagging seam reports the tags of
     /// a record the store retains, which is every class whose delete does not DROP
-    /// the record — so it is reported for the uploaded lists and the entity sets,
-    /// whose own reads report the deleted record too, and for nothing else.
+    /// the record — so it is reported for the uploaded lists, whose own reads report
+    /// the deleted record too, and for nothing else.
     tags_still_reported: bool,
 }
 
-/// Every class a tagging ARN names. A filter, a publishing destination and the
-/// detector itself leave nothing behind: their delete drops the record.
+/// Every class a tagging ARN names. A filter, a publishing destination, an entity
+/// set and the detector itself leave nothing behind: their delete drops the record.
 const CLASSES: [Class; 7] = [
     Class {
         case: "the detector itself",
@@ -131,22 +132,16 @@ const CLASSES: [Class; 7] = [
     Class {
         case: "a trusted entity set",
         segment: "trustedentityset",
-        // An entity set's removal is asynchronous, so its retained record reports
-        // the transitional status until the clock owes it the terminal one.
-        own_read: OwnRead::Reported {
-            accepted: ENTITY_SET_DELETE_PENDING,
-            terminal: ENTITY_SET_DELETED,
-        },
-        tags_still_reported: true,
+        // An entity set's delete COMPLETES the removal, so its record leaves the
+        // store with the call and its own read refuses the id afterwards.
+        own_read: OwnRead::Refused(404),
+        tags_still_reported: false,
     },
     Class {
         case: "a threat entity set",
         segment: "threatentityset",
-        own_read: OwnRead::Reported {
-            accepted: ENTITY_SET_DELETE_PENDING,
-            terminal: ENTITY_SET_DELETED,
-        },
-        tags_still_reported: true,
+        own_read: OwnRead::Refused(404),
+        tags_still_reported: false,
     },
     Class {
         case: "a publishing destination",
@@ -297,8 +292,9 @@ async fn refuses_every_write_on_a_deleted_sub_resource(settled: bool) {
 
         // Its own read: the families whose delete RETAINS a readable record report
         // the status their removal is in, and the classes whose delete DROPS the
-        // record refuse the id with this service's classified rejection — the
-        // detector, a filter and a publishing destination.
+        // record refuse the id with the refusal their own family words an absence
+        // with — this service's classified rejection for the detector, a filter and a
+        // publishing destination, the modelled not-found class for an entity set.
         let (status, body) = read(&router, resource).await;
         match &class.own_read {
             OwnRead::Reported { accepted, terminal } => {

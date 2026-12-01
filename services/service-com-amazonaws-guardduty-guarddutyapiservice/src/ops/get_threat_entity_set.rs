@@ -2,16 +2,12 @@
 
 //! @op GetThreatEntitySet
 //! IMPLEMENTED: reports the threat entity set `CreateThreatEntitySet` persisted in
-//! [`crate::state`], under the detector that owns it. A set whose delete has been
-//! served is still reported while its record is retained, carrying the status the
-//! deletion put it in ([`crate::state::ENTITY_SET_DELETE_PENDING`], then
-//! [`crate::state::ENTITY_SET_DELETED`] once the clock owes it); only an id the
-//! detector holds no record for at all is refused.
-//! An id outside the alphabet the
+//! [`crate::state`], under the detector that owns it. An id outside the alphabet the
 //! member is constrained to is refused with the constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no set is refused with the family's own absence sentence under the
-//! modelled client-error status. It is a REPORTING operation: the only
+//! that names no set — one no create minted, one minted under another detector and one
+//! a delete has already taken away — is refused with the family's own absence
+//! ([`crate::state::entity_set_not_found`]). It is a REPORTING operation: the only
 //! write it makes is materialising the status change the CLOCK already owed the set
 //! ([`crate::state::EntitySetRecord::settle`]), which was due at that instant whether or
 //! not anybody called, so a read never changes what a later reader sees.
@@ -92,6 +88,8 @@
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object.
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see
+//!   below): the class GuardDuty answers an entity-set id that resolves to no set with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -107,11 +105,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // here — hence the `GetThreatEntitySetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.guardduty#GetThreatEntitySet")]
+// `ResourceNotFoundException` is widened in through `extra_errors`: this SERVICE models
+// the shape (`httpError` 404, members `message` and `type`), and it is the class
+// GuardDuty answers an entity-set id that resolves to no set with, while this
+// operation's own `errors` list names only the `BadRequestException` envelope.
+#[smithy_macros::operation_error(
+    "com.amazonaws.guardduty#GetThreatEntitySet",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum GetThreatEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
+    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -193,27 +199,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::detector_id_rejection(&input.detector_id),
             ));
         };
-        // A set whose delete this service has served is one the detector no longer
-        // HOLDS, but the record is RETAINED
-        // ([`crate::state::DELETED_ENTITY_SETS_RETAINED`]) so this read keeps
-        // answering on its id with the status the deletion put it in: the delete is
-        // asynchronous and `Status` is `@required` here, so
-        // `DELETE_PENDING` and then `DELETED` are what a client polling the removal
-        // observes.
+        // The record a delete took away is GONE from the store, so an id the
+        // detector holds no record for is one absence however it came to name no
+        // set: a value no create minted, one minted under another detector and one
+        // a delete has already removed.
         let Some(set) = detector
             .threat_entity_sets
             .get_mut(&input.threat_entity_set_id)
         else {
-            // An entity-set id this detector holds no record for — one no create
-            // minted, one minted under another detector, and one whose retained
-            // record the store no longer keeps — is one absence, reported the
-            // way BOTH entity-set families report it
-            // ([`crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`]): the client
-            // rejection this service answers every refused request with, with one
-            // fixed sentence that names neither the member nor the value.
-            return Err(crate::scaffolded::Scaffolded::invalid_input(
-                crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE,
-            ));
+            // The class a resource that does not resolve is refused with, carrying
+            // the one sentence BOTH entity-set families word it with
+            // ([`crate::state::entity_set_not_found`]) — which names neither the
+            // member nor the value — under that shape's own 404, so a client's
+            // not-found branch fires instead of its invalid-parameter one.
+            return Err(GetThreatEntitySetErrorModeled::ResourceNotFoundException(
+                crate::state::entity_set_not_found(),
+            )
+            .into());
         };
         set.settle(now);
 

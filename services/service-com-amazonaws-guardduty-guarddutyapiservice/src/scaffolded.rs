@@ -302,17 +302,18 @@ pub const DELEGATED_ADMINISTRATOR_NOT_ENABLED_MESSAGE: &str =
 pub const INTERNAL_SERVER_ERROR_EXCEPTION: &str = "InternalServerErrorException";
 
 /// The error CLASS GuardDuty names a request that addresses a resource the
-/// service does not hold, on the families whose own error list declares it.
+/// service does not hold.
 ///
 /// A modelled shape of this service (`httpError` 404, members `message` and
 /// `type` — `smithy_query(shape="ResourceNotFoundException")`), so an SDK
 /// resolves it from the `x-amzn-errortype` header and a caller's not-found branch
-/// fires. The operations that answer it are the ones that DECLARE it — the Malware
-/// Protection plans and the custom detection rules, each of which constructs its
-/// own modelled variant — and no other: an operation whose error list names only
-/// `BadRequestException` cannot answer a class the model does not permit it, so
-/// the families whose reads model just that one refuse an absence through
-/// [`Scaffolded::invalid_input`] instead.
+/// fires. It is the answer to an id that resolves to no resource, whether or not
+/// the operation's own `errors` list names the shape: an operation whose list
+/// omits it widens it into its error channel with `#[operation_error]`'s
+/// `extra_errors` and constructs the modelled variant, because what that list
+/// says is which envelope an SDK can unmarshal, not which resources the service
+/// holds. A refusal of an unacceptable INPUT is a different claim and keeps its
+/// own class ([`Scaffolded::invalid_input`]).
 pub const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 
 /// The sentence GuardDuty refuses an entity-set id the detector does not hold
@@ -320,14 +321,12 @@ pub const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 /// carried the id nor the value itself.
 ///
 /// It is the ENTITY-SET families' absence refusal — a trusted entity set and a
-/// threat entity set, read, updated or deleted — answered under
-/// [`Scaffolded::invalid_input`], since `BadRequestException` is the only client
-/// error either family's operations declare
-/// (`smithy_query(operation="GetThreatEntitySet")`). It is the same sentence
-/// whatever the FORM of the id and whoever minted it: a value no create ever
-/// minted, one minted under another detector and one whose deleted record the
-/// store no longer retains are the same absence. Shared by both families'
-/// operations so the two cannot drift.
+/// threat entity set, read, updated or deleted — carried by the modelled
+/// [`RESOURCE_NOT_FOUND_EXCEPTION`] shape ([`crate::state::entity_set_not_found`])
+/// under its own `httpError` 404. It is the same sentence whatever the FORM of the
+/// id and whoever minted it: a value no create ever minted, one minted under
+/// another detector and one a delete has already taken away are the same absence.
+/// Shared by both families' operations so the two cannot drift.
 pub const ENTITY_SET_NOT_FOUND_MESSAGE: &str = "The specified entity set does not exist.";
 
 /// `message` of a classified rejection, rendered with the `jsonName` the modeled

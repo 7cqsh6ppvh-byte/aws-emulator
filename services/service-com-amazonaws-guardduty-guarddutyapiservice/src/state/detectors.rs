@@ -918,29 +918,24 @@ impl Detector {
     /// seam that makes `CreateTrustedEntitySet` idempotent under a replayed
     /// `ClientToken`.
     ///
-    /// A set whose delete has been accepted ([`EntitySetRecord::is_deleting`])
-    /// resolves to nothing here, so a replayed create mints a new set rather than
-    /// answering with one the service is no longer keeping — the same rule
-    /// [`Self::ip_set_for_token`] follows for a deleted IPSet, whose retained
-    /// record it filters out too.
+    /// A set a delete has taken away is not in the map at all
+    /// ([`remove_entity_set`]), so a replayed create after a delete mints a new set
+    /// rather than answering with one the service is no longer keeping.
     pub fn trusted_entity_set_for_token(&self, token: &str) -> Option<&EntitySetRecord> {
         self.trusted_entity_sets
             .values()
-            .find(|set| set.client_token.as_deref() == Some(token) && !set.is_deleting())
+            .find(|set| set.client_token.as_deref() == Some(token))
     }
 
     /// The LIVE trusted entity set this detector holds, if any.
     ///
     /// "At any given time, you can have only one trusted entity set"
     /// (`smithy_query(query="doc",shape="CreateTrustedEntitySet")`) bounds the sets
-    /// GuardDuty is keeping, so a set whose delete has been accepted is not one of
-    /// them: `DeleteTrustedEntitySet` frees the detector's single slot the instant
-    /// it answers, even though its record is still RETAINED
-    /// ([`DELETED_ENTITY_SETS_RETAINED`]) for the family's own read to report.
+    /// GuardDuty is keeping, and `DeleteTrustedEntitySet` frees the detector's
+    /// single slot the instant it answers, because the record leaves the store with
+    /// that call.
     pub fn live_trusted_entity_set(&self) -> Option<&EntitySetRecord> {
-        self.trusted_entity_sets
-            .values()
-            .find(|set| !set.is_deleting())
+        self.trusted_entity_sets.values().next()
     }
 
     /// The ids of the LIVE trusted entity sets this detector holds, in
@@ -948,34 +943,31 @@ impl Detector {
     /// order is TOTAL — what makes a page token mean the same thing on the call
     /// that handed it back).
     ///
-    /// A set whose delete has been accepted is named by nothing: it is no longer
-    /// one of the detector's sets, so `ListTrustedEntitySets` stops naming it the
-    /// instant its delete is served, while its retained record stays readable on
-    /// its own id — being readable is not the same as being part of the collection
-    /// a list enumerates, which is the rule [`Self::live_ip_set_ids`] follows.
+    /// A set a delete has taken away is named by nothing: it is no longer one of
+    /// the detector's sets, so `ListTrustedEntitySets` stops naming it the instant
+    /// its delete is served.
     ///
     /// It reports a LIST and not the single [`Self::live_trusted_entity_set`]
     /// because the one-at-a-time rule bounds what a create may add, not what the
-    /// listing is: the answer is every live record the map holds.
+    /// listing is: the answer is every record the map holds.
     pub fn live_trusted_entity_set_ids(&self) -> Vec<String> {
         self.trusted_entity_sets
             .values()
-            .filter(|set| !set.is_deleting())
             .map(|set| set.id.clone())
             .collect()
     }
 
-    /// Accept the deletion of the trusted entity set `id` names.
+    /// Delete the trusted entity set `id` names, answering the record that was
+    /// taken away.
     ///
     /// `None` when this detector holds no such set at all, which is the absence its
-    /// delete refuses; `Some(true)` when this call is the one that accepted the
-    /// deletion — which is also when the detector's own `UpdatedAt` moves, because
-    /// that is the call that changed the sub-resources it holds — and `Some(false)`
-    /// when a delete had already been accepted for it. The shared entity-set
-    /// deletion ([`delete_entity_set`]) is what stamps the status and bounds the
-    /// records retained.
-    pub fn delete_trusted_entity_set(&mut self, id: &str, now: i64) -> Option<bool> {
-        delete_entity_set(&mut self.trusted_entity_sets, id, now)
+    /// delete refuses; `Some(record)` when this call removed it — which is also
+    /// when the detector's own `UpdatedAt` moves, because that is the call that
+    /// changed the sub-resources it holds. The shared entity-set removal
+    /// ([`remove_entity_set`]) is what takes the record out of the store, so the
+    /// two families cannot drift.
+    pub fn delete_trusted_entity_set(&mut self, id: &str) -> Option<EntitySetRecord> {
+        remove_entity_set(&mut self.trusted_entity_sets, id)
     }
 
     /// The threat entity set a create already minted for `token`, if any — the
@@ -986,13 +978,12 @@ impl Detector {
     /// create that carried it made, so one token replayed across the two
     /// entity-set creates never hands back the other one's id.
     ///
-    /// A set whose delete has been accepted ([`EntitySetRecord::is_deleting`])
-    /// resolves to nothing here — the same rule
-    /// [`Self::trusted_entity_set_for_token`] follows for a deleted trusted set.
+    /// A set a delete has taken away is not in the map at all — the same rule
+    /// [`Self::trusted_entity_set_for_token`] follows.
     pub fn threat_entity_set_for_token(&self, token: &str) -> Option<&EntitySetRecord> {
         self.threat_entity_sets
             .values()
-            .find(|set| set.client_token.as_deref() == Some(token) && !set.is_deleting())
+            .find(|set| set.client_token.as_deref() == Some(token))
     }
 
     /// The ids of the LIVE threat entity sets this detector holds, in
@@ -1000,41 +991,34 @@ impl Detector {
     /// order is TOTAL — what makes a page token mean the same thing on the call
     /// that handed it back).
     ///
-    /// A set whose delete has been accepted is named by nothing: it is no longer
-    /// one of the detector's sets, so `ListThreatEntitySets` stops naming it the
-    /// instant its delete is served, while its retained record stays readable on
-    /// its own id.
+    /// A set a delete has taken away is named by nothing: it is no longer one of
+    /// the detector's sets, so `ListThreatEntitySets` stops naming it the instant
+    /// its delete is served.
     pub fn live_threat_entity_set_ids(&self) -> Vec<String> {
         self.threat_entity_sets
             .values()
-            .filter(|set| !set.is_deleting())
             .map(|set| set.id.clone())
             .collect()
     }
 
     /// How many LIVE threat entity sets this detector holds.
     ///
-    /// This is the count [`THREAT_ENTITY_SETS_PER_DETECTOR`] bounds: a set whose
-    /// delete has been accepted is only reported, never used, so it occupies none
-    /// of the detector's slots — the same rule [`Self::live_ip_set_count`] follows
-    /// for a deleted IPSet's retained record.
+    /// This is the count [`THREAT_ENTITY_SETS_PER_DETECTOR`] bounds: a set a delete
+    /// has taken away occupies none of the detector's slots, because its record is
+    /// gone from the store.
     pub fn live_threat_entity_set_count(&self) -> usize {
-        self.threat_entity_sets
-            .values()
-            .filter(|set| !set.is_deleting())
-            .count()
+        self.threat_entity_sets.len()
     }
 
-    /// Accept the deletion of the threat entity set `id` names.
+    /// Delete the threat entity set `id` names, answering the record that was taken
+    /// away.
     ///
     /// `None` when this detector holds no such set at all, which is the absence its
-    /// delete refuses; `Some(true)` when this call is the one that accepted the
-    /// deletion — which is also when the detector's own `UpdatedAt` moves — and
-    /// `Some(false)` when a delete had already been accepted for it. The shared
-    /// entity-set deletion ([`delete_entity_set`]) is what stamps the status and
-    /// bounds the records retained.
-    pub fn delete_threat_entity_set(&mut self, id: &str, now: i64) -> Option<bool> {
-        delete_entity_set(&mut self.threat_entity_sets, id, now)
+    /// delete refuses; `Some(record)` when this call removed it — which is also
+    /// when the detector's own `UpdatedAt` moves. The shared entity-set removal
+    /// ([`remove_entity_set`]) is what takes the record out of the store.
+    pub fn delete_threat_entity_set(&mut self, id: &str) -> Option<EntitySetRecord> {
+        remove_entity_set(&mut self.threat_entity_sets, id)
     }
 
     /// The IPSet a create already minted for `token`, if any — the seam that makes

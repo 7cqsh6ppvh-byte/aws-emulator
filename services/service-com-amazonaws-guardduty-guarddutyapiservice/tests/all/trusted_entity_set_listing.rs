@@ -38,9 +38,10 @@ use crate::client_rejections::page_token_refusal;
 use crate::detector_lifecycle::{
     call, call_in, enabled_detector, error_code, new_router, Router, ABSENT_DETECTOR_ID,
 };
+use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
-    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING,
-    ENTITY_SET_INACTIVE, ENTITY_SET_TRANSITION_MILLIS, NEXT_TOKEN_MEMBER,
+    DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_INACTIVE, ENTITY_SET_TRANSITION_MILLIS,
+    NEXT_TOKEN_MEMBER,
 };
 
 /// The error class every client rejection on this service carries in the body's
@@ -320,11 +321,11 @@ async fn a_list_names_every_live_trusted_entity_set_in_order() {
     }
 }
 
-/// A set GuardDuty is no longer keeping drops out of the LIST, while its retained
-/// record keeps answering on its own id with the removal's own status — asserted over
-/// several create-delete cycles, each create differing from the last.
+/// A set GuardDuty is no longer keeping drops out of the LIST and stops resolving on
+/// its own id — asserted over several create-delete cycles, each create differing from
+/// the last.
 #[tokio::test]
-async fn a_deleted_trusted_entity_set_leaves_the_list_but_not_the_reader() {
+async fn a_deleted_trusted_entity_set_leaves_the_list_and_the_reader() {
     let router = new_router();
     let detector = enabled_detector(&router).await;
     let mut gone: Vec<String> = Vec::new();
@@ -352,9 +353,8 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_but_not_the_reader() {
         );
         gone.push(id);
 
-        // Leaving the LIST is not leaving the reader: every id a cycle deleted, this
-        // cycle's included, still reads back on its own id with the status its
-        // removal is in, and never a live one.
+        // Leaving the LIST is leaving the reader too: every id a cycle deleted, this
+        // cycle's included, resolves to nothing, so the read is refused as absent.
         for id in &gone {
             let (status, body) = call(
                 &router,
@@ -363,17 +363,7 @@ async fn a_deleted_trusted_entity_set_leaves_the_list_but_not_the_reader() {
                 None,
             )
             .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: a retained deleted record must still read back, got {status} \
-                 {body:?}"
-            );
-            let reported = body["status"].as_str().unwrap_or_default();
-            assert!(
-                reported == ENTITY_SET_DELETE_PENDING || reported == ENTITY_SET_DELETED,
-                "case {case:?}: expected {ENTITY_SET_DELETE_PENDING} or {ENTITY_SET_DELETED} on \
-                 the deleted {id}, got {reported:?} {body:?}"
-            );
+            assert_entity_set_absent(&case, status, &body, id);
         }
     }
 }

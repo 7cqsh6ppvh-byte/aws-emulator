@@ -243,7 +243,8 @@ enum DeletedSubResources {
 impl DeletedSubResources {
     /// Whether a record resolves under this rule, given whether its delete has
     /// been accepted ([`IpSetRecord::is_deleting`],
-    /// [`ThreatIntelSetRecord::is_deleting`]).
+    /// [`ThreatIntelSetRecord::is_deleting`]) — asked only of the uploaded lists,
+    /// the families that retain such a record at all.
     fn resolves(self, is_deleting: bool) -> bool {
         matches!(self, Self::Resolved) || !is_deleting
     }
@@ -279,9 +280,9 @@ macro_rules! tagged_resource_tags_of {
             return Some(& $($mutability)? detector.tags);
         };
         match sub_resource {
-            // A filter and a publishing destination carry no deleting status at
-            // all: their delete DROPS the record, so the id resolving at all is
-            // already the whole liveness check.
+            // A filter, an entity set and a publishing destination carry no
+            // deleting status at all: their delete DROPS the record, so the id
+            // resolving at all is already the whole liveness check.
             TaggedSubResource::Filter => detector
                 .filters
                 .$get(id)
@@ -299,12 +300,10 @@ macro_rules! tagged_resource_tags_of {
             TaggedSubResource::TrustedEntitySet => detector
                 .trusted_entity_sets
                 .$get(id)
-                .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
             TaggedSubResource::ThreatEntitySet => detector
                 .threat_entity_sets
                 .$get(id)
-                .filter(|s| deleted.resolves(s.is_deleting()))
                 .map(|s| & $($mutability)? s.tags),
             TaggedSubResource::PublishingDestination => detector
                 .publishing_destinations
@@ -321,10 +320,11 @@ impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
     /// Resolution is [`Self::tagged_resource_tags_mut`]'s — the same ARN form, the
     /// same scope check and the same records, because both expand the one
     /// resolution `tagged_resource_tags_of!` holds — except that this one keeps
-    /// resolving a sub-resource whose delete has been accepted
-    /// ([`DeletedSubResources::Resolved`]), because such a record is RETAINED to be
+    /// resolving an uploaded list whose delete has been accepted
+    /// ([`DeletedSubResources::Resolved`]), because that record is RETAINED to be
     /// reported and its own `Get` still reports it, so reporting its tags is
-    /// consistent while writing them is not. This one borrows the store immutably,
+    /// consistent while writing them is not. A family whose delete DROPS the record
+    /// resolves to nothing here either way. This one borrows the store immutably,
     /// so reporting tags cannot move anything a later caller reads.
     pub fn tagged_resource_tags(
         &self,

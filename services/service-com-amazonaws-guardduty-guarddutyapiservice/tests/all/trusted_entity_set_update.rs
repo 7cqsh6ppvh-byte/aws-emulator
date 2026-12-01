@@ -30,16 +30,14 @@
 //!    a `Location` that is not a valid Amazon S3 URL is refused with HTTP 400 under
 //!    the `InvalidInputException` class, naming the MEMBER, and writes nothing.
 //! 4. An id the store holds no record for is refused with the entity-set families'
-//!    absence refusal — HTTP 400 under the `InvalidInputException` class, with
+//!    absence refusal — the modelled `ResourceNotFoundException` under HTTP 404, with
 //!    one fixed sentence that names neither the member nor the caller's value — and
 //!    updates nothing. A trusted entity set being a sub-resource of a
 //!    REGIONAL detector, that covers an id only the Region that created it may
 //!    update (where the
 //!    detector is what the request fails to resolve, so the refusal is the detector
-//!    family's). A set whose own DELETE is already running is a different refusal:
-//!    the change collides with work in flight
-//!    (`state::OPERATION_IN_PROGRESS_MESSAGE`), so no update walks a deleted set
-//!    back into use.
+//!    family's). A set its own DELETE has already taken away is that same absence:
+//!    the removal is complete, so no update walks a deleted set back into use.
 //! 5. An update touches only the set its id names: another detector's trusted set
 //!    and the same detector's threat entity sets are untouched, and the detector's
 //!    own `UpdatedAt` does not move, because the set of sub-resources it holds is
@@ -55,14 +53,8 @@ use crate::entity_set_id_refusal_classes::assert_entity_set_id_constraint_violat
 use crate::set_delete_terminality::assert_entity_set_absent;
 use service_com_amazonaws_guardduty_guarddutyapiservice::state::{
     DETECTOR_ID_MEMBER, ENTITY_SET_ACTIVATING, ENTITY_SET_ACTIVE, ENTITY_SET_DEACTIVATING,
-    ENTITY_SET_DELETED, ENTITY_SET_DELETE_PENDING, ENTITY_SET_INACTIVE,
-    ENTITY_SET_TRANSITION_MILLIS, OPERATION_IN_PROGRESS_MESSAGE, TRUSTED_ENTITY_SET_ID_MEMBER,
+    ENTITY_SET_INACTIVE, ENTITY_SET_TRANSITION_MILLIS, TRUSTED_ENTITY_SET_ID_MEMBER,
 };
-
-/// The error class this service names a request it refuses because work it
-/// collides with is already running: its own server error shape, carried in the
-/// body's `__type` and its `type` member.
-const IN_PROGRESS_CLASS: &str = "InternalServerErrorException";
 
 /// The error class every client rejection on this service carries in the body's
 /// `__type` discriminator.
@@ -783,16 +775,14 @@ async fn an_unresolvable_id_is_refused_rather_than_answered() {
     );
 }
 
-/// A set whose own delete is already running is not a set an update may move: the
-/// record is there, so the refusal reports the COLLISION with that work rather than
-/// an absence, and the set keeps the status and the values the delete left it with.
-/// Asserted at both ends of the removal — while it is still pending and once the
-/// clock has settled it — so no update can walk a deleted set back into use.
+/// A set its own delete has taken away is not a set an update may move: the removal
+/// is complete, so the update is refused as the same absence an id no create ever
+/// minted earns, and nothing of the set comes back. Asserted on a handful of
+/// consecutive attempts, so the refusal is not a phase an update can wait out.
 #[tokio::test]
-async fn a_set_whose_delete_was_accepted_cannot_be_updated() {
+async fn a_set_whose_delete_was_served_cannot_be_updated() {
     // The rows differ along the update the refused call carries — a rename plus an
-    // activation, and a location-only write — and along how far the removal has got
-    // when it arrives.
+    // activation, and a location-only write.
     for (case, update) in [
         (
             "an update that renames and activates",
@@ -803,96 +793,38 @@ async fn a_set_whose_delete_was_accepted_cannot_be_updated() {
             json!({"location": "s3://guardduty-lists/revived.txt"}),
         ),
     ] {
-        for stage in [ENTITY_SET_DELETE_PENDING, ENTITY_SET_DELETED] {
-            let case = &format!("{case}, refused at {stage}");
-            let (router, detector_id) = detector().await;
-            let set_id = created(&router, &detector_id, case, base_create(false)).await;
-            let (status, body) = delete_set(&router, &detector_id, &set_id).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
-            );
-            // The stage this row refuses the update at: the pending removal is
-            // already there to be read, and the settled one is waited for on the
-            // CONDITION the read reports.
-            if stage == ENTITY_SET_DELETED {
-                let settled = read_until_status(&router, &detector_id, &set_id, stage, case).await;
-                assert!(
-                    settled.is_some(),
-                    "case {case:?}: a retained deleted record must settle on {stage}"
-                );
-            }
-            let before = status_of(&router, &detector_id, &set_id, case).await;
-            assert_eq!(
-                before, stage,
-                "case {case:?}: expected the removal to be at {stage}, got {before:?}"
-            );
-
-            let (status, body) = update_set(&router, &detector_id, &set_id, update.clone()).await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected 400, got {status} {body:?}"
-            );
-            let class = error_code(&body);
-            assert_eq!(
-                class, IN_PROGRESS_CLASS,
-                "case {case:?}: expected the {IN_PROGRESS_CLASS} class, got {class:?} {body:?}"
-            );
-            let message = body["message"].as_str().unwrap_or_default();
-            assert_eq!(
-                message, OPERATION_IN_PROGRESS_MESSAGE,
-                "case {case:?}: expected the in-progress sentence, got {message:?}"
-            );
-            assert!(
-                !message.contains(set_id.as_str()),
-                "case {case:?}: the refusal must not echo {set_id:?}, got {message:?}"
-            );
-
-            // The refused update revived nothing: the retained record still reports
-            // the removal's own status and the name the create stored, never the one
-            // the update asked for.
-            let got = read(&router, &detector_id, &set_id, case).await;
-            assert_eq!(
-                got["name"], "base_set-1",
-                "case {case:?}: a refused update must not touch the stored set, got {got:?}"
-            );
-            let after = got["status"].as_str().unwrap_or_default();
-            assert!(
-                after == ENTITY_SET_DELETE_PENDING || after == ENTITY_SET_DELETED,
-                "case {case:?}: the set must still be on its way out, so it is \
-                 {ENTITY_SET_DELETE_PENDING} or {ENTITY_SET_DELETED}, got {after:?}"
-            );
-        }
-    }
-}
-
-/// Read a set until it reports `want`, or until the deadline passes — the CONDITION
-/// ends the wait, never a fixed pause. Answers the read that saw it, or `None` once
-/// the service has stopped holding the record.
-async fn read_until_status(
-    router: &Router,
-    detector_id: &str,
-    set_id: &str,
-    want: &str,
-    case: &str,
-) -> Option<Value> {
-    // Generous on purpose: the wait ends on the condition, and this is only the
-    // deadline past which the emulator is considered broken.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    loop {
-        let (status, got) = get_set(router, detector_id, set_id).await;
-        if status != 200 {
-            return None;
-        }
-        if got["status"].as_str() == Some(want) {
-            return Some(got);
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "case {case:?}: {set_id} never reached {want}, last read {got:?}"
+        let (router, detector_id) = detector().await;
+        let set_id = created(&router, &detector_id, case, base_create(false)).await;
+        let (status, body) = delete_set(&router, &detector_id, &set_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the delete to answer 200, got {status} {body:?}"
         );
-        // Only the pause between attempts; the loop never ends on it.
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+        for attempt in 1..=3 {
+            let (status, body) = update_set(&router, &detector_id, &set_id, update.clone()).await;
+            assert_entity_set_absent(
+                &format!("{case}: update {attempt}"),
+                status,
+                &body,
+                &set_id,
+            );
+
+            // The refused update revived nothing: the read is refused too, so there
+            // is no set carrying the name or the location the update asked for.
+            let (status, body) = get_set(&router, &detector_id, &set_id).await;
+            assert_entity_set_absent(&format!("{case}: read {attempt}"), status, &body, &set_id);
+        }
+
+        // Nor did it put anything back into the collection: the detector's single
+        // trusted-entity-set slot is free, so a create is served and mints its own
+        // id.
+        let replacement = created(&router, &detector_id, case, base_create(false)).await;
+        assert_ne!(
+            replacement, set_id,
+            "case {case:?}: the create after the refused update must mint a new id, got \
+             {set_id} again"
+        );
     }
 }
 

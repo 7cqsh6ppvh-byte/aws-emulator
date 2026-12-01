@@ -7,9 +7,9 @@
 //! outside the alphabet the member is constrained to is refused with the
 //! constraint-violation template
 //! ([`crate::scaffolded::entity_set_id_constraint_rejection`]); an id of the right form
-//! that names no set at all is refused with the family's own absence sentence under
-//! the modelled client-error status, and one whose own delete is already running is
-//! refused as a collision with that work.
+//! that names no set at all — one no create minted, one minted under another detector
+//! and one a delete has already taken away — is refused with the family's own absence
+//! ([`crate::state::entity_set_not_found`]).
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -78,6 +78,8 @@
 //!
 //! * `BadRequestException` (HTTP 400) — A bad request exception object.
 //! * `InternalServerErrorException` (HTTP 500) — An internal server error exception object.
+//! * `ResourceNotFoundException` (HTTP 404) — widened in through `extra_errors` (see
+//!   below): the class GuardDuty answers an entity-set id that resolves to no set with.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -93,11 +95,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-guardduty-guarddutyapis
 // here — hence the `UpdateTrustedEntitySetError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.guardduty#UpdateTrustedEntitySet")]
+// `ResourceNotFoundException` is widened in through `extra_errors`: this SERVICE models
+// the shape (`httpError` 404, members `message` and `type`), and it is the class
+// GuardDuty answers an entity-set id that resolves to no set with, while this
+// operation's own `errors` list names only the `BadRequestException` envelope.
+#[smithy_macros::operation_error(
+    "com.amazonaws.guardduty#UpdateTrustedEntitySet",
+    extra_errors = ["ResourceNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum UpdateTrustedEntitySetErrorModeled {
     BadRequestException(BadRequestException),
     InternalServerErrorException(InternalServerErrorException),
+    ResourceNotFoundException(ResourceNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -216,29 +226,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.detector_id,
             )));
         };
-        // An id the detector holds no record for at all is one absence, reported
-        // the way BOTH entity-set families report it
-        // ([`crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE`]) rather than as a
-        // claim about the value's form or its owner.
+        // An id the detector holds no record for is one absence, reported the way
+        // BOTH entity-set families report it
+        // ([`crate::state::entity_set_not_found`]) rather than as a claim about the
+        // value's form or its owner — and a set a delete has already taken away is
+        // that same absence, because its record left the store with that call.
         let Some(set) = detector.trusted_entity_sets.get(&input.trusted_entity_set_id) else {
-            return Err(crate::scaffolded::Scaffolded::invalid_input(
-                crate::scaffolded::ENTITY_SET_NOT_FOUND_MESSAGE,
-            ));
+            return Err(
+                UpdateTrustedEntitySetErrorModeled::ResourceNotFoundException(
+                    crate::state::entity_set_not_found(),
+                )
+                .into(),
+            );
         };
-        // A set whose delete has already been accepted is a DIFFERENT refusal: the
-        // record is there and the account's own delete is still running on it, so
-        // the change collides with work already in flight rather than naming a set
-        // that is not there. The service answers that collision under its server
-        // error class with the status of a request it will not perform
-        // ([`crate::scaffolded::Scaffolded::in_progress`]), which is what lets a
-        // caller retry it rather than treat it as a permanent client error — the
-        // same rule the uploaded lists' updates follow, and what keeps an update
-        // from walking a `DELETED` record back into use.
-        if set.is_deleting() {
-            return Err(crate::scaffolded::Scaffolded::in_progress(
-                crate::state::OPERATION_IN_PROGRESS_MESSAGE,
-            ));
-        }
 
         // Whether this request changes the set at all is decided HERE, over the
         // stored record and still before the clock moves: an update that writes

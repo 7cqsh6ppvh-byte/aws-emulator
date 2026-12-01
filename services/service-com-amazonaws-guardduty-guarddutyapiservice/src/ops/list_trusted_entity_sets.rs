@@ -178,10 +178,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // entity set is owned by its detector, which is regional, so this endpoint names
         // only the entity sets the Region it serves holds.
         //
-        // A set a delete has been accepted for is no longer one of the detector's
-        // holdings ([`crate::state::delete_entity_set`]), so this stops naming it
-        // the instant that delete answers, even while its record is retained for
-        // the family's own read to report.
+        // A set a delete has taken away is no longer one of the detector's
+        // holdings ([`crate::state::remove_entity_set`]), so this stops naming it
+        // the instant that delete answers.
         let ids: Vec<String> = detector.live_trusted_entity_set_ids();
         // The list a page token is a position in: this report over this detector,
         // which is everything the ids above are selected by.

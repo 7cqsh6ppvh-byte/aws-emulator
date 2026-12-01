@@ -84,12 +84,25 @@ struct Row {
     body: Option<Value>,
 }
 
-/// The HTTP status every refusal in this suite carries: HTTP 400, the one client
-/// rejection every family of this service answers — for a sub-resource id the
-/// detector does not hold as much as for a `DetectorId` the store does not hold. The
-/// clock rule is the same whichever family is addressed, which is what this suite
+/// The HTTP status most refusals in this suite carry: HTTP 400, the client rejection
+/// this service answers an unacceptable request with — for a sub-resource id the
+/// detector does not hold as much as for a `DetectorId` the store does not hold.
+/// The clock rule is the same whichever family is addressed, which is what this suite
 /// asserts.
 const REFUSED_STATUS: u16 = 400;
+
+/// The status the ENTITY-SET families answer an id they hold no set for with: the
+/// modelled `ResourceNotFoundException`'s own `httpError`
+/// (`smithy_query(shape="ResourceNotFoundException")`), because a resource that does
+/// not resolve is not a claim that the request was unacceptable.
+const ABSENT_RESOURCE_STATUS: u16 = 404;
+
+/// The rows refused by an entity-set id the detector holds no set for, and so
+/// answered with [`ABSENT_RESOURCE_STATUS`] rather than [`REFUSED_STATUS`].
+const ABSENT_ENTITY_SET_ROWS: [&str; 2] = [
+    "delete trusted entity set, an id the detector does not hold",
+    "delete threat entity set, an id the detector does not hold",
+];
 
 /// Every detector-scoped mutation that acts on something the request NAMES, refused
 /// in each of the ways these handlers refuse one: a `DetectorId` the store does not
@@ -294,13 +307,20 @@ async fn refused_mutations_leave_the_clock_where_the_wall_clock_is() {
         let before_burst = detector_updated_at(&router, &detector_id, case).await;
         let wall_before = now_millis();
 
+        // What this row's refusal answers: every family refuses a request it will
+        // not perform, and the status is the one its own absence carries.
+        let expected_status = if ABSENT_ENTITY_SET_ROWS.contains(&row.case) {
+            ABSENT_RESOURCE_STATUS
+        } else {
+            REFUSED_STATUS
+        };
         for attempt in 0..REFUSALS_PER_BURST {
             let (status, refusal) =
                 call(&router, row.method, &refused_path, row.body.clone()).await;
             assert_eq!(
-                status, REFUSED_STATUS,
-                "case {case:?}: refused call {attempt} must answer {REFUSED_STATUS}, got {status} \
-                 {refusal:?}"
+                status, expected_status,
+                "case {case:?}: refused call {attempt} must answer {expected_status}, got \
+                 {status} {refusal:?}"
             );
         }
 
