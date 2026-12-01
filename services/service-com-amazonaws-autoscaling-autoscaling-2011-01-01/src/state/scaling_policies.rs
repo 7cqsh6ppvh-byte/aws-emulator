@@ -25,7 +25,10 @@
 //! the metric it tracks, so putting one materialises those alarms in the account's OWN
 //! CloudWatch store ([`sync_policy_alarms`]) and the policy reports back the alarms that
 //! store holds for it. Nothing here invents an alarm name a CloudWatch read would not
-//! resolve.
+//! resolve. The metric those alarms grade is the one the configuration states, in whichever
+//! form it states it — a predefined metric, a named customized metric, or a customized
+//! metric data query ([`WatchedMetric`]) — carried onto the alarms as that form rather than
+//! reduced to another.
 //!
 //! LOCKING. This service's own store is locked by the handler; CloudWatch's is taken here
 //! for the one pass that writes or removes the alarms and released when it ends, and
@@ -38,8 +41,8 @@ use std::time::SystemTime;
 use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
 
 use crate::ops::types::{
-    Alarm, CustomizedMetricSpecification, PredictiveScalingConfiguration, ScalingPolicy,
-    StepAdjustment, TargetTrackingConfiguration,
+    Alarm, CustomizedMetricSpecification, MetricDimension, PredictiveScalingConfiguration,
+    ScalingPolicy, StepAdjustment, TargetTrackingConfiguration, TargetTrackingMetricDataQuery,
 };
 
 // ---------------------------------------------------------------------------
@@ -758,6 +761,149 @@ fn tracked_series(
     })
 }
 
+/// What the alarms of a target-tracking policy GRADE: the metric its configuration states, in
+/// whichever of the forms the model lets it state one in.
+///
+/// "You must specify either a predefined metric or a customized metric"
+/// (`TargetTrackingConfiguration$PredefinedMetricSpecification`), and a customized metric is
+/// described either by naming one metric or as "the metrics to include in the target tracking
+/// scaling policy, as a metric data query. This can include both raw metric and metric math
+/// expressions" (`CustomizedMetricSpecification$Metrics`). A CloudWatch alarm is graded over
+/// either shape, so each form is carried onto the alarms AS that form: a policy whose metric is
+/// computed by an expression is driven by alarms that evaluate that expression, not by none.
+#[derive(Debug, Clone)]
+pub enum WatchedMetric {
+    /// ONE named series, graded by a statistic of it: what a predefined metric type is, and
+    /// what a customized specification naming a metric describes.
+    Series(TrackedSeries),
+    /// The metric data query array a customized specification states instead, graded on the
+    /// query of it that returns data.
+    Queries(Vec<cloudwatch::ops::types::MetricDataQuery>),
+}
+
+/// The metric the alarms of a policy carrying `configuration` grade, or `None` for a
+/// configuration that states none.
+fn watched_metric(
+    group_name: &str,
+    configuration: &TargetTrackingConfiguration,
+) -> Option<WatchedMetric> {
+    if let Some(series) = tracked_series(group_name, configuration) {
+        return Some(WatchedMetric::Series(series));
+    }
+    let queries = configuration
+        .customized_metric_specification
+        .as_ref()
+        .and_then(|customized| customized.metrics.as_deref())
+        .filter(|queries| !queries.is_empty())?;
+    Some(WatchedMetric::Queries(watched_queries(queries)))
+}
+
+/// A customized metric specification's `Metrics` array as the `MetricDataQuery` array
+/// CloudWatch grades an alarm over.
+///
+/// The two models state the same query — an `Id`, either the `Expression` to evaluate or the
+/// `MetricStat` to retrieve, a `Label`, the `Period` of the points it returns and the
+/// `ReturnData` switch that says which query is the result — so every member is carried across
+/// as it stands and nothing about the query is recomputed here.
+#[must_use]
+pub fn watched_queries(
+    queries: &[TargetTrackingMetricDataQuery],
+) -> Vec<cloudwatch::ops::types::MetricDataQuery> {
+    let queries: Vec<cloudwatch::ops::types::MetricDataQuery> = queries
+        .iter()
+        .map(|query| cloudwatch::ops::types::MetricDataQuery {
+            id: query.id.clone(),
+            expression: query.expression.clone(),
+            metric_stat: query.metric_stat.as_ref().map(|stat| {
+                cloudwatch::ops::types::MetricStat {
+                    metric: cloudwatch::ops::types::Metric {
+                        namespace: Some(stat.metric.namespace.clone()),
+                        metric_name: Some(stat.metric.metric_name.clone()),
+                        dimensions: Some(watched_dimensions(stat.metric.dimensions.as_deref())),
+                    },
+                    // "The period of the metric in seconds. The default value is 60."
+                    // (`TargetTrackingMetricStat$Period`), which is also the period a
+                    // policy's alarms grade at ([`ALARM_PERIOD_SECONDS`]).
+                    period: stat.period.unwrap_or(ALARM_PERIOD_SECONDS),
+                    stat: stat.stat.clone(),
+                    unit: stat.unit.clone(),
+                }
+            }),
+            label: query.label.clone(),
+            period: query.period,
+            return_data: query.return_data,
+            // A target-tracking specification states no account of its own, so every query
+            // reads the series of the account the policy lives in.
+            account_id: None,
+        })
+        .collect();
+    // Through CloudWatch's own rule for the query array a stored alarm carries, so an alarm
+    // this service mints reports the same shape as one `PutMetricAlarm` wrote.
+    cloudwatch::state::configured_queries(Some(&queries)).unwrap_or_default()
+}
+
+/// The dimensions one query's metric names, as CloudWatch's own.
+fn watched_dimensions(
+    dimensions: Option<&[MetricDimension]>,
+) -> Vec<cloudwatch::ops::types::Dimension> {
+    dimensions
+        .unwrap_or_default()
+        .iter()
+        .map(|dimension| cloudwatch::ops::types::Dimension {
+            name: dimension.name.clone(),
+            value: dimension.value.clone(),
+        })
+        .collect()
+}
+
+/// The members of a CloudWatch alarm that say WHICH metric it grades, as one watched metric
+/// fills them.
+///
+/// The forms fill DISJOINT members and an alarm carries one of them: "For each PutMetricAlarm
+/// operation, you must specify either MetricName, a Metrics array, or an EvaluationCriteria"
+/// (`PutMetricAlarmInput$Metrics`) — so an alarm over a query array leaves the single-metric
+/// members unset, and one over a single series carries no array.
+#[derive(Debug, Clone, Default)]
+struct WatchedAlarmMembers {
+    metric_name: Option<String>,
+    namespace: Option<String>,
+    statistic: Option<String>,
+    unit: Option<String>,
+    dimensions: Option<Vec<cloudwatch::ops::types::Dimension>>,
+    period: Option<i32>,
+    metrics: Option<Vec<cloudwatch::ops::types::MetricDataQuery>>,
+}
+
+impl WatchedAlarmMembers {
+    /// How `watched` fills them.
+    fn of(watched: &WatchedMetric) -> Self {
+        match watched {
+            WatchedMetric::Series(series) => Self {
+                metric_name: Some(series.metric_name.clone()),
+                namespace: Some(series.namespace.clone()),
+                statistic: Some(series.statistic.clone()),
+                unit: series.unit.clone(),
+                dimensions: Some(
+                    series
+                        .dimensions
+                        .iter()
+                        .map(|(name, value)| cloudwatch::ops::types::Dimension {
+                            name: name.clone(),
+                            value: value.clone(),
+                        })
+                        .collect(),
+                ),
+                period: Some(series.period),
+                metrics: None,
+            },
+            WatchedMetric::Queries(queries) => Self {
+                metrics: Some(queries.clone()),
+                ..Self::default()
+            },
+        }
+    }
+}
+
 /// The CloudWatch dimensions a `ResourceLabel` names.
 ///
 /// The label is "the final portion of the load balancer ARN and the final portion of the
@@ -816,10 +962,9 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
         .target_tracking_configuration
         .as_ref()
         .filter(|_| policy.policy_type == POLICY_TYPE_TARGET_TRACKING);
-    let series = configuration.and_then(|configuration| {
-        tracked_series(&key.auto_scaling_group_name, configuration)
-    });
-    let wanted: Vec<AlarmKind> = match (configuration, series.as_ref()) {
+    let watched = configuration
+        .and_then(|configuration| watched_metric(&key.auto_scaling_group_name, configuration));
+    let wanted: Vec<AlarmKind> = match (configuration, watched.as_ref()) {
         (Some(configuration), Some(_)) => wanted_alarm_kinds(configuration),
         _ => Vec::new(),
     };
@@ -839,9 +984,12 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
     }
 
     let mut minted = Vec::with_capacity(ALARMS_PER_TARGET_TRACKING_POLICY);
-    let (Some(configuration), Some(series)) = (configuration, series.as_ref()) else {
+    let (Some(configuration), Some(watched)) = (configuration, watched.as_ref()) else {
         return minted;
     };
+    // Which members of the alarm say what it grades, decided once for the pair: both alarms of
+    // a policy watch the same metric and differ only in how they compare it to its threshold.
+    let watched_members = WatchedAlarmMembers::of(watched);
     for kind in wanted {
         let name = policy_alarm_name(&key.auto_scaling_group_name, &policy.alarm_id, kind);
         let arn = cloudwatch::state::alarm_arn(&policy.region, &name);
@@ -904,21 +1052,13 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
             state_reason_data,
             state_updated_timestamp: state_updated,
             state_transitioned_timestamp: state_transitioned,
-            metric_name: Some(series.metric_name.clone()),
-            namespace: Some(series.namespace.clone()),
-            statistic: Some(series.statistic.clone()),
-            unit: series.unit.clone(),
-            dimensions: Some(
-                series
-                    .dimensions
-                    .iter()
-                    .map(|(name, value)| cloudwatch::ops::types::Dimension {
-                        name: name.clone(),
-                        value: value.clone(),
-                    })
-                    .collect(),
-            ),
-            period: Some(series.period),
+            metric_name: watched_members.metric_name.clone(),
+            namespace: watched_members.namespace.clone(),
+            statistic: watched_members.statistic.clone(),
+            unit: watched_members.unit.clone(),
+            dimensions: watched_members.dimensions.clone(),
+            period: watched_members.period,
+            metrics: watched_members.metrics.clone(),
             evaluation_periods: Some(kind.evaluation_periods()),
             threshold: Some(kind.threshold(configuration.target_value)),
             comparison_operator: Some(kind.comparison_operator().to_string()),
@@ -940,9 +1080,10 @@ pub fn sync_policy_alarms<Eng: Send + Sync + 'static>(
                 // A scaling alarm is created with no warm-up configuration, so it stands in
                 // no warm-up window and is graded from its first due evaluation.
                 warm_up_ends_secs: None,
-                // The alarm this write mints watches ONE metric, so it has no contributors
-                // at all: contributors are the entries of a query that returns a vector of
-                // series (`cloudwatch::state::StoredAlarmContributor`).
+                // The entries of the metric this alarm watches are what its OWN evaluation
+                // grades, so this write records none of them: the first evaluation that is due
+                // reads them out of the series the store holds, exactly as it does for an
+                // alarm `PutMetricAlarm` wrote (`cloudwatch::state::StoredAlarmContributor`).
                 contributors: Vec::new(),
                 // The state this write mints the alarm in is not one an evaluation decided
                 // over a window its missing-data treatment stood in for, so there is no
