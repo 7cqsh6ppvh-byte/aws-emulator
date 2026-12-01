@@ -9,12 +9,16 @@
 //! is narrower than the versions the catalog publishes an `ACTIVE` row for), on
 //! that source's own build line and naming a strictly newer release, plus the one
 //! cross-line move MSK offers, the crossing to the `.kraft` line at the final
-//! release it still offers in ZooKeeper mode. A ladder is published only OFF a
-//! version the service still offers, so a source the catalog publishes as
-//! deprecated is TERMINAL and carries an empty list, as is a source with nothing
-//! shipped above it on its line. The same ladder is what
-//! `UpdateClusterKafkaVersion` admits, so the matrix and the gate are one
-//! derivation seen twice — never one blanket list repeated under every source.
+//! release it still offers in ZooKeeper mode. A ladder is published off every
+//! version the catalog publishes, whatever status its rows carry: deprecating a
+//! version narrows what an upgrade may LAND on and never what it may start from,
+//! because the path off a deprecated version is how a cluster still running one is
+//! moved forward. A source is TERMINAL — an empty list — only when nothing shipped
+//! sits above it on its line, when its line carries no path at all, or when its
+//! release is below the oldest one the service publishes a path off. The same
+//! ladder is what `UpdateClusterKafkaVersion` admits, so the matrix and the gate
+//! are one derivation seen twice — never one blanket list repeated under every
+//! source.
 //!
 //! Asserted from the WIRE alone and over a TABLE whose rows differ along what the
 //! rule generalises over: the source's build line (ZooKeeper, the `.tiered`
@@ -140,11 +144,30 @@ async fn catalog(emulator: &Emulator) -> BTreeMap<String, Vec<String>> {
 }
 
 /// Whether the catalog still OFFERS `version`: whether it publishes any [`ACTIVE`]
-/// row for it, which is what makes a version an upgrade SOURCE.
+/// row for it, which is what makes a version an upgrade TARGET.
 fn offered(catalog: &BTreeMap<String, Vec<String>>, version: &str) -> bool {
     catalog
         .get(version)
         .is_some_and(|statuses| statuses.iter().any(|status| status == ACTIVE))
+}
+
+/// The oldest Apache Kafka MAJOR release Amazon MSK publishes an upgrade path
+/// OFF: a cluster on an older release has nowhere to go, the releases it would
+/// step through one at a time no longer being software the service installs.
+///
+/// Hand-written from the matrix MSK publishes, where the `1.x` release its catalog
+/// still lists carries an empty target list while every later deprecated release
+/// carries its line's ladder. Source: `GetCompatibleKafkaVersions` with no
+/// `ClusterArn` (`GET /v1/compatible-kafka-versions`).
+const OLDEST_UPGRADABLE_MAJOR: u32 = 2;
+
+/// Whether the service publishes an upgrade path off `version` at all: whether its
+/// release is at or above [`OLDEST_UPGRADABLE_MAJOR`]. The status the catalog
+/// publishes it under is no part of this question.
+fn publishes_a_path_off(version: &str) -> bool {
+    release(version)
+        .first()
+        .is_some_and(|major| *major >= OLDEST_UPGRADABLE_MAJOR)
 }
 
 /// The versions the service still SHIPS to a cluster — the software an in-place
@@ -225,7 +248,7 @@ fn implied_ladder(
     shipped: &BTreeSet<String>,
     source: &str,
 ) -> BTreeSet<String> {
-    if !offered(catalog, source) {
+    if !publishes_a_path_off(source) {
         return BTreeSet::new();
     }
     // The release the crossing to the KRaft line is offered at: the newest the
@@ -283,17 +306,24 @@ async fn every_published_row_carries_its_own_sources_ladder() {
     // ships, and including sources the rule was not derived from (`2.8.2.tiered`,
     // `3.6.0.1`, `3.7.x`).
     let expected: &[(&str, &[&str])] = &[
-        // The oldest release the catalog publishes, long deprecated: terminal,
-        // though the service ships much newer ZooKeeper-mode software.
+        // The oldest release the catalog publishes: below the oldest release the
+        // service publishes a path off, so terminal though the service ships much
+        // newer ZooKeeper-mode software.
         ("1.1.1", &[]),
         // The `.tiered` storage spelling of a deprecated release: on the
-        // ZooKeeper line, and terminal for the same reason.
-        ("2.8.2.tiered", &[]),
+        // ZooKeeper line, and carrying that line's whole shipped ladder, since the
+        // path off a deprecated version is what a cluster running it is moved on.
+        (
+            "2.8.2.tiered",
+            &["3.6.0", "3.7.x", "3.8.x", "3.9.x"],
+        ),
         // Still offered and still shipped: a ladder of the shipped ZooKeeper-mode
         // versions above it, which is every version the catalog publishes as
         // offered on that line above this release.
         ("3.6.0", &["3.7.x", "3.8.x", "3.9.x"]),
-        ("3.6.0.1", &[]),
+        // A deprecated four-component release of the same line, one patch above
+        // `3.6.0`: the same ladder less the release it sits above.
+        ("3.6.0.1", &["3.7.x", "3.8.x", "3.9.x"]),
         ("3.7.x", &["3.8.x", "3.9.x"]),
         // A KRaft source climbs its own line only; there is no way back to
         // ZooKeeper mode.
@@ -345,8 +375,9 @@ async fn every_published_row_carries_its_own_sources_ladder() {
 
 /// RULE: the ladder is per SOURCE, not one list the matrix repeats. Two sources on
 /// different build lines are offered disjoint sets, no source is its own target,
-/// no deprecated source is offered anything, and the matrix publishes more than
-/// one distinct ladder — a blanket list would fail all four.
+/// a source below the oldest release the service publishes a path off is offered
+/// nothing, and the matrix publishes more than one distinct ladder — a blanket list
+/// would fail all four.
 #[tokio::test]
 async fn the_matrix_is_a_per_source_graph_and_not_one_blanket_list() {
     let emulator = Emulator::new();
@@ -375,11 +406,17 @@ async fn the_matrix_is_a_per_source_graph_and_not_one_blanket_list() {
             !targets.contains(source),
             "case source={source:?}: a version is no upgrade of itself, got {targets:?}"
         );
-        if !offered(&catalog, source) {
+        assert!(
+            catalog.contains_key(source),
+            "case source={source:?}: a matrix source must be a version the catalog publishes, \
+             got {:?}",
+            catalog.keys().collect::<Vec<_>>()
+        );
+        if !publishes_a_path_off(source) {
             assert!(
                 targets.is_empty(),
-                "case source={source:?}: the service publishes no path off a version it has \
-                 deprecated, got {targets:?}"
+                "case source={source:?}: the service publishes no path off a release this old, \
+                 got {targets:?}"
             );
         }
         for target in targets {

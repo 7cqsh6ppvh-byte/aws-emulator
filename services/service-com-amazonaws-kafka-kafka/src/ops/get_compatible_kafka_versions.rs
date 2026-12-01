@@ -10,8 +10,10 @@
 //!   the service offers FROM that version
 //!   ([`crate::state::compatible_target_versions`]: the software it still ships, on
 //!   that version's own build line and strictly newer, plus the one crossing to
-//!   KRaft) — a per-source subset, empty for a terminal or deprecated source, never
-//!   one blanket list shared by every source.
+//!   KRaft) — a per-source subset, empty for a terminal source, never one blanket
+//!   list shared by every source. A version the service has DEPRECATED is a source
+//!   like any other: publishing the path off it is what moves a cluster still
+//!   running it forward.
 //! * Without `ClusterArn` (the member is optional in the model): the whole
 //!   published matrix — one entry per ROW the catalog publishes
 //!   ([`crate::state::published_kafka_versions`]), in published order, each

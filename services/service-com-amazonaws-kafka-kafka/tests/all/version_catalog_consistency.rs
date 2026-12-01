@@ -68,11 +68,32 @@ fn published(reply: &Reply) -> BTreeMap<String, Vec<String>> {
 }
 
 /// Whether the catalog still OFFERS `version`: whether it publishes any
-/// [`ACTIVE`] row for it, which is what makes a version an upgrade SOURCE.
+/// [`ACTIVE`] row for it, which is what makes a version an upgrade TARGET.
 fn offered(catalog: &BTreeMap<String, Vec<String>>, version: &str) -> bool {
     catalog
         .get(version)
         .is_some_and(|statuses| statuses.iter().any(|status| status == ACTIVE))
+}
+
+/// The oldest Apache Kafka MAJOR release Amazon MSK publishes an upgrade path
+/// OFF: a cluster on an older release has nowhere to go, the releases it would
+/// step through one at a time no longer being software the service installs.
+///
+/// Hand-written from the matrix MSK publishes, where the `1.x` release its catalog
+/// still lists carries an empty target list while every later deprecated release
+/// carries its line's ladder. Source: `GetCompatibleKafkaVersions` with no
+/// `ClusterArn` (`GET /v1/compatible-kafka-versions`).
+const OLDEST_UPGRADABLE_MAJOR: u32 = 2;
+
+/// Whether the service publishes an upgrade path off `version` at all: whether its
+/// release is at or above [`OLDEST_UPGRADABLE_MAJOR`]. The status the catalog
+/// publishes it under is no part of this question — the table carries the path off
+/// a deprecated version too, that being how a cluster still running one is moved
+/// forward.
+fn publishes_a_path_off(version: &str) -> bool {
+    release(version)
+        .first()
+        .is_some_and(|major| *major >= OLDEST_UPGRADABLE_MAJOR)
 }
 
 /// A version no catalog publishes, so a create naming it is refused with the whole
@@ -206,14 +227,15 @@ async fn the_matrix_is_derived_from_the_published_catalog() {
                 catalog.get(target)
             );
         }
-        // A source the catalog publishes as deprecated is published no path off
-        // it: the service installs no software on a version it has stopped
-        // offering.
-        if !offered(&catalog, source) {
+        // A source the catalog publishes below the oldest release the service
+        // publishes a path off is terminal; a source it publishes as DEPRECATED is
+        // not, since the path off it is what moves a cluster still running it
+        // forward.
+        if !publishes_a_path_off(source) {
             assert!(
                 targets.is_empty(),
-                "case source={source:?}: a version the catalog no longer offers is terminal, \
-                 got {targets:?}"
+                "case source={source:?}: a release the service publishes no path off is \
+                 terminal, got {targets:?}"
             );
         }
     }
@@ -263,9 +285,9 @@ fn published_sequence(reply: &Reply) -> Vec<String> {
 /// running it — software it still ships to a new cluster, on that source's own
 /// build line and strictly newer, or, at the one release the catalog offers the
 /// crossing at (its final offered ZooKeeper-mode release), the KRaft version of
-/// that release — and nothing at all off a source the catalog no longer offers. So
-/// a terminal version reports an EMPTY list and two sources on different lines are
-/// offered different things.
+/// that release — and nothing at all off a release the service publishes no path
+/// off. So a terminal version reports an EMPTY list and two sources on different
+/// lines are offered different things.
 #[tokio::test]
 async fn each_source_is_offered_only_the_upgrades_its_own_line_permits() {
     let emulator = Emulator::new();
@@ -309,7 +331,7 @@ async fn each_source_is_offered_only_the_upgrades_its_own_line_permits() {
         }
         // And every version the catalog permits is offered: the row is the whole
         // subset, not a sample of it.
-        let permitted: BTreeSet<&String> = match offered(&catalog, source) {
+        let permitted: BTreeSet<&String> = match publishes_a_path_off(source) {
             false => BTreeSet::new(),
             true => catalog
                 .keys()

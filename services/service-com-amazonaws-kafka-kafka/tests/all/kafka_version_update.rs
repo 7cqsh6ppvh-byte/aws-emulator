@@ -157,6 +157,16 @@ fn assert_version_token(version: &str, case: &str) {
     );
 }
 
+/// The oldest Apache Kafka MAJOR release Amazon MSK publishes an upgrade path
+/// OFF: a cluster on an older release has nowhere to go, the releases it would
+/// step through one at a time no longer being software the service installs.
+///
+/// Hand-written from the matrix MSK publishes, where the `1.x` release its catalog
+/// still lists carries an empty target list while every later deprecated release
+/// carries its line's ladder. Source: `GetCompatibleKafkaVersions`
+/// (`GET /v1/compatible-kafka-versions`).
+const OLDEST_UPGRADABLE_MAJOR: u32 = 2;
+
 /// Whether the catalog offers `target` as an update for a cluster running
 /// `source`, decided here from the PUBLISHED catalog rather than from the
 /// helper the handler uses: a target is offered when the service still SHIPS it to
@@ -165,18 +175,25 @@ fn assert_version_token(version: &str, case: &str) {
 /// for) and it is either a strictly newer release on the SOURCE's own upgradable
 /// build line or, when the source sits at the final offered ZooKeeper-mode
 /// release, the `.kraft` version of that release — the KRaft migration, which MSK
-/// offers at that one release. A source the service no longer offers, and one on a
-/// line MSK publishes no upgrade path off, is terminal. Source: the
+/// offers at that one release. A source on a line MSK publishes no upgrade path
+/// off, and one below the oldest release it publishes a path off at all (its `1.x`
+/// line), is terminal; the status the catalog publishes the source under is no part
+/// of this, since MSK goes on publishing the path off a version it has deprecated —
+/// that path is how a cluster still running one is moved forward. Source: the
 /// `KAFKA_VERSION_CATALOG` rows (the Amazon MSK Developer Guide's "Supported
 /// Apache Kafka versions") and the per-category offering a create refusal
 /// advertises, plus the Developer Guide's rule that an MSK cluster's Apache Kafka
 /// version is updated in place and cannot be downgraded.
 fn catalog_offers(source: &str, target: &str) -> bool {
     let shipped = new_cluster_kafka_versions("kafka.m5.large").contains(&target);
-    let source_offered = KAFKA_VERSION_CATALOG
+    let source_published = KAFKA_VERSION_CATALOG
         .iter()
-        .any(|entry| entry.version == source && entry.status == KAFKA_VERSION_ACTIVE);
-    if !shipped || !source_offered {
+        .any(|entry| entry.version == source)
+        && version_key(source)
+            .0
+            .first()
+            .is_some_and(|major| *major >= OLDEST_UPGRADABLE_MAJOR);
+    if !shipped || !source_published {
         return false;
     }
     let (source_release, source_line) = (version_key(source).0, build_line(source));

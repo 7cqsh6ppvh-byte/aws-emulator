@@ -10,11 +10,13 @@
 //! [`KAFKA_VERSION_CATALOG`]), on the SAME variant line as the source and naming a
 //! strictly newer release, plus the one cross-line move MSK offers: at its final
 //! offered ZooKeeper-mode release, the `.kraft` version of that release (the KRaft
-//! migration). The ladder is published only OFF a version the service still offers
-//! (the catalog publishes an `ACTIVE` row for it): MSK upgrades in place, never
-//! downgrades, never moves a cluster between builds of the broker, and publishes no
-//! path off a version it has deprecated — so a deprecated source, and a source with
-//! nothing newer it still ships on its line, is TERMINAL and reports an empty list.
+//! migration). The ladder is published off every version the catalog PUBLISHES,
+//! whatever status its rows carry — a deprecated version is a source like any
+//! other, because publishing the path off it is what moves a cluster still running
+//! one forward — so only a source on a line with no path, one with nothing newer
+//! the service still ships on its line, one below the oldest release the service
+//! publishes a path off and one the catalog does not publish at all is TERMINAL
+//! and reports an empty list.
 //! With a `ClusterArn` the single source version is the one the STORED cluster
 //! runs; without one, the answer is the published TABLE — one row per ROW the
 //! catalog publishes, in published order, which is the sequence
@@ -93,8 +95,11 @@ fn entries(reply: &Reply) -> Vec<(String, Vec<String>)> {
 /// builds new clusters on that is either NEWER on the source's own upgradable line
 /// — ZooKeeper mode, which the `.tiered` spelling is on too, or KRaft — or, when
 /// the source sits at the final offered ZooKeeper-mode release, the `.kraft`
-/// version of that release. A source the service no longer offers, and one on any
-/// other line, is terminal. In catalog order, each version once.
+/// version of that release. A source on any other line, one below the oldest
+/// release the service publishes a path off ([`OLDEST_UPGRADABLE_MAJOR`]) and one
+/// the catalog does not publish are terminal; the status the catalog publishes the
+/// source under is NOT a factor, since the table carries the path off a deprecated
+/// version too. In catalog order, each version once.
 fn targets_from_catalog(source: &str) -> Vec<String> {
     /// The `(release, line)` of a version, read through the shared harness's
     /// version-spelling helpers so this suite places a version exactly as its
@@ -103,9 +108,10 @@ fn targets_from_catalog(source: &str) -> Vec<String> {
         (kafka_version_release(version), kafka_version_line(version))
     }
 
-    // A version the service has deprecated is published no path off it, so it
-    // carries no ladder however much newer software exists.
-    if !is_offered(source) {
+    // A version string the catalog publishes no row for names no broker software,
+    // and a release below the oldest line the service publishes a path off has
+    // nowhere to go, however much newer software exists.
+    if published_statuses(source).is_empty() || !publishes_a_path_off(source) {
         return Vec::new();
     }
     let (source_release, source_line) = placed(source);
@@ -156,6 +162,24 @@ fn published_statuses(version: &str) -> Vec<&'static str> {
 /// row for it.
 fn is_offered(version: &str) -> bool {
     published_statuses(version).contains(&KAFKA_VERSION_ACTIVE)
+}
+
+/// The oldest Apache Kafka MAJOR release Amazon MSK publishes an upgrade path
+/// OFF: a cluster on an older release has nowhere to go, because the releases it
+/// would step through one at a time are no longer software the service installs.
+///
+/// Hand-written from the matrix MSK publishes, where the `1.x` release its catalog
+/// still lists carries an empty target list while every later deprecated release
+/// carries its line's ladder. Source: `GetCompatibleKafkaVersions` with no
+/// `ClusterArn` (`GET /v1/compatible-kafka-versions`).
+const OLDEST_UPGRADABLE_MAJOR: u32 = 2;
+
+/// Whether the service publishes an upgrade path off `version` at all: whether its
+/// release is at or above [`OLDEST_UPGRADABLE_MAJOR`].
+fn publishes_a_path_off(version: &str) -> bool {
+    kafka_version_release(version)
+        .first()
+        .is_some_and(|major| *major >= OLDEST_UPGRADABLE_MAJOR)
 }
 
 /// Whether the service still builds a NEW cluster on `version` — the offering a

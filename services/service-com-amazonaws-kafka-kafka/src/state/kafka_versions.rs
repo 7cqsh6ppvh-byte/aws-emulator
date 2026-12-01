@@ -52,10 +52,11 @@ pub const KAFKA_VERSION_VARIANT_TIERED: &str = "tiered";
 /// `.kraft` metadata-mode lines, the `.tiered` storage line, the `link` line) and
 /// the ones it has deprecated, together with the catalog the service itself
 /// publishes, which this table reproduces ROW FOR ROW. A version the catalog
-/// publishes a deprecated row for is neither an upgrade TARGET nor an upgrade
-/// SOURCE: the service publishes no path off a version it has stopped offering
-/// ([`compatible_target_versions`]), while a cluster already running it goes on
-/// running it.
+/// publishes a deprecated row for is no upgrade TARGET — the service installs no
+/// software it has stopped offering — while it stays an upgrade SOURCE: the
+/// published matrix goes on carrying the path off it
+/// ([`compatible_target_versions`]), because a cluster already running it goes on
+/// running it until that path is taken.
 ///
 /// Nothing outside that catalog belongs here: a version string the service does
 /// not publish names no broker software, so this table holds EXACTLY the versions
@@ -283,6 +284,20 @@ pub fn upgrade_target_kafka_versions() -> &'static [&'static str] {
     &TARGETS
 }
 
+/// The oldest Apache Kafka MAJOR release Amazon MSK publishes an upgrade path
+/// OFF: a cluster on a release older than this one is terminal, however much
+/// newer software the service ships on its line.
+///
+/// RECORDED beside the matrix rather than derived from the catalog: the published
+/// table carries an EMPTY target list under the `1.x` release the catalog still
+/// publishes, while every later release MSK has deprecated carries its line's
+/// ladder. An in-place update hands the running brokers' logs and inter-broker
+/// protocol over to the software it installs, which an update spanning two major
+/// releases at once cannot do, and the releases such a cluster would step through
+/// are no longer among the ones the service installs
+/// ([`upgrade_target_kafka_versions`]).
+const OLDEST_UPGRADABLE_MAJOR_RELEASE: u32 = 2;
+
 /// The versions a cluster running `source` can be upgraded to: that ONE source's
 /// own upgrade ladder, in published order — never a list shared by several
 /// sources.
@@ -295,10 +310,14 @@ pub fn upgrade_target_kafka_versions() -> &'static [&'static str] {
 /// version the service still offers a new cluster, sit on the SAME line as the
 /// source and name a strictly newer release.
 ///
-/// The ladder is offered only OFF a version the service still offers
-/// ([`is_offered_kafka_version`]): once it has deprecated a version it publishes no
-/// upgrade path off it, so a deprecated source is terminal whatever its line holds
-/// above it, and so is a version the catalog publishes no row for at all.
+/// The ladder is published off every version the catalog PUBLISHES, whatever
+/// status it publishes that version under: carrying the path off a DEPRECATED
+/// version is what this table is for, since publishing it is how a cluster still
+/// running one is moved forward, so deprecating a version narrows what an upgrade
+/// may LAND on ([`upgrade_target_kafka_versions`]) and never what it may start
+/// from. Only a version the catalog publishes no row for — a string that names no
+/// broker software — and one below the oldest release the service publishes a path
+/// off ([`OLDEST_UPGRADABLE_MAJOR_RELEASE`]) carries no ladder at all.
 ///
 /// The one cross-line move MSK offers is the KRaft migration, to the `.kraft`
 /// version of the source's own release, and it is offered at ONE release: the
@@ -313,10 +332,19 @@ pub fn upgrade_target_kafka_versions() -> &'static [&'static str] {
 /// for a cluster running it, and the set an update of such a cluster is admitted
 /// on.
 pub fn compatible_target_versions(source: &str) -> Vec<String> {
-    if !is_offered_kafka_version(source) {
+    // A version the catalog publishes no row for names no broker software, so
+    // there is no cluster running it and no path to publish off it.
+    if kafka_version_index(source).is_none() {
         return Vec::new();
     }
     let release = kafka_version_release(source);
+    // ... and neither has a release the service publishes no path off at all.
+    if release
+        .first()
+        .is_none_or(|major| *major < OLDEST_UPGRADABLE_MAJOR_RELEASE)
+    {
+        return Vec::new();
+    }
     let line = kafka_version_line(source);
     let migration_release = final_zookeeper_release();
     upgrade_target_kafka_versions()
@@ -670,9 +698,14 @@ pub fn unsupported_kafka_version_message(rejected: &str) -> String {
 
 /// Whether the service still OFFERS `version`: whether the catalog publishes it
 /// and the status it is offered under ([`kafka_version_status`]) is
-/// [`KAFKA_VERSION_ACTIVE`]. This is what makes a version an upgrade SOURCE and
-/// what a deprecation check reads; which versions an upgrade may LAND is the
-/// narrower offering ([`upgrade_target_kafka_versions`]).
+/// [`KAFKA_VERSION_ACTIVE`]. This is what a deprecation check reads and what a
+/// new resource's admission gates are computed over; which versions an upgrade
+/// may LAND is the narrower offering ([`upgrade_target_kafka_versions`]).
+///
+/// It is NOT what makes a version an upgrade SOURCE: the published matrix carries
+/// the path off every version the catalog publishes
+/// ([`compatible_target_versions`]), a deprecated one included, since that path is
+/// how a cluster still running it is moved forward.
 pub fn is_offered_kafka_version(version: &str) -> bool {
     kafka_version_status(version) == Some(KAFKA_VERSION_ACTIVE)
 }
