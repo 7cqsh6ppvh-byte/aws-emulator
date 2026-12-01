@@ -2032,13 +2032,15 @@ impl Bucket {
     /// specified server-side encryption type"
     /// (`ServerSideEncryptionRule$BlockedEncryptionTypes`) rather than a per-put one, so a
     /// rule that named none is in force with the set the bucket carries anyway
-    /// ([`default_blocked_encryption_types`]) and only a rule that NAMED a set replaces it.
+    /// ([`Self::carried_blocked_encryption_types`]) and only a rule that NAMED a set replaces
+    /// it.
     ///
     /// COMPUTED, never stored: a bucket that was never configured keeps [`Self::encryption`]
     /// at `None`, so reading this changes nothing a later caller sees. This is what
     /// `GetBucketEncryption` reports and what [`Self::default_object_encryption`] resolves a
     /// write's inherited encryption from, so the two can never disagree.
     pub fn effective_encryption_rules(&self) -> Vec<BucketEncryptionRule> {
+        let carried = self.carried_blocked_encryption_types();
         match self.encryption() {
             Some(configured) => configured
                 .iter()
@@ -2046,12 +2048,29 @@ impl Bucket {
                     blocked_encryption_types: rule
                         .blocked_encryption_types
                         .clone()
-                        .or_else(|| Some(default_blocked_encryption_types())),
+                        .or_else(|| carried.clone()),
                     ..rule.clone()
                 })
                 .collect(),
-            None => vec![default_encryption_rule()],
+            None => vec![BucketEncryptionRule {
+                blocked_encryption_types: carried,
+                ..default_encryption_rule()
+            }],
         }
+    }
+
+    /// The `EncryptionType` values THIS bucket carries blocked while no configuration of its
+    /// own names a set, and `None` for a bucket whose kind carries no such setting.
+    ///
+    /// Blocking an encryption type is "a bucket-level setting for Amazon S3 general purpose
+    /// buckets" (`ServerSideEncryptionRule$BlockedEncryptionTypes`) — a setting of that KIND of
+    /// bucket — so a general purpose bucket carries the set every general purpose bucket does
+    /// ([`default_blocked_encryption_types`]) and a DIRECTORY bucket carries none to report.
+    /// That is the same reading [`Self::blocks_customer_key_encryption`] applies on the write
+    /// path, so what a read of the subresource says the bucket blocks and what a write carrying
+    /// that encryption type is refused for cannot disagree.
+    fn carried_blocked_encryption_types(&self) -> Option<Vec<String>> {
+        (!self.is_directory()).then(default_blocked_encryption_types)
     }
 
     /// Whether the bucket's default encryption configuration BLOCKS an upload that supplies

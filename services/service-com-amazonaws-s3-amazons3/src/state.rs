@@ -3535,7 +3535,9 @@ pub struct BucketEncryptionRule {
 /// ([`default_blocked_encryption_types`]): `BlockedEncryptionTypes` is "a bucket-level
 /// setting for Amazon S3 general purpose buckets"
 /// (`ServerSideEncryptionRule$BlockedEncryptionTypes`) whose recorded state on a bucket no
-/// request has named it on is the customer-key type blocked.
+/// request has named it on is the customer-key type blocked. WHICH buckets carry that setting
+/// at all is the bucket's own to say ([`Bucket::effective_encryption_rules`], which replaces
+/// this member for a kind of bucket the setting does not belong to).
 ///
 /// COMPUTED rather than stored, so a read of a bucket that was never configured reports
 /// this without writing anything: [`Bucket::encryption`] stays `None` and a later reader
