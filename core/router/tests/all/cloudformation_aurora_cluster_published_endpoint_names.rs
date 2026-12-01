@@ -3,16 +3,24 @@
 //! The two endpoint members an Aurora DB CLUSTER publishes when a CloudFormation stack is what
 //! deployed it, read back through Amazon RDS's own `DescribeDBClusters`.
 //!
-//! The rule under test: a DB cluster's endpoint members are HOSTS and nothing else — the
-//! port is reported only in the Integer member `Port` and the zone only in `HostedZoneId`
-//! (`smithy_query(query="shape", shape="DBCluster")`) — so a consumer that composes a target
-//! from the pair (a DSN or JDBC URL builder, a driver, a production-readiness audit) needs the
-//! port NOT glued onto the host, or it composes a target carrying the port twice. For a cluster
-//! whose engine wire this emulator SERVES, both members carry the ADDRESS this emulator answers
-//! that cluster's data plane at, because an address a service hands a client is one the client
-//! resolves and then dials and the only hosts that reach this process are its own; a cluster it
-//! serves no plane for keeps the names the CLUSTER mints from its own identifier under the
-//! published AWS suffix, there being no local plane for it to lead a client to.
+//! The rule under test: a DB cluster publishes each of its endpoint members as the DNS host
+//! NAME it MINTS from the cluster's own identifier under that endpoint's role label — the write
+//! path as `<DBClusterIdentifier>.cluster-<label>` and the read path as
+//! `<DBClusterIdentifier>.cluster-ro-<label>` — over ONE suffix the pair shares, with the port
+//! reported only in the Integer member `Port` and the zone only in `HostedZoneId`
+//! (`smithy_query(query="shape", shape="DBCluster")`). The identifier-derived prefix and the
+//! `cluster-`/`cluster-ro-` label are the only thing in the envelope that tells a write path
+//! from a read path, so a consumer that derives or validates the pair (a DSN or JDBC URL
+//! builder, a driver that routes reads to the reader, a production-readiness audit) reads them
+//! there; and because the port is reported on its own, a target composed from the pair does not
+//! carry it twice.
+//!
+//! For a cluster whose engine wire this emulator SERVES, the suffix the pair shares sits in the
+//! zone the interface that plane is answered on is named in — an address a service hands a
+//! client is one the client resolves and then dials, and the only interface that reaches this
+//! process is its own — so each published name still leads to the plane. A cluster it serves no
+//! plane for keeps the endpoint domain of the control plane that owns its engine, there being no
+//! local plane for it to lead a client to.
 //!
 //! Both hold whatever the cluster's membership is and whoever created it.
 //!
@@ -368,37 +376,78 @@ async fn cluster_identifier(router: &MultiServiceRouter, case: &str, stack: &str
         .unwrap_or_else(|| panic!("case {case:?}: expected the cluster's physical id in {body}"))
 }
 
-/// RULE: each endpoint member of a cluster whose data plane this emulator SERVES carries the
-/// ADDRESS that plane is answered at — a bare host of this emulator's own, never an address
-/// with a port glued on and never a name in a zone AWS serves — so both members carry that one
-/// address and a client composes its target from it and the cluster's one `Port`.
-fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str) {
-    for (member, value) in [("Endpoint", writer), ("ReaderEndpoint", reader)] {
+/// RULE: each endpoint member of the cluster carries the name it MINTS from the cluster's own
+/// identifier under that endpoint's role label — `<identifier>.cluster-` for the write path and
+/// `<identifier>.cluster-ro-` for the read path — over ONE suffix the two share, with no port
+/// glued on and in no zone AWS serves. For a cluster whose data plane this emulator serves, that
+/// suffix sits in the zone the interface the plane is answered on is named in, so each name
+/// resolves there and a client composes its target from the name and the cluster's one `Port`.
+async fn assert_published_pair(
+    case: &str,
+    identifier: &str,
+    port: u16,
+    writer: &str,
+    reader: &str,
+) {
+    let labels = [
+        ("Endpoint", writer, format!("{identifier}.cluster-")),
+        ("ReaderEndpoint", reader, format!("{identifier}.cluster-ro-")),
+    ];
+    for (member, value, label) in &labels {
         // A HOST and nothing else: no port and no authority — the port is the cluster's one
         // `Port` member, so a client composes the target itself.
         assert!(
             !value.ends_with(&format!(":{port}")) && !value.contains(':'),
             "case {case:?}: <{member}> carries no port of its own, got {value:?}"
         );
-        // An address of the interface the core bound this emulator's listeners on, which is the
-        // only host a client of the emulator reaches that plane at. A name in a zone AWS serves
-        // would send the client out of the emulated environment.
-        let address = value.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+        // Minted from the cluster's own identifier, under this endpoint's role label.
         assert!(
-            address.is_ok_and(|address| address.is_loopback()),
-            "case {case:?}: <{member}> must publish the address this emulator answers the \
-             cluster's data plane at, got {value:?}"
+            value.starts_with(label.as_str()),
+            "case {case:?}: expected a <{member}> of the form {label}<label>.<suffix>, got \
+             {value:?}"
+        );
+        // And in no zone AWS serves: such a name would send the client out of the emulated
+        // environment.
+        for aws_zone in [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"] {
+            assert!(
+                !value.ends_with(aws_zone),
+                "case {case:?}: <{member}> must name no endpoint of AWS's own ({aws_zone}), got \
+                 {value:?}"
+            );
+        }
+        // The name a client is handed is one it RESOLVES and then dials: it leads to the
+        // interface the core bound this emulator's listeners on.
+        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((*value, port))
+            .await
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: <{member}> {value:?} must resolve, got {error}")
+            })
+            .collect();
+        assert!(
+            !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
+            "case {case:?}: <{member}> must resolve to the interface this emulator answers the \
+             cluster's data plane on, got {resolved:?} for {value:?}"
         );
     }
+    // ONE suffix for the pair: strip each role label and what is left — the server-assigned
+    // label, the region and the suffix — is the same string, so the role label is all that
+    // differs between the write path and the read path.
+    let rest_of = |value: &str, label: &str| value[label.len()..].to_string();
     assert_eq!(
+        rest_of(writer, &labels[0].2),
+        rest_of(reader, &labels[1].2),
+        "case {case:?}: both endpoints must carry one label and one suffix, got {writer:?} and \
+         {reader:?}"
+    );
+    assert_ne!(
         writer, reader,
-        "case {case:?}: both members in front of one served data plane name the address it is \
-         answered at, got {writer:?} and {reader:?}"
+        "case {case:?}: the read path and the write path are distinct names, got {writer:?} for \
+         both"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stack_deployed_aurora_cluster_publishes_the_address_of_its_plane() {
+async fn a_stack_deployed_aurora_cluster_publishes_the_names_it_minted() {
     for row in ROWS {
         let case = row.case;
         let router = build_router();
@@ -450,7 +499,7 @@ async fn a_stack_deployed_aurora_cluster_publishes_the_address_of_its_plane() {
 
         let writer = element(&body, "Endpoint");
         let reader = element(&body, "ReaderEndpoint");
-        assert_published_pair(case, port, &writer, &reader);
+        assert_published_pair(case, &identifier, port, &writer, &reader).await;
         // The membership the row declared, which the rule holds ACROSS: the reader member is the
         // cluster's own whether or not there is an instance in it.
         let members = blocks_of(&body, "DBClusterMember").len();

@@ -253,9 +253,7 @@ fn assert_dialable_host(case: &str, which: &str, host: &str) {
     }
     let bare = host.trim_matches(['[', ']']);
     assert!(
-        bare.parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-            || bare == service_common::data_plane_addressing::LOOPBACK_ZONE,
+        service_common::data_plane_addressing::names_the_loopback_interface(bare),
         "case {case:?}: the {which} the stack published must name the interface the core bound \
          this resource's listener on, got {host:?}"
     );

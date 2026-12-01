@@ -2,14 +2,14 @@
 
 //! What a client is handed to DIAL by every operation that brings a DB CLUSTER into being.
 //!
-//! The rule under test: an endpoint member a client DIALS carries the ADDRESS this emulator
-//! answers that cluster's data plane at — the host the core reports the listener it opened for
-//! that cluster on, beside the one `DBCluster$Port` ("the port that the database engine is
-//! listening on") — because the client resolves and dials exactly what the control plane
-//! published and the only hosts that reach this process are its OWN. So the published host is
-//! that address itself and never a name this service announced beneath it: such a name is a
-//! host of nobody's, answered only by a resolver that honours a reservation the client's host
-//! need not honour, and a client that is handed one reaches no listener at all.
+//! The rule under test: an endpoint member a client DIALS carries the DNS name the cluster
+//! MINTS from its own identifier under its role label — the writer under `cluster-`, the reader
+//! under `cluster-ro-` — beside the one `DBCluster$Port` ("the port that the database engine is
+//! listening on"), which is the port the core assigned the listener it opened for that cluster.
+//! Because the client resolves and dials exactly what the control plane published, the name is
+//! minted in the zone the interface that listener is bound on is named in — the loopback zone,
+//! whose names RFC 6761 reserves for it — and never in a zone AWS serves, which resolves
+//! nowhere near this process.
 //!
 //! The rows span what the rule generalises over: the OPERATIONS that mint a cluster — the
 //! create, the restore of a snapshot, the point-in-time restore of a live cluster, and the
@@ -179,16 +179,28 @@ async fn assert_dialable(
     let writer = text(&settled, "Endpoint");
     let reader = text(&settled, "ReaderEndpoint");
     let port = text(&settled, "Port");
-    // A host of this emulator's own, for both members, and no name announced beneath one.
+    // A pair of names this cluster minted, in the zone this emulator answers its plane in.
     assert_served_endpoint_pair(case, &writer, &reader);
-    // And it is the address of THIS cluster's own listener, read where that listener lives.
+    // And it leads to THIS cluster's own listener: the published port is the port the core
+    // assigned it, read where that listener lives, and the published name resolves to the
+    // interface it is bound on.
     let listener = listener_address(engine, case, identifier);
     assert_eq!(
-        (writer.clone(), port.clone()),
-        listener,
-        "case {case:?}: expected the address the cluster's own listener answers on ({:?}), got \
-         {writer}:{port}",
-        listener
+        port, listener.1,
+        "case {case:?}: expected the port the cluster's own listener answers on ({}), got {port}",
+        listener.1
+    );
+    let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((writer.as_str(), 0u16))
+        .await
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: the published endpoint {writer:?} must resolve, got {error}")
+        })
+        .collect();
+    assert!(
+        !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
+        "case {case:?}: expected the published endpoint to resolve to the interface the \
+         cluster's listener is bound on ({}), got {resolved:?}",
+        listener.0
     );
 
     // The pair is an address a session really opens on: a client dials it over TCP, is

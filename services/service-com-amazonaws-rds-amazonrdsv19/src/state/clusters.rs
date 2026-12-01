@@ -64,12 +64,15 @@ pub struct DbClusterRecord {
     /// ([`crate::state::api_plane_endpoint`]); `None` for a cluster whose data plane this
     /// emulator does not serve at all.
     ///
-    /// Every endpoint member in front of that plane publishes THIS host — the two cluster
-    /// endpoints ([`Self::endpoint`], [`Self::reader_endpoint`]) and each CUSTOM endpoint
-    /// ([`Self::custom_endpoint_host`]) — because a client resolves and dials exactly what the
-    /// control plane published and this is the address the plane answers on. A cluster this
-    /// emulator serves no plane for publishes the AWS DNS form instead, there being no local
-    /// plane for such a cluster to lead a client to.
+    /// Every endpoint member in front of that plane is MINTED from the cluster's own identifier
+    /// — the two cluster endpoints ([`Self::endpoint`], [`Self::reader_endpoint`]) and each
+    /// CUSTOM endpoint ([`Self::custom_endpoint_host`]) — in the DNS zone THIS host is named in
+    /// ([`cluster_endpoint_suffix`]), so each name carries the role label a client splits its
+    /// read and write paths by and still resolves to the interface the plane answers on. A
+    /// cluster whose plane is an AWS API served at this emulator's front door publishes this
+    /// host itself ([`Self::api_plane_host`]), because such a plane is claimed by the host a
+    /// request carries; a cluster this emulator serves no plane for mints its names under the
+    /// endpoint domain of the control plane that owns its engine.
     ///
     /// Its PORT is published with it only where it is the port of a listener opened for the
     /// cluster's own engine wire; a cluster whose plane is served as an AWS API publishes its
@@ -585,80 +588,116 @@ impl DbClusterRecord {
     /// The cluster endpoint: "the connection endpoint for the primary instance of the DB
     /// cluster".
     ///
-    /// The ADDRESS this emulator answers the cluster's data plane at, for a cluster it serves
-    /// one for ([`Self::serves_at_its_own_host`]): the host the core reports the cluster's own
-    /// engine listener on ([`data_plane::cluster_endpoint`]), or this process's own host for a
-    /// cluster whose plane is served as an AWS API ([`crate::state::api_plane_endpoint`]). It is
-    /// the one member a client COMPOSES ITS CONNECTION FROM, beside the single
-    /// [`Self::published_port`], and a client resolves and dials exactly what is published here,
-    /// so what is published is the address the plane answers on and never a name minted beneath
-    /// it: the only hosts that reach this process are its own, and a name this emulator
-    /// announces under one of them is no host of its own ([`cluster_endpoint_names`]).
+    /// The DNS name the CLUSTER MINTS from its own identifier under the published `cluster-`
+    /// label, `<identifier>.cluster-<server-assigned label>.<region>.<suffix>` (Amazon Aurora
+    /// User Guide, "Amazon Aurora connection management"): the identifier-derived prefix and
+    /// that label are the only thing in the envelope that tells a write path from a read path
+    /// ([`Self::reader_endpoint`]), so every cluster publishes them and a client, DSN builder or
+    /// reviewer derives the pair from the cluster's identifier.
     ///
-    /// A cluster this emulator serves NO data plane for keeps the name the CLUSTER mints from
-    /// its own identifier under the published `cluster-` label,
-    /// `<identifier>.cluster-<server-assigned label>.<region>.<endpoint domain>` (Amazon Aurora
-    /// User Guide, "Amazon Aurora connection management"), under the DNS domain of the control
-    /// plane that owns its engine ([`endpoint_domain`]): there is no local plane for such a
-    /// cluster to lead a client to.
+    /// What the SUFFIX is depends on where the plane the endpoint fronts is answered
+    /// ([`cluster_endpoint_suffix`]): the endpoint domain of the control plane that owns the
+    /// cluster's engine ([`endpoint_domain`]) for a cluster this emulator serves no plane for,
+    /// and that domain's own label in the zone the interface the cluster's wire is answered on
+    /// is named in for a cluster it serves one for — a client resolves and dials exactly what
+    /// the control plane published, and the only interface that reaches this process is the one
+    /// the core bound that listener on.
+    ///
+    /// A cluster whose data plane this emulator serves as an AWS API at its own front door
+    /// ([`Self::api_plane_host`]) publishes that front door's host instead: such a plane is an
+    /// HTTP API claimed by the host a request carries, so a name announced beneath it would
+    /// reach no handler at all.
     ///
     /// A HOST and nothing else: the cluster has one `Port` member for both of its endpoints,
     /// so neither carries a port of its own.
     pub fn endpoint(&self) -> String {
-        if let Some(served) = self.serves_at_its_own_host() {
+        if let Some(served) = self.api_plane_host() {
             return served;
         }
         self.minted_endpoint_name(CLUSTER_WRITER_LABEL)
     }
 
-    /// The host this cluster publishes INSTEAD of a name it minted, for every endpoint in
-    /// front of its data plane ([`Self::endpoint`], [`Self::reader_endpoint`] and
-    /// [`Self::custom_endpoint_host`]) — `None` for a cluster this emulator serves no data
-    /// plane for, which publishes its minted names.
+    /// The host this cluster publishes for every endpoint in front of a data plane this
+    /// emulator serves as an AWS API at its OWN front door ([`engine_data_plane_is_an_api`] —
+    /// an Amazon Neptune graph cluster): the address that API is answered at
+    /// ([`crate::state::api_plane_endpoint`]).
     ///
-    /// One reading for all three, because the question is about the PLANE rather than about
-    /// which endpoint fronts it: every one of them fronts the same plane, so every one of them
-    /// publishes the address that plane is answered at. A cluster served the DOCUMENT wire
-    /// publishes the host that plane is answered on ([`Self::served_document_host`]), which
-    /// carries no port of its own.
-    fn serves_at_its_own_host(&self) -> Option<String> {
-        if let Some(host) = &self.served_document_host {
-            return Some(host.clone());
+    /// `None` for every other cluster, which publishes the names it mints
+    /// ([`Self::minted_endpoint_name`]). One reading for the two cluster endpoints
+    /// ([`Self::endpoint`], [`Self::reader_endpoint`]) and each CUSTOM endpoint
+    /// ([`Self::custom_endpoint_host`]), because the question is about the PLANE rather than
+    /// about which endpoint fronts it: every one of them fronts the same plane.
+    fn api_plane_host(&self) -> Option<String> {
+        if !engine_data_plane_is_an_api(&self.engine) {
+            return None;
         }
         self.served_endpoint
             .as_ref()
             .map(|served| served.host.clone())
     }
 
-    /// One of the two names the cluster MINTS for its endpoints: its identifier, the `role`
+    /// The host this emulator answers this cluster's own database WIRE on, for a cluster it
+    /// serves one for — the host the core reports the listener it opened for that cluster's
+    /// engine on ([`data_plane::cluster_endpoint`]), or the host its DOCUMENT wire is answered
+    /// on ([`Self::served_document_host`]).
+    ///
+    /// The zone that host is named in is the zone this cluster's endpoint names are minted in
+    /// ([`cluster_endpoint_suffix`]), so each of them resolves to the interface the plane is
+    /// answered on. `None` for a cluster whose plane is an AWS API served at this emulator's
+    /// front door ([`Self::api_plane_host`], which is that cluster's whole address) and for one
+    /// this emulator serves no plane for at all.
+    fn served_wire_host(&self) -> Option<String> {
+        if let Some(host) = &self.served_document_host {
+            return Some(host.clone());
+        }
+        if engine_data_plane_is_an_api(&self.engine) {
+            return None;
+        }
+        self.served_endpoint
+            .as_ref()
+            .map(|served| served.host.clone())
+    }
+
+    /// One of the names the cluster MINTS for its endpoints: its identifier, the `role`
     /// label ([`CLUSTER_WRITER_LABEL`] or [`CLUSTER_READER_LABEL`]) with the server-assigned
-    /// label behind it, the region, and the endpoint domain of the control plane that owns its
-    /// engine ([`endpoint_domain`]), which both names share.
+    /// label behind it, the region, and the suffix every endpoint of the cluster shares
+    /// ([`Self::endpoint_suffix`]).
     fn minted_endpoint_name(&self, role: &str) -> String {
         cluster_endpoint_host(
             &self.identifier,
             role,
             &self.endpoint_host,
             &self.region,
+            &self.endpoint_suffix(),
+        )
+    }
+
+    /// The DNS suffix every endpoint name of this cluster shares — the writer's, the reader's
+    /// and each custom endpoint's — so the role label is the only thing that differs between
+    /// them ([`cluster_endpoint_suffix`], read off the control plane that owns the cluster's
+    /// engine and the host its wire is answered on).
+    fn endpoint_suffix(&self) -> String {
+        cluster_endpoint_suffix(
             endpoint_domain(&self.engine),
+            self.served_wire_host().as_deref(),
         )
     }
 
     /// The host a CUSTOM endpoint of this cluster publishes: `named`, the cluster's
-    /// `cluster-custom-` label and the cluster's own label, region and endpoint domain — one
+    /// `cluster-custom-` label and the cluster's own label, region and endpoint suffix — one
     /// name in front of the same data plane the cluster's two endpoints name
     /// ([`DbClusterEndpointRecord::to_wire`]).
     ///
     /// Composed here, from the cluster's own fields, so a custom endpoint cannot sit in
     /// another zone than the cluster it fronts.
     ///
-    /// A cluster whose data plane this emulator SERVES publishes the address that plane is
-    /// answered at ([`Self::serves_at_its_own_host`]), exactly as its own two endpoints do: a
-    /// custom endpoint fronts the SAME data plane, so it is reached wherever that plane is. A
-    /// custom endpoint this emulator opened a LISTENER for publishes that listener's own
-    /// address instead of either ([`DbClusterEndpointRecord::to_wire`]).
+    /// A cluster whose data plane this emulator serves as an AWS API publishes that front
+    /// door's host ([`Self::api_plane_host`]), exactly as its own two endpoints do: a custom
+    /// endpoint fronts the SAME data plane, so it is reached wherever that plane is. A custom
+    /// endpoint this emulator opened a LISTENER for publishes that listener's own address
+    /// instead of either ([`DbClusterEndpointRecord::to_wire`]).
     pub fn custom_endpoint_host(&self, named: &str) -> String {
-        if let Some(served) = self.serves_at_its_own_host() {
+        if let Some(served) = self.api_plane_host() {
             return served;
         }
         cluster_endpoint_host(
@@ -666,7 +705,7 @@ impl DbClusterRecord {
             CLUSTER_CUSTOM_LABEL,
             &self.endpoint_host,
             &self.region,
-            endpoint_domain(&self.engine),
+            &self.endpoint_suffix(),
         )
     }
 
@@ -718,21 +757,25 @@ impl DbClusterRecord {
     /// The reader endpoint, which "load-balances connections across the Aurora Replicas
     /// that are available in a DB cluster".
     ///
-    /// The address this emulator answers the cluster's data plane at for a cluster it serves
-    /// one for, exactly as [`Self::endpoint`] publishes it ([`Self::serves_at_its_own_host`]):
-    /// the read path and the write path of one cluster are two listeners of one plane, and the
-    /// host a client dials to reach that plane is the host the core answers it on. The read-only
-    /// listener has a port of its own ([`data_plane::DbEngineEndpoint::reader`]) and the one
-    /// `Port` the model gives the pair is the WRITER listener's, so a client that reaches the
-    /// read-only plane on a port does it on a custom endpoint, whose own shape carries the port
-    /// the core assigned it ([`DbClusterEndpointRecord::to_wire`]); publishing the read-only
-    /// listener's port beside this member needs a second `Port` member the model does not have.
+    /// The name the CLUSTER mints from its own identifier under the published `cluster-ro-`
+    /// label, over the same suffix as [`Self::endpoint`] ([`Self::endpoint_suffix`]), so the two
+    /// names differ in that label and in nothing else — the one discriminator a read/write
+    /// splitting client has. Such a name exists whatever the cluster's membership is: a cluster
+    /// with no Aurora Replica at all is still reported one, there being no reader instance to
+    /// read a name off.
     ///
-    /// A cluster this emulator serves NO data plane for keeps the name the CLUSTER mints from
-    /// its own identifier under the published `cluster-ro-` label, over the same endpoint domain
-    /// as [`Self::endpoint`], so the two names differ in that label and in nothing else. Such a
-    /// cluster is reached at it whatever its membership is — a cluster with no Aurora Replica at
-    /// all is still reported one, there being no reader instance to read a name off.
+    /// For a cluster whose wire this emulator serves, the read path and the write path are two
+    /// listeners of one plane and the suffix is anchored in the zone that plane's interface is
+    /// named in, so the name resolves there. The read-only listener has a port of its own
+    /// ([`data_plane::DbEngineEndpoint::reader`]) and the one `Port` the model gives the pair is
+    /// the WRITER listener's, so a client that reaches the read-only plane on a port does it on
+    /// a custom endpoint, whose own shape carries the port the core assigned it
+    /// ([`DbClusterEndpointRecord::to_wire`]); publishing the read-only listener's port beside
+    /// this member needs a second `Port` member the model does not have.
+    ///
+    /// A cluster whose data plane this emulator serves as an AWS API publishes that front
+    /// door's host for both members ([`Self::api_plane_host`]): one address serves the whole
+    /// API.
     ///
     /// A HOST, exactly as [`Self::endpoint`] is: the model gives a DB cluster ONE port
     /// member for both of its endpoints (`DBCluster$Port`, "the port that the database
@@ -740,7 +783,7 @@ impl DbClusterRecord {
     /// neither is ever written as a `host:port` authority — a client composes the address it
     /// dials from the endpoint and that one `Port`.
     pub fn reader_endpoint(&self) -> String {
-        if let Some(served) = self.serves_at_its_own_host() {
+        if let Some(served) = self.api_plane_host() {
             return served;
         }
         self.minted_endpoint_name(CLUSTER_READER_LABEL)

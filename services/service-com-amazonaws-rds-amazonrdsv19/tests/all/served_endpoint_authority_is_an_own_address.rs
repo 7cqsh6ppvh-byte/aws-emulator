@@ -3,12 +3,13 @@
 //! WHAT a client of this emulator is handed to DIAL, for every resource of this service whose
 //! data plane the emulator serves.
 //!
-//! The rule under test: an endpoint member a client dials names a host the responding service
-//! ANSWERS on. Where this emulator serves a resource's own data-plane listener, that is the
-//! listener's own address — the host the core bound it on, with the port it assigned — because a
-//! client resolves and dials exactly what the control plane published and the only hosts that
-//! reach this process are its own. No member names a host in a zone AWS serves, and none names
-//! one this service announced beneath a host of its own: neither is an address a client of this
+//! The rule under test: an endpoint member a client dials RESOLVES to a host the responding
+//! service ANSWERS on. Where this emulator serves a resource's own data-plane listener, that is
+//! the address the core bound it on, with the port it assigned — reached either as that address
+//! itself or through a name the resource minted in the zone the interface is named in (a DB
+//! cluster's identifier-derived endpoint names) — because a client resolves and dials exactly
+//! what the control plane published and the only interface that reaches this process is its
+//! own. No member names a host in a zone AWS serves: that is no address a client of this
 //! emulator can reach the resource at.
 //!
 //! A resource this emulator serves NO data plane for keeps the AWS DNS form, because there is
@@ -53,7 +54,7 @@ struct Published {
     /// member itself carries for a shape with no port member of its own.
     port: u16,
     /// The host the listener serving that resource is bound on, read from this service's own
-    /// store — the address the published host has to be.
+    /// store — the address the published host has to lead to.
     listener_host: String,
     /// The wire a session on it speaks.
     wire: Wire,
@@ -375,22 +376,30 @@ async fn every_served_resource_publishes_the_address_its_own_listener_answers_on
             listener_host,
             wire,
         } = row;
-        // The published host IS the listener's own address, as the core reports it.
-        let address: IpAddr = host.trim_matches(['[', ']']).parse().unwrap_or_else(|_| {
-            panic!(
-                "case {case:?}: <{member}> must publish the address this emulator answers the \
-                 resource's data plane at, got the name {host:?}"
-            )
-        });
+        // The published host names the interface the core bound its listeners on — as an
+        // address of it, or as a name in the zone reserved for it — and never a host in a zone
+        // AWS serves.
         assert!(
-            address.is_loopback(),
+            service_common::data_plane_addressing::names_the_loopback_interface(host),
             "case {case:?}: <{member}> must publish an address of the interface the core bound \
-             its listeners on, got {address}"
+             its listeners on, or a name in the zone reserved for it, got {host:?}"
         );
-        assert_eq!(
-            host, listener_host,
-            "case {case:?}: <{member}> must publish the host that resource's own listener is \
-             bound on ({listener_host}), got {host}"
+        // And what it RESOLVES to is the address that resource's own listener is bound on, as
+        // the core reports it.
+        let bound: IpAddr = listener_host.trim_matches(['[', ']']).parse().unwrap_or_else(|_| {
+            panic!("case {case:?}: the listener is bound on an address, got {listener_host:?}")
+        });
+        let resolved: Vec<std::net::SocketAddr> =
+            tokio::net::lookup_host((host.as_str(), *port))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: <{member}> {host:?} must resolve, got {error}")
+                })
+                .collect();
+        assert!(
+            resolved.contains(&std::net::SocketAddr::new(bound, *port)),
+            "case {case:?}: <{member}> must lead to the address that resource's own listener is \
+             bound on ({bound}), got {resolved:?} for {host:?}"
         );
 
         // It is an address a session really opens on: a client dials the published pair over

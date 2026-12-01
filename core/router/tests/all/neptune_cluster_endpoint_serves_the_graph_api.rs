@@ -27,9 +27,9 @@
 //! The rows differ along what the rule generalises over: the address the control-plane
 //! client is configured with (loopback by number and by name, with a port and without), the
 //! port the create asks for (none, the engine default, another value), and an engine whose
-//! data plane this emulator serves neither as an API nor as a native wire — which keeps the
-//! AWS DNS name and the engine's own default port, because there is no host of this process
-//! to publish for it.
+//! data plane is a native WIRE of its own rather than this API — which publishes the two names
+//! the cluster mints from its identifier, in the zone the interface that wire is answered on is
+//! named in, beside the engine's own default port.
 //!
 //! This suite needs the WHOLE router: the control plane that publishes the address (Amazon
 //! RDS, which serves the Neptune control plane's model too) and the data plane that has to
@@ -65,6 +65,11 @@ const CONTROL_PLANE_SIGNING_NAME: &str = "rds";
 /// rebooted and there are active transactions running from the latest server shutdown,
 /// status is set to `recovery`".
 const ENGINE_STATUSES: [&str; 2] = ["healthy", "recovery"];
+
+/// The DNS zone a resolver answers with the loopback interface — the interface the core binds
+/// its listeners on — which RFC 6761 reserves `localhost` and every name under it for, and so
+/// the zone a cluster whose own wire this emulator serves mints its endpoint names in.
+const LOOPBACK_ZONE: &str = "localhost";
 
 /// One row of the published-address table.
 struct Row {
@@ -219,24 +224,36 @@ fn a_neptune_clusters_published_endpoint_answers_the_graph_api() {
                     // The boundary of the rule: this cluster's data plane is not the graph API
                     // served at THIS emulator's endpoint but a wire of its own, answered on a
                     // listener the create opened for the cluster — so the pair it publishes is
-                    // that listener's host beside the port its engine was configured with, and
-                    // the session on it is driven by the suite of that wire
+                    // the two names the cluster MINTS from its own identifier, in the zone that
+                    // listener's interface is named in, beside the port its engine was
+                    // configured with, and the session on them is driven by the suite of that
+                    // wire
                     // (`services/service-com-amazonaws-rds-amazonrdsv19/tests/all/docdb_document_plane.rs`).
-                    assert!(
-                        endpoint
-                            .trim_matches(['[', ']'])
-                            .parse::<std::net::IpAddr>()
-                            .is_ok_and(|address| address.is_loopback()),
-                        "case {case:?}: expected an <Endpoint> this emulator answers on, got \
-                         {endpoint:?}"
-                    );
-                    assert_eq!(
+                    for (member, name, label) in [
+                        ("Endpoint", &endpoint, format!("{identifier}.cluster-")),
+                        ("ReaderEndpoint", &reader, format!("{identifier}.cluster-ro-")),
+                    ] {
+                        assert!(
+                            name.starts_with(label.as_str()),
+                            "case {case:?}: expected a <{member}> of the form {label}<label>, \
+                             got {name:?}"
+                        );
+                        // And a name of the interface the core bound that listener on: RFC 6761
+                        // reserves `localhost` and every name under it for the loopback
+                        // interface, so such a name resolves to this process.
+                        assert!(
+                            name.ends_with(&format!(".{LOOPBACK_ZONE}")),
+                            "case {case:?}: expected a <{member}> this emulator answers on, got \
+                             {name:?}"
+                        );
+                    }
+                    assert_ne!(
                         reader, endpoint,
-                        "case {case:?}: both endpoints in front of one plane name the address \
-                         it is answered at, got {reader:?} and {endpoint:?}"
+                        "case {case:?}: the read path and the write path are distinct names, got \
+                         {endpoint:?} for both"
                     );
                     // The port Amazon DocumentDB publishes as its default, which is the port a
-                    // client completes that host with.
+                    // client completes those hosts with.
                     assert_eq!(
                         port, "27017",
                         "case {case:?}: expected <Port> \"27017\", got {port:?}"

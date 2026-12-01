@@ -314,16 +314,16 @@ pub(crate) async fn describe_one(
 /// The query parameters of one call, owned so a table row can hold them.
 type Params = Vec<(&'static str, String)>;
 
-/// RULE: the two endpoint names a DB cluster this emulator serves NO data plane for publishes
-/// are minted by the CLUSTER from its own identifier — the writer under `cluster-`, the reader
-/// under `cluster-ro-` — with one server-assigned label and ONE shared suffix behind them, and
-/// neither carries a port. They are therefore non-empty and distinct whatever the cluster's
-/// membership is.
+/// RULE: the two endpoint names a DB cluster publishes are minted by the CLUSTER from its own
+/// identifier — the writer under `cluster-`, the reader under `cluster-ro-` — with one
+/// server-assigned label and ONE shared suffix behind them, and neither carries a port. They
+/// are therefore non-empty and distinct whatever the cluster's membership is.
 ///
-/// `suffix` is the endpoint domain of the control plane that owns the cluster's engine, which
-/// is the zone such a pair sits in. A cluster whose data plane this emulator DOES serve
-/// publishes the address that plane is answered at for both members instead
-/// ([`assert_served_endpoint_pair`]).
+/// `suffix` is the DNS suffix the pair shares: the endpoint domain of the control plane that
+/// owns the cluster's engine for a cluster this emulator serves no data plane for, and that
+/// domain's own label in the zone the interface its plane is answered on is named in for a
+/// cluster it serves one for ([`assert_served_endpoint_pair`], which asserts the same rule
+/// where the suite does not name the suffix itself).
 ///
 /// `pub(crate)` so every suite that reads a cluster's endpoints asserts the one rule rather
 /// than a copy of it.
@@ -360,11 +360,15 @@ pub(crate) fn assert_endpoint_name_pair(
     );
 }
 
-/// RULE: a cluster whose data plane this emulator SERVES publishes, for BOTH of its endpoint
-/// members, the ADDRESS that plane is answered at — the host the core reports the cluster's own
-/// listener on — because a client resolves and dials exactly what the control plane published
-/// and the only hosts that reach this process are its own. Both members therefore name that one
-/// host, beside the one published `Port`, and neither carries a port of its own.
+/// RULE: a cluster whose data plane this emulator SERVES publishes, for both of its endpoint
+/// members, the two DNS names it MINTS from its own identifier — `<identifier>.cluster-<label>`
+/// and `<identifier>.cluster-ro-<label>` — over ONE suffix they share, because the
+/// identifier-derived prefix and the `cluster-`/`cluster-ro-` label are the only thing in the
+/// envelope that tells a write path from a read path. The suffix of such a cluster sits in the
+/// zone the interface its plane is answered on is named in — the loopback zone, whose names RFC
+/// 6761 reserves for that interface — so each name still resolves to the plane the client
+/// dials, and never in a zone AWS itself serves. Neither member carries a port: the cluster's
+/// one `Port` member carries it.
 ///
 /// `pub(crate)` so every suite that reads a served cluster's endpoints asserts the one rule
 /// rather than a copy of it.
@@ -372,29 +376,51 @@ pub(crate) fn assert_served_endpoint_pair(case: &str, writer: &str, reader: &str
     for (which, host) in [("writer", writer), ("reader", reader)] {
         assert_own_endpoint_host(case, which, host);
     }
-    assert_eq!(
+    assert_ne!(
         writer, reader,
-        "case {case:?}: both endpoints in front of one served data plane must name the address \
-         it is answered at, got {writer:?} and {reader:?}"
+        "case {case:?}: a cluster's reader endpoint must be distinct from its writer endpoint, \
+         got {writer:?} for both"
+    );
+    // The role label each name carries, and the ONE suffix behind it: strip the label and what
+    // is left — the server-assigned label, the region and the suffix — is the same string for
+    // both, so the role label is all that differs.
+    let (writer_prefix, writer_rest) = writer.split_once(".cluster-").unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a writer endpoint of the form \
+             <identifier>.cluster-<label>.<suffix>, got {writer:?}"
+        )
+    });
+    let (reader_prefix, reader_rest) = reader.split_once(".cluster-ro-").unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a reader endpoint of the form \
+             <identifier>.cluster-ro-<label>.<suffix>, got {reader:?}"
+        )
+    });
+    assert_eq!(
+        writer_prefix, reader_prefix,
+        "case {case:?}: both names are minted from the cluster's own identifier, got {writer:?} \
+         and {reader:?}"
+    );
+    assert_eq!(
+        writer_rest, reader_rest,
+        "case {case:?}: both endpoints must carry one label and one suffix, got {writer:?} and \
+         {reader:?}"
     );
 }
 
 /// RULE: an endpoint member of a SERVED cluster is a host a client of this emulator can
-/// resolve and dial — an address of the interface the core bound its listeners on, or the name
-/// RFC 6761 reserves for it — and never a name in a zone AWS itself serves, which resolves
-/// nowhere near this process. It carries no port of its own either: the cluster's one `Port`
-/// member carries it.
+/// resolve and dial — a name in the zone the interface the core bound its listeners on is named
+/// in, which RFC 6761 reserves for it — and never a name in a zone AWS itself serves, which
+/// resolves nowhere near this process. It carries no port of its own either: the cluster's one
+/// `Port` member carries it.
 ///
 /// `pub(crate)` so the suites that read ONE of the two members assert the same rule.
 pub(crate) fn assert_own_endpoint_host(case: &str, which: &str, host: &str) {
-    let bare = host.trim_matches(['[', ']']);
     assert!(
-        bare.parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
-            || bare == service_common::data_plane_addressing::LOOPBACK_ZONE,
-        "case {case:?}: expected the {which} endpoint to be the host this emulator answers the \
-         cluster's data plane on — an address of the interface its listeners are bound on, or \
-         the name reserved for it — got {host:?}"
+        service_common::data_plane_addressing::names_the_loopback_interface(host),
+        "case {case:?}: expected the {which} endpoint to name the interface this emulator \
+         answers the cluster's data plane on — an address of the interface its listeners are \
+         bound on, or a name in the zone reserved for it — got {host:?}"
     );
     for aws_zone in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
         assert!(

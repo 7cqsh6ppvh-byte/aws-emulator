@@ -797,10 +797,11 @@ async fn the_endpoint_answers_nothing_once_the_instance_is_deleted() {
 async fn a_documentdb_cluster_publishes_endpoints_that_serve_its_documents() {
     // RULE: a cluster's own endpoint members — `DBCluster$Endpoint`, "the connection endpoint
     // for the primary instance of the DB cluster", and `DBCluster$ReaderEndpoint` — are the
-    // HOST this emulator answers that cluster's document wire on, and the one `Port` the
-    // cluster publishes beside them completes the address a client composes, which is an
-    // address that plane answers at. The rows span the port the create asked for: none, so the
-    // engine's documented default stands, and one of its own.
+    // DNS names the cluster MINTS from its own identifier under its role labels, in the zone
+    // this emulator answers that cluster's document wire in, and the one `Port` the cluster
+    // publishes beside them completes the address a client composes, which is an address that
+    // plane answers at. The rows span the port the create asked for: none, so the engine's
+    // documented default stands, and one of its own.
     let (router, engine) = emulator_with_engine();
     for (case, cluster, member, asked_port, expected_port) in [
         (
@@ -844,13 +845,14 @@ async fn a_documentdb_cluster_publishes_endpoints_that_serve_its_documents() {
                  a name in Amazon DocumentDB's own DNS zone, got {host:?}"
             );
             assert!(
-                host.trim_matches(['[', ']'])
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|address| address.is_loopback()),
+                ::service_common::data_plane_addressing::names_the_loopback_interface(host),
                 "case {case:?}: {member_name} must name the interface the core bound this \
                  cluster's listener on, got {host:?}"
             );
         }
+        // The cluster mints each name from its own identifier under its role label, so a
+        // client that splits reads from writes can tell the two apart.
+        crate::db_clusters::assert_served_endpoint_pair(case, &writer, &reader);
         let dialed_port: u16 = port
             .parse()
             .unwrap_or_else(|_| panic!("case {case:?}: the published port must be a port"));
