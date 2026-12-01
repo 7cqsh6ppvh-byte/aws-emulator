@@ -9,9 +9,11 @@
 //! The VALUES a request carries are held to this route's published contract before the
 //! registry is read, by the rules the control plane owns ([`signer_input_rules`]): a
 //! `signatureTimestamp` the service's present time has not reached names no signature
-//! that can exist, and a `certificateHashes` entry that is not a certificate identifier
-//! names no certificate — so a request whose identifiers are malformed is told so rather
-//! than told that nothing it named is revoked.
+//! that can exist, a `profileVersionArn` or `jobArn` that is not an ARN of the kind of
+//! resource its own member names addresses no such resource, and a `certificateHashes`
+//! entry that is not a certificate identifier names no certificate — so a request whose
+//! identifiers are malformed is told so rather than told that nothing it named is
+//! revoked.
 //!
 //! ## Shape of an operation
 //!
@@ -206,7 +208,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| server_error(crate::state::NO_STORE))?;
 
         // Every value this read is held to is judged before the registry is read, in
-        // the order the model declares the members. `signatureTimestamp` names when the
+        // the order the model declares the members — with one exception, noted where it
+        // is taken below: a `certificateHashes` that carries nothing is the SAME request
+        // as one that omits the parameter, so it earns the required-member refusal,
+        // which the model's own walk would have taken before any of these rules.
+        // `signatureTimestamp` names when the
         // artifact WAS signed, so an instant the service's present time has not reached
         // names no signature that can exist; the rule is one-sided, since nothing here
         // expires a signature made long ago.
@@ -230,6 +236,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // Each ARN member names a resource of ONE kind — `profileVersionArn` the
+        // version of a signing profile, `jobArn` a signing job — so a value that is
+        // not an ARN of the SHAPE that kind of resource takes addresses no such
+        // resource at all, and the read is refused for the value the request carried,
+        // named by the member that carried it, rather than answered as a resource
+        // nothing revoked. The two forms are read by the control plane's own reading
+        // of them, so each endpoint of this one route admits exactly the same values.
+        //
+        // SHAPE is all that is judged: the identifiers inside an ARN a caller was
+        // handed are not held to the bounds the model puts on the members that carry a
+        // profile name or a version directly, so an ARN-shaped value naming a resource
+        // no revocation was recorded for is answered by the registry read below as a
+        // resource that is simply not revoked.
+        if signer_input_rules::profile_version_in_arn(&input.profile_version_arn).is_none() {
+            return Err(validation(signer_input_rules::invalid_member_message(
+                PROFILE_VERSION_ARN_QUERY,
+                &input.profile_version_arn,
+            )));
+        }
+        if signer_input_rules::job_region_and_id_in_arn(&input.job_arn).is_none() {
+            return Err(validation(signer_input_rules::invalid_member_message(
+                JOB_ARN_QUERY,
+                &input.job_arn,
+            )));
+        }
+
         // The entries themselves, last, as the model declares the member last. An entry
         // IDENTIFIES a certificate — the subject certificate's TBS hash followed by its
         // parent CA's — so one that is not two hex digests end to end identifies none,
@@ -248,7 +280,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // Every modelled constraint (the `platformId` pattern, the 20..2048 ARN
         // lengths, the required query parameters) has already been refused with a 400
-        // before this handler runs, so reaching here means the input satisfies them.
+        // before this handler runs, so reaching here means the input satisfies them,
+        // and the rules above mean each identifier addresses a resource of the kind
+        // its member names.
         let revoked_entities = state.lock().revoked_entities(
             &input.signature_timestamp,
             &input.platform_id,
@@ -277,8 +311,9 @@ fn server_error(message: impl Into<String>) -> GetRevocationStatusError {
 }
 
 /// The modelled 400 for a request this operation cannot act on: a `signatureTimestamp`
-/// the present time has not reached, or a `certificateHashes` carrying nothing, too many
-/// entries, or one that identifies no certificate.
+/// the present time has not reached, a `profileVersionArn` or `jobArn` that is no ARN of
+/// the kind of resource its member names, or a `certificateHashes` carrying nothing, too
+/// many entries, or one that identifies no certificate.
 ///
 /// `code` is the modelled shape's own name, which is what a refusal of the request's own
 /// values reports.
@@ -293,6 +328,14 @@ fn validation(message: String) -> GetRevocationStatusError {
 /// The wire name of the `certificateHashes` input member, as `@httpQuery` binds
 /// it — the name a refusal of that member states.
 const CERTIFICATE_HASHES_QUERY: &str = "certificateHashes";
+
+/// The wire name of the `profileVersionArn` input member, as `@httpQuery` binds it —
+/// the name a refusal of that member states.
+const PROFILE_VERSION_ARN_QUERY: &str = "profileVersionArn";
+
+/// The wire name of the `jobArn` input member, as `@httpQuery` binds it — the name a
+/// refusal of that member states.
+const JOB_ARN_QUERY: &str = "jobArn";
 
 /// The `code` member of this operation's 400: the modelled error shape's own
 /// name, which is what a refusal of the request's values reports.

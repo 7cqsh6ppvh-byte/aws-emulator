@@ -71,6 +71,42 @@ pub(crate) fn job_arn(name: &str) -> String {
     engine::emulator_arn("signer", REGION, &format!("/signing-jobs/{name}"))
 }
 
+/// A signing-job ARN of exactly `total` characters, padded in its id segment, so a case
+/// can carry a value of a chosen length whose SHAPE this member admits.
+pub(crate) fn job_arn_of_length(total: usize) -> String {
+    let fixed = job_arn("").len();
+    assert!(
+        total >= fixed,
+        "a well-formed job ARN is at least {fixed} characters, so {total} cannot be one"
+    );
+    let arn = job_arn(&"j".repeat(total - fixed));
+    assert_eq!(
+        arn.len(),
+        total,
+        "the built job ARN must be {total} characters"
+    );
+    arn
+}
+
+/// A signing-profile version ARN of exactly `total` characters, padded in its name
+/// segment, so a case can carry a value of a chosen length whose SHAPE that member
+/// admits.
+pub(crate) fn profile_version_arn_of_length(total: usize) -> String {
+    let fixed = profile_version_arn("").len();
+    assert!(
+        total >= fixed,
+        "a well-formed profile version ARN is at least {fixed} characters, so {total} cannot \
+         be one"
+    );
+    let arn = profile_version_arn(&"n".repeat(total - fixed));
+    assert_eq!(
+        arn.len(),
+        total,
+        "the built profile version ARN must be {total} characters"
+    );
+    arn
+}
+
 /// A certificate hash of the size this endpoint admits: two hex digests end to end,
 /// which is the composite the control plane's model documents an entry as (the subject
 /// certificate's TBS hash followed by its parent CA's). `CertificateHash` is
@@ -512,43 +548,64 @@ async fn a_platform_scoped_revocation_applies_only_on_that_platform() {
     }
 }
 
-/// Each candidate is looked up in the registry for ITS OWN kind: a value revoked as a
-/// certificate hash is not reported for the job ARN that happens to equal it, and so on
-/// for every ordered pair of kinds.
+/// Each candidate is looked up in the registry for ITS OWN kind: a revocation recorded
+/// in one registry under the identifier another candidate carries is not reported for
+/// that candidate, and so on for every ordered pair of kinds.
 #[tokio::test]
 async fn a_candidate_is_looked_up_only_in_its_own_registry() {
     let effective = at_offset_millis(-1_000);
 
-    // One shared value, used as all three candidates of the request, revoked in exactly
-    // one registry per row. Only the candidate of that registry's kind may be reported.
-    for revoked_in in RevokedEntityKind::ALL {
-        let emulator = Emulator::new();
-        // A certificate identifier: two hex digests end to end, which is 192
-        // characters — inside the `Arn` length band of 20..2048 as well — so one
-        // value can stand in for all three candidates.
-        let shared = certificate_hash(&format!("shared-{}", revoked_in.input_member()));
-        emulator.revoke(
-            revoked_in,
-            &shared,
-            RevocationRecord::new(format!("revoked-as-{}", revoked_in.input_member()), effective),
-        );
+    // The three identifiers one request carries, each in the form its own member takes:
+    // a signing-profile version ARN, a signing-job ARN and a certificate hash.
+    let profile = profile_version_arn("isolated");
+    let job = job_arn("isolated");
+    let hash = certificate_hash("isolated");
 
-        let case = format!("revoked in the {} registry", revoked_in.input_member());
-        let (status, body) = emulator
-            .get(&params(
-                base_instant(),
-                PLATFORM,
-                &shared,
-                &shared,
-                std::slice::from_ref(&shared),
-            ))
-            .await;
-        assert_eq!(
-            revoked_entities(status, &body, &case),
-            vec![format!("revoked-as-{}", revoked_in.input_member())],
-            "case {case}: the identifier must be reported exactly once, for the \
-             candidate of that registry's own kind, got {body}"
-        );
+    // (the identifier, the kind of candidate that carries it)
+    let identifiers: [(&str, RevokedEntityKind); 3] = [
+        (&profile, RevokedEntityKind::ProfileVersion),
+        (&job, RevokedEntityKind::SigningJob),
+        (&hash, RevokedEntityKind::Certificate),
+    ];
+
+    // Every ordered pair of (identifier, registry): the revocation is reported only when
+    // the registry holding it is the one that identifier's own candidate is looked up in.
+    for (identifier, own_kind) in identifiers {
+        for registry in RevokedEntityKind::ALL {
+            let emulator = Emulator::new();
+            let entity = format!("revoked-in-{}", registry.input_member());
+            emulator.revoke(
+                registry,
+                identifier,
+                RevocationRecord::new(entity.clone(), effective),
+            );
+
+            let case = format!(
+                "the {} identifier revoked in the {} registry",
+                own_kind.input_member(),
+                registry.input_member()
+            );
+            let (status, body) = emulator
+                .get(&params(
+                    base_instant(),
+                    PLATFORM,
+                    &profile,
+                    &job,
+                    std::slice::from_ref(&hash),
+                ))
+                .await;
+            let expected: Vec<String> = if registry == own_kind {
+                vec![entity]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(
+                revoked_entities(status, &body, &case),
+                expected,
+                "case {case}: a candidate must be reported only from the registry of its \
+                 own kind, got {body}"
+            );
+        }
     }
 }
 
@@ -732,20 +789,16 @@ async fn a_value_outside_a_modelled_constraint_is_a_validation_error() {
     let good_job = job_arn("bounds");
     let good_hash = certificate_hash("bounds");
 
-    // The `Arn` length range is 20..2048 inclusive, so 20 and 2048 are accepted and 19
-    // and 2049 are not. The model constrains `Arn` by LENGTH only, so a row on a bound
-    // is simply a string of exactly that length: the canonical ARN prefix, truncated or
-    // padded in its resource segment (every character is ASCII, so bytes and chars
-    // agree).
-    let arn_of_length = |length: usize| -> String {
-        let base = engine::emulator_arn("signer", REGION, "/signing-jobs/");
-        let mut arn: String = base.chars().take(length).collect();
-        while arn.len() < length {
-            arn.push('a');
-        }
-        assert_eq!(arn.len(), length, "the padded ARN must be {length} characters");
-        arn
-    };
+    // The `Arn` length range is 20..2048 inclusive, so 2048 is accepted and 19 and 2049
+    // are not. Each row on a bound carries a value of exactly that length whose SHAPE
+    // the member it is sent on admits, so the only rule it can break is the length one
+    // — a value the band admits that is no ARN of the kind the member names is refused
+    // for its shape instead, which
+    // `a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused` pins.
+    //
+    // The band's LOWER bound has no such row: the shortest well-formed ARN of either
+    // kind is longer than 20 characters, so no 20-character value can isolate that
+    // bound here.
     // 19 characters: shorter than the minimum, and too short for a real ARN prefix.
     let too_short = "arn:aws:signer:us-e".to_string();
     assert_eq!(too_short.len(), 19, "the too-short ARN must be 19 characters");
@@ -763,23 +816,31 @@ async fn a_value_outside_a_modelled_constraint_is_a_validation_error() {
         // issue did not cite.
         ("platformId with an underscore", "platformId", "Notation_OCI_2".to_string(), 200),
         ("platformId all digits", "platformId", "384".to_string(), 200),
-        // `Arn` length rows, on each bound and one past it, for both ARN members.
+        // `Arn` length rows, on the maximum and one past it, for both ARN members.
         ("jobArn one under the minimum length", "jobArn", too_short.clone(), 400),
-        ("jobArn at the minimum length", "jobArn", arn_of_length(20), 200),
-        ("jobArn at the maximum length", "jobArn", arn_of_length(2048), 200),
-        ("jobArn one over the maximum length", "jobArn", arn_of_length(2049), 400),
+        ("jobArn at the maximum length", "jobArn", job_arn_of_length(2048), 200),
+        (
+            "jobArn one over the maximum length",
+            "jobArn",
+            job_arn_of_length(2049),
+            400,
+        ),
         (
             "profileVersionArn one under the minimum length",
             "profileVersionArn",
             too_short.clone(),
             400,
         ),
-        ("profileVersionArn at the minimum length", "profileVersionArn", arn_of_length(20), 200),
-        ("profileVersionArn at the maximum length", "profileVersionArn", arn_of_length(2048), 200),
+        (
+            "profileVersionArn at the maximum length",
+            "profileVersionArn",
+            profile_version_arn_of_length(2048),
+            200,
+        ),
         (
             "profileVersionArn one over the maximum length",
             "profileVersionArn",
-            arn_of_length(2049),
+            profile_version_arn_of_length(2049),
             400,
         ),
     ];
@@ -1119,6 +1180,382 @@ async fn a_signature_timestamp_the_present_has_not_reached_is_refused() {
         assert_eq!(
             message, expected,
             "case {case}: expected {expected:?}, got {message:?}"
+        );
+    }
+}
+
+/// RULE: each ARN-carrying member of this read names a resource of ONE kind, so a value
+/// that is not a well-formed AWS Signer ARN of that kind addresses no such resource and
+/// the read is refused with the modelled 400 `Invalid <member>: <value>` — naming the
+/// member the caller has to correct and stating the value it sent — instead of being
+/// answered as a signature nothing revoked. Only the SHAPE is judged: an ARN-shaped
+/// value naming a resource no revocation was recorded for is answered.
+///
+/// The rows differ along which member carries the value and HOW the value misses the
+/// shape: not an ARN at all, a value exactly on the modelled minimum length, an ARN of
+/// another service, one missing the partition, region or account field, one whose
+/// resource names nothing of this service, one naming the OTHER kind of Signer resource,
+/// and (per kind) a missing, empty or over-long resource form. The positive controls
+/// walk what the shape rule must still admit: another region, another account, another
+/// partition, segments outside the bounds the model puts on the members that carry a
+/// name or a version directly, and a value on the modelled maximum length.
+#[tokio::test]
+async fn a_profile_version_or_job_arn_that_is_no_signer_arn_is_refused() {
+    let emulator = Emulator::new();
+    let account = engine::emulator_account_id();
+    let hash = certificate_hash("arn-shape");
+
+    // Every refused value is INSIDE the modelled 20..2048 length band, so the boundary
+    // validator admits it and this endpoint's own rule is what answers.
+    let not_an_arn = "a".repeat(68);
+    let on_minimum_length = "a".repeat(20);
+    let other_service = format!("arn:aws:lambda:{REGION}:{account}:function:not-signer");
+    let no_partition = format!("arn::signer:{REGION}:{account}:/signing-profiles/Name/v1");
+    let no_region = format!("arn:aws:signer::{account}:/signing-profiles/Name/v1");
+    let no_account = format!("arn:aws:signer:{REGION}::/signing-profiles/Name/v1");
+    let other_resource_kind = format!("arn:aws:signer:{REGION}:{account}:/widgets/Name/v1");
+    let profile_without_version = engine::emulator_arn("signer", REGION, "/signing-profiles/Name");
+    let empty_name_segment = engine::emulator_arn("signer", REGION, "/signing-profiles//v1");
+    let empty_version_segment = engine::emulator_arn("signer", REGION, "/signing-profiles/Name/");
+    let segment_past_the_version =
+        engine::emulator_arn("signer", REGION, "/signing-profiles/Name/v1/extra");
+    let job_no_region = format!("arn:aws:signer::{account}:/signing-jobs/id");
+    let job_no_account = format!("arn:aws:signer:{REGION}::/signing-jobs/id");
+    let empty_job_id = engine::emulator_arn("signer", REGION, "/signing-jobs/");
+    let segment_past_the_job_id =
+        engine::emulator_arn("signer", REGION, "/signing-jobs/id/extra");
+    let well_formed_profile = profile_version_arn("arn-shape");
+    let well_formed_job = job_arn("arn-shape");
+
+    // (case, the member carrying the value, the value)
+    let refused: Vec<(&str, &str, &str)> = vec![
+        (
+            "a profileVersionArn that is no ARN at all",
+            "profileVersionArn",
+            &not_an_arn,
+        ),
+        (
+            "a profileVersionArn exactly on the modelled minimum length",
+            "profileVersionArn",
+            &on_minimum_length,
+        ),
+        (
+            "a profileVersionArn of another service",
+            "profileVersionArn",
+            &other_service,
+        ),
+        (
+            "a profileVersionArn carrying no partition",
+            "profileVersionArn",
+            &no_partition,
+        ),
+        (
+            "a profileVersionArn carrying no region",
+            "profileVersionArn",
+            &no_region,
+        ),
+        (
+            "a profileVersionArn carrying no account",
+            "profileVersionArn",
+            &no_account,
+        ),
+        (
+            "a profileVersionArn whose resource names nothing of this service",
+            "profileVersionArn",
+            &other_resource_kind,
+        ),
+        (
+            "a profileVersionArn carrying no version",
+            "profileVersionArn",
+            &profile_without_version,
+        ),
+        (
+            "a profileVersionArn whose name segment is empty",
+            "profileVersionArn",
+            &empty_name_segment,
+        ),
+        (
+            "a profileVersionArn whose version segment is empty",
+            "profileVersionArn",
+            &empty_version_segment,
+        ),
+        (
+            "a profileVersionArn carrying a segment past the version",
+            "profileVersionArn",
+            &segment_past_the_version,
+        ),
+        (
+            "a profileVersionArn carrying a signing job's ARN",
+            "profileVersionArn",
+            &well_formed_job,
+        ),
+        ("a jobArn that is no ARN at all", "jobArn", &not_an_arn),
+        (
+            "a jobArn exactly on the modelled minimum length",
+            "jobArn",
+            &on_minimum_length,
+        ),
+        ("a jobArn of another service", "jobArn", &other_service),
+        ("a jobArn carrying no region", "jobArn", &job_no_region),
+        ("a jobArn carrying no account", "jobArn", &job_no_account),
+        (
+            "a jobArn whose resource names nothing of this service",
+            "jobArn",
+            &other_resource_kind,
+        ),
+        ("a jobArn whose id segment is empty", "jobArn", &empty_job_id),
+        (
+            "a jobArn carrying a segment past the id",
+            "jobArn",
+            &segment_past_the_job_id,
+        ),
+        (
+            "a jobArn carrying a signing profile version's ARN",
+            "jobArn",
+            &well_formed_profile,
+        ),
+    ];
+
+    for (case, member, value) in refused {
+        let request = arn_request(member, value, &well_formed_profile, &well_formed_job, &hash);
+        let (status, body) = emulator.get(&request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        let (code, message) = error_of(&body, case);
+        assert_eq!(
+            code, "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
+        );
+        let expected = format!("Invalid {member}: {value}");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+    }
+
+    // What the SHAPE rule must still admit: an ARN of the right kind naming a resource
+    // this registry holds nothing for is answered as a resource that is simply not
+    // revoked. The identifiers inside such an ARN are not held to the bounds the model
+    // puts on the members that carry a profile name or a version directly, so a name
+    // with dots and a long version segment are answered too.
+    let long_profile = profile_version_arn_of_length(2048);
+    let long_job = job_arn_of_length(2048);
+    let other_region_profile =
+        engine::emulator_arn("signer", "eu-west-3", "/signing-profiles/Elsewhere/v9");
+    let other_partition_profile =
+        format!("arn:aws-cn:signer:cn-north-1:{account}:/signing-profiles/Name/v1");
+    let other_account_profile =
+        format!("arn:aws:signer:{REGION}:111122223333:/signing-profiles/Name/v1");
+    let unbounded_segments_profile = engine::emulator_arn(
+        "signer",
+        REGION,
+        "/signing-profiles/name.with.dots/a-version-far-longer-than-ten",
+    );
+    let other_region_job = engine::emulator_arn("signer", "eu-west-3", "/signing-jobs/elsewhere");
+    let other_account_job = format!("arn:aws:signer:{REGION}:111122223333:/signing-jobs/id");
+    let unbounded_segment_job =
+        engine::emulator_arn("signer", REGION, "/signing-jobs/id.with.dots");
+    let admitted: Vec<(&str, &str, &str)> = vec![
+        (
+            "a profileVersionArn of another region",
+            "profileVersionArn",
+            &other_region_profile,
+        ),
+        (
+            "a profileVersionArn of another partition",
+            "profileVersionArn",
+            &other_partition_profile,
+        ),
+        (
+            "a profileVersionArn of another account",
+            "profileVersionArn",
+            &other_account_profile,
+        ),
+        (
+            "a profileVersionArn whose segments are outside the direct members' bounds",
+            "profileVersionArn",
+            &unbounded_segments_profile,
+        ),
+        (
+            "a profileVersionArn on the modelled maximum length",
+            "profileVersionArn",
+            &long_profile,
+        ),
+        (
+            "a jobArn of another region",
+            "jobArn",
+            &other_region_job,
+        ),
+        ("a jobArn of another account", "jobArn", &other_account_job),
+        (
+            "a jobArn whose id is outside the direct member's bounds",
+            "jobArn",
+            &unbounded_segment_job,
+        ),
+        (
+            "a jobArn on the modelled maximum length",
+            "jobArn",
+            &long_job,
+        ),
+    ];
+
+    for (case, member, value) in admitted {
+        let request = arn_request(member, value, &well_formed_profile, &well_formed_job, &hash);
+        let (status, body) = emulator.get(&request).await;
+        assert_eq!(
+            revoked_entities(status, &body, case),
+            Vec::<String>::new(),
+            "case {case:?}: an ARN-shaped value naming nothing revoked must be answered, \
+             got {status} with {body}"
+        );
+    }
+
+    // The refusal is not an answer dressed up: a request whose OTHER identifier IS
+    // revoked is still refused for the malformed one, so no caller reads "nothing you
+    // named is revoked" out of a request this endpoint could not resolve.
+    emulator.revoke(
+        RevokedEntityKind::SigningJob,
+        &well_formed_job,
+        RevocationRecord::new("revoked-arn-shape-job", at_offset_millis(-1)),
+    );
+    let (status, body) = emulator
+        .get(&arn_request(
+            "profileVersionArn",
+            &not_an_arn,
+            &well_formed_profile,
+            &well_formed_job,
+            &hash,
+        ))
+        .await;
+    assert_eq!(
+        status, 400,
+        "case \"a revoked job beside a malformed profileVersionArn\": expected HTTP 400, \
+         got {status} with {body}"
+    );
+    assert_eq!(
+        error_of(&body, "a revoked job beside a malformed profileVersionArn").1,
+        format!("Invalid profileVersionArn: {not_an_arn}"),
+        "case \"a revoked job beside a malformed profileVersionArn\": the refusal must name \
+         the malformed member, got {body}"
+    );
+}
+
+/// The full query of one request, with `member` carrying `value` and every other member
+/// carrying a value nothing refuses.
+fn arn_request(
+    member: &str,
+    value: &str,
+    profile: &str,
+    job: &str,
+    hash: &str,
+) -> Vec<(&'static str, String)> {
+    let hashes = vec![hash.to_string()];
+    params(base_instant(), PLATFORM, profile, job, &hashes)
+        .into_iter()
+        .map(|(name, carried)| {
+            if name == member {
+                (name, value.to_string())
+            } else {
+                (name, carried)
+            }
+        })
+        .collect()
+}
+
+/// RULE: the values of a request are judged in the order the model declares the members,
+/// so a request that miswrites several of them is refused for the first one — and the two
+/// ARN members take their place in that order rather than preempting the rules before
+/// them or being preempted by the rules after them.
+///
+/// The rows differ along which members are miswritten together and therefore which one
+/// the refusal names.
+#[tokio::test]
+async fn an_arn_refusal_takes_its_place_in_the_order_the_model_declares_the_members() {
+    let emulator = Emulator::new();
+    let not_an_arn = "a".repeat(68);
+    let good_profile = profile_version_arn("ordering");
+    let good_job = job_arn("ordering");
+    let good_hash = certificate_hash("ordering");
+    let bad_hash = "not-a-digest".to_string();
+
+    let present = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the present is after the epoch")
+        .as_secs();
+    let future = UNIX_EPOCH + Duration::from_secs(present + 3_600);
+
+    // (case, the timestamp, the profileVersionArn, the jobArn, the certificate hashes,
+    // the text the refusal must carry — the member at fault, or, for a `certificateHashes`
+    // entry, the entry the rule names)
+    type Row<'a> = (
+        &'static str,
+        SystemTime,
+        &'a str,
+        &'a str,
+        Vec<String>,
+        &'static str,
+    );
+    let rows: Vec<Row<'_>> = vec![
+        (
+            "a future timestamp beside two malformed ARNs",
+            future,
+            &not_an_arn,
+            &not_an_arn,
+            vec![good_hash.clone()],
+            "signatureTimestamp",
+        ),
+        (
+            "an empty certificateHashes beside a malformed jobArn",
+            base_instant(),
+            &good_profile,
+            &not_an_arn,
+            Vec::new(),
+            "certificateHashes",
+        ),
+        (
+            "two malformed ARNs",
+            base_instant(),
+            &not_an_arn,
+            &not_an_arn,
+            vec![good_hash.clone()],
+            "profileVersionArn",
+        ),
+        (
+            "a malformed jobArn beside a malformed certificate hash",
+            base_instant(),
+            &good_profile,
+            &not_an_arn,
+            vec![bad_hash.clone()],
+            "jobArn",
+        ),
+        (
+            "a malformed certificate hash beside two well-formed ARNs",
+            base_instant(),
+            &good_profile,
+            &good_job,
+            vec![bad_hash.clone()],
+            "not-a-digest",
+        ),
+    ];
+
+    for (case, at, profile, job, hashes, named) in rows {
+        let (status, body) = emulator
+            .get(&params(at, PLATFORM, profile, job, &hashes))
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with {body}"
+        );
+        let (code, message) = error_of(&body, case);
+        assert_eq!(
+            code, "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
+        );
+        assert!(
+            message.contains(named),
+            "case {case:?}: the refusal must name {named}, got {message:?}"
         );
     }
 }
