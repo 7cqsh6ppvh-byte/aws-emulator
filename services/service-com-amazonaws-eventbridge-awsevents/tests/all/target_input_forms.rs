@@ -16,10 +16,14 @@
 //! * "`Input`: valid JSON text passed to the target" (`Target$Input`): what travels
 //!   is JSON text, so text that is no JSON document is refused — a target may only
 //!   be handed a document.
-//! * An `InputTemplate` is the JSON text a target is handed with placeholders in it
-//!   (`InputTransformer$InputTemplate`), so it states a JSON document: an object, an
-//!   array, a quoted string, or a placeholder standing for one. A bare, unquoted
-//!   sentence states none and is refused.
+//! * `InputTemplate` is "the input template where you specify placeholders"
+//!   (`InputTransformer$InputTemplate`), a plain 1..8192 string, and the one
+//!   restriction the member states it states for a template that is a JSON object
+//!   ("the placeholder cannot be used as an object key"). So a template that OPENS
+//!   a JSON object or array has to state a document — one that uses a placeholder
+//!   as a key, or never closes the structure, is refused `Invalid InputTemplate for
+//!   target <id>` — and every other template, a sentence or a quoted string over
+//!   as many lines as the caller wrote it on, is text the transformation renders.
 //! * A refused request is refused WHOLE and before anything is stored, so the target
 //!   the rule already carried is left exactly as it was and keeps delivering what it
 //!   was configured to deliver.
@@ -29,7 +33,8 @@
 //! three), along the FORM of the `Input` text (an object, an array, a quoted string,
 //! a number, `null`, a sentence, a truncated document, nothing at all) and along the
 //! FORM of the template (an object, an array, a quoted string, a bare placeholder,
-//! a sentence, a document never closed).
+//! a sentence, text over two lines, a structure never closed, a placeholder as an
+//! object key).
 //!
 //! The harness (the router with EventBridge, Amazon SQS, Step Functions, IAM and
 //! CloudWatch on one engine, and the queue and rule fixtures) is
@@ -319,11 +324,13 @@ async fn an_input_that_is_no_json_document_is_refused() {
     }
 }
 
-/// RULE: an `InputTemplate` states a JSON document, so a template that states
-/// none is refused and the rule's targets are left as they were.
+/// RULE: an `InputTemplate` that OPENS a JSON object or array states a document,
+/// and one that states none is refused and leaves the rule's targets as they were;
+/// every other template is text the transformation renders, whatever it says and
+/// over as many lines as it is written on.
 #[tokio::test]
-async fn an_input_template_that_states_no_json_document_is_refused() {
-    // (case, the InputTemplate, whether it states a JSON document)
+async fn an_input_template_that_opens_a_structure_it_does_not_state_is_refused() {
+    // (case, the InputTemplate, whether EventBridge renders it)
     let rows = [
         ("an object with a bare placeholder", "{\"o\": <order>}", true),
         (
@@ -338,6 +345,25 @@ async fn an_input_template_that_states_no_json_document_is_refused() {
         ),
         ("an array", "[<order>]", true),
         ("a quoted string", "\"order <order> taken\"", true),
+        // The member is a plain 1..8192 string
+        // (`InputTransformer$InputTemplate`) rather than a JSON document, and
+        // nothing of a text template opens a JSON structure: a message written
+        // over several lines is a template EventBridge renders as written.
+        (
+            "a quoted string written over two lines",
+            "\"line one <order>\nline two\"",
+            true,
+        ),
+        (
+            "a bare sentence written over two lines",
+            "line one <order>\nline two",
+            true,
+        ),
+        (
+            "an object written over two lines",
+            "{\n  \"o\": <order>\n}",
+            true,
+        ),
         ("an object with no placeholder", "{\"o\": \"fixed\"}", true),
         (
             "nothing but the reserved event placeholder",
@@ -349,15 +375,27 @@ async fn an_input_template_that_states_no_json_document_is_refused() {
         // an input that is none is dead-lettered
         // (`tests/all/transformed_input_is_json.rs`).
         ("nothing but a declared placeholder", "<order>", true),
-        // A bare sentence states no document: rendered, it could only produce
-        // text no target may be handed.
-        ("a bare sentence", "order <order> taken", false),
-        ("a sentence carrying no placeholder", "a fixed sentence", false),
+        // The member's own example is a bare sentence ("<instance> is in state
+        // <status>"), so text is a template: what it renders is text, which the
+        // delivery hands to the target as the message it reads as.
+        ("a bare sentence", "order <order> taken", true),
+        ("a sentence carrying no placeholder", "a fixed sentence", true),
+        ("a string that is never closed", "\"<order>", true),
+        // A template that OPENS a JSON structure is a document with holes in it,
+        // so one that states none is refused where the target is configured.
         ("an object that is never closed", "{\"o\": <order>", false),
-        ("a string that is never closed", "\"<order>", false),
+        ("an array that is never closed", "[<order>", false),
+        // "The placeholder cannot be used as an object key"
+        // (`InputTransformer$InputTemplate`).
+        ("a placeholder as an object key", "{<order>: 1}", false),
+        (
+            "an object whose string value spans two lines",
+            "{\"o\": \"line one <order>\nline two\"}",
+            false,
+        ),
     ];
 
-    for (index, (case, template, states)) in rows.into_iter().enumerate() {
+    for (index, (case, template, renderable)) in rows.into_iter().enumerate() {
         // A target id of this row's own, so the refusal is shown to name the id
         // the REQUEST gave.
         let target_id = format!("template-{index}");
@@ -372,7 +410,7 @@ async fn an_input_template_that_states_no_json_document_is_refused() {
             },
         });
         let (status, body) = put_target(&emulator, &target_id, &arn, &transformer).await;
-        if states {
+        if renderable {
             assert_eq!(
                 status, 200,
                 "case {case:?}: expected the template {template:?} to be stored, got {status} \
@@ -391,7 +429,7 @@ async fn an_input_template_that_states_no_json_document_is_refused() {
         );
         assert_eq!(
             message(&body),
-            format!("InputTemplate for target {target_id} is not valid JSON."),
+            format!("Invalid InputTemplate for target {target_id}"),
             "case {case:?}: expected the InputTemplate refusal naming the target, got {body}"
         );
         let ids = stored_ids(&emulator).await;
@@ -408,8 +446,9 @@ async fn an_input_template_that_states_no_json_document_is_refused() {
 /// to deliver.
 ///
 /// The rows differ along WHAT the upsert gets wrong — an `Input` that is no JSON
-/// document, a template that states none, two input members at once — so the
-/// preservation is asserted for the whole class of refusal rather than one of them.
+/// document, a template that opens a structure it does not state, two input
+/// members at once — so the preservation is asserted for the whole class of refusal
+/// rather than one of them.
 #[tokio::test]
 async fn a_refused_upsert_leaves_the_live_target_delivering() {
     // (case, the members the upsert states on the live target's own id)
@@ -419,11 +458,11 @@ async fn a_refused_upsert_leaves_the_live_target_delivering() {
             json!({ "Input": "not json at all" }),
         ),
         (
-            "an InputTemplate that states no document",
+            "an InputTemplate that opens an object it never closes",
             json!({
                 "InputTransformer": {
                     "InputPathsMap": { "order": "$.detail.orderId" },
-                    "InputTemplate": "order <order> taken",
+                    "InputTemplate": "{\"o\": <order>",
                 },
             }),
         ),

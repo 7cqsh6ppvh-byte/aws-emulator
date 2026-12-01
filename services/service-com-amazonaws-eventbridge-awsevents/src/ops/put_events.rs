@@ -2228,9 +2228,12 @@ pub(crate) async fn deliver(
         .or(reshaped.as_deref())
         .unwrap_or(handover.rendered);
     // Whether the target is handed an input of its OWN rather than the event
-    // envelope, which is what has to be checked for being a JSON document at all
-    // ([`invalid_input_refusal`]): the envelope is one by construction.
-    let own_input = target.input.is_some() || reshaped.is_some();
+    // envelope, AND that input promised a JSON document, which is what has to be
+    // checked for being one ([`invalid_input_refusal`],
+    // [`promises_a_json_document`]): the envelope is a document by construction,
+    // and a plain-text template promised none.
+    let own_input =
+        (target.input.is_some() || reshaped.is_some()) && promises_a_json_document(target);
     if !budget.charge(body.len()) {
         ::tracing::warn!(
             target = %target.arn,
@@ -2758,6 +2761,29 @@ fn invalid_input_refusal(body: &str) -> Option<crate::state::InvocationOutcome> 
         code: crate::state::INVALID_JSON.to_string(),
         message: crate::state::INPUT_IS_NOT_JSON.to_string(),
     })
+}
+
+/// Whether the input this target asked for PROMISES the target a JSON document,
+/// which is what is held to being one ([`invalid_input_refusal`]).
+///
+/// A target's `Input` is "valid JSON text passed to the target" and an `InputPath`
+/// selects part of the event, whose JSON text is a document by construction: both
+/// promise one. An `InputTransformer` promises what its TEMPLATE states
+/// ([`crate::state::input_transform::states_a_json_document`]): a template that
+/// opens a JSON object or array, or quotes a string, is a document with holes in it
+/// and so renders one — unless a value spliced into it breaks the JSON it was
+/// written as, which is the rendering that is dead-lettered. A template that states
+/// NO document is plain TEXT (`"<instance> is in state <status>"` is the member's
+/// own example), and text is what it renders: nothing promised a document, so
+/// nothing is refused for not being one and the target is handed the message the
+/// template reads as.
+fn promises_a_json_document(target: &CompiledTarget) -> bool {
+    match &target.transformer {
+        Some(transformer) => {
+            crate::state::input_transform::states_a_json_document(&transformer.template)
+        }
+        None => true,
+    }
 }
 
 /// How many event-bus targets ONE published event may be re-published through.

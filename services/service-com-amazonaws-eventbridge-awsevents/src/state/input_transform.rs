@@ -501,6 +501,11 @@ const A_PLACEHOLDERS_VALUE: &str = "null";
 /// carries is a value the event supplies rather than the `null` read here — that
 /// half is charged at delivery time, where such an input is dead-lettered rather
 /// than handed over (`crate::ops::put_events`).
+///
+/// A template that states NO document is not refused for it: it is one of the two
+/// kinds of template there are ([`is_a_renderable_template`]), the plain TEXT a
+/// transformation renders as written, and this is the question of WHICH kind a
+/// template is.
 pub fn states_a_json_document(template: &str) -> bool {
     let mut scan = Scan::of(template);
     let mut neutral = String::with_capacity(template.len());
@@ -519,6 +524,28 @@ pub fn states_a_json_document(template: &str) -> bool {
         rest = &rest[character.len_utf8()..];
     }
     ::serde_json::from_str::<Value>(neutral.trim()).is_ok()
+}
+
+/// Whether `template` is one EventBridge renders at all.
+///
+/// `InputTemplate` is "the input template where you specify placeholders that
+/// will be filled with the values of the keys from `InputPathsMap`"
+/// (`InputTransformer$InputTemplate`) — a plain 1..8192 string rather than a JSON
+/// document — and the ONE restriction the member states is stated for ONE kind of
+/// template: "if `InputTemplate` is a JSON object (surrounded by curly braces) …
+/// the placeholder cannot be used as an object key". So a template that OPENS a
+/// JSON structure is a document with holes in it and has to state one
+/// ([`states_a_json_document`]) — a placeholder standing where a key does, or a
+/// structure never closed, states none — while every other template is TEXT the
+/// transformation renders as written, over as many lines as the caller wrote it
+/// on, and the member admits it whatever it says.
+///
+/// What such a rendering is then worth to the target is the DELIVERY's business,
+/// where an input the target cannot be handed fails that invocation
+/// (`crate::ops::put_events`), not this operation's: a template is refused for
+/// being no template rather than for the payload one event will render through it.
+pub fn is_a_renderable_template(template: &str) -> bool {
+    !Scan::of(template).structured() || states_a_json_document(template)
 }
 
 /// The characters a selected value contributes where a placeholder stands for it
@@ -884,6 +911,21 @@ mod tests {
             ("an object with no placeholder at all", "{\"n\": 1}", true),
             ("leading whitespace", "  {\"n\": <amount>}", true),
             ("a quoted string", "\"<order> is for <amount>\"", true),
+            // A raw line break is not a character JSON's own grammar admits in a
+            // string literal, so a template written over two lines states the
+            // TEXT it reads as rather than a document — which is one of the two
+            // kinds of template there are (see
+            // [`a_template_is_renderable_unless_it_opens_a_structure_it_does_not_state`]).
+            (
+                "a quoted string written over two lines",
+                "\"line one <order>\nline two\"",
+                false,
+            ),
+            (
+                "an object written over two lines",
+                "{\n  \"n\": <amount>\n}",
+                true,
+            ),
             (
                 "nothing but a reserved placeholder",
                 "<aws.events.event.json>",
@@ -898,6 +940,14 @@ mod tests {
             // only produce text no target may be handed.
             ("a bare sentence", "<order> is for <amount>", false),
             ("a sentence carrying no placeholder", "a fixed sentence", false),
+            // A line break buys a text nothing: what states no document on one
+            // line states none over two.
+            ("a sentence written over two lines", "line one\nline two", false),
+            (
+                "an object never closed, over two lines",
+                "{\n  \"n\": <amount>",
+                false,
+            ),
             ("an object that is never closed", "{\"n\": <amount>", false),
             ("a string that is never closed", "\"<order>", false),
             ("nothing at all", "", false),
@@ -908,6 +958,69 @@ mod tests {
             assert_eq!(
                 actual, states,
                 "case {case:?}: expected {template:?} to state a document={states}, got {actual}"
+            );
+        }
+    }
+
+    /// WHICH templates EventBridge renders at all: `InputTemplate` is a plain
+    /// string, and the one restriction the member states ("if `InputTemplate` is a
+    /// JSON object (surrounded by curly braces) … the placeholder cannot be used
+    /// as an object key") is stated for a template that OPENS a JSON structure. So
+    /// a template that opens one has to state a document, and every other template
+    /// is text.
+    ///
+    /// The rows differ along WHAT the template opens (an object, an array, a
+    /// quoted string, a placeholder, a sentence), along how many LINES it is
+    /// written over, and along what it gets wrong where it opens a structure (a
+    /// placeholder as an object key, a structure never closed, text after the
+    /// document).
+    #[test]
+    fn a_template_is_renderable_unless_it_opens_a_structure_it_does_not_state() {
+        // (case, the template, whether EventBridge renders it)
+        let rows = [
+            ("an object stating a document", "{\"n\": <amount>}", true),
+            ("an array stating a document", "[<amount>]", true),
+            (
+                "an object written over several lines",
+                "{\n  \"n\": <amount>,\n  \"o\": \"<order>\"\n}",
+                true,
+            ),
+            // Text, whatever it says: nothing of it opens a JSON structure, so
+            // the member admits it and the transformation renders it as written.
+            ("a quoted string", "\"<order> is for <amount>\"", true),
+            (
+                "a quoted string written over two lines",
+                "\"line one <order>\nline two\"",
+                true,
+            ),
+            ("a bare sentence", "<order> is for <amount>", true),
+            (
+                "a bare sentence written over two lines",
+                "line one <order>\nline two",
+                true,
+            ),
+            ("nothing but a placeholder", "<order>", true),
+            ("a string that is never closed", "\"<order>", true),
+            // A template that OPENS a JSON structure states a document or none.
+            (
+                "an object using a placeholder as a key",
+                "{<order>: 1}",
+                false,
+            ),
+            ("an object that is never closed", "{\"n\": <amount>", false),
+            ("an array that is never closed", "[<amount>", false),
+            ("an object with text after it", "{\"n\": 1} and more", false),
+            (
+                "an object whose string value spans two lines",
+                "{\"n\": \"line one <order>\nline two\"}",
+                false,
+            ),
+        ];
+        for (case, template, renderable) in rows {
+            let actual = super::is_a_renderable_template(template);
+            assert_eq!(
+                actual, renderable,
+                "case {case:?}: expected {template:?} to be renderable={renderable}, got {actual}"
             );
         }
     }
