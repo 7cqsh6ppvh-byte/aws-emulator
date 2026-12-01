@@ -328,6 +328,15 @@ const DATA_SOURCE_TYPE_KEY: &str = "data_source_type";
 const NAME_KEY: &str = "name";
 const TYPE_KEY: &str = "type";
 
+/// The property a source declares the LOG EVENT METADATA of the events it reads under.
+///
+/// `DataSource`'s documentation reports a CloudWatch Logs source's data source by that
+/// metadata — `Name` "corresponds to the `data_source_name` from the log event metadata",
+/// `Type` to its `data_source_type` — and this block is where a configuration document
+/// states it: the `data_source_name`/`data_source_type` the events the pipeline reads
+/// carry, as opposed to the feed a source's own [`DATA_SOURCES_KEY`] properties select.
+const LOG_EVENT_METADATA_KEY: &str = "log_event_metadata";
+
 /// The `ResourceType` a modelled error names the telemetry-pipeline RESOURCE by —
 /// its own API name, for the reason [`RULE_RESOURCE_TYPE`] states.
 pub const PIPELINE_RESOURCE_TYPE: &str = "Pipeline";
@@ -823,9 +832,9 @@ impl StoredTelemetryPipeline {
 ///   configuration", so the list spans the sections the document declares.
 /// * `DataSources` is one entry per data source those source plugins declare, each named
 ///   and typed the way `DataSource`'s documentation says that KIND of source names one —
-///   a source reading AWS-vended log events by the metadata of the events vended for the
-///   pipeline, a third-party source by the document: see [`data_source`]. A source that
-///   declares none still has one.
+///   a source reading AWS-vended log events by the log event metadata of the events it
+///   reads, a third-party source by its configured name: see [`data_source`]. A source
+///   that declares none still has one.
 /// * `Processors` is the processor names in document order and `ProcessorCount` is how
 ///   many there are, so the two never disagree.
 /// * `Sinks` is the sink plugin names those sections declare.
@@ -947,16 +956,37 @@ fn processors_declared(property: Option<&Node>) -> Vec<&str> {
 /// the data source's name on its own or a mapping carrying that name and its type — or
 /// as the `data_source_name`/`data_source_type` pair `DataSource`'s own documentation
 /// names, on the plugin's own block. A source declaring neither still has one data
-/// source, and what it is named and typed is [`data_source`]'s business.
+/// source, and what each one is named and typed is [`data_source`]'s business, which
+/// reads it from the source's log event metadata ([`log_event_metadata`]) for the kind of
+/// source reported by that metadata.
 fn data_sources_declared(plugin: &str, options: &Node, pipeline: &str) -> Vec<DataSource> {
+    let metadata = log_event_metadata(options);
     let declared = declared_data_sources(options);
     if declared.is_empty() {
-        return vec![data_source(plugin, pipeline, None, None)];
+        return vec![data_source(plugin, pipeline, metadata, None, None)];
     }
     declared
         .into_iter()
-        .map(|(name, declared_type)| data_source(plugin, pipeline, name, declared_type))
+        .map(|(name, declared_type)| data_source(plugin, pipeline, metadata, name, declared_type))
         .collect()
+}
+
+/// The `data_source_name` and `data_source_type` the LOG EVENT METADATA a source's
+/// `options` declare carries, each `None` where the document states it not.
+///
+/// This is the metadata `DataSource`'s documentation reports a CloudWatch Logs source's
+/// data source by, so it is read from the one block that states it
+/// ([`LOG_EVENT_METADATA_KEY`]) rather than from the feed properties beside it: a source
+/// selects WHICH vended log events it reads with its `data_sources`/`data_source_name`
+/// properties, and says what the metadata of those events carries here.
+fn log_event_metadata(options: &Node) -> (Option<&str>, Option<&str>) {
+    let Some(metadata) = options.get(LOG_EVENT_METADATA_KEY) else {
+        return (None, None);
+    };
+    (
+        declared_text(metadata, DATA_SOURCE_NAME_KEY),
+        declared_text(metadata, DATA_SOURCE_TYPE_KEY),
+    )
 }
 
 /// The data sources a source plugin's `options` DECLARE, each as the name and the type
@@ -1018,43 +1048,50 @@ pub(crate) fn declared_data_source_names(options: &Node) -> Vec<&str> {
         .collect()
 }
 
-/// One data source of a summary: what it is NAMED, by the kind of source it belongs to,
-/// and the type that kind reports for it.
+/// One data source of a summary: what it is NAMED, and what TYPE it reports, by the kind
+/// of source it belongs to.
 ///
 /// `DataSource`'s documentation splits both by the KIND of source, which is why the
-/// source plugin and the pipeline's name reach here.
+/// source plugin, the metadata its options declare and the pipeline's name reach here.
 ///
-/// The NAME: for a source reading log events AWS vends
-/// ([`is_vended_log_source_type`]) the name "corresponds to the `data_source_name` from
-/// the log event metadata" — the metadata of the events vended FOR THIS PIPELINE, which
-/// is not the configuration document, so the name is the pipeline's own whatever name
-/// the document declares, as [`data_source_identifier`] spells it, since what the
-/// metadata carries is an identifier. A `data_source_name` on such a source's block
-/// selects which vended log feed the pipeline reads — it is what the vended-log schema's
-/// restrictions are keyed by — and does not rename the data source. For a third-party
-/// source the name is "either the configured `data_source_name` or defaults to the
-/// plugin name if not specified", so there, and only there, a declared name governs.
+/// A source reading log events AWS vends ([`is_vended_log_source_type`]) reports the data
+/// source its LOG EVENT METADATA names: `Name` "corresponds to the `data_source_name`
+/// from the log event metadata" and `Type` to that metadata's `data_source_type`, so both
+/// come from the metadata the source declares ([`log_event_metadata`]) and from nothing
+/// else. The feed properties beside it — a `data_source_name` on the plugin's own block,
+/// the entries of its `data_sources` list — select WHICH vended log events the pipeline
+/// reads (they are what the vended-log schema's restrictions are keyed by) and do not
+/// name the data source. A source declaring no metadata reads the events vended for the
+/// pipeline ITSELF, which that pipeline's own identifier names
+/// ([`data_source_identifier`]), under [`DEFAULT_DATA_SOURCE_TYPE`] — the type such events
+/// carry when the document states no other.
 ///
-/// The TYPE: a vended source's data source carries one — [`DEFAULT_DATA_SOURCE_TYPE`]
-/// when the document declares none — while "[f]or third-party sources (such as S3), this
-/// includes only a name", "with the type field left empty", so such a source reports no
-/// type at all unless the document declares one.
+/// A third-party source has no such metadata: its name is "either the configured
+/// `data_source_name` or defaults to the plugin name if not specified", and "[f]or
+/// third-party sources (such as S3), this includes only a name, with the type field left
+/// empty", so it reports no type at all.
 fn data_source(
     plugin: &str,
     pipeline: &str,
+    metadata: (Option<&str>, Option<&str>),
     name: Option<&str>,
     declared_type: Option<&str>,
 ) -> DataSource {
-    let vended = is_vended_log_source_type(plugin);
+    let (metadata_name, metadata_type) = metadata;
+    if !is_vended_log_source_type(plugin) {
+        return DataSource {
+            name: Some(name.unwrap_or(plugin).to_string()),
+            r#type: None,
+        };
+    }
     DataSource {
-        name: Some(if vended {
-            data_source_identifier(pipeline)
-        } else {
-            name.unwrap_or(plugin).to_string()
-        }),
-        r#type: declared_type
-            .map(str::to_string)
-            .or_else(|| vended.then(|| DEFAULT_DATA_SOURCE_TYPE.to_string())),
+        name: Some(metadata_name.map_or_else(|| data_source_identifier(pipeline), str::to_string)),
+        r#type: Some(
+            metadata_type
+                .or(declared_type)
+                .unwrap_or(DEFAULT_DATA_SOURCE_TYPE)
+                .to_string(),
+        ),
     }
 }
 

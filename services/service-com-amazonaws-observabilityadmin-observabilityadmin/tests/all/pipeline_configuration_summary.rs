@@ -92,8 +92,8 @@ async fn create_and_read(emulator: &Emulator, name: &str, body: &str) -> Value {
 /// its pipeline (at the top level, under the `pipeline` property the schema requires, as
 /// a chain of two named sections), how many processors it declares (none, one, several)
 /// and in which order, how its data sources are declared (as a list of names, as a list
-/// of name/type mappings, as the `data_source_name`/`data_source_type` pair the log
-/// event metadata names them by, not at all), how many of them there are, and how the
+/// of name/type mappings, as the `data_source_name`/`data_source_type` pair on the
+/// plugin's own block, not at all), how many of them there are, and how the
 /// document is spelled (YAML or the JSON it is a superset of).
 ///
 /// Each row names the pipeline it creates, because a source reading AWS-vended log events
@@ -139,7 +139,8 @@ async fn a_read_reports_the_components_the_stored_document_declares() {
             }),
         ),
         (
-            "a source naming its data source by the pair the log metadata names",
+            "a third-party source naming its data source, and a type it reports none \
+             of",
             "summary-archive",
             "source:\n  s3:\n    data_source_name: archive-logs\n    \
                data_source_type: custom\n\
@@ -147,7 +148,7 @@ async fn a_read_reports_the_components_the_stored_document_declares() {
                 .to_string(),
             json!({
                 "Sources": [{ "Type": "s3" }],
-                "DataSources": [{ "Name": "archive-logs", "Type": "custom" }],
+                "DataSources": [{ "Name": "archive-logs" }],
                 "Processors": [],
                 "ProcessorCount": 0,
                 "Sinks": ["cloudwatch_logs"],

@@ -23,11 +23,16 @@
 //!    that position's path;
 //! 3. a read of a pipeline names each of its data sources the way `DataSource$Name` says
 //!    that KIND of source names one: a source reading AWS-vended log events reports the
-//!    `data_source_name` the metadata of the events vended FOR THAT PIPELINE carries —
-//!    the pipeline's own name as an IDENTIFIER, which separates its words with `_` where
-//!    the resource name separates them with `-`, whatever name the configuration document
-//!    declares for that source — while a third-party source reports the configured name,
-//!    or the plugin's own name when the document configures none.
+//!    `data_source_name` the log event metadata of the events it reads carries — the
+//!    feed labels its `data_sources`/`data_source_name` properties select by name no data
+//!    source — while a third-party source reports the configured name, or the plugin's own
+//!    name when the document configures none, and no type at all;
+//! 4. that metadata is the `log_event_metadata` block of the source's own options, so a
+//!    vended source reports the `data_source_name` and `data_source_type` it declares,
+//!    and falls back to the events vended for the pipeline ITSELF — the pipeline's name
+//!    as an IDENTIFIER, which separates its words with `_` where the resource name
+//!    separates them with `-`, under the default type — when the document states no
+//!    metadata.
 
 use serde_json::{json, Value};
 
@@ -778,6 +783,319 @@ async fn an_update_moves_only_the_data_source_name_the_document_governs() {
         );
         // The update really landed, so the second read's summary is derived from the
         // second document rather than from the first.
+        assert_eq!(
+            read.pointer("/Pipeline/Configuration/Body")
+                .and_then(Value::as_str),
+            Some(second.as_str()),
+            "case {case:?}: the read reports the updated document, got {read:?}"
+        );
+        assert_eq!(
+            read.pointer("/Pipeline/ConfigurationSummary/DataSources"),
+            Some(&expected_after),
+            "case {case:?}: expected those data sources for {second:?}, got {read:?}"
+        );
+    }
+}
+
+// =============================================================================
+// Rule 4 — a vended source reports the data source its LOG EVENT METADATA names
+// =============================================================================
+
+/// An IAM role ARN of the form this service's model declares
+/// (`smithy_query(query="shape", shape="IamRoleArn")`), so the role a source assumes is
+/// no defect of the documents below.
+const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/TelemetryPipelineRole";
+
+/// `DataSource$Name` and `$Type` report a CloudWatch Logs source's data source from the
+/// LOG EVENT METADATA — `smithy_query(query="doc", shape="DataSource", member="Name")`:
+/// "For CloudWatch Logs sources, this corresponds to the `data_source_name` from the log
+/// event metadata", and `Type` "corresponds to the `data_source_type` from the log event
+/// metadata" — and a configuration document states that metadata in its source's
+/// `log_event_metadata` block. So such a source reports the `data_source_name` and
+/// `data_source_type` that block declares, and the feed properties beside it (a
+/// `data_source_name` on the plugin's own block, the entries of its `data_sources` list,
+/// which select WHICH vended events the pipeline reads) name no data source. A source
+/// whose document states no metadata reads the events vended for the pipeline itself,
+/// under that pipeline's own name in identifier form and the default type.
+///
+/// A third-party source has no log event metadata: it reports "either the configured
+/// `data_source_name` or defaults to the plugin name if not specified", "with the type
+/// field left empty".
+///
+/// The rows differ along what the rule generalises over: the source plugin (each vended
+/// one this crate's vended-log table carries a branch for — `cloudwatch_logs`,
+/// `amazon_vpc_flow`, `amazon_cloudfront`, `amazon_route53`,
+/// `src/ops/validate_telemetry_pipeline_configuration/vended_log_schema.rs` — and the two
+/// third-party ones `Source$Type`'s own doc names a plugin like, `s3` and `http`), how
+/// much of the metadata the document states (a name and a type, a name only, a type only,
+/// nothing), whether the declared token is in identifier or resource form, whether feed
+/// properties or a role are declared beside the metadata, how many data sources the
+/// document declares, where the document writes its pipeline, and how many words the
+/// pipeline's own name separates.
+///
+/// The same derivation feeds a LISTING's `TelemetryPipelineSummary.ConfigurationSummary`,
+/// so every row is asserted on `ListTelemetryPipelines` as well as on the read.
+#[tokio::test]
+async fn a_vended_data_source_is_the_one_the_log_event_metadata_names() {
+    let emulator = emulator();
+
+    let cases = [
+        (
+            "a CloudWatch Logs source whose metadata names its data source and type",
+            "metadata-pipe-3cf4",
+            format!(
+                "pipeline:\n  source:\n    cloudwatch_logs:\n      \
+                   log_event_metadata:\n        \
+                     data_source_name: \"probe_feed_3cf4\"\n        \
+                     data_source_type: \"default\"\n      \
+                   aws:\n        sts_role_arn: \"{ROLE_ARN}\"\n  \
+                 processor:\n    - parse_json: {{}}\n  \
+                 sink:\n    - cloudwatch_logs:\n        log_group: /aws/telemetry/out\n"
+            ),
+            json!([{ "Name": "probe_feed_3cf4", "Type": "default" }]),
+        ),
+        (
+            "the same document under a pipeline named otherwise, which does not move the \
+             data source the metadata names",
+            "metadata-pipe-c7fd",
+            format!(
+                "pipeline:\n  source:\n    cloudwatch_logs:\n      \
+                   log_event_metadata:\n        \
+                     data_source_name: \"probe_feed_3cf4\"\n        \
+                     data_source_type: \"default\"\n      \
+                   aws:\n        sts_role_arn: \"{ROLE_ARN}\"\n  \
+                 processor:\n    - parse_json: {{}}\n  \
+                 sink:\n    - cloudwatch_logs:\n        log_group: /aws/telemetry/out\n"
+            ),
+            json!([{ "Name": "probe_feed_3cf4", "Type": "default" }]),
+        ),
+        (
+            "metadata naming a type of its own",
+            "metadata-typed-pipe",
+            format!(
+                "source:\n  cloudwatch_logs:\n    log_event_metadata:\n      \
+                   data_source_name: audit_feed\n      data_source_type: custom\n{SINK}"
+            ),
+            json!([{ "Name": "audit_feed", "Type": "custom" }]),
+        ),
+        (
+            "metadata naming only the data source, whose type is the one such events \
+             carry by default",
+            "metadata-named-pipe",
+            format!(
+                "source:\n  cloudwatch_logs:\n    log_event_metadata:\n      \
+                   data_source_name: trail_feed\n{SINK}"
+            ),
+            json!([{ "Name": "trail_feed", "Type": "default" }]),
+        ),
+        (
+            "metadata naming only the type, leaving the events vended for the pipeline \
+             itself to name the data source",
+            "metadata-untyped-pipe",
+            format!(
+                "source:\n  cloudwatch_logs:\n    log_event_metadata:\n      \
+                   data_source_type: custom\n{SINK}"
+            ),
+            json!([{ "Name": "metadata_untyped_pipe", "Type": "custom" }]),
+        ),
+        (
+            "a vended source stating no metadata at all, whose data source the pipeline's \
+             own name in identifier form is",
+            "sim2real-metadata-none",
+            format!("source:\n  cloudwatch_logs:\n    log_group: /aws/telemetry/in\n{SINK}"),
+            json!([{ "Name": "sim2real_metadata_none", "Type": "default" }]),
+        ),
+        (
+            "metadata beside the two feeds the source selects, which name no data source \
+             of their own",
+            "metadata-feeds-pipe",
+            format!(
+                "source:\n  cloudwatch_logs:\n    log_event_metadata:\n      \
+                   data_source_name: selected_feed\n    data_sources:\n      \
+                   - aws_cloudtrail\n      - aws_security_hub_cspm\n{SINK}"
+            ),
+            json!([
+                { "Name": "selected_feed", "Type": "default" },
+                { "Name": "selected_feed", "Type": "default" },
+            ]),
+        ),
+        (
+            "another vended plugin, whose metadata the document writes under its own \
+             `pipeline` property",
+            "flow-metadata-pipe",
+            "pipeline:\n  source:\n    amazon_vpc_flow:\n      log_event_metadata:\n        \
+                 data_source_name: flow_feed\n        data_source_type: default\n  \
+               sink:\n    - cloudwatch_logs: {}\n"
+                .to_string(),
+            json!([{ "Name": "flow_feed", "Type": "default" }]),
+        ),
+        (
+            "a third vended plugin, whose metadata names its data source with the \
+             resource separator rather than in identifier form",
+            "dns-metadata-pipe",
+            format!(
+                "source:\n  amazon_route53:\n    log_event_metadata:\n      \
+                   data_source_name: dns-feed-one\n{SINK}"
+            ),
+            json!([{ "Name": "dns-feed-one", "Type": "default" }]),
+        ),
+        (
+            "a fourth vended plugin, carrying a property of its own beside the metadata",
+            "cdn-metadata-pipe",
+            format!(
+                "source:\n  amazon_cloudfront:\n    log_event_metadata:\n      \
+                   data_source_name: cdn_feed\n    cloudfront:\n      \
+                   distribution_id: E1EXAMPLE\n{SINK}"
+            ),
+            json!([{ "Name": "cdn_feed", "Type": "default" }]),
+        ),
+        (
+            "a third-party source carrying such a block, which names no third-party data \
+             source: its configured name is reported, and no type",
+            "archive-metadata-pipe",
+            format!(
+                "source:\n  s3:\n    data_source_name: archive-logs\n    \
+                   log_event_metadata:\n      data_source_name: vended_feed\n      \
+                   data_source_type: default\n{SINK}"
+            ),
+            json!([{ "Name": "archive-logs" }]),
+        ),
+        (
+            "another third-party source carrying such a block and configuring no name, \
+             which defaults to the plugin name",
+            "http-metadata-pipe",
+            format!(
+                "source:\n  http:\n    log_event_metadata:\n      \
+                   data_source_name: vended_feed\n{SINK}"
+            ),
+            json!([{ "Name": "http" }]),
+        ),
+    ];
+
+    for (case, name, body, expected) in &cases {
+        let data_sources = created_data_sources(&emulator, case, name, body).await;
+        assert_eq!(
+            &data_sources, expected,
+            "case {case:?}: expected those data sources for {body:?}, got {data_sources:?}"
+        );
+    }
+
+    // The listing derives its summaries from the same stored documents, so it reports
+    // every row's data sources identically to the read of that pipeline.
+    let (status, listed) = call(
+        &emulator,
+        HOME_REGION,
+        "/ListTelemetryPipelines",
+        &json!({}),
+    )
+    .await;
+    assert_eq!(status, 200, "listing must answer 200, got {status} {listed:?}");
+    let summaries = listed
+        .get("PipelineSummaries")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("the listing reports the pipelines, got {listed:?}"));
+    for (case, name, body, expected) in &cases {
+        let summary = summaries
+            .iter()
+            .find(|summary| summary.get("Name").and_then(Value::as_str) == Some(*name))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the listing reports {name:?}, got {listed:?}")
+            });
+        assert_eq!(
+            summary.pointer("/ConfigurationSummary/DataSources"),
+            Some(expected),
+            "case {case:?}: the listing reports the same data sources for {body:?}, \
+             got {summary:?}"
+        );
+    }
+}
+
+/// Rule 4 across an UPDATE: the summary is derived from the document the pipeline stands
+/// on at the time of the read, so re-pointing a vended source's log event metadata moves
+/// the data source it reports, and a document that states no metadata any more falls back
+/// to the events vended for the pipeline itself.
+///
+/// The rows differ in what the second document does to the metadata: renames the data
+/// source, re-types it, and drops the block altogether. Each row asserts the stored body
+/// changed under the second read, so no row can pass on a summary derived from the first
+/// document.
+#[tokio::test]
+async fn an_update_moves_a_vended_data_source_to_the_metadata_the_new_document_names() {
+    let emulator = emulator();
+
+    for (case, name, first, second, expected_before, expected_after) in [
+        (
+            "the second document names another data source",
+            "remetadata-named-pipe",
+            format!(
+                "source:\n  cloudwatch_logs:\n    log_event_metadata:\n      \
+                   data_source_name: first_feed\n{SINK}"
+            ),
+            format!(
+                "source:\n  cloudwatch_logs:\n    log_event_metadata:\n      \
+                   data_source_name: second_feed\n{SINK}"
+            ),
+            json!([{ "Name": "first_feed", "Type": "default" }]),
+            json!([{ "Name": "second_feed", "Type": "default" }]),
+        ),
+        (
+            "the second document types the same data source otherwise",
+            "remetadata-typed-pipe",
+            format!(
+                "source:\n  amazon_vpc_flow:\n    log_event_metadata:\n      \
+                   data_source_name: flow_feed\n      data_source_type: default\n{SINK}"
+            ),
+            format!(
+                "source:\n  amazon_vpc_flow:\n    log_event_metadata:\n      \
+                   data_source_name: flow_feed\n      data_source_type: custom\n{SINK}"
+            ),
+            json!([{ "Name": "flow_feed", "Type": "default" }]),
+            json!([{ "Name": "flow_feed", "Type": "custom" }]),
+        ),
+        (
+            "the second document states no metadata at all",
+            "remetadata-dropped-pipe",
+            format!(
+                "source:\n  cloudwatch_logs:\n    log_event_metadata:\n      \
+                   data_source_name: dropped_feed\n{SINK}"
+            ),
+            format!("source:\n  cloudwatch_logs:\n    log_group: /aws/telemetry/in\n{SINK}"),
+            json!([{ "Name": "dropped_feed", "Type": "default" }]),
+            json!([{ "Name": "remetadata_dropped_pipe", "Type": "default" }]),
+        ),
+    ] {
+        let before = created_data_sources(&emulator, case, name, &first).await;
+        assert_eq!(
+            before, expected_before,
+            "case {case:?}: expected those data sources for {first:?}, got {before:?}"
+        );
+
+        let (status, updated) = call(
+            &emulator,
+            HOME_REGION,
+            "/UpdateTelemetryPipeline",
+            &json!({
+                "PipelineIdentifier": name,
+                "Configuration": { "Body": second },
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: updating {name:?} must answer 200, got {status} {updated:?}"
+        );
+
+        let (status, read) = call(
+            &emulator,
+            HOME_REGION,
+            "/GetTelemetryPipeline",
+            &json!({ "PipelineIdentifier": name }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: reading {name:?} must answer 200, got {status} {read:?}"
+        );
         assert_eq!(
             read.pointer("/Pipeline/Configuration/Body")
                 .and_then(Value::as_str),
