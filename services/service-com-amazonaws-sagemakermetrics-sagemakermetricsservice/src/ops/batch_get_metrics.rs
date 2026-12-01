@@ -602,6 +602,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation's own name under the `sagemaker` namespace, and the resources are the
         // references the queries carry — taken as sent, before this service judges whether
         // one of them is a SageMaker reference at all. A refused call reports nothing.
+        //
+        // A batch carrying no query addresses no resource of its own, and the gate decides
+        // such a request against the any-resource wildcard rather than against nothing
+        // (`crate::service::authorization::refusal`), so no answer of this operation is
+        // served without an IAM decision having been taken.
         let resources = crate::service::authorization::referenced_resources(
             input
                 .metric_queries

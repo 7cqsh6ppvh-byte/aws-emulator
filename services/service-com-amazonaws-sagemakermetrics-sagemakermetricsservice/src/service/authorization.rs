@@ -59,6 +59,11 @@
 //! per-item work it reports individually, so there is one verdict for the call rather than
 //! one per element.
 //!
+//! A request that addresses no resource of its own — a batch carrying no item at all — is
+//! decided against [`ANY_RESOURCE`] too, in [`refusal`] itself, so the decision is never asked
+//! about an empty set of resources: EVERY request this service answers is decided on at least
+//! one resource, whichever path answers it.
+//!
 //! Each resource is built from what the REQUEST carried — a name, a reference — never from a
 //! resolved record, so the decision is the same whether or not that resource exists here, and
 //! a refusal tells an unauthorized caller nothing about what this emulator holds.
@@ -166,7 +171,9 @@ const RESOURCE_ARN_MEMBER: &str = "ResourceArn";
 ///
 /// A request that addresses no resource of its own — a batch carrying no item at all — is
 /// judged against [`ANY_RESOURCE`], as a query carrying no reference is, so every request this
-/// service serves is decided on at least one resource. An operation this service does not
+/// service serves is decided on at least one resource. That substitution is made once, where
+/// the decision is TAKEN ([`refusal`]), so it holds for the resources read off a body here and
+/// for the ones a handler reads off its own input alike. An operation this service does not
 /// serve addresses nothing.
 ///
 /// A batch is read only as far as the items ONE CALL SERVES
@@ -212,9 +219,6 @@ pub(crate) fn resources_submitted(
         // does not serve addresses nothing rather than everything.
         _ => return Vec::new(),
     };
-    if addressed.is_empty() {
-        return vec![ANY_RESOURCE.to_string()];
-    }
     addressed
 }
 
@@ -260,6 +264,15 @@ fn submitted<'a>(
 /// The whole request is decided in ONE call of the control plane's gate, which resolves the
 /// caller and reads its policy documents once for all of them: a batch addressing many
 /// resources is one caller resolution and one read of each document, not one per resource.
+///
+/// A request addressing NO resource of its own is decided against [`ANY_RESOURCE`], the
+/// resource IAM writes for one, exactly as an element carrying no reference is
+/// ([`referenced_resources`]) and as a name stating nothing is ([`trial_component_addressed`]).
+/// The substitution is made HERE, in the one place this crate takes the decision, so every
+/// path that answers a request — each handler, from the input it was handed, and the envelope
+/// layer, from the members the body carried — is decided on at least one resource: a decision
+/// asked about no resource at all is no decision, and would serve an unauthorized caller the
+/// answer IAM refuses.
 #[must_use]
 pub fn refusal<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -267,7 +280,10 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     operation: &str,
     resources: &[String],
 ) -> Option<String> {
-    let addressed: Vec<&str> = resources.iter().map(String::as_str).collect();
+    let mut addressed: Vec<&str> = resources.iter().map(String::as_str).collect();
+    if addressed.is_empty() {
+        addressed.push(ANY_RESOURCE);
+    }
     sagemaker_gate::authorize_each(engine, ctx, operation, &addressed).err()
 }
 
