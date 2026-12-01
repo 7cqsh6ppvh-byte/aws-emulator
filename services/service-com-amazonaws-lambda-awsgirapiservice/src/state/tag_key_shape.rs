@@ -19,8 +19,10 @@
 //! beside it) as the trait map the framework's own walk reads, so the DECISION is that
 //! walk's — the same regular-expression engine and the same character counting a reported
 //! member gets — and the sentence is `service-common`'s one wording of a map-key clause.
-//! Every operation that accepts a `Tags` map asks [`tag_key_shape_refusal`], so one tag key
-//! cannot be judged two ways.
+//! Every operation that accepts a map keyed by `TagKey` asks [`tag_key_shape_refusal`] for
+//! the top-level `Tags` member, or [`tag_map_key_shape_refusal`] for a map of the same key
+//! shape held on another member (`PropagateTags$ExplicitTags`), so one tag key cannot be
+//! judged two ways and the clause only ever differs in the member it names.
 //!
 //! The rule is about the SHAPE of the request, so it is answered the way the boundary walk
 //! answers one (a 400 `ValidationException` over the clause, through
@@ -50,6 +52,13 @@ const TAG_KEY_PATTERN: &str = r"^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$";
 /// How a clause about a tag key names the map it was held in: the `Tags` member as a
 /// violation path spells it, which is the same for every operation that takes one.
 const TAGS_MEMBER: &str = "tags";
+
+/// How a clause names the OTHER map of this service whose keys are `TagKey`s: the tags a
+/// capacity provider propagates to the resources it manages, as a violation path spells the
+/// nested member (`smithy_query(query="shape", shape="PropagateTags")` —
+/// `PropagateTags$ExplicitTags` targets the same `Tags` map, so its keys carry the same
+/// shape and the same requirements).
+pub const PROPAGATED_TAGS_MEMBER: &str = "propagateTags.explicitTags";
 
 /// [`TAG_KEY_MIN_LEN`]/[`TAG_KEY_MAX_LEN`]/[`TAG_KEY_PATTERN`] as the framework's
 /// constraint walk reads them.
@@ -106,7 +115,21 @@ pub fn is_shaped_tag_key(key: &str) -> bool {
 }
 
 /// The refusal a request whose `Tags` map carries a key outside its modelled shape gets, or
-/// `None` when every key is inside it.
+/// `None` when every key is inside it — the clause stated at the top-level `Tags` member.
+///
+/// A map of the same key shape that arrives on ANOTHER member is judged by
+/// [`tag_map_key_shape_refusal`], which this delegates to: the key shape is one shape, so one
+/// decision and one wording serve every map keyed by it.
+#[must_use]
+pub fn tag_key_shape_refusal<'a, I>(tags: I) -> Option<String>
+where
+    I: IntoIterator<Item = (&'a str, &'a str)>,
+{
+    tag_map_key_shape_refusal(TAGS_MEMBER, tags)
+}
+
+/// The refusal a map of `TagKey`s held on `member_path` gets when any of its keys is outside
+/// the modelled shape, or `None` when every key is inside it.
 ///
 /// One clause for the MAP member, quoting the map the offending key was held in and listing
 /// the whole set of requirements a key of it has — which is what a clause about a map key
@@ -122,7 +145,7 @@ pub fn is_shaped_tag_key(key: &str) -> bool {
 /// clause of this service quotes ([`crate::service::LARGEST_QUOTED_VALUE_BYTES`]) leaves the
 /// clause without its value half rather than growing the response with the request.
 #[must_use]
-pub fn tag_key_shape_refusal<'a, I>(tags: I) -> Option<String>
+pub fn tag_map_key_shape_refusal<'a, I>(member_path: &str, tags: I) -> Option<String>
 where
     I: IntoIterator<Item = (&'a str, &'a str)>,
 {
@@ -135,7 +158,7 @@ where
     let quoted = (rendered.len() <= crate::service::LARGEST_QUOTED_VALUE_BYTES)
         .then_some(rendered.as_str());
     Some(::service_common::validation_message::map_key_refusal_quoting(
-        TAGS_MEMBER,
+        member_path,
         quoted,
         TAG_KEY_MIN_LEN,
         TAG_KEY_MAX_LEN,

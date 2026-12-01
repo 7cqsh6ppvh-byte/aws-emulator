@@ -194,7 +194,8 @@ use sha2::Digest as _;
 use crate::ops::types::{
     AcceleratorConfig, AccountLimit, AccountUsage, AliasRoutingConfiguration, AllowedPublishers,
     CapacityProvider,
-    CapacityProviderConfig, CapacityProviderPermissionsConfig, CapacityProviderScalingConfig,
+    CapacityProviderConfig, CapacityProviderLoggingConfig, CapacityProviderPermissionsConfig,
+    CapacityProviderScalingConfig,
     CapacityProviderTelemetryConfig, CapacityProviderVpcConfig, CodeSigningConfig,
     CodeSigningPolicies, ContextFailedDetails, ContextStartedDetails, ContextSucceededDetails,
     Cors, CreateFunctionOutput, DeadLetterConfig, DurableConfig, Environment,
@@ -228,6 +229,14 @@ pub mod capacity_provider;
 pub use capacity_provider::{
     capacity_provider_arn, capacity_provider_name_message, parse_capacity_provider_name,
     CAPACITY_PROVIDER_RESOURCE_TYPE,
+};
+
+/// The configuration a capacity provider RUNS UNDER — the values a request stated and
+/// Lambda's default for each optional member it left unset — lives in
+/// [`capacity_provider_configuration`] and is re-exported here for the same reason.
+pub mod capacity_provider_configuration;
+pub use capacity_provider_configuration::{
+    capacity_provider_default_log_group, DEFAULT_CAPACITY_PROVIDER_SCALING_MODE,
 };
 
 /// What an event source mapping does with NO client action at all — the pollers that read
@@ -2926,7 +2935,16 @@ impl CapacityProviderRecord {
     }
 
     /// The `CapacityProvider` the wire reports for this record, built entirely out of
-    /// what is stored.
+    /// what is stored, with the configuration each member is IN EFFECT under: the
+    /// scaling mode, the instance architecture and the telemetry configuration a
+    /// provider always runs under carry Lambda's own defaults where the request stated
+    /// none ([`capacity_provider_configuration`]), while a member there is no such thing
+    /// as a default for — the propagated tags, the encryption key — is reported only
+    /// when a caller named it.
+    ///
+    /// Every operation that answers a `CapacityProvider` goes through here, so the
+    /// create's answer, a read, an update's answer and a listing entry all report one
+    /// provider the same way.
     #[must_use]
     pub fn reported(&self) -> CapacityProvider {
         CapacityProvider {
@@ -2934,12 +2952,25 @@ impl CapacityProviderRecord {
             state: self.state.clone(),
             vpc_config: self.vpc_config.clone(),
             permissions_config: self.permissions_config.clone(),
-            instance_requirements: self.instance_requirements.clone(),
-            capacity_provider_scaling_config: self.scaling_config.clone(),
+            instance_requirements: Some(
+                capacity_provider_configuration::reported_instance_requirements(
+                    self.instance_requirements.as_ref(),
+                ),
+            ),
+            capacity_provider_scaling_config: Some(
+                capacity_provider_configuration::reported_scaling_config(
+                    self.scaling_config.as_ref(),
+                ),
+            ),
             kms_key_arn: self.kms_key_arn.clone(),
             last_modified: Some(self.last_modified.clone()),
             propagate_tags: self.propagate_tags.clone(),
-            telemetry_config: self.telemetry_config.clone(),
+            telemetry_config: Some(
+                capacity_provider_configuration::reported_telemetry_config(
+                    self.telemetry_config.as_ref(),
+                    &self.name,
+                ),
+            ),
         }
     }
 }
@@ -4881,7 +4912,9 @@ pub use resource_tags::*;
 /// The constraints a tag KEY carries, which no request boundary applies, and the refusal a
 /// request naming one outside them gets; see the module's own header.
 mod tag_key_shape;
-pub use tag_key_shape::{is_shaped_tag_key, tag_key_shape_refusal};
+pub use tag_key_shape::{
+    is_shaped_tag_key, tag_key_shape_refusal, tag_map_key_shape_refusal, PROPAGATED_TAGS_MEMBER,
+};
 
 /// Which LOG FORMAT a function's level filters may be configured on; see the module's own
 /// header.

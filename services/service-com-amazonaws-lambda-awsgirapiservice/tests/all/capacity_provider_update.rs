@@ -17,6 +17,11 @@
 //! `Deleting` state and answers it, the removal itself being owed by the clock, and it
 //! refuses a provider a function version is configured to run on with the modelled 409.
 //!
+//! A member of an always-in-force structure that is unset once the update has been applied
+//! is reported at the service's default, which
+//! [`crate::capacity_provider_configuration_defaults`] states and pins; this suite applies
+//! that rule from there rather than restating it.
+//!
 //! Every row drives real HTTP requests through the router and reads the provider back
 //! through `GetCapacityProvider`, so an answer that was never persisted fails here. The
 //! rows differ along what the rule generalises over: which members the update states, the
@@ -198,8 +203,10 @@ fn reported_configuration(answer: &Answer) -> Value {
 
 /// What the rule says the provider must report once `update` has been applied to the
 /// provider `create` created: the created configuration, with each member the update
-/// STATED replacing the stored one whole, and every member it omitted left alone.
-fn expected_configuration(create: &Value, update: &Value) -> Value {
+/// STATED replacing the stored one whole, and every member it omitted left alone — and the
+/// service's default for each member of the three always-in-force structures that is then
+/// unset, which [`crate::capacity_provider_configuration_defaults`] states and pins.
+fn expected_configuration(create: &Value, update: &Value, provider: &str) -> Value {
     let mut expected = json!({
         "VpcConfig": create["VpcConfig"].clone(),
         "PermissionsConfig": create["PermissionsConfig"].clone(),
@@ -214,7 +221,10 @@ fn expected_configuration(create: &Value, update: &Value) -> Value {
             expected[member] = value.clone();
         }
     }
-    normalized(&expected)
+    normalized(&crate::capacity_provider_configuration_defaults::with_configuration_defaults(
+        &normalized(&expected),
+        provider,
+    ))
 }
 
 /// `count` subnet ids satisfying the model's `SubnetId` pattern (`^subnet-[0-9a-z]*$`).
@@ -517,7 +527,7 @@ async fn an_update_rewrites_the_members_it_states_and_leaves_the_rest_alone() {
             text(&updated)
         );
 
-        let expected = expected_configuration(&created_request, &case.update);
+        let expected = expected_configuration(&created_request, &case.update, name);
         assert_eq!(
             reported_configuration(&updated),
             expected,

@@ -53,9 +53,14 @@
 //! - [`Service::can_handle`] also claims a request addressed to an object of those
 //!   published stores, so a URL this service handed out is not answered as a request
 //!   naming no operation;
-//! - [`Service::override_operation`] serves it, through [`Downloads`], which the router
-//!   reaches BEFORE authentication — which is what lets a presigned URL be followed
-//!   without a signature, as a presigned URL is.
+//! - [`Service::override_operation`] serves it, through [`Downloads`], which declares no
+//!   auth scheme of its own and so leaves the fetch held to the credential the announced URL
+//!   carries: the location is PRESIGNED (`crate::state::download_location`), a presigned
+//!   request carries its SigV4 credential in the QUERY rather than in an `Authorization`
+//!   header, and the emulator verifies every request signature itself — so the signature,
+//!   its expiry and the method and path it was minted for are checked at the front door
+//!   before any object is served, and a fetch presenting no credential at all is refused
+//!   there. [`Downloads`]'s own note states the same invariant at the impl site.
 //!
 //! What it serves is the bytes the store HOLDS for the object the URL names: the
 //! deployment package of the function revision the location was reported for (a published
@@ -295,6 +300,11 @@ const REPORTED_ENUM_ORDERS: &[&[&str]] = &[
         "OAUTHBEARER_LOGICAL_CLUSTER",
         "SASL_SCRAM_256_AUTH",
     ],
+    // com.amazonaws.lambda#CapacityProviderState (`Pending | Active | Failed | Deleting` in
+    // the model), reported by AWS as below. Source: the answer the corpus unit
+    // `list-capacity-providers-state-filter-enum-values` carries for a `State` filter outside
+    // its value set.
+    &["Active", "Deleting", "Pending", "Failed"],
 ];
 
 /// `allowed` in the order this service reports that enum in, or in the order the model

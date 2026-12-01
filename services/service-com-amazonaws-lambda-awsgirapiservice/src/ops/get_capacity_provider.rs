@@ -9,6 +9,10 @@
 //! clock already owed — a provider whose compute resources have finished being stood up
 //! reports `Active` (see [`crate::state::CapacityProviderRecord::materialize`]).
 //!
+//! "Its configuration" is the configuration the provider is IN EFFECT under, so a member
+//! the create or the update left unset is reported at the service's own default
+//! ([`crate::state::capacity_provider_configuration`]) rather than omitted.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

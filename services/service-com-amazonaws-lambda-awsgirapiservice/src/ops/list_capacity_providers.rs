@@ -223,8 +223,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let truncated = start + page.len() < entries.len();
 
         Ok(ListCapacityProvidersOutput {
-            // Every member reported comes out of the stored record; see
-            // [`crate::state::CapacityProviderRecord::reported`].
+            // Every member reported comes out of the stored record, with the configuration
+            // each one is in effect under; see
+            // [`crate::state::CapacityProviderRecord::reported`], the one projection the
+            // single-record read goes through too, so a listing entry and a read of the
+            // same provider cannot disagree.
             capacity_providers: page.iter().map(|(_, record)| record.reported()).collect(),
             // "The pagination token that's included if more results are available" — so
             // it is absent on the last page, and it is the name of the last provider THIS

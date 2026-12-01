@@ -11,6 +11,18 @@
 //! `Pending`: standing its compute resources up is owed by the clock, so a later
 //! `GetCapacityProvider` reports `Active` once that is due.
 //!
+//! What the request did NOT supply is answered at the service's own default, because a
+//! provider's scaling, its instance requirements and its telemetry are always in force:
+//! see [`crate::state::capacity_provider_configuration`] for each default and what
+//! documents it.
+//!
+//! The TAG KEYS of both maps the request can carry — its own `Tags` and the
+//! `PropagateTags.ExplicitTags` the provider applies to the resources it launches — are
+//! judged against the modelled tag-key shape before anything is stored, because the request
+//! walk ahead of a handler never checks a map's key
+//! (`crate::state::tag_key_shape_refusal`, and
+//! `crate::state::capacity_provider::propagated_tag_key_refusal` for the nested map).
+//!
 //! The OPERATOR ROLE the request names is resolved against this account's IAM before
 //! anything is stored, because the provider manages compute AS that role: a role this
 //! account's IAM holds none of, and one it holds whose stored trust policy does not admit
@@ -225,6 +237,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .tags
                 .iter()
                 .flat_map(|tags| tags.iter().map(|(key, value)| (key.as_str(), value.as_str()))),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+        // `PropagateTags$ExplicitTags` is "a list of tags to apply to managed resources", and
+        // it targets the SAME `Tags` map, so its keys carry the same shape and are left
+        // unchecked by the same walk — the clause names the nested member it arrived on
+        // ([`crate::state::PROPAGATED_TAGS_MEMBER`]) and is otherwise the one wording.
+        if let Some(message) = crate::state::capacity_provider::propagated_tag_key_refusal(
+            input.propagate_tags.as_ref(),
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }

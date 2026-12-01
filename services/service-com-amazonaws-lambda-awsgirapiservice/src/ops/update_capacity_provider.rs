@@ -12,6 +12,13 @@
 //! operation is in progress" — and the answer is read back out of the record this call
 //! wrote, so `GetCapacityProvider` reports exactly the same thing.
 //!
+//! A member of the stated configuration that is then unset is answered at the service's own
+//! default, the same way the create answers one
+//! ([`crate::state::capacity_provider_configuration`]), and the tag keys of a
+//! `PropagateTags.ExplicitTags` the request carries are judged against the modelled
+//! tag-key shape before anything is applied
+//! (`crate::state::capacity_provider::propagated_tag_key_refusal`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -168,6 +175,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let region = crate::state::request_region(ctx);
+
+        // `PropagateTags$ExplicitTags` targets the same `Tags` map as every other tag map of
+        // this service, so its keys carry `TagKey`'s shape and are judged before anything is
+        // applied — the same rule the create applies, worded once in
+        // [`crate::state::capacity_provider::propagated_tag_key_refusal`].
+        if let Some(message) = crate::state::capacity_provider::propagated_tag_key_refusal(
+            input.propagate_tags.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
 
         // IAM has already decided this call: it is served behind this service's front-door
         // gate (`crate::service::control_plane_authorization`), which judges it against the

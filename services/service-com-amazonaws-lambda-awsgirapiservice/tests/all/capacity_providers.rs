@@ -15,6 +15,10 @@
 //! record, by either documented name form, stably across reads, and reports `Active`
 //! once the clock has made the provider's activation due.
 //!
+//! What the request did NOT supply is reported at the service's default, which
+//! [`crate::capacity_provider_configuration_defaults`] states and pins; this suite applies
+//! that rule from there rather than restating it.
+//!
 //! Every row drives real HTTP requests through the router and reads the provider back
 //! through `GetCapacityProvider`, so a provider that was answered but never stored fails
 //! here. The rows differ along what the rule generalises over: which optional
@@ -291,9 +295,12 @@ fn reported_configuration(answer: &Answer) -> Value {
 }
 
 /// The same members, taken from the request that created the provider: the rule is that
-/// the record holds what was supplied, so this is what the answer has to report.
-fn requested_configuration(request: &Value) -> Value {
-    normalized(&json!({
+/// the record holds what was supplied, so this is what the answer has to report — with the
+/// service's default filled in for each member of the three always-in-force structures the
+/// request left unset, which is the rule
+/// [`crate::capacity_provider_configuration_defaults`] states and pins.
+fn requested_configuration(request: &Value, provider: &str) -> Value {
+    let supplied = json!({
         "VpcConfig": request["VpcConfig"].clone(),
         "PermissionsConfig": request["PermissionsConfig"].clone(),
         "InstanceRequirements": request["InstanceRequirements"].clone(),
@@ -301,7 +308,11 @@ fn requested_configuration(request: &Value) -> Value {
         "KmsKeyArn": request["KmsKeyArn"].clone(),
         "PropagateTags": request["PropagateTags"].clone(),
         "TelemetryConfig": request["TelemetryConfig"].clone(),
-    }))
+    });
+    normalized(&crate::capacity_provider_configuration_defaults::with_configuration_defaults(
+        &normalized(&supplied),
+        provider,
+    ))
 }
 
 /// One row of the capacity-provider table: the request, the bare name the provider is
@@ -516,7 +527,7 @@ async fn a_created_capacity_provider_is_persisted_and_reported() {
             created.text()
         );
 
-        let expected = requested_configuration(&request);
+        let expected = requested_configuration(&request, &case.provider);
         assert_eq!(
             reported_configuration(&created),
             expected,

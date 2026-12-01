@@ -432,13 +432,22 @@ async fn a_value_at_a_published_bound_is_stored_and_one_past_it_is_refused() {
             if !compared.contains(&&vpc_config) {
                 compared.push(&vpc_config);
             }
+            // What the request did not supply inside one of the always-in-force structures
+            // is reported at the service's default, which
+            // [`crate::capacity_provider_configuration_defaults`] states and pins; the
+            // comparison applies that rule from there rather than restating it.
+            let effective =
+                crate::capacity_provider_configuration_defaults::with_configuration_defaults(
+                    &request,
+                    &case.provider,
+                );
             for member in compared {
                 assert_eq!(
                     read.provider()[member],
-                    request[member],
+                    effective[member],
                     "case {:?}: expected {member} as supplied ({}), got {}",
                     case.name,
-                    request[member],
+                    effective[member],
                     read.provider()[member]
                 );
             }

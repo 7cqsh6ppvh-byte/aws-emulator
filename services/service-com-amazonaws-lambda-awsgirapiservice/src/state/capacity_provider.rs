@@ -150,6 +150,33 @@ pub fn capacity_provider_already_exists_message(capacity_provider_arn: &str) -> 
     )
 }
 
+/// The refusal a request whose `PropagateTags$ExplicitTags` map carries a key outside the
+/// modelled tag-key shape gets, or `None` when the request states no such map or every key of
+/// it is inside the shape.
+///
+/// `ExplicitTags` is "a list of tags to apply to managed resources when `Mode` is set to
+/// `Explicit`" and targets the same `Tags` map as the top-level tags member
+/// (`smithy_query(query="shape", shape="PropagateTags")`), so its keys carry `TagKey`'s own
+/// `@length` and `@pattern`; and like every other map key, they are left unchecked by the
+/// request walk ahead of a handler ([`super::tag_map_key_shape_refusal`] states why). Both
+/// operations that accept the member — the create and the update — ask this, so a key AWS
+/// would never store is refused on either and the refusal is worded once.
+///
+/// The judgement is the SHAPE of the request only. Which tag keys a caller may *store* on a
+/// resource ([`super::tag_keys_are_storable_from`]) is a different rule about a different map:
+/// these tags are applied to the compute resources the provider launches rather than stored
+/// as the provider's own tags.
+#[must_use]
+pub fn propagated_tag_key_refusal(propagate_tags: Option<&super::PropagateTags>) -> Option<String> {
+    let explicit = propagate_tags?.explicit_tags.as_ref()?;
+    super::tag_map_key_shape_refusal(
+        super::PROPAGATED_TAGS_MEMBER,
+        explicit
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )
+}
+
 /// Why a request naming an operator role this service cannot manage compute with is
 /// refused.
 ///
