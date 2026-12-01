@@ -41,8 +41,19 @@
 //! A queued change is published by [`publish`], which runs with no lock held: EventBridge
 //! is reached the way a `Task` state's own integration call reaches another service
 //! ([`super::integration`]), so this crate names no other service's crate. Publication is
-//! best-effort — an emulator with no EventBridge mounted has nowhere to publish — so a
-//! failure is logged and the operation's own result stands.
+//! best-effort — it is not part of what the operation answers its own caller, so a
+//! publication that did not happen is logged and the operation's own result stands.
+//!
+//! "Best-effort" is about WHEN an event goes out, never about whether the transition
+//! still owes one: a transition owes exactly ONE published event, and a change the bus
+//! did not take — an entry EventBridge answered an `ErrorCode` for, a request it did not
+//! answer at all — is owed exactly as it was before the attempt. Such a change goes back
+//! on the queue it was taken from ([`requeue_pending`]) and the next drain publishes it,
+//! so a bus that could not take an event while something was in the way (a bus key no
+//! cryptographic operation may use while it is disabled, say) carries that execution's
+//! status change once the way is clear, rather than the transition having passed
+//! unannounced for ever. Nothing is published TWICE by this: the batch leaves the queue
+//! in one critical section, and only what the bus took stays gone.
 //!
 //! An execution's terminal status falls due after the call that started it has answered,
 //! and a client watching only its queue makes no second Step Functions call, so the
@@ -277,14 +288,22 @@ pub(super) fn record_status_changes(
 
 /// Append `change` to the queue, dropping the oldest once the queue is full.
 fn enqueue(pending: &mut VecDeque<StatusChange>, change: StatusChange) {
-    while pending.len() >= MAX_PENDING_EVENTS {
+    pending.push_back(change);
+    drop_oldest_over_the_bound(pending);
+}
+
+/// Drop the oldest changes until the queue is within its ceiling, saying so.
+///
+/// The ONE place the ceiling is applied, so a change queued by a transition and one put
+/// back by a publication the bus did not take are bounded the same way.
+fn drop_oldest_over_the_bound(pending: &mut VecDeque<StatusChange>) {
+    while pending.len() > MAX_PENDING_EVENTS {
         pending.pop_front();
         ::tracing::warn!(
             "the queue of execution status changes waiting to be published to EventBridge \
              is full at {MAX_PENDING_EVENTS}; the oldest change was dropped"
         );
     }
-    pending.push_back(change);
 }
 
 /// The `detail` of an execution status change: the execution's identity, the status it
@@ -433,9 +452,11 @@ fn text(value: Option<&str>) -> Value {
 /// twice, and the in-process `PutEvents` runs outside it. The queue is drained until it
 /// is EMPTY — a batch is capped ([`MAX_PUBLISHED_PER_DRAIN`]), and the loop is what
 /// guarantees the tail of a burst is published by the call that produced it rather than
-/// waiting for the next one. Nothing about the answer changes what the caller of the
-/// operation is told — an emulator with no EventBridge mounted has nowhere to publish —
-/// so a failure is logged and the operation's own result stands.
+/// waiting for the next one; a batch the bus did not take ends the loop and goes back on
+/// the queue, because asking the same bus again inside one call would only be refused
+/// again. Nothing about the answer changes what the caller of the operation is told — an
+/// emulator with no EventBridge mounted has nowhere to publish — so a failure is logged
+/// and the operation's own result stands.
 ///
 /// It SETTLES as it drains, so a report calls it BEFORE it reads: what the report then
 /// tells its caller has already been handed over, rather than the caller being told an
@@ -535,8 +556,17 @@ async fn drain<Eng: Send + Sync + 'static>(
         if changes.is_empty() {
             return published;
         }
-        published += changes.len();
-        publish_batch(callback, &changes).await;
+        let refused = publish_batch(callback, &changes).await;
+        published += changes.len() - refused.len();
+        if !refused.is_empty() {
+            // The transition is still OWED: what the bus did not take is put back where
+            // it was taken from, oldest first, so the next drain publishes it. This drain
+            // stops there — asking the same bus again inside one call would only be
+            // refused again, and a client's next call, or the clock's next wake-up, is
+            // when the cause may have gone.
+            requeue_pending(&mut state.lock(), refused);
+            return published;
+        }
     }
 }
 
@@ -547,33 +577,65 @@ fn take_pending(store: &mut ComAmazonawsSfnAwsstepfunctionsState) -> Vec<StatusC
     store.pending_execution_events.drain(..taking).collect()
 }
 
+/// Put changes a publication did not place back at the FRONT of the queue, in the order
+/// they were taken in.
+///
+/// A transition owes ONE published event, so a change the bus did not take is owed still:
+/// it goes back ahead of everything queued since, which is where it was, and the queue's
+/// own ceiling still holds over it ([`MAX_PENDING_EVENTS`], oldest dropped first) so a bus
+/// that keeps refusing cannot grow it without end.
+fn requeue_pending(
+    store: &mut ComAmazonawsSfnAwsstepfunctionsState,
+    refused: Vec<StatusChange>,
+) {
+    for change in refused.into_iter().rev() {
+        store.pending_execution_events.push_front(change);
+    }
+    drop_oldest_over_the_bound(&mut store.pending_execution_events);
+}
+
 /// Publish one batch of changes, in `PutEvents` requests of at most
 /// [`MAX_PUT_EVENTS_ENTRIES`] entries, each made in the Region the executions it reports
-/// run in.
+/// run in, and answer the changes the bus did NOT take.
+///
+/// A publication is best-effort, which is about WHEN an event is published and not about
+/// whether the transition still owes one: a change the bus did not place is owed by the
+/// transition exactly as it was before the attempt, so it is answered here and queued
+/// again by the caller rather than being counted as published. An entry EventBridge
+/// reports an `ErrorCode` for was neither published nor routed, and a request it did not
+/// answer at all placed nothing — both are the same thing to the transition.
+///
+/// A build whose EventBridge states no wire facts is the one case nothing is owed for:
+/// no later attempt could reach a service this emulator cannot call at all, so such a
+/// change is dropped with a warning rather than queued for ever.
 async fn publish_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     changes: &[StatusChange],
-) {
+) -> Vec<StatusChange> {
     let Some(call) = super::integration::own_call(EVENTS_NAMESPACE, PUT_EVENTS) else {
         ::tracing::warn!(
             "no wire facts are stated for the '{EVENTS_NAMESPACE}' service, so an execution \
              status change cannot be published"
         );
-        return;
+        return Vec::new();
     };
     // One request per Region: a bus belongs to a Region, and an execution is published
     // onto the bus of the Region it runs in.
-    let mut by_region: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    let mut by_region: BTreeMap<&str, Vec<&StatusChange>> = BTreeMap::new();
     for change in changes {
         by_region
             .entry(change.region.as_str())
             .or_default()
-            .push(entry(change));
+            .push(change);
     }
-    for (region, entries) in by_region {
-        for window in entries.chunks(MAX_PUT_EVENTS_ENTRIES) {
+    let mut refused: Vec<StatusChange> = Vec::new();
+    for (region, queued) in by_region {
+        for window in queued.chunks(MAX_PUT_EVENTS_ENTRIES) {
             let mut request = Map::new();
-            request.insert("Entries".to_string(), Value::Array(window.to_vec()));
+            request.insert(
+                "Entries".to_string(),
+                Value::Array(window.iter().map(|change| entry(change)).collect()),
+            );
             let answered = super::integration::call_api(
                 callback,
                 region,
@@ -584,20 +646,36 @@ async fn publish_batch(
             match answered {
                 // The publication answered: a `PutEvents` reports an entry it did NOT
                 // publish on that entry's own row rather than by refusing the request,
-                // so the rows are read and an entry the service rejected is logged.
+                // and "the index of the response element is the same as the index in the
+                // request array", so each row decides the change it answers for.
                 Ok(reported) => {
-                    for refused in reported
+                    let rows = reported
                         .get("Entries")
                         .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|row| row.get("ErrorCode").and_then(Value::as_str))
-                    {
+                        .cloned()
+                        .unwrap_or_default();
+                    for (at, change) in window.iter().enumerate() {
+                        // A row carrying an error code, and an answer that reported no
+                        // row for this entry at all, are both "the bus did not take it":
+                        // neither is evidence that the event was published.
+                        let reason = match rows.get(at) {
+                            Some(row) => row
+                                .get("ErrorCode")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            None => Some(String::from("no row was reported for this entry")),
+                        };
+                        let Some(reason) = reason else {
+                            continue;
+                        };
                         ::tracing::warn!(
-                            error_code = %refused,
+                            error_code = %reason,
+                            execution = %change.execution_arn,
+                            status = %change.status,
                             "EventBridge did not publish a Step Functions execution status \
-                             change"
+                             change; it is still owed and will be published again"
                         );
+                        refused.push((*change).clone());
                     }
                 }
                 Err(failed) => {
@@ -605,12 +683,14 @@ async fn publish_batch(
                         error = %failed.error,
                         cause = %failed.cause,
                         "a Step Functions execution status change could not be published to \
-                         EventBridge"
+                         EventBridge; it is still owed and will be published again"
                     );
+                    refused.extend(window.iter().map(|change| (*change).clone()));
                 }
             }
         }
     }
+    refused
 }
 
 /// One `PutEventsRequestEntry`, as that operation's own model spells its members.

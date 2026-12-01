@@ -9,6 +9,41 @@ Issue-Commit: f7078ec9d24b4839050651ec5b14c25693a01eca
 
 > _Note: this issue was identified against the code base at commit `f7078ec9d24b4839050651ec5b14c25693a01eca`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+## Resolution
+
+One real defect on the publication path this report names is closed; the recorded check's TIMEOUT
+is not, and is still not reproducible — both halves are stated here so the next reader is not
+misled.
+
+What is fixed: a status change the default bus did not TAKE was dropped for ever. The queued change
+left the store before the publication was made, the status was recorded as published the moment the
+transition queued it, and a refusal — an entry EventBridge answered an `ErrorCode` for (a bus
+encrypted under a customer managed key that may make no cryptographic operation while it is
+disabled or awaiting deletion), or a request it did not answer at all — was only logged. Since a
+terminal status never transitions again, nothing ever re-announced it: the target of every matching
+rule stayed empty for ever, which is this report's symptom exactly. A change the bus did not place
+now goes back on the queue it was taken from, ahead of everything queued since, and the next drain
+publishes it; only what the bus took is gone, so a transition still owes exactly one event. The
+queue's own ceiling and the per-drain cap still bound it, and a refused batch ends the drain rather
+than re-asking the same bus inside one call.
+
+What is NOT fixed: `events__sqs__stepfunctions.step-functions-execution-status-change-reaches-the-default-bus`
+still ends `Check timed out after 60.0s`, unchanged by this fix. The report's stronger claim — that
+an execution reaching a terminal status publishes nothing onto the default bus — is contradicted by
+the suites in the tree and by the shapes driven for this fix: the scenario under "Steps to
+Reproduce" is served in about three seconds with the bus named explicitly and with the bus left to
+its default, with the queue's grant written after creation over its own ARN and written at creation
+over every resource, and with an execution the client names and one the service names. A fixer
+picking the check up again should start from the possibility that it needs more wall clock than the
+harness's 60 s cap allows (its own liveness budget is 150 s and it spends it in long-polling
+receives), and from the shapes not covered by
+`core/router/tests/all/sfn_status_change_owed_until_the_bus_takes_it.rs`,
+`core/router/tests/all/sfn_status_change_scoped_queue_grant_on_a_started_emulator.rs` and the
+suites named in the resolutions of
+`issues/things-that-now-work/20261118T100659Z-events-sqs-stepfunctions-a-succeeded-step-functions-execution.md`
+and `issues/things-that-now-work/20261107T042814Z-events-sqs-stepfunctions-step-functions-publishes-no-step.md`
+— not from "nothing is published".
+
 ## Operation
 StartExecution
 
