@@ -708,7 +708,20 @@ async fn served_request(
             execution::MALFORMED_REQUEST_ERROR_TYPE,
             message,
         ),
-        None => json_response(200, &answered.document()),
+        // The fields this request's resolvers STATED the response is to carry travel with it:
+        // "adds a single custom header" is a resolver stating a field of the HTTP response
+        // its result travels in, so the response carries it beside the result
+        // ([`super::mapping_template::response_headers`]). Each was already held to what a
+        // resolver may state where it was stated, so what reaches here is a field the
+        // response may carry.
+        None => with_headers(
+            json_response(200, &answered.document()),
+            &answered
+                .response_headers
+                .iter()
+                .map(|header| (header.name.clone(), header.value.clone()))
+                .collect::<Vec<(String, String)>>(),
+        ),
     }
 }
 
@@ -1072,7 +1085,8 @@ fn edge_response(custom: waf_edge::EdgeResponse) -> ::http::Response<Full<Bytes>
 }
 
 /// `response` carrying `headers` as well: the headers WAF stamps on a response it
-/// generates itself, on top of whatever that response already carries.
+/// generates itself, and the fields a resolver stated through `util.http`, on top of whatever
+/// that response already carries.
 ///
 /// A header name or value a web ACL names is not restricted to what a response can carry,
 /// so one the wire cannot hold is left off the answer rather than failing the request.
@@ -1090,8 +1104,8 @@ fn with_headers(
             }
             _ => ::tracing::warn!(
                 %name,
-                "the web acl's response names a header a response cannot carry, and it is \
-                 left off the answer"
+                "this response names a header a response cannot carry, and it is left off \
+                 the answer"
             ),
         }
     }

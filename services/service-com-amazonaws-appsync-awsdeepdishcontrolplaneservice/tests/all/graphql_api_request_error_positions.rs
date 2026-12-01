@@ -150,11 +150,16 @@ fn assert_positions(case: &str, answered: &Value, expected: &[At<'_>]) {
             at.states
         );
         // The whole of the position: one entry, naming the line and the column the offending
-        // token was written at — not merely some position in the document.
+        // token was written at — and the SOURCE that position is counted in, which for a
+        // request's own document is nothing — not merely some position in the document.
         let locations = error["locations"].as_array().cloned().unwrap_or_default();
         assert_eq!(
             locations,
-            vec![json!({"line": at.line, "column": at.column})],
+            vec![json!({
+                "line": at.line,
+                "column": at.column,
+                "sourceName": Value::Null,
+            })],
             "case {case:?}: expected the single position line {} column {}, got {error}",
             at.line,
             at.column

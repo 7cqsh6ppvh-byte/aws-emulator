@@ -172,6 +172,14 @@ pub fn published_filter_expression(stated: &Json) -> Result<Json, String> {
     expressions::published_predicate(stated, FILTER_MEMBER)
 }
 
+/// And the CONDITION a write holds over, written in that same published form: the condition
+/// language and the filter language are one language ([`expressions::predicate`] reads both),
+/// so the sibling transformation helper of the same family answers the same document about the
+/// member a condition is stated in.
+pub fn published_condition_expression(stated: &Json) -> Result<Json, String> {
+    expressions::published_predicate(stated, CONDITION_MEMBER)
+}
+
 /// The members every SELECTION of a page states: what it filters by, which index it reads, how
 /// many values, whether the read is consistent, what it selects, which attributes it projects
 /// and where the previous page left off.

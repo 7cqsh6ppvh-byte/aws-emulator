@@ -32,7 +32,7 @@ pub fn string_call(helper: &str, args: &[Json]) -> Result<Option<Json>, String> 
         "toUpper" => Json::String(text(0).to_uppercase()),
         "toLower" => Json::String(text(0).to_lowercase()),
         "toReplace" => Json::String(replaced(&text(0), &text(1), &text(2))?),
-        "normalize" => Json::String(normalized(&text(0), &text(1))?),
+        "normalize" => Json::String(normalized(&text(0), &text(1))),
         _ => return Ok(None),
     };
     // The backstop over what was built, beside the ceiling each helper that can amplify its
@@ -75,7 +75,10 @@ fn replaced(subject: &str, pattern: &str, replacement: &str) -> Result<String, S
 pub fn math_call(helper: &str, args: &[Json]) -> Result<Option<Json>, String> {
     let number = |index: usize| number_at(args, index);
     let produced = match helper {
-        "roundNum" => values::number(number(0)?.round()),
+        // "Takes a double and rounds it to the nearest integer." The rounding is HALF UP —
+        // a value exactly between two integers goes to the larger of them, which is
+        // `Math.round`'s own rule and is why a negative half rounds towards zero.
+        "roundNum" => values::number((number(0)? + 0.5).floor()),
         "minVal" => values::number(number(0)?.min(number(1)?)),
         "maxVal" => values::number(number(0)?.max(number(1)?)),
         "randomDouble" => values::number(::rand::random::<f64>()),
@@ -136,16 +139,19 @@ fn number_at(args: &[Json], index: usize) -> Result<f64, String> {
 }
 
 /// `subject` in the normalization `form` names, which is one of the four Unicode forms the
-/// helper publishes, read without regard to case. A form this does not name is a fault: the
-/// template asked for a normalization that does not exist.
-fn normalized(subject: &str, form: &str) -> Result<String, String> {
+/// helper publishes, read without regard to case.
+///
+/// A form the helper publishes none of normalizes NOTHING: the answer carries no text at all,
+/// because the helper answers the string normalized into the form it was given and there is no
+/// such form — the call is not a failure of the evaluation.
+fn normalized(subject: &str, form: &str) -> String {
     use ::unicode_normalization::UnicodeNormalization as _;
     match form.trim().to_ascii_lowercase().as_str() {
-        "nfc" => Ok(subject.nfc().collect()),
-        "nfd" => Ok(subject.nfd().collect()),
-        "nfkc" => Ok(subject.nfkc().collect()),
-        "nfkd" => Ok(subject.nfkd().collect()),
-        other => Err(format!("{NO_SUCH_FORM} {other}")),
+        "nfc" => subject.nfc().collect(),
+        "nfd" => subject.nfd().collect(),
+        "nfkc" => subject.nfkc().collect(),
+        "nfkd" => subject.nfkd().collect(),
+        _ => String::new(),
     }
 }
 
@@ -157,4 +163,3 @@ const NO_PATTERN: &str =
 const NOT_A_RANGE: &str =
     "A random value is drawn within a range whose end is above its start by a width a number \
      can hold, and this one runs";
-const NO_SUCH_FORM: &str = "No such Unicode normalization form:";

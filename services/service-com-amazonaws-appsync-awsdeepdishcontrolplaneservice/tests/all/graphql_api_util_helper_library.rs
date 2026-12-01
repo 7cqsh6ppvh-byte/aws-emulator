@@ -228,6 +228,23 @@ async fn every_documented_util_helper_answers_the_result_the_reference_defines()
             expect: Expect::WholeSeconds,
         },
         Helper {
+            case: "an instant laid out by a pattern whose quoted text carries the layout's \
+                   own escape",
+            field: "patterned",
+            graphql_type: "String",
+            response: "$util.toJson($util.time.epochMilliSecondsToFormatted(1700000000123, \
+                       \"yyyy-MM-dd '%Q at' HH:mm:ss\"))",
+            expect: Expect::Exactly(json!("2023-11-14 %Q at 22:13:20")),
+        },
+        Helper {
+            case: "the same instant laid out in a zone named by its region",
+            field: "patternedThere",
+            graphql_type: "String",
+            response: "$util.toJson($util.time.epochMilliSecondsToFormatted(1700000000123, \
+                       \"yyyy-MM-dd HH:mm:ss\", \"Asia/Kolkata\"))",
+            expect: Expect::Exactly(json!("2023-11-15 03:43:20")),
+        },
+        Helper {
             case: "a list of mixed kinds sorted, which orders by kind and then by value",
             field: "sortedMixed",
             graphql_type: "AWSJSON",
@@ -328,9 +345,8 @@ async fn a_helper_handed_a_value_it_cannot_compute_with_reports_a_fault_for_its_
     // The rows span the kinds of argument a helper cannot compute with: a replacement naming
     // nothing to replace, a number this language cannot hold (no JSON value is `NaN` or an
     // infinity, so a reading that is neither arrives only as text), a range that runs
-    // backwards, a normalization form that does not exist, and a collection helper handed a
-    // value of the wrong kind. Each one must be reported as a FIELD that did not resolve,
-    // beside a sibling that still does.
+    // backwards, and a collection helper handed a value of the wrong kind. Each one must be
+    // reported as a FIELD that did not resolve, beside a sibling that still does.
     let rows: &[(&str, &str, &str)] = &[
         (
             "a replacement naming nothing to replace",
@@ -356,11 +372,6 @@ async fn a_helper_handed_a_value_it_cannot_compute_with_reports_a_fault_for_its_
             "a draw over two finite bounds whose width is more than a number holds",
             "tooWide",
             "$util.toJson($util.math.randomWithinRange(\"-1.7e308\", \"1.7e308\"))",
-        ),
-        (
-            "a normalization form that does not exist",
-            "noSuchForm",
-            "$util.toJson($util.str.normalize(\"text\", \"nfq\"))",
         ),
         (
             "a list helper handed something that is no list",

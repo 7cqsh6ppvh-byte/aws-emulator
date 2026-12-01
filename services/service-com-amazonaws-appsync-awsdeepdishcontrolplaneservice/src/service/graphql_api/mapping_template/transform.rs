@@ -29,30 +29,32 @@
 
 use ::serde_json::Value as Json;
 
-use super::super::dynamodb::helpers::published_filter_expression;
+use super::super::dynamodb::helpers::{
+    published_condition_expression, published_filter_expression,
+};
 use super::utilities::{Answer, Raised};
 
 /// What one `$util.transform.<helper>` call came to, or `None` when `helper` names no
 /// helper of this family — which the registry ([`super::utilities`]) reports as the fault
 /// naming it.
 pub fn call(helper: &str, args: &[Json]) -> Option<Answer> {
-    match helper {
-        TO_FILTER_EXPRESSION => {
-            let stated = args.first().cloned().unwrap_or(Json::Null);
-            Some(match published_filter_expression(&stated) {
-                Ok(document) => Answer::Value(Json::String(document.to_string())),
-                // The failure is the FIELD's: it carries the class AppSync classifies a
-                // transformation failure under and states the input it could not build an
-                // expression from, which is what the caller has to change.
-                Err(_) => Answer::Raised(Raised {
-                    message: format!("{FILTER_FAILED}{}", written(&stated)),
-                    error_type: Some(FILTER_ERROR_TYPE.to_string()),
-                    ..Raised::default()
-                }),
-            })
-        }
-        _ => None,
-    }
+    let stated = args.first().cloned().unwrap_or(Json::Null);
+    let built = match helper {
+        TO_FILTER_EXPRESSION => published_filter_expression(&stated),
+        TO_CONDITION_EXPRESSION => published_condition_expression(&stated),
+        _ => return None,
+    };
+    Some(match built {
+        Ok(document) => Answer::Value(Json::String(document.to_string())),
+        // The failure is the FIELD's: it carries the class AppSync classifies a
+        // transformation failure under and states the input it could not build an
+        // expression from, which is what the caller has to change.
+        Err(_) => Answer::Raised(Raised {
+            message: format!("{FILTER_FAILED}{}", written(&stated)),
+            error_type: Some(FILTER_ERROR_TYPE.to_string()),
+            ..Raised::default()
+        }),
+    })
 }
 
 /// `value` written the way the Java collections an AppSync resolver runs over write
@@ -104,8 +106,11 @@ fn written_to_depth(value: &Json, depth: usize) -> String {
 /// filter to: a bound of this emulator's own, as every other ceiling an evaluation is held to.
 const MAX_STATED_DEPTH: usize = 16;
 
-/// The helper of this family.
+/// The helpers of this family: the filter a selection applies, and the condition a write
+/// holds over, each built from the object a caller stated it as.
 const TO_FILTER_EXPRESSION: &str = "toDynamoDBFilterExpression";
+/// See [`TO_FILTER_EXPRESSION`].
+const TO_CONDITION_EXPRESSION: &str = "toDynamoDBConditionExpression";
 
 /// The fixed text a transformation that could not be made states, and the class AppSync
 /// classifies such a failure under — what a client branching on `errorType` reads a filter

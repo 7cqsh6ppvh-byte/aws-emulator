@@ -8,7 +8,8 @@
 //! `1`" (GraphQL's own response format), and a request-level error raised BEFORE execution is
 //! about a position in the document rather than a path in the result — so an error this
 //! endpoint reports for a selection or a variable definition states where that was written and
-//! carries no `path` at all.
+//! carries no `path` at all. AppSync names the SOURCE each position is counted in beside it,
+//! which for a request's own document is nothing.
 //!
 //! The position is counted in the document's TEXT, from the byte offset the parser gives the
 //! node, so it is the position in the document the client sent rather than in anything this
@@ -51,11 +52,21 @@ impl DocumentLocation {
     }
 
     /// This position as a GraphQL error's own `locations` member carries it: the one-element
-    /// list of the position the error is about.
+    /// list of the position the error is about, with the SOURCE the position is counted in
+    /// named beside it — nothing, because the position is counted in the request's own
+    /// document and there is no other source to name.
     pub fn locations(&self) -> Json {
-        json!([{"line": self.line, "column": self.column}])
+        json!([{
+            "line": self.line,
+            "column": self.column,
+            SOURCE_NAME_MEMBER: Json::Null,
+        }])
     }
 }
+
+/// The member one position names the source it is counted in: `null` for the request's own
+/// document, which is the only source this endpoint counts a position in.
+const SOURCE_NAME_MEMBER: &str = "sourceName";
 
 /// The `locations` member a validation error carries for `location`, or nothing at all for an
 /// error this endpoint could not place in the document.

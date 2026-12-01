@@ -30,13 +30,10 @@ pub(super) struct Rendered {
 impl Rendered {
     /// The value this rendering stands for: the value an early `#return` named, and otherwise
     /// the JSON document the text renders.
-    ///
-    /// `direction` is which half of the step rendered it, which is what an unreadable document
-    /// is reported as ([`super::read_rendered`]).
-    pub(super) fn value(&self, direction: &str) -> Result<Json, Failure> {
+    pub(super) fn value(&self) -> Result<Json, Failure> {
         match &self.returned {
             Some(returned) => Ok(returned.clone()),
-            None => read_rendered(&self.text, direction),
+            None => read_rendered(&self.text),
         }
     }
 }

@@ -199,7 +199,7 @@ fn undefined_field_error(field: &SelectedField, type_name: &str, at: &[String]) 
 
 /// The sentence a validation failure of the `FieldUndefined` class states: the field, the
 /// type that does not declare it, and the query path the selection sits at.
-pub(super) fn undefined_field_message(field_name: &str, type_name: &str, at: &[String]) -> String {
+pub(crate) fn undefined_field_message(field_name: &str, type_name: &str, at: &[String]) -> String {
     format!(
         "{VALIDATION_ERROR} {FIELD_UNDEFINED}: Field '{field_name}' in type '{type_name}' \
          is undefined @ '{}'",

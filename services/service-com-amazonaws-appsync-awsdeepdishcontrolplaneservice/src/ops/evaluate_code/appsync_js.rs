@@ -75,6 +75,8 @@ use ::rquickjs::{CatchResultExt, Context, Ctx, Function, Module, Runtime, Value}
 use ::serde_json::Value as Json;
 
 use crate::service::event_api::handlers::UTILS_MODULE;
+use crate::service::graphql_api::mapping_template::utilities::ResponseHeader;
+use crate::service::graphql_api::mapping_template::response_headers::MAX_RESPONSE_HEADERS;
 use crate::state::{now_nanos, offset_of, splitmix64};
 
 /// The `@aws-appsync/utils/rds` module: the statement builders a resolver over a relational
@@ -283,13 +285,22 @@ pub enum Outcome {
     /// engine rendered it (`null` for a function that returned nothing).
     Returned(String),
     /// The evaluated function ended the step it belongs to through `runtime.earlyReturn`:
-    /// the JSON text of the value that call was handed (`null` for a call handed nothing).
+    /// the JSON text of the value that call was handed (`null` for a call handed nothing),
+    /// and whether the call asked for the RESOLVER to end rather than only the step.
     ///
     /// The value is the step's answer exactly as a plain return's is, so a caller that wants
     /// only the value reads the two the same way; a caller that RUNS a resolver step reads
     /// them apart, because an early return is the request function saying the step is over —
     /// the data source it names is not called and its response function does not run.
-    ReturnedEarly(String),
+    ///
+    /// `ends_the_pipeline` is the action the call named: `runtime.earlyReturn(value)` ends
+    /// the FUNCTION that called it, after which the pipeline carries on with the next one,
+    /// while the end-of-pipeline form ends the PIPELINE — no later function runs, and the
+    /// value it was handed is what the resolver's own response handler then runs over.
+    ReturnedEarly {
+        result: String,
+        ends_the_pipeline: bool,
+    },
     /// The evaluated code did not return: it raised, or its module body did. The message is
     /// the error's own, and `error_type` the `errorType` the raise named — `util.error`'s
     /// second argument, which an error of a resolved field reports as its own `errorType` —
@@ -328,6 +339,14 @@ pub enum Outcome {
         /// failed to catch: it is reported as that sentence, stated where the code CALLED the
         /// helper ([`refused_at`]).
         refused_by_a_helper: bool,
+        /// The `data` the raise carried, which `util.error`'s third argument is: "the data
+        /// value … added to the corresponding error block inside errors in the GraphQL
+        /// response". `None` for a raise that carried none, and boxed because a document is
+        /// far larger than anything else this outcome carries.
+        data: Option<Box<Json>>,
+        /// And the `errorInfo` beside it, which `util.error`'s fourth argument is. `None` for
+        /// a raise that carried none, boxed for the same reason.
+        error_info: Option<Box<Json>>,
     },
     /// A bound of this module stopped the run. The text says which.
     Stopped(String),
@@ -352,6 +371,11 @@ pub struct Evaluation {
     pub out_errors: Option<String>,
     /// The `extensions.*` calls the run made, in the order it made them.
     pub extensions: Vec<ExtensionCall>,
+    /// The fields the run stated the HTTP response carrying its result is to carry, in the
+    /// order it stated them: what `util.http.addResponseHeader` asked for, which the plane
+    /// that writes that response stamps on it
+    /// (`crate::service::graphql_api::mapping_template::response_headers`).
+    pub response_headers: Vec<ResponseHeader>,
 }
 
 /// Evaluate `function` of `code` over `context`, on a thread of its own.
@@ -623,6 +647,7 @@ fn stopped(reason: String) -> Evaluation {
         stash: None,
         out_errors: None,
         extensions: Vec::new(),
+        response_headers: Vec::new(),
     }
 }
 
@@ -703,6 +728,7 @@ fn finished(
         stash: stash.filter(|text| !is_empty_object(text)),
         out_errors: collected.out_errors(),
         extensions: collected.extensions.clone(),
+        response_headers: collected.response_headers.clone(),
     }
 }
 
@@ -831,7 +857,15 @@ fn read_answer(answered: &str) -> (Outcome, Option<String>) {
                     "the code returned more than {MAX_ANSWER_BYTES} bytes"
                 ))
             } else if reported == RETURNED_EARLY_OUTCOME {
-                Outcome::ReturnedEarly(result)
+                Outcome::ReturnedEarly {
+                    result,
+                    // Whether the call asked for the whole RESOLVER to end, which the
+                    // invoker reports from the action that call named.
+                    ends_the_pipeline: document
+                        .get(ENDS_THE_PIPELINE_MEMBER)
+                        .and_then(Json::as_bool)
+                        .unwrap_or(false),
+                }
             } else {
                 Outcome::Returned(result)
             }
@@ -871,15 +905,37 @@ fn read_answer(answered: &str) -> (Outcome, Option<String>) {
                 .get("refusedTheField")
                 .and_then(Json::as_bool)
                 .unwrap_or(false),
+            // And what the raise CARRIED beside its sentence: the `data` and the `errorInfo`
+            // a `util.error` named, each as the JSON text the invoker rendered it as, so the
+            // error of the field reports what the code handed the helper.
+            data: carried(&document, "data"),
+            error_info: carried(&document, "errorInfo"),
         },
         _ => Outcome::Stopped("the sandbox answered with no outcome".to_string()),
     };
     (outcome, stash)
 }
 
+/// The document the invoker rendered as the member `name` of its answer, or `None` where the
+/// run carried none: the invoker hands such a value back ALREADY rendered, as it does the
+/// result, so what the caller reads is the document the engine wrote.
+fn carried(document: &Json, name: &str) -> Option<Box<Json>> {
+    document
+        .get(name)
+        .and_then(Json::as_str)
+        .filter(|text| text.len() <= MAX_ANSWER_BYTES)
+        .and_then(|text| ::serde_json::from_str::<Json>(text).ok())
+        .filter(|value| !value.is_null())
+        .map(Box::new)
+}
+
 /// What the sandbox's invoker ([`INVOKER_SOURCE`]) reports for a run the code ended through
 /// `runtime.earlyReturn`, which is what tells that outcome apart from a plain return.
 const RETURNED_EARLY_OUTCOME: &str = "returnedEarly";
+
+/// And the member of that answer which says the call asked for the whole RESOLVER to end
+/// rather than only the step it was made in.
+const ENDS_THE_PIPELINE_MEMBER: &str = "endsThePipeline";
 
 /// The message a raise carries: the error's own, as the code worded it.
 fn raised_message(caught: &::rquickjs::CaughtError<'_>) -> String {
@@ -921,6 +977,11 @@ fn raised_outcome(caught: &::rquickjs::CaughtError<'_>) -> Outcome {
         thrown_at: property("stack").as_deref().and_then(thrown_at),
         reported_by_the_code: marked(REPORTED_ERROR_MARKER) || marked(UNAUTHORIZED_MARKER),
         refused_by_a_helper: marked(HELPER_REFUSAL_MARKER),
+        // A raise the HOST caught is the module's own body raising, or the run being
+        // interrupted: neither carries an error a resolver worded, so neither carries the
+        // members one of those names.
+        data: None,
+        error_info: None,
     }
 }
 
@@ -1123,6 +1184,9 @@ struct Collected {
     appended: Vec<String>,
     /// The `extensions.*` calls the run made, in the order it made them.
     extensions: Vec<ExtensionCall>,
+    /// The fields the run stated the HTTP response carrying its result is to carry, in the
+    /// order it stated them (`crate::service::graphql_api::mapping_template::response_headers`).
+    response_headers: Vec<ResponseHeader>,
 }
 
 impl Collected {
@@ -1186,6 +1250,32 @@ impl Collected {
             return;
         }
         self.appended.push(entry.to_string());
+    }
+
+    /// Record one log line the HOST already worded, under the same ceilings a line written
+    /// through `util.log` is held to ([`Self::log`]): what a helper of the service's own
+    /// `$util` registry answers as a logged line, which carries its level already.
+    fn line(&mut self, line: &str) {
+        if self.logs.len() >= MAX_LOG_ENTRIES {
+            return;
+        }
+        let mut line = line.to_string();
+        if line.len() > MAX_LOG_ENTRY_BYTES {
+            line.truncate(boundary_at_or_below(&line, MAX_LOG_ENTRY_BYTES));
+            line.shrink_to_fit();
+        }
+        self.logs.push(line);
+    }
+
+    /// Record the fields one `util.http` call stated the response is to carry, under the
+    /// count ceiling that family is held to.
+    fn response_headers(&mut self, stated: Vec<ResponseHeader>) {
+        for header in stated {
+            if self.response_headers.len() >= MAX_RESPONSE_HEADERS {
+                return;
+            }
+            self.response_headers.push(header);
+        }
     }
 
     /// The appended errors as the JSON text of a list, or `None` where the run appended
@@ -1338,11 +1428,72 @@ fn install_host(
         .map_err(|error| {
             format!("the sandbox relational database helpers could not be installed: {error}")
         })?;
+    let called = Arc::clone(collected);
+    globals
+        .set(
+            UTIL_HOST_FUNCTION,
+            Func::from(move |path: String, arguments: String| {
+                util_helper(&path, &arguments, &called)
+            }),
+        )
+        .map_err(|error| {
+            format!("the sandbox utility helpers could not be installed: {error}")
+        })?;
     globals
         .set(DDB_HOST_FUNCTION, Func::from(ddb_helper))
         .map_err(|error| {
             format!("the sandbox DynamoDB request builders could not be installed: {error}")
         })
+}
+
+/// The global the `util` families this runtime shares with a VELOCITY template are called
+/// through ([`util_helper`]).
+const UTIL_HOST_FUNCTION: &str = "__appsyncUtil";
+
+/// What one call of a `util.<family>.<helper>` the service's own `$util` registry serves came
+/// to, as the JSON document the sandbox reads back: `value` for what the helper answered,
+/// `raised` for the classified error it RAISED about the field, or `error` for the fault it
+/// states about the call.
+///
+/// The helpers themselves are the service's ONE reading of them
+/// (`crate::service::graphql_api::mapping_template::utilities`), so `util.math.roundNum`,
+/// `util.str.normalize`, `util.time.epochMilliSecondsToISO8601`, `util.urlEncode` and every
+/// other member of that library answer the same thing to an APPSYNC_JS resolver and to a
+/// VELOCITY template — one definition of each helper, reached two ways.
+///
+/// A call that STATES something rather than answering a value is recorded for the host the
+/// way `util.appendError` and `extensions` are: the appended error, the logged line and the
+/// fields a `util.http` call asked the response to carry go onto this run's own record, and
+/// the call answers nothing. Nothing else of the host is reachable through it.
+fn util_helper(path: &str, arguments: &str, collected: &Arc<Mutex<Collected>>) -> String {
+    use crate::service::graphql_api::mapping_template::utilities::{self, Answer};
+
+    let named: Vec<String> = ::serde_json::from_str(path).unwrap_or_default();
+    let args: Vec<Json> = ::serde_json::from_str(arguments).unwrap_or_default();
+    let record = || collected.lock().unwrap_or_else(PoisonError::into_inner);
+    let answered = match utilities::call(&named, &args) {
+        Ok(Answer::Value(value)) => ::serde_json::json!({"value": value}),
+        Ok(Answer::Nothing) => ::serde_json::json!({"value": Json::Null}),
+        Ok(Answer::Raised(raised)) => ::serde_json::json!({"raised": raised.detail()}),
+        Ok(Answer::Appended(appended)) => {
+            record().append_error(&appended.detail().to_string());
+            ::serde_json::json!({"value": Json::Null})
+        }
+        Ok(Answer::Logged(line)) => {
+            record().line(&line);
+            ::serde_json::json!({"value": Json::Null})
+        }
+        Ok(Answer::ResponseHeaders { carried, refused }) => {
+            let mut record = record();
+            record.response_headers(carried);
+            for refusal in refused {
+                record.append_error(&refusal.detail().to_string());
+            }
+            ::serde_json::json!({"value": Json::Null})
+        }
+        Err(fault) => ::serde_json::json!({"error": fault}),
+    };
+    answered.to_string()
 }
 
 /// What one call of a `@aws-appsync/utils/dynamodb` helper came to, as the JSON document the
@@ -1601,6 +1752,28 @@ const INVOKER_SOURCE: &str = r#"
             return "{}";
         }
     };
+    // What a raise CARRIED beside its sentence: the `data` and the `errorInfo` a `util.error`
+    // names, rendered the way the result is so the host reads the document the engine wrote.
+    const carried = function (error, member) {
+        try {
+            if (error === null || typeof error !== "object") {
+                return "null";
+            }
+            return render(error[member]);
+        } catch (ignored) {
+            return "null";
+        }
+    };
+    // Whether an early return asked for the PIPELINE to end rather than only the step the
+    // call was made in, which is the action that call named.
+    const endsThePipeline = function (error) {
+        try {
+            return error !== null && typeof error === "object"
+                && error.__appsyncEndsThePipeline === true;
+        } catch (ignored) {
+            return false;
+        }
+    };
     return function (handler, context) {
         let value;
         try {
@@ -1614,6 +1787,7 @@ const INVOKER_SOURCE: &str = r#"
                 return stringify({
                     outcome: "returnedEarly",
                     result: render(error.data),
+                    endsThePipeline: endsThePipeline(error),
                     stash: stashed(context),
                 });
             }
@@ -1626,6 +1800,8 @@ const INVOKER_SOURCE: &str = r#"
                 reportedByTheCode: reportedByTheCode(error),
                 helperRefusal: helperRefusal(error),
                 refusedTheField: refusedTheField(error),
+                data: carried(error, "data"),
+                errorInfo: carried(error, "errorInfo"),
                 stash: stashed(context),
             });
         }
@@ -1645,6 +1821,8 @@ const INVOKER_SOURCE: &str = r#"
                 reportedByTheCode: reportedByTheCode(error),
                 helperRefusal: helperRefusal(error),
                 refusedTheField: refusedTheField(error),
+                data: carried(error, "data"),
+                errorInfo: carried(error, "errorInfo"),
                 stash: stashed(context),
             });
         }
@@ -1662,9 +1840,12 @@ const INVOKER_SOURCE: &str = r#"
 /// `util.autoId` mints an identifier; `util.dynamodb` MARSHALS a value as the attribute value
 /// DynamoDB holds it as, through the service's one reading of that conversion
 /// ([`dynamodb_helper`]), which is what a resolver over a DynamoDB data source writes its
-/// request object with; `util.time` reads the clock through the engine's own `Date`; and
-/// `extensions` STATES what the real-time plane is to do about a subscription or a
-/// publication, which the host records for it.
+/// request object with; every OTHER family — the scalar helpers, `util.str`, `util.math`,
+/// `util.list`, `util.map`, `util.time`, `util.transform` and `util.http` — is the service's
+/// one reading of that family too ([`util_helper`]), the very library a VELOCITY template
+/// calls, so one helper answers one thing in either language; and `extensions` STATES what the
+/// real-time plane is to do about a subscription or a publication, which the host records for
+/// it.
 /// Nothing else is offered, so code reaching for a helper this emulator does not implement
 /// fails loudly rather than silently doing nothing.
 const UTILS_MODULE_SOURCE: &str = r#"
@@ -1673,6 +1854,7 @@ const hostAppendError = __appsyncAppendError;
 const hostAutoId = __appsyncAutoId;
 const hostDynamoDb = __appsyncDynamoDb;
 const hostExtension = __appsyncExtension;
+const hostUtil = __appsyncUtil;
 // Every value a log line carries is rendered as the JSON of what it is, so a line reads as
 // the document the call was handed rather than as text the runtime wrote.
 const rendered = function (value) {
@@ -1739,8 +1921,7 @@ const marshaller = function (name) {
         return answered.value;
     };
 };
-const dynamodb = { fromS3ObjectJson: marshaller("fromS3ObjectJson") };
-[
+const dynamodb = { fromS3ObjectJson: marshaller("fromS3ObjectJson") };[
     "toDynamoDB",
     "toString",
     "toNumber",
@@ -1760,6 +1941,62 @@ const dynamodb = { fromS3ObjectJson: marshaller("fromS3ObjectJson") };
     dynamodb[name] = marshaller(name);
     dynamodb[name + "Json"] = marshaller(name + "Json");
 });
+// One helper of the service's own `$util` library, called by the PATH that names it: the
+// library is the HOST's (`crate::service::graphql_api::mapping_template::utilities`), so a
+// resolver written in this runtime and a VELOCITY template reach one definition of each
+// helper and cannot drift apart. A helper that ANSWERS hands back its value; one that RAISES
+// an error about the field raises it here the way `util.error` does, carrying the class and
+// the members it named; and one that refuses the call the code made to it raises that
+// refusal, which the host states where the call was written.
+const helper = function () {
+    const path = Array.prototype.slice.call(arguments);
+    return function () {
+        const answered = JSON.parse(hostUtil(
+            JSON.stringify(path),
+            JSON.stringify(Array.prototype.slice.call(arguments))
+        ));
+        if (answered.raised !== undefined && answered.raised !== null) {
+            const described = answered.raised;
+            const error = new Error(
+                described.message === null || described.message === undefined
+                    ? ""
+                    : String(described.message)
+            );
+            if (described.type !== null && described.type !== undefined) {
+                error.name = String(described.type);
+            }
+            error.data = described.data === undefined ? null : described.data;
+            error.errorInfo = described.info === undefined ? null : described.info;
+            error.__appsyncReportedError = true;
+            throw error;
+        }
+        if (answered.error !== undefined && answered.error !== null) {
+            const refusal = new Error(String(answered.error));
+            // The marker that tells a HELPER refusing the call the code made to it apart from
+            // an error the code worded: the helper worded this one about the argument it was
+            // handed, and the host states where the code called it.
+            refusal.__appsyncHelperRefusal = true;
+            throw refusal;
+        }
+        return answered.value;
+    };
+};
+// One FAMILY of that library, as the object its helpers are reached through.
+const namespace = function (name, members) {
+    const built = {};
+    members.forEach(function (member) {
+        built[member] = helper(name, member);
+    });
+    return built;
+};
+// The TRANSFORM family answers the `{expression, expressionNames, expressionValues}` document
+// a DynamoDB request object's own `filter` (or `condition`) member carries, as the JSON TEXT
+// of it: a resolver assigns that text where the member goes, and one that wants to read a
+// member of it parses the answer first.
+const transform = namespace("transform", [
+    "toDynamoDBFilterExpression",
+    "toDynamoDBConditionExpression",
+]);
 export const util = {
     error: raise,
     dynamodb: dynamodb,
@@ -1782,21 +2019,94 @@ export const util = {
         info: function () { hostLog("INFO", joined(arguments), tracedAt()); },
         error: function () { hostLog("ERROR", joined(arguments), tracedAt()); },
     },
-    time: {
-        nowISO8601: function () { return new Date().toISOString(); },
-        nowEpochSeconds: function () { return Math.floor(Date.now() / 1000); },
-        nowEpochMilliSeconds: function () { return Date.now(); },
-    },
+    str: namespace("str", ["toUpper", "toLower", "toReplace", "normalize"]),
+    math: namespace("math", [
+        "roundNum",
+        "minVal",
+        "maxVal",
+        "randomDouble",
+        "randomWithinRange",
+    ]),
+    list: namespace("list", ["copyAndRetainAll", "copyAndRemoveAll", "sortList"]),
+    map: namespace("map", ["copyAndRetainAllKeys", "copyAndRemoveAllKeys"]),
+    time: namespace("time", [
+        "nowISO8601",
+        "nowEpochSeconds",
+        "nowEpochMilliSeconds",
+        "nowFormatted",
+        "epochMilliSecondsToSeconds",
+        "epochMilliSecondsToISO8601",
+        "epochMilliSecondsToFormatted",
+        "parseISO8601ToEpochMilliSeconds",
+        "parseFormattedToEpochMilliSeconds",
+    ]),
+    http: namespace("http", ["copyHeaders", "addResponseHeader", "addResponseHeaders"]),
+    transform: transform,
 };
+// The helpers `util` carries itself rather than under a family of its own, each the same one
+// reading of it.
+[
+    "toJson",
+    "parseJson",
+    "urlEncode",
+    "urlDecode",
+    "escapeJavaScript",
+    "base64Encode",
+    "base64Decode",
+    "matches",
+    "isNull",
+    "isNotNull",
+    "isNullOrEmpty",
+    "isNullOrBlank",
+    "defaultIfNull",
+    "defaultIfNullOrEmpty",
+    "defaultIfNullOrBlank",
+    "isString",
+    "isNumber",
+    "isBoolean",
+    "isList",
+    "isMap",
+].forEach(function (name) {
+    util[name] = helper(name);
+});
 export const runtime = {
-    earlyReturn: function (value) {
+    earlyReturn: function (value, options) {
         const error = new Error("early return");
         error.name = "EarlyReturn";
         error.__appsyncEarlyReturn = true;
         error.data = value === undefined ? null : value;
+        // What the call asked the pipeline to do next: ending the FUNCTION it was made in,
+        // after which the pipeline carries on with the next one, or ending the PIPELINE,
+        // after which the resolver's own response handler runs over this value.
+        error.__appsyncEndsThePipeline = endsThePipeline(options);
         throw error;
     },
 };
+// Whether an early return named the END action: the action travels beside the value the call
+// was handed — on its own, or as a member of the options object the call takes — and naming
+// none, or naming the other action, ends only the function the call was made in. Read
+// without regard to case, and without regard to which member of that object states it, so
+// the action is read however the call stated it.
+const endsThePipeline = function (options) {
+    try {
+        if (options === null || options === undefined) {
+            return false;
+        }
+        if (typeof options !== "object") {
+            return String(options).toUpperCase() === END_ACTION;
+        }
+        return Object.keys(options).some(function (member) {
+            const named = options[member];
+            return named !== null && named !== undefined
+                && typeof named !== "object"
+                && String(named).toUpperCase() === END_ACTION;
+        });
+    } catch (ignored) {
+        return false;
+    }
+};
+// The action that ends the whole resolver, as the call names it.
+const END_ACTION = "END";
 // Each `extensions` call STATES something the real-time plane does with the subscription or
 // the publication it belongs to, so the call is recorded for the host that owns those: the
 // filter a subscribe-time handler installs, the invalidation filter it installs beside it,

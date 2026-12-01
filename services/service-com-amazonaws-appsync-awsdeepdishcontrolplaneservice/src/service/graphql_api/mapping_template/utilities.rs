@@ -46,6 +46,24 @@ pub enum Answer {
     /// A call that LOGS a line and goes on: `$util.log.info` / `$util.log.error`, whose lines
     /// are what a sandbox evaluation's `logs` reports.
     Logged(String),
+    /// A call that STATES the fields of the HTTP response the result travels in, and goes on:
+    /// the `$util.http` response-header helpers ([`super::response_headers`]). The
+    /// fields it `carried` are the ones the caller of the evaluation stamps on that response,
+    /// and `refused` names one error per field a resolver may not state — reported beside the
+    /// field's own value, as an appended error is, because stating one does not stop the
+    /// evaluation.
+    ResponseHeaders {
+        carried: Vec<ResponseHeader>,
+        refused: Vec<Raised>,
+    },
+}
+
+/// One field a `$util.http` call asked the response to carry: the name it is to be written
+/// under and the value it is to carry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseHeader {
+    pub name: String,
+    pub value: String,
 }
 
 /// How one entry of an `outErrors` list names what the call that appended it carried: the
@@ -343,12 +361,19 @@ pub fn call(path: &[String], args: &[Json]) -> Result<Answer, String> {
             Some(produced) => value(produced),
             None => Err(format!("{NO_SUCH_HELPER}$util.map.{helper}")),
         },
-        // The clock helpers, which read the one clock this process has.
-        ["time", "nowISO8601"] => value(Json::String(now_iso8601())),
-        // The epoch SECOND, which is a whole number of seconds rather than the millisecond
-        // reading divided down.
-        ["time", "nowEpochSeconds"] => value(values::number((unix_millis() / 1000) as f64)),
-        ["time", "nowEpochMilliSeconds"] => value(values::number(unix_millis() as f64)),
+        // The clock helpers: the ones that read the one clock this process has, and the ones
+        // that convert an instant between the representations the family publishes
+        // ([`super::clock`]).
+        ["time", helper] => match super::clock::time_call(helper, args)? {
+            Some(produced) => value(produced),
+            None => Err(format!("{NO_SUCH_HELPER}$util.time.{helper}")),
+        },
+        // The response-header helpers, which state what the HTTP response carrying this
+        // field's result is to carry beside it ([`super::response_headers`]).
+        ["http", helper] => match super::response_headers::call(helper, args)? {
+            Some(answered) => Ok(answered),
+            None => Err(format!("{NO_SUCH_HELPER}$util.http.{helper}")),
+        },
         unknown => Err(format!("{NO_SUCH_HELPER}$util.{}", unknown.join("."))),
     }
 }
@@ -391,20 +416,6 @@ fn escaped(subject: &str) -> String {
         .strip_prefix('"')
         .and_then(|text| text.strip_suffix('"'))
         .map_or(quoted.clone(), ToString::to_string)
-}
-
-/// Now, in the format `$util.time.nowISO8601` answers: an RFC 3339 instant in UTC.
-fn now_iso8601() -> String {
-    ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now())
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .unwrap_or_default()
-}
-
-/// Now, in milliseconds since the epoch.
-fn unix_millis() -> u64 {
-    ::std::time::SystemTime::now()
-        .duration_since(::std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis().min(u128::from(u64::MAX)) as u64)
 }
 
 /// How much room a pattern this crate compiles from CALLER TEXT may take: an explicit budget,

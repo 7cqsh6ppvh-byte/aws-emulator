@@ -56,6 +56,7 @@ use super::data_source_role;
 use super::enhanced_metrics::Enhanced;
 use super::lambda;
 use super::mapping_template::{self, Raised};
+use super::mapping_template::utilities::ResponseHeader;
 use super::PlaneContext;
 use crate::ops::evaluate_code::appsync_js::{self, Outcome};
 use crate::ops::types::{CachingConfig, SyncConfig};
@@ -65,6 +66,11 @@ use crate::state::{DataSourceRecord, Definitions, ResolverRecord};
 /// before any field of it is dispatched.
 mod schema_validation;
 use schema_validation::schema_validation_errors;
+// The ONE wording of GraphQL's `FieldUndefined` validation failure, which the REAL-TIME
+// endpoint refuses a `start` naming an undefined subscription field with as well
+// ([`super::realtime`]): one failure of one document reads one way whichever endpoint the
+// document arrived at.
+pub(super) use schema_validation::undefined_field_message;
 
 /// WHERE in the request's own document a validation error is about.
 mod document_location;
@@ -161,6 +167,12 @@ pub struct Answer {
     /// apart from a document that parsed and was refused BEFORE execution, whose `data` is
     /// present and null ([`Answer::invalid`]).
     pub malformed: Option<&'static str>,
+    /// The fields this request's resolvers stated the HTTP response is to carry beside the
+    /// result: what `util.http.addResponseHeader` asked for, in the order they were stated,
+    /// which the endpoint writing that response stamps on it
+    /// ([`super::mapping_template::response_headers`]). Empty for a request whose resolvers
+    /// stated none.
+    pub response_headers: Vec<ResponseHeader>,
 }
 
 /// What resolving ONE field came to, as the API's field-level logging reports it: where the
@@ -218,9 +230,7 @@ impl Answer {
         Self {
             data: None,
             errors: vec![json!({"message": message})],
-            traces: Vec::new(),
-            extensions: None,
-            malformed: None,
+            ..Self::default()
         }
     }
 
@@ -236,9 +246,7 @@ impl Answer {
         Self {
             data: Some(Json::Null),
             errors,
-            traces: Vec::new(),
-            extensions: None,
-            malformed: None,
+            ..Self::default()
         }
     }
 
@@ -250,9 +258,8 @@ impl Answer {
                 "errorType": MALFORMED_REQUEST_ERROR_TYPE,
                 "message": message,
             })],
-            traces: Vec::new(),
-            extensions: None,
             malformed: Some(message),
+            ..Self::default()
         }
     }
 
@@ -648,10 +655,7 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
             }
             return Answer {
                 data: Some(data),
-                errors: Vec::new(),
-                traces: Vec::new(),
-                extensions: None,
-                malformed: None,
+                ..Answer::default()
             };
         }
     }
@@ -675,6 +679,7 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         template_spent: ::std::time::Duration::ZERO,
         engine_spent: ::std::time::Duration::ZERO,
         extensions: Vec::new(),
+        response_headers: Vec::new(),
         cache,
         now,
         enhanced,
@@ -740,6 +745,7 @@ pub async fn execute(context: &PlaneContext, request: &GraphqlRequest) -> Answer
         traces: execution.traces,
         extensions: api_cache::reported_eviction(deleted),
         malformed: None,
+        response_headers: execution.response_headers,
     }
 }
 
@@ -943,6 +949,11 @@ struct Execution<'a> {
     /// ([`super::api_cache::evicted`]), which read them once the operation has been
     /// executed.
     extensions: Vec<appsync_js::ExtensionCall>,
+    /// The fields this request's resolvers STATED the HTTP response is to carry
+    /// (`util.http.addResponseHeader`), in the order they were stated: the endpoint that
+    /// writes that response stamps them on it
+    /// ([`super::mapping_template::response_headers`]).
+    response_headers: Vec<ResponseHeader>,
     /// The API's server-side cache as it serves THIS request, or `None` where it serves it
     /// from no cache — an API with no available cache, and any operation but a query
     /// ([`super::api_cache`]).
@@ -1352,7 +1363,12 @@ impl Execution<'_> {
         let appended = ::std::mem::take(&mut self.appended);
         let appended_errors = appended.len();
         for appended in appended {
-            self.field_fault(field.location, appended.document(path));
+            // The `data` such an error carries is cut to what the query SELECTED of the
+            // field, which `errorInfo` is not ([`selection_cut`] states the rule).
+            self.field_fault(
+                field.location,
+                selection_cut(appended.document(path), &field.selections),
+            );
         }
         // What the resolver's own invocation came to, where the API asked for resolver-level
         // metrics: the invocation, the span it took and the GraphQL errors it produced — the
@@ -1372,15 +1388,12 @@ impl Execution<'_> {
                 // A resolution that REFUSED the field — `util.unauthorized`, "throws
                 // Unauthorized for the field being resolved" — is reported as the error
                 // AppSync words that refusal with, whatever language the resolver is written
-                // in: the class is the resolver's own, and the sentence names the field
-                // being resolved and the TYPE THE SCHEMA DECLARES FOR IT, neither of which
-                // the code that refused can name itself.
+                // in: the class is the resolver's own, and the sentence names the field being
+                // resolved and the TYPE THAT DECLARES IT, neither of which the code that
+                // refused can name itself.
                 let reported = match failure.refuses_the_field() {
-                    true => {
-                        let declared = self.refused_field_type(type_name, &field.name);
-                        unauthorized_field(path, &declared, &field.name)
-                    }
-                    false => failure.document(path),
+                    true => unauthorized_field(path, type_name, &field.name),
+                    false => selection_cut(failure.document(path), &field.selections),
                 };
                 self.field_fault(field.location, reported);
                 return Json::Null;
@@ -1755,26 +1768,6 @@ impl Execution<'_> {
             .unwrap_or_default()
     }
 
-    /// The TYPE a refusal RAISED WHILE RESOLVING `field_name` of `type_name` names: the type
-    /// the served schema declares for that field, with everything it is wrapped in taken off
-    /// — a list of non-null `Post`s is a field of `Post`.
-    ///
-    /// A refusal a resolver raises is reported as the field being resolved did not resolve, so
-    /// what it names is THAT field and the type of the value it would have carried, which is
-    /// the type the schema declares for it. The refusals decided BEFORE any resolver runs name
-    /// the type that DECLARES the field instead — the coordinates they are addressed by
-    /// ([`Self::resolve_field`]) — so the two are read apart here.
-    ///
-    /// A field the schema declares no type for leaves nothing to name, so the type that
-    /// declares it is named: it is all that is known about the field being refused.
-    fn refused_field_type(&self, type_name: &str, field_name: &str) -> String {
-        let declared = self.field_type_name(type_name, field_name);
-        match declared.is_empty() {
-            true => type_name.to_string(),
-            false => declared,
-        }
-    }
-
     /// The TYPE the API's schema declares for `field_name` of `type_name`, with everything it
     /// is wrapped in, or `None` when the schema declares none.
     fn field_type(&self, type_name: &str, field_name: &str) -> Option<crate::state::TypeRef> {
@@ -1841,7 +1834,9 @@ impl Execution<'_> {
     /// belongs to with `value`: for a UNIT resolver and for one function of a pipeline that is
     /// that step ([`Self::run_step`], after which the pipeline carries on with the next
     /// function), and for the pipeline's own BEFORE step it is the resolver — so the functions
-    /// and the after step do not run and `value` is the field's value.
+    /// and the after step do not run and `value` is the field's value. A call of a FUNCTION
+    /// that named the END action ends the PIPELINE: the functions after it do not run, and the
+    /// resolver's own after step runs over what it answered.
     async fn run(
         &mut self,
         plan: &ResolverPlan,
@@ -1860,7 +1855,10 @@ impl Execution<'_> {
                 sync_config: plan.sync_config.clone(),
                 max_batch_size: plan.max_batch_size,
             };
-            return self.run_step(&step, &base, &mut stash, None).await;
+            return self
+                .run_step(&step, &base, &mut stash, None)
+                .await
+                .map(|stepped| stepped.value);
         }
         // A pipeline runs a step per function it names, and no pipeline of this service runs
         // more of them than AppSync holds one ([`MAX_PIPELINE_STEPS`]).
@@ -1884,7 +1882,7 @@ impl Execution<'_> {
                 Some(template) => {
                     let context = step_context(&base, &stash, &Json::Null, None, &Json::Null);
                     let rendered = self.rendered(template, &context, &mut stash).await?;
-                    let produced = rendered.value(REQUEST_TEMPLATE)?;
+                    let produced = rendered.value()?;
                     // An early `#return` in the BEFORE template ends the RESOLVER: its
                     // functions and its after template do not run, and the value that
                     // `#return` named is the field's — exactly as
@@ -1903,10 +1901,17 @@ impl Execution<'_> {
             return Err(NO_PIPELINE_FUNCTIONS.to_string().into());
         }
         for step in &plan.functions {
-            previous = self
+            let stepped = self
                 .run_step(step, &base, &mut stash, Some(&previous))
                 .await
                 .map_err(|failure| failure.prefixed(&step.name))?;
+            previous = stepped.value;
+            // An early return naming the END action ends the PIPELINE with the value it was
+            // handed: no function after it runs, and the resolver's own response half runs
+            // over that value exactly as it runs over the last function's.
+            if stepped.early && stepped.ends_the_pipeline {
+                break;
+            }
         }
         // And its AFTER step, over what the last function produced.
         match (&plan.code, &plan.templates) {
@@ -1921,7 +1926,7 @@ impl Execution<'_> {
                     let context =
                         step_context(&base, &stash, &previous, Some(&previous), &Json::Null);
                     let rendered = self.rendered(template, &context, &mut stash).await?;
-                    rendered.value(RESPONSE_TEMPLATE)
+                    rendered.value()
                 }
                 None => Ok(previous),
             },
@@ -1948,18 +1953,23 @@ impl Execution<'_> {
         base: &FieldContext,
         stash: &mut Json,
         previous: Option<&Json>,
-    ) -> Result<Json, Failure> {
+    ) -> Result<Evaluated, Failure> {
         let Some(code) = &step.code else {
             // A definition written as VTL MAPPING TEMPLATES rather than as APPSYNC_JS
             // code, which is the other form `Resolver$requestMappingTemplate` /
             // `$responseMappingTemplate` carry; a step that carries neither is a Direct
-            // Lambda resolver where its data source is a function.
+            // Lambda resolver where its data source is a function. Neither form names an
+            // action for the pipeline: a template's own early `#return` ends the step it is
+            // written in, as the default early return of a function does.
             return match &step.templates {
-                Some(templates) => {
-                    self.run_templates(step, templates, base, stash, previous)
-                        .await
-                }
-                None => self.run_direct(step, base, stash, previous).await,
+                Some(templates) => self
+                    .run_templates(step, templates, base, stash, previous)
+                    .await
+                    .map(Evaluated::plain),
+                None => self
+                    .run_direct(step, base, stash, previous)
+                    .await
+                    .map(Evaluated::plain),
             };
         };
         let recorded = self.recorded_step(&step.name);
@@ -1969,9 +1979,11 @@ impl Execution<'_> {
             .await?;
         if requested.early {
             // The step generated no request for a data source, so its trace carries none:
-            // what it produced is the answer the code ended it with.
+            // what it produced is the answer the code ended it with. WHETHER the pipeline it
+            // belongs to goes on is the action that call named, which travels on to the
+            // caller ([`Self::run`]).
             self.record_response(recorded, &requested.value);
-            return Ok(requested.value);
+            return Ok(requested);
         }
         self.record_request(recorded, &requested.value);
         // A data source that was CALLED and did not answer is handed to the step's own
@@ -2000,7 +2012,7 @@ impl Execution<'_> {
             }
         }
         self.record_response(recorded, &answered.value);
-        Ok(answered.value)
+        Ok(Evaluated::plain(answered.value))
     }
 
     /// Run one step that carries NO definition at all: the Direct Lambda resolver.
@@ -2100,6 +2112,7 @@ impl Execution<'_> {
             stash,
             &mut self.appended,
             &mut self.extensions,
+            &mut self.response_headers,
         )
         .await;
         self.engine_spent = self.engine_spent.saturating_add(ran.elapsed());
@@ -2144,7 +2157,7 @@ impl Execution<'_> {
             Some(template) => {
                 let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
                 let rendered = self.rendered(template, &context, stash).await?;
-                let produced = rendered.value(REQUEST_TEMPLATE)?;
+                let produced = rendered.value()?;
                 // An early `#return` in the request template ends THIS STEP with the value it
                 // named: the data source the step names is not called and its response
                 // template does not run, so the step generated no request for a data source
@@ -2180,7 +2193,7 @@ impl Execution<'_> {
                 let appended_before = self.appended.len();
                 let context = step_context(base, stash, &result, previous, &error);
                 let rendered = self.rendered(template, &context, stash).await?;
-                let answered = rendered.value(RESPONSE_TEMPLATE)?;
+                let answered = rendered.value()?;
                 if let Some(failure) = unhandled {
                     if self.appended.len() == appended_before {
                         return Err(failure);
@@ -2329,6 +2342,9 @@ impl Execution<'_> {
             *stash = left.clone();
         }
         self.appended.extend(evaluation.appended);
+        // And the fields it stated the HTTP response is to carry, which travel the same way:
+        // a `$util.http` call states one whatever the evaluation then came to.
+        self.response_headers.extend(evaluation.response_headers);
         // A template that RAISED refused the field it is resolving — `$util.error`, or the
         // refusal `$util.unauthorized` states — whatever it had rendered and left behind up to
         // that point, which the two lines above keep.
@@ -3028,10 +3044,12 @@ impl Execution<'_> {
                     let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
                     let rendered = self.rendered(template, &context, stash).await?;
                     // An early `#return` ends this member's step with the value it named, as
-                    // `runtime.earlyReturn(value)` does ([`Evaluated`]).
+                    // `runtime.earlyReturn(value)` does ([`Evaluated`]). A template names no
+                    // action for the pipeline, so it ends the step and nothing more.
                     Ok(Evaluated {
-                        value: rendered.value(REQUEST_TEMPLATE)?,
+                        value: rendered.value()?,
                         early: rendered.early,
+                        ends_the_pipeline: false,
                     })
                 }
                 None => Ok(Evaluated::plain(Json::Null)),
@@ -3073,7 +3091,7 @@ impl Execution<'_> {
             (None, Some(templates)) => match &templates.response {
                 Some(template) => {
                     let rendered = self.rendered(template, &context, stash).await?;
-                    rendered.value(RESPONSE_TEMPLATE)
+                    rendered.value()
                 }
                 None => Ok(result.clone()),
             },
@@ -3399,20 +3417,45 @@ impl From<mapping_template::Fault> for Failure {
     fn from(fault: mapping_template::Fault) -> Self {
         match fault {
             mapping_template::Fault::Raised(raised) => Self::Raised(raised),
-            mapping_template::Fault::Fault(reason) => Self::Message(reason),
+            // A template that could not be EVALUATED is a failure of the mapping template
+            // itself, so it is classified under the class AppSync names one by: an error entry
+            // of a GraphQL result says which kind of failure it reports, and a client branches
+            // on that class ([`MAPPING_TEMPLATE_ERROR_TYPE`]).
+            mapping_template::Fault::Fault(reason) => Self::Raised(Box::new(Raised {
+                message: reason,
+                error_type: Some(MAPPING_TEMPLATE_ERROR_TYPE.to_string()),
+                ..Raised::default()
+            })),
         }
     }
 }
 
+/// The class AppSync classifies a failure of a resolver's MAPPING TEMPLATE under: text that
+/// does not parse, a helper the language does not implement, a bound the evaluation ran past,
+/// and text that rendered no JSON value ([`read_rendered`]) — every way the evaluation of a
+/// template can fail rather than resolve the field.
+pub(super) const MAPPING_TEMPLATE_ERROR_TYPE: &str = "MappingTemplate";
+
 /// The text a rendered template produced, as the value it stands for: a template renders
 /// the JSON of that value, and one that rendered nothing stands for nothing.
-fn read_rendered(rendered: &str, direction: &str) -> Result<Json, Failure> {
+///
+/// Text that is no JSON document is the one failure of a template the EVALUATION cannot see:
+/// the template ran to the end, and what it produced is not a document the field's step can
+/// use. It is reported as AppSync reports it — the class of a mapping-template failure and
+/// the sentence naming what could not be done with the text — and not as the parser's own
+/// account of where the text stopped being JSON, which is the one run's text and not the rule.
+fn read_rendered(rendered: &str) -> Result<Json, Failure> {
     let text = rendered.trim();
     if text.is_empty() {
         return Ok(Json::Null);
     }
-    ::serde_json::from_str(text)
-        .map_err(|error| Failure::Message(format!("{direction} {NOT_RENDERED_JSON} {error}")))
+    ::serde_json::from_str(text).map_err(|_| {
+        Failure::Raised(Box::new(Raised {
+            message: NOT_RENDERED_JSON.to_string(),
+            error_type: Some(MAPPING_TEMPLATE_ERROR_TYPE.to_string()),
+            ..Raised::default()
+        }))
+    })
 }
 
 /// Whether a definition configuring the maximum batching size `max_batch_size` is BATCHED at
@@ -3916,6 +3959,11 @@ struct Evaluated {
     value: Json,
     /// Whether the code answered it through `runtime.earlyReturn`.
     early: bool,
+    /// Whether that early return named the END action, which ends the PIPELINE: no later
+    /// function of it runs, and what the call was handed is what the resolver's own response
+    /// handler runs over. `false` for the default action, which ends only the step the call
+    /// was made in.
+    ends_the_pipeline: bool,
 }
 
 impl Evaluated {
@@ -3926,6 +3974,7 @@ impl Evaluated {
         Self {
             value,
             early: false,
+            ends_the_pipeline: false,
         }
     }
 }
@@ -3948,6 +3997,7 @@ async fn returned(
     stash: &mut Json,
     appended: &mut Vec<Raised>,
     extensions: &mut Vec<appsync_js::ExtensionCall>,
+    headers: &mut Vec<ResponseHeader>,
 ) -> Result<Evaluated, Failure> {
     let evaluation = appsync_js::evaluate(
         code.to_string(),
@@ -3960,6 +4010,7 @@ async fn returned(
     )
     .await;
     extensions.extend(evaluation.extensions.iter().cloned());
+    headers.extend(evaluation.response_headers.iter().cloned());
     if let Some(left) = evaluation
         .stash
         .as_deref()
@@ -3979,24 +4030,31 @@ async fn returned(
     );
     let read = |text: &str| ::serde_json::from_str(text).unwrap_or(Json::Null);
     match evaluation.outcome {
-        Outcome::Returned(text) => Ok(Evaluated {
-            value: read(&text),
-            early: false,
-        }),
-        Outcome::ReturnedEarly(text) => Ok(Evaluated {
-            value: read(&text),
+        Outcome::Returned(text) => Ok(Evaluated::plain(read(&text))),
+        Outcome::ReturnedEarly {
+            result,
+            ends_the_pipeline,
+        } => Ok(Evaluated {
+            value: read(&result),
             early: true,
+            ends_the_pipeline,
         }),
         Outcome::Raised {
             message,
             error_type: Some(error_type),
             refused_the_field,
+            data,
+            error_info,
             ..
         } => Err(Failure::Raised(Box::new(Raised {
             message,
             error_type: Some(error_type),
             refuses_the_field: refused_the_field,
-            ..Raised::default()
+            // What the raise CARRIED: `util.error`'s `data` — "added to the corresponding
+            // error block inside errors in the GraphQL response" — and the `errorInfo`
+            // beside it, each reported as the error of the field carries it.
+            data: data.map(|held| *held),
+            error_info: error_info.map(|held| *held),
         }))),
         // A HELPER of the runtime REFUSING the call the code made to it: the helper worded
         // that sentence about the argument the resolver handed it, so the step reports it as a
@@ -4042,15 +4100,15 @@ fn field_error(path: &[Json], message: &str) -> Json {
 }
 
 /// The error AppSync reports for a field the caller may not access: its own path, the
-/// `Unauthorized` error type and the sentence naming the field and ONE type — one wording for
-/// every way a field is refused, through the plane's one reading of it
+/// `Unauthorized` error type and the sentence naming the field and the type it belongs to —
+/// one wording for every way a field is refused, through the plane's one reading of it
 /// ([`super::field_auth::unauthorized_field_message`]), which a template's own
 /// `$util.unauthorized` states as well.
 ///
-/// `type_name` is the type that refusal is ABOUT: the type that declares the field for a
-/// refusal decided before any resolver of it runs, and the type the schema declares FOR the
-/// field for one a resolver raised while resolving it
-/// ([`Execution::refused_field_type`]).
+/// `type_name` is the type the refusal is ABOUT: the type that DECLARES the field, whether
+/// the refusal was decided before any resolver of it ran or raised by a resolver while
+/// resolving it. The refusal is about reaching the field, which is a coordinate of the type
+/// that declares it and not of the type the field's own value would have been.
 fn unauthorized_field(path: &[Json], type_name: &str, field_name: &str) -> Json {
     json!({
         "path": path.to_vec(),
@@ -4058,6 +4116,73 @@ fn unauthorized_field(path: &[Json], type_name: &str, field_name: &str) -> Json 
         "message": super::field_auth::unauthorized_field_message(type_name, field_name),
     })
 }
+
+/// `error` with the `data` it carries CUT to `selections`, the sub-selection the query made of
+/// the field the error is about.
+///
+/// "`data`: ... This field is filtered based on the query selection set", while `errorInfo` is
+/// "not filtered based on the query selection set": the two members a resolver's own error
+/// helpers carry are reported differently, so a client reads back under `data` what it asked
+/// for of that field and nothing else, and under `errorInfo` everything the resolver put there.
+/// The cut is the SELECTION applied to a value, exactly as the field's own value is projected
+/// onto it ([`cut_to`]), so what a client reads under `data` is shaped like the field it
+/// selected.
+///
+/// A field with NO sub-selection selected nothing to cut to — its value is a scalar — so an
+/// error of one carries its `data` as the resolver stated it.
+fn selection_cut(error: Json, selections: &[SelectedField]) -> Json {
+    if selections.is_empty() {
+        return error;
+    }
+    let Json::Object(mut entry) = error else {
+        return error;
+    };
+    if let Some(data) = entry.get(ERROR_DATA_MEMBER) {
+        let cut = cut_to(data, selections, 0);
+        entry.insert(ERROR_DATA_MEMBER.to_string(), cut);
+    }
+    Json::Object(entry)
+}
+
+/// `value` cut to the fields `selections` names: an object to the members it selected, each
+/// one under the response key the selection carries and cut to that selection's own
+/// sub-selection, and a list element by element. Anything else is cut to nothing, because a
+/// selection addresses the members of an object.
+///
+/// The descent is bounded by the reading that produced `selections` ([`MAX_SELECTION_DEPTH`]),
+/// and by that bound again here, because the VALUE being cut is the resolver's own and may
+/// nest more deeply than the selection does.
+fn cut_to(value: &Json, selections: &[SelectedField], depth: usize) -> Json {
+    if depth >= MAX_SELECTION_DEPTH {
+        return Json::Null;
+    }
+    match value {
+        Json::Array(elements) => Json::Array(
+            elements
+                .iter()
+                .map(|element| cut_to(element, selections, depth.saturating_add(1)))
+                .collect(),
+        ),
+        Json::Object(members) => {
+            let mut kept = JsonMap::new();
+            for selected in selections {
+                let Some(held) = members.get(&selected.name) else {
+                    continue;
+                };
+                let member = match selected.selections.is_empty() {
+                    true => held.clone(),
+                    false => cut_to(held, &selected.selections, depth.saturating_add(1)),
+                };
+                kept.insert(selected.key.clone(), member);
+            }
+            Json::Object(kept)
+        }
+        other => other.clone(),
+    }
+}
+
+/// The member of an error entry that is cut to the query's selection ([`selection_cut`]).
+const ERROR_DATA_MEMBER: &str = "data";
 
 /// The named type a reference resolves to, whatever it is wrapped in: a list of non-null
 /// `Post`s is still a reference to `Post`.
@@ -4541,9 +4666,9 @@ const TEMPLATES_TOOK_TOO_LONG: &str =
     "This request's mapping templates ran for longer than this endpoint evaluates them in:";
 const TEMPLATE_DID_NOT_FINISH: &str =
     "This field's mapping template did not finish, so the field did not resolve.";
-const NOT_RENDERED_JSON: &str = "mapping template did not render a JSON value:";
-const REQUEST_TEMPLATE: &str = "The request";
-const RESPONSE_TEMPLATE: &str = "The response";
+/// The sentence AppSync states a rendered template that is no JSON document with
+/// ([`read_rendered`]).
+const NOT_RENDERED_JSON: &str = "Unable to parse the JSON document";
 
 /// The member of a resolver's `$context` the stash is carried in.
 const STASH_MEMBER: &str = "stash";

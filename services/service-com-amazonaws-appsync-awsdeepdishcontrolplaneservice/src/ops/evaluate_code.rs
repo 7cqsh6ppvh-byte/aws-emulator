@@ -346,6 +346,10 @@ fn answer(evaluation: Evaluation, code: &str) -> Result<EvaluateCodeOutput, Eval
         // against no API, so the record of those calls has no subscription to act on and the
         // response models no member for it.
         extensions: _,
+        // And what a `util.http` call asked the HTTP response carrying a field's result to
+        // carry belongs to the plane that writes that response: this call writes none, and
+        // the response models no member for it either.
+        response_headers: _,
     } = evaluation;
     let mut output = EvaluateCodeOutput::default();
     match outcome {
@@ -362,7 +366,7 @@ fn answer(evaluation: Evaluation, code: &str) -> Result<EvaluateCodeOutput, Eval
         // that returned: the value it was handed is the step's answer, and the response
         // carries no log list, as no other run that ended by RAISING does — which is how
         // `runtime.earlyReturn` ends one.
-        Outcome::ReturnedEarly(result) => {
+        Outcome::ReturnedEarly { result, .. } => {
             output.evaluation_result = Some(result);
             report_run(&mut output, stash, out_errors);
         }

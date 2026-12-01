@@ -204,6 +204,13 @@ unicode-normalization = "0.1"
 # millisecond stamp becomes the calendar date and time of day those keys carry, through the
 # maintained calendar implementation the tree's other services use rather than a hand-rolled one.
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# The IANA time-zone database those calendar values are read against: `$util.time`'s
+# formatting helpers take the zone an instant is written in by its region name
+# ("Asia/Kolkata"), so the offset that zone stood at in that instant comes from the
+# maintained database rather than from a table written here
+# (`src/service/graphql_api/mapping_template/clock.rs`). `default-features = false` drops
+# nothing this uses and the crate reads no file: the database is compiled in.
+chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 # Draws the values the two random `$util.math` helpers answer: `randomDouble` "a random
 # double between 0 and 1" and `randomWithinRange` "a random integer value within the
 # specified range". The same generator the property-based API-key deletion-time suite draws

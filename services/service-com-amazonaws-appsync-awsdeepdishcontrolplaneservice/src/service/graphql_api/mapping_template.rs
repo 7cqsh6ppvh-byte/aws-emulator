@@ -59,9 +59,18 @@ pub mod values;
 pub mod collections;
 /// The `$util.str` and `$util.math` helper families: the scalar half of that library.
 pub mod strings_math;
+/// The `$util.time` helper family: the clock half of it.
+pub mod clock;
 /// The `$util.transform` helper family, which builds the DynamoDB expression document a
 /// filter a caller stated comes to.
 pub mod transform;
+/// The `$util.http` helper family: the fields a definition STATES the HTTP response its
+/// result travels in with, and the restriction each is held to. Declared here, beside the
+/// other families this registry dispatches to; the `#[path]` points it at the module file
+/// that sits with the plane's own, because the fields it states belong to the response that
+/// plane writes ([`super::query`]).
+#[path = "response_headers.rs"]
+pub mod response_headers;
 
 #[cfg(test)]
 mod tests;
@@ -146,6 +155,9 @@ pub struct Evaluation {
     pub context: Json,
     /// The errors `$util.appendError` appended, which do not stop an evaluation.
     pub appended: Vec<Raised>,
+    /// The fields the `$util.http` helpers stated the HTTP response carrying this result is
+    /// to carry, in the order the run stated them ([`response_headers`]).
+    pub response_headers: Vec<utilities::ResponseHeader>,
     /// The lines `$util.log.info` and `$util.log.error` wrote, in the order the run wrote
     /// them.
     pub logs: Vec<String>,
@@ -213,6 +225,7 @@ pub fn evaluate(template: &str, context: &Json, budget: ::std::time::Duration) -
         started: ::std::time::Instant::now(),
         budget: budget.min(MAX_RUN),
         appended: Vec::new(),
+        response_headers: Vec::new(),
         logs: Vec::new(),
         returned: None,
     };
@@ -240,6 +253,7 @@ pub fn evaluate(template: &str, context: &Json, budget: ::std::time::Duration) -
             .map(values::rendered)
             .unwrap_or(run.out),
         appended: run.appended,
+        response_headers: run.response_headers,
         logs: run.logs,
         raised,
         returned_early,
@@ -330,6 +344,9 @@ struct Run {
     /// How long this evaluation may run, at most [`MAX_RUN`].
     budget: ::std::time::Duration,
     appended: Vec<Raised>,
+    /// The fields the run stated the HTTP response is to carry, under the same ceiling the
+    /// appended errors are held to: a run cannot make an unbounded answer out of them.
+    response_headers: Vec<utilities::ResponseHeader>,
     /// The lines `$util.log.info` / `$util.log.error` wrote, under [`MAX_LOG_ENTRIES`].
     logs: Vec<String>,
     /// The value an early `#return` named, which is the whole result of a run that reached
@@ -782,6 +799,22 @@ impl Run {
                     }
                     self.logs.push(line);
                 }
+                Ok(Resolved::Nothing)
+            }
+            // A field the response is to carry: it is kept for the answer, which the caller
+            // of this evaluation stamps on the response it writes, and the call itself writes
+            // nothing into the rendered text. A field the template may not state is reported
+            // as the error of the field being resolved, as an appended error is.
+            utilities::Answer::ResponseHeaders { carried, refused } => {
+                for header in carried {
+                    if self.response_headers.len()
+                        >= response_headers::MAX_RESPONSE_HEADERS
+                    {
+                        break;
+                    }
+                    self.response_headers.push(header);
+                }
+                self.appended.extend(refused);
                 Ok(Resolved::Nothing)
             }
         }

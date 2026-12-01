@@ -245,19 +245,19 @@ async fn a_resolver_that_refuses_the_field_is_reported_unauthorized_beside_its_s
 
     // The two definition forms a resolver may be written in, each refusing the field it
     // resolves, and a refused field whose declared type is not a scalar: the sentence names
-    // the field being resolved and the type the schema declares FOR it, so a field of an
-    // object type names that object type.
-    for (case, field, declared) in [
-        ("a resolver written in code", "refusingCode", "String"),
+    // the field being resolved and the type that DECLARES it, so what the field's own value
+    // would have been does not change it.
+    for (case, field, declaring) in [
+        ("a resolver written in code", "refusingCode", "Query"),
         (
             "a resolver written in mapping templates",
             "refusingTemplate",
-            "String",
+            "Query",
         ),
         (
             "a refused field that resolves to an object type",
             "refusingObject",
-            "Secret",
+            "Query",
         ),
     ] {
         let selection = match field {
@@ -297,7 +297,7 @@ async fn a_resolver_that_refuses_the_field_is_reported_unauthorized_beside_its_s
             ),
             (
                 Some(UNAUTHORIZED_FIELD_ERROR_TYPE),
-                Some(format!("{UNAUTHORIZED_FIELD} {field} on type {declared}").as_str()),
+                Some(format!("{UNAUTHORIZED_FIELD} {field} on type {declaring}").as_str()),
                 Some(field),
             ),
             "case {case:?}: expected the Unauthorized error of the field's own path, got \

@@ -757,23 +757,22 @@ async fn started(
             );
         }
         // The field has to be one the API's SCHEMA declares as a subscription: a
-        // subscription on a field the schema does not declare is a subscription nothing
-        // can ever publish to.
+        // subscription on a field the schema does not declare is a DOCUMENT this API cannot
+        // validate, which is what the start is refused with below.
         let Some(api) = store.graphql_apis.get(&context.api_id) else {
-            return error_frame(
+            return validation_error_frame(
                 subscription_id,
-                NOT_FOUND_ERROR_TYPE,
-                &no_such_subscription_field(&field),
+                &undefined_subscription_field(SUBSCRIPTION_ROOT_TYPE, &field),
             );
         };
+        let root_type = api.subscription_root_type();
         if !api.subscription_fields().contains(&field) {
-            return error_frame(
+            return validation_error_frame(
                 subscription_id,
-                NOT_FOUND_ERROR_TYPE,
-                &no_such_subscription_field(&field),
+                &undefined_subscription_field(&root_type, &field),
             );
         }
-        api.subscription_root_type()
+        root_type
     };
     // A subscription field's own resolver decides the SUBSCRIPTION: its request half runs
     // here, before the subscription is recorded, and what it installs through `extensions`
@@ -924,10 +923,22 @@ fn start_refusal_message(refusal: SubscribeRefusal) -> String {
     }
 }
 
-/// How a subscription on a field the API's schema does not declare is stated.
-fn no_such_subscription_field(field: &str) -> String {
-    format!("This API's schema declares no subscription field named {field}.")
+/// How a subscription on a field the API's schema does not declare is stated: GraphQL's own
+/// validation failure for a field the type does not declare, through the plane's ONE reading
+/// of that sentence
+/// ([`super::execution::undefined_field_message`]) — the same wording a QUERY naming an
+/// undefined field is refused with, because it is the same failure of the same document.
+///
+/// `root_type` is the type the API's schema binds as its subscription root, which is the type
+/// the field would have had to be declared on.
+fn undefined_subscription_field(root_type: &str, field: &str) -> String {
+    super::execution::undefined_field_message(field, root_type, &[field.to_string()])
 }
+
+/// The type GraphQL names the subscription root by where the API's schema binds none, which
+/// is the name a validation failure of such a document states
+/// ("the subscription root operation type").
+const SUBSCRIPTION_ROOT_TYPE: &str = "Subscription";
 
 /// An `error` frame about ONE subscription: the subscription the client asked for, and why
 /// it was not started.
@@ -936,6 +947,24 @@ fn error_frame(subscription_id: &str, error_type: &str, message: &str) -> String
         "id": subscription_id,
         MESSAGE_TYPE_MEMBER: ERROR,
         "payload": {"errors": [error_object(error_type, message)]},
+    })
+    .to_string()
+}
+
+/// And an `error` frame carrying a GraphQL VALIDATION failure of the document the `start`
+/// carried.
+///
+/// Such a failure is the DOCUMENT's rather than this endpoint's: the start named something the
+/// schema does not declare, which is a request the client fixes by changing its document, so
+/// the frame carries the GraphQL validation error — the sentence and nothing else, as a
+/// validation error carries no class of this service's own and no status
+/// (`crate::service::graphql_api::execution::schema_validation` states the rule for the
+/// endpoint that executes a document).
+fn validation_error_frame(subscription_id: &str, message: &str) -> String {
+    json!({
+        "id": subscription_id,
+        MESSAGE_TYPE_MEMBER: ERROR,
+        "payload": {"errors": [{"message": message}]},
     })
     .to_string()
 }

@@ -107,7 +107,9 @@ pub async fn subscribe_time(
     match evaluation.outcome {
         // The value a subscribe-time request half returns configures nothing this plane
         // calls: what it DECIDED is what it installed.
-        Outcome::Returned(_) | Outcome::ReturnedEarly(_) => Ok(installed(&evaluation.extensions)),
+        Outcome::Returned(_) | Outcome::ReturnedEarly { .. } => {
+            Ok(installed(&evaluation.extensions))
+        }
         Outcome::Raised {
             message,
             refused_the_field,

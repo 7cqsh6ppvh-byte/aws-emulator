@@ -12,8 +12,9 @@
 //! > definition — is reported inside a `200` answer as one error of the field's own path,
 //! > classed `Unauthorized` and worded "Not Authorized to access <fieldName> on type
 //! > <typeName>", where `<fieldName>` is the field being resolved and `<typeName>` is the type
-//! > the SERVED SCHEMA DECLARES FOR THAT FIELD, with everything it is wrapped in (lists,
-//! > non-null) taken off. The field itself resolves to nothing, nothing else of its definition
+//! > that DECLARES it — the refusal is about reaching that field, which is a coordinate of the
+//! > type it belongs to and not of the type its own value would have been. The field itself
+//! > resolves to nothing, nothing else of its definition
 //! > runs, and every sibling of the document resolves beside it — except where the refused
 //! > field is itself declared NON-NULL, in which case the null it resolves to is thrown up to
 //! > the first position above it that admits one, which is the request's own `data` for a field
@@ -21,11 +22,11 @@
 //!
 //! The rows span what the rule generalises over: the KIND of type the refused field is
 //! declared as (a built-in scalar, a numeric scalar, an AWS scalar, an object type, an enum
-//! wrapped in a non-null list), the LANGUAGE the refusing definition is written in (APPSYNC_JS
-//! `code` and mapping templates), the HALF that refuses (the request half and the response
-//! half), and the DEPTH the refused field sits at (a field of the operation's root type, and a
-//! field of a type reached through it, whose declaring type is neither the root nor the type
-//! the sentence names).
+//! wrapped in a non-null list), none of which the sentence names; the LANGUAGE the refusing
+//! definition is written in (APPSYNC_JS `code` and mapping templates), the HALF that refuses
+//! (the request half and the response half), and the DEPTH the refused field sits at (a field
+//! of the operation's root type, and a field of a type reached through it, whose declaring
+//! type is not the root).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -83,7 +84,7 @@ struct RefusingApi {
 }
 
 #[tokio::test]
-async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that_field() {
+async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
     let router = emulator();
     let api = create_api(&router).await;
 
@@ -95,7 +96,7 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
         data: Value,
         path: Vec<Value>,
         field: &'static str,
-        declared: &'static str,
+        declaring: &'static str,
     }
     let rows: Vec<Row> = vec![
         Row {
@@ -104,7 +105,7 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
             data: json!({"deniedString": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedString")],
             field: "deniedString",
-            declared: "String",
+            declaring: "Query",
         },
         Row {
             case: "a field of a numeric scalar type, refused by the response half in code",
@@ -112,7 +113,7 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
             data: json!({"deniedInt": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedInt")],
             field: "deniedInt",
-            declared: "Int",
+            declaring: "Query",
         },
         Row {
             case: "a field of an AWS scalar type, refused by a mapping template",
@@ -120,7 +121,7 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
             data: json!({"deniedJson": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedJson")],
             field: "deniedJson",
-            declared: "AWSJSON",
+            declaring: "Query",
         },
         Row {
             case: "a field of an object type, selected with a sub-selection",
@@ -128,7 +129,7 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
             data: json!({"deniedObject": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedObject")],
             field: "deniedObject",
-            declared: "Secret",
+            declaring: "Query",
         },
         Row {
             case: "a field declared as a non-null list of non-null enum values",
@@ -139,11 +140,11 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
             data: Value::Null,
             path: vec![json!("deniedGrades")],
             field: "deniedGrades",
-            declared: "Grade",
+            declaring: "Query",
         },
         Row {
             case: "a field of a type reached through another field, whose declaring type is \
-                   neither the root nor the type named",
+                   not the operation's root",
             query: "query { nested { deniedInner { token } shown } open }",
             data: json!({
                 "nested": {"deniedInner": Value::Null, "shown": SHOWN_VALUE},
@@ -151,7 +152,7 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
             }),
             path: vec![json!("nested"), json!("deniedInner")],
             field: "deniedInner",
-            declared: "Secret",
+            declaring: "Holder",
         },
     ];
     for row in rows {
@@ -176,7 +177,7 @@ async fn a_resolver_refusing_a_field_names_the_type_the_schema_declares_for_that
         let entry = errors.first().cloned().unwrap_or(Value::Null);
         let expected = format!(
             "{UNAUTHORIZED_FIELD} {} on type {}",
-            row.field, row.declared
+            row.field, row.declaring
         );
         assert_eq!(
             (

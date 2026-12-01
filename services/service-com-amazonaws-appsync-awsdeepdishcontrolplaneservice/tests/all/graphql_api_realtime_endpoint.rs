@@ -70,9 +70,10 @@ const SCHEMA: &str = "type Post {\n  id: ID!\n  title: String\n}\n\
                       \n\
                       type Subscription {\n  onAddPost: Post\n  onDeletePost: Post\n}\n";
 
-/// The subscription fields [`SCHEMA`] declares, and one it does not.
+/// The subscription fields [`SCHEMA`] declares. A start naming a field it does NOT declare is
+/// a GraphQL validation failure of the document, which the suite that drives that rule asserts
+/// ([`crate::graphql_api_js_runtime_library`]).
 const DECLARED_FIELDS: [&str; 2] = ["onAddPost", "onDeletePost"];
-const UNDECLARED_FIELD: &str = "onRenamePost";
 
 /// One created GraphQL API: its id, the address its real-time endpoint is served on, and a
 /// live API key.
@@ -357,13 +358,6 @@ async fn a_start_is_recorded_only_for_a_subscription_the_api_declares() {
             "error",
             "BadRequestException",
             400,
-        ),
-        (
-            "a start on a field the schema does not declare",
-            start_message("undeclared", UNDECLARED_FIELD),
-            "error",
-            "NotFoundException",
-            404,
         ),
         (
             "a start under an id this connection already holds",
