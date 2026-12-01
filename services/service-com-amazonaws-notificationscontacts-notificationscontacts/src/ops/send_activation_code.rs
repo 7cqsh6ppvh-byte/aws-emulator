@@ -155,24 +155,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // A fresh code, and the instant it is issued at, are both drawn before the
-        // record is borrowed mutably, since all three need the one store guard. The
-        // issue instant is what the code's documented lifetime runs from and it is
-        // PERSISTED on the record, so it comes from the store's instant accessor like
-        // every other instant this service records: strictly later than every instant
-        // the store has already handed out, so a send that lands in the same
-        // millisecond as another write is still stamped after it.
-        let code = store.fresh_activation_code();
-        let issued_at = store.next_instant_millis();
-        let contact = store.contact_mut(&input.arn).ok_or_else(|| {
-            SendActivationCodeErrorModeled::ResourceNotFoundException(
-                crate::state::contact_not_found(&input.arn),
-            )
-        })?;
+        // Both refusals below persist nothing, so this send draws neither the code nor
+        // the instant it would record until they are past: the store's instant
+        // accessor ADVANCES the one timeline every instant this service records lies
+        // on, so a refusal that drew from it would stamp the writes that follow it
+        // ahead of the clock. The record is therefore resolved through the reporting
+        // accessor, and taken mutably only once this call is going to record a code.
+        let already_active = {
+            let contact = store.contact(&input.arn).ok_or_else(|| {
+                SendActivationCodeErrorModeled::ResourceNotFoundException(
+                    crate::state::contact_not_found(&input.arn),
+                )
+            })?;
+            contact.is_active()
+        };
 
         // An activated contact has nothing left to activate, so there is no
         // activation email to send for it.
-        if contact.is_active() {
+        if already_active {
             return Err(SendActivationCodeErrorModeled::ConflictException(
                 crate::state::contact_conflict(
                     &input.arn,
@@ -184,6 +184,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+
+        // This call is going to record a code, so now — and only now — it draws the
+        // values it persists, under the same store guard the lookup above used. The
+        // issue instant is what the code's documented lifetime runs from and it is
+        // PERSISTED on the record, so it comes from the store's instant accessor like
+        // every other instant this service records: strictly later than every instant
+        // the store has already handed out, so a send that lands in the same
+        // millisecond as another write is still stamped after it.
+        let code = store.fresh_activation_code();
+        let issued_at = store.next_instant_millis();
+        // The same record the lookup above resolved — nothing can have removed it, the
+        // one guard has been held throughout — taken mutably to persist the code on it.
+        let contact = store.contact_mut(&input.arn).ok_or_else(|| {
+            SendActivationCodeErrorModeled::ResourceNotFoundException(
+                crate::state::contact_not_found(&input.arn),
+            )
+        })?;
 
         // Sending another activation email supersedes the previous code: exactly one
         // code is outstanding per contact, the last one issued — and it carries its own

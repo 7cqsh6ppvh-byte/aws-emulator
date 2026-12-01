@@ -20,6 +20,11 @@
 //! `MultiServiceRouter`, restJson1 serialization and the modelled-constraint walk —
 //! back to back, so the whole sequence lands inside a millisecond or two and the
 //! ordering is a property of the stamps rather than of the wall clock.
+//!
+//! The other half of the same rule, pinned by the last test here: a call this service
+//! REFUSES records no change, so it draws no recorded instant either and leaves the
+//! store's timeline where it found it — otherwise a caller repeating a refusal would push
+//! that timeline past the clock and every instant recorded afterwards with it.
 
 use serde_json::Value;
 use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
@@ -27,7 +32,8 @@ use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
 };
 
 use crate::email_contacts::{
-    activate, as_millis, create_ok, emulator, get_ok, issued_code, send_code, Emulator,
+    activate, as_millis, create_ok, emulator, get_ok, issued_code, send_code, unknown_arn,
+    Emulator,
 };
 
 /// The issue instant the store holds for the activation token of `arn`.
@@ -238,7 +244,8 @@ async fn a_randomized_write_sequence_still_records_strictly_increasing_instants(
         let em = emulator();
         // Each contact, with whether it has been activated: a send is refused for an
         // active contact and an activation of one records nothing, so neither is driven
-        // here — their own suites own those refusals.
+        // here — the refused send is driven by the last test of this suite, and the
+        // refused activation by its own suite.
         let mut contacts: Vec<(String, bool)> = Vec::new();
         let mut recorded: Vec<(String, i64)> = Vec::new();
 
@@ -300,4 +307,96 @@ async fn a_randomized_write_sequence_still_records_strictly_increasing_instants(
 
         assert_strictly_increasing(&label, &recorded);
     }
+}
+
+/// EVERYTHING this service's store holds, as its own `Debug` rendering.
+///
+/// The whole store rather than the records alone, because what a refusal must leave alone
+/// includes the state no response carries: the generator the ids and activation codes are
+/// drawn from, and the timeline the instants above are stamped from. Comparing the
+/// rendering across a burst of refusals needs no clock, and a refusal that touched any of
+/// it fails the comparison.
+fn store_debug(em: &Emulator) -> String {
+    let store = state::service_state(&*em.engine)
+        .expect("the emulator's own engine must expose this service's store");
+    format!("{:?}", *store.lock())
+}
+
+/// How many times each refusal below is repeated. What the rule rules out is an advance per
+/// REFUSAL, so a store that moved its timeline on each one would be this many milliseconds
+/// past the clock by the end.
+const REFUSALS: usize = 300;
+
+/// The most milliseconds a RECORDED instant may legitimately lead the clock by.
+///
+/// A recorded instant is stamped one millisecond past the clock for each earlier change
+/// recorded inside the same millisecond — the monotonic guarantee the suite above is about —
+/// so the reading below allows one millisecond per recorded write this test makes, of which
+/// there are a handful.
+const MONOTONIC_LEAD_MILLIS: i64 = 32;
+
+#[tokio::test]
+async fn a_refused_send_records_nothing_and_leaves_the_instant_timeline_alone() {
+    let em = emulator();
+    let inactive = create_ok(&em, "inactive", "inactive@example.com").await;
+    let active = create_ok(&em, "active", "active@example.com").await;
+    let (status, body) = send_code(&em, &active).await;
+    assert_eq!(
+        status, 200,
+        "the send that mints the code must answer 200, got {status} / {body:?}"
+    );
+    let code =
+        issued_code(&em, &active).expect("that send must have persisted a code to activate");
+    let (status, body) = activate(&em, &active, &code).await;
+    assert_eq!(
+        status, 200,
+        "the issued code must activate the contact, got {status} / {body:?}"
+    );
+
+    // The two refusals `SendActivationCode` answers, over what each generalises over: the
+    // modelled 404 for an ARN the store does not hold (whatever its well-formed id looks
+    // like) and the modelled 409 for a contact that is already active.
+    let letters = unknown_arn('b');
+    let digits = unknown_arn('4');
+    let cases: [(&str, &str, u16); 3] = [
+        ("an unused ARN whose id is 27 letters", &letters, 404),
+        ("an unused ARN whose id is 27 digits", &digits, 404),
+        ("the ARN of an already-active contact", &active, 409),
+    ];
+
+    for (case, arn, expected) in cases {
+        let before = store_debug(&em);
+        for attempt in 1..=REFUSALS {
+            let (status, body) = send_code(&em, arn).await;
+            assert_eq!(
+                status, expected,
+                "case {case:?}: refusal {attempt} must answer {expected}, got {status} / \
+                 {body:?}"
+            );
+        }
+        assert_eq!(
+            before,
+            store_debug(&em),
+            "case {case:?}: {REFUSALS} refused sends persist nothing, so the store must read \
+             exactly as it did before them"
+        );
+    }
+
+    // So the timeline the refusals left alone is still the clock's: the instant the next
+    // send RECORDS is not past a clock reading taken after it.
+    let (status, body) = send_code(&em, &inactive).await;
+    assert_eq!(
+        status, 200,
+        "the send for the inactive contact must answer 200, got {status} / {body:?}"
+    );
+    let recorded = issued_at(&em, &inactive);
+    let clock = state::now_epoch_millis();
+    assert!(
+        recorded <= clock + MONOTONIC_LEAD_MILLIS,
+        "case the recorded issue instant after {} refusals: it must still be stamped on the \
+         clock, within the {MONOTONIC_LEAD_MILLIS}ms lead a burst of recorded writes may \
+         carry; got {recorded} against the clock reading {clock}, which is {} ms ahead",
+        REFUSALS * cases.len(),
+        recorded - clock
+    );
 }
