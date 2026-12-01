@@ -168,15 +168,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = std::time::SystemTime::now();
 
         // An attachment this emulator cannot hold is refused on the size the request
-        // DECLARES, before any upload target is published for it.
+        // DECLARES, before any upload target is published for it — a request parameter this
+        // service cannot act on, so it carries the one fixed sentence those are refused with
+        // rather than the declared size or the limit it was measured against.
         if input.attachment_size_in_bytes > crate::state::MAX_ATTACHMENT_BYTES {
             return Err(StartAttachmentUploadErrorModeled::ValidationException(
                 ValidationException {
-                    message: format!(
-                        "AttachmentSizeInBytes {} exceeds the maximum attachment size of {} bytes",
-                        input.attachment_size_in_bytes,
-                        crate::state::MAX_ATTACHMENT_BYTES
-                    ),
+                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
                 },
             )
             .into());
@@ -185,12 +183,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ContentType` "Describes the MIME file type of the attachment", and the published
         // upload target binds it as the media type the caller must declare, so a value that
         // is not a header value at all describes no MIME type and is refused as the input it
-        // is — never carried into a stored record, where it would later be served back.
+        // is — never carried into a stored record, where it would later be served back. It is
+        // a parameter this service cannot act on, so it is worded like every other.
         if http::HeaderValue::from_str(&input.content_type).is_err() {
             return Err(StartAttachmentUploadErrorModeled::ValidationException(
                 ValidationException {
-                    message: "ContentType must be a MIME file type, with no control characters"
-                        .to_string(),
+                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
                 },
             )
             .into());

@@ -212,18 +212,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(attachment_id) = input.attachment_ids.first().cloned() else {
             return Err(CompleteAttachmentUploadErrorModeled::ValidationException(
                 ValidationException {
-                    message: "AttachmentIds must name one attachment".to_string(),
+                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
                 },
             )
             .into());
         };
 
+        // An id that names no attachment of this contact names nothing to confirm: one more
+        // request parameter this service cannot act on, refused with the same fixed sentence
+        // as the rest and carrying neither the id nor what the store holds for this chat.
         let Some(attachment) = state.attachment_of_contact(&attachment_id, &contact_id) else {
             return Err(CompleteAttachmentUploadErrorModeled::ValidationException(
                 ValidationException {
-                    message: format!(
-                        "Attachment with id {attachment_id} does not exist for this contact"
-                    ),
+                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
                 },
             )
             .into());

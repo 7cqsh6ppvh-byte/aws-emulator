@@ -2151,3 +2151,228 @@ async fn a_published_attachment_url_is_served_only_to_the_signature_it_carries()
         served.body.len()
     );
 }
+
+/// The `ValidationException$Message` this service refuses a request whose parameters it
+/// cannot act on with: AWS's fixed parameter-validation sentence, spelled out here rather
+/// than read from the service so the assertion checks the wording instead of restating the
+/// service's own constant.
+const INVALID_PARAMETERS_MESSAGE: &str = "Specified request parameter(s) are invalid.";
+
+/// The explanatory text of an error body, read out of the ONE member this service's error
+/// documents report it in: the lowercase `message`.
+fn error_message(body: &Value) -> String {
+    body.get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("<no message>")
+        .to_string()
+}
+
+/// `GetAttachment` "Provides a pre-signed URL for download of a COMPLETED attachment", so
+/// an attachment whose upload no `CompleteAttachmentUpload` has confirmed has no download
+/// at all — and that refusal carries the one fixed sentence this service refuses a
+/// parameter it cannot act on with, naming neither the attachment asked for nor anything
+/// the store holds for it. Once the upload IS confirmed, the same call serves the bytes.
+#[tokio::test]
+async fn a_download_of_an_unconfirmed_attachment_is_refused_with_one_fixed_sentence() {
+    let router = router();
+    let connection_token = connect(&router, "participant-unconfirmed-download").await;
+
+    for (index, file) in FILES.iter().enumerate() {
+        let started = start(
+            &router,
+            &connection_token,
+            file.case,
+            file.name,
+            file.content_type,
+            file.size,
+            &format!("unconfirmed-{index}"),
+        )
+        .await;
+
+        // The rows differ in how far the upload got: nothing sent to the published target
+        // yet, and the file sent but unconfirmed. Neither is a completed attachment.
+        for stage in ["before the file was sent", "after the file was sent"] {
+            if stage == "after the file was sent" {
+                upload(&router, file.case, &started, file.bytes()).await;
+            }
+            let case = format!("{} / {stage}", file.case);
+            let (status, body) =
+                get_attachment(&router, &connection_token, &started.attachment_id, None).await;
+            assert_eq!(status, 400, "case {case:?}: got {body:?}");
+            assert_eq!(
+                error_type(&body),
+                "ValidationException",
+                "case {case:?}: got {body:?}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, INVALID_PARAMETERS_MESSAGE,
+                "case {case:?}: expected {INVALID_PARAMETERS_MESSAGE:?}, got {message:?}"
+            );
+            // The refusal discloses neither the attachment asked for nor the status the
+            // store holds for it.
+            for fragment in [
+                started.attachment_id.as_str(),
+                "IN_PROGRESS",
+                "APPROVED",
+                "status",
+            ] {
+                assert!(
+                    !message.contains(fragment),
+                    "case {case:?}: the sentence must carry nothing of the request or the \
+                     store, but {message:?} contains {fragment:?}"
+                );
+            }
+            assert_eq!(
+                body["Url"], Value::Null,
+                "case {case:?}: a refused download publishes no URL, got {body:?}"
+            );
+        }
+
+        // Confirmed, the very same call serves the file that was uploaded.
+        let (status, body) = complete(
+            &router,
+            &connection_token,
+            &started.attachment_id,
+            &format!("unconfirmed-complete-{index}"),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: CompleteAttachmentUpload got {body:?}",
+            file.case
+        );
+        let (status, body) =
+            get_attachment(&router, &connection_token, &started.attachment_id, None).await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: GetAttachment after the confirmation got {body:?}",
+            file.case
+        );
+        let url = body["Url"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {:?}: no Url in {body:?}", file.case));
+        let served = fetch(&router, "GET", url, &[], Vec::new()).await;
+        assert_eq!(
+            served.status,
+            200,
+            "case {:?}: the download URL must serve the file, got {:?}",
+            file.case,
+            served.json()
+        );
+        assert!(
+            served.body == file.bytes(),
+            "case {:?}: expected the {} uploaded bytes, got {}",
+            file.case,
+            file.size,
+            served.body.len()
+        );
+    }
+}
+
+/// An attachment id that names no attachment of this chat is the same class of refusal, on
+/// both operations that take one, and is worded the same way.
+#[tokio::test]
+async fn an_attachment_id_naming_nothing_carries_the_same_fixed_sentence() {
+    let router = router();
+    let connection_token = connect(&router, "participant-unknown-attachment-wording").await;
+    // An attachment of ANOTHER chat, which exists but is not this caller's to name.
+    let other_token = connect(&router, "participant-unknown-attachment-other").await;
+    let theirs = stored_attachment(&router, &other_token, &FILES[0], "other-chats-file").await;
+
+    // `ArtifactId` is modelled `len 1..256`, so every id here is a value the model admits.
+    for (case, id) in [
+        ("a uuid naming no attachment", "00000000-0000-4000-8000-000000000000".to_string()),
+        ("a dash-separated label", "not-an-id".to_string()),
+        ("the longest id the member admits", "a".repeat(256)),
+        ("another chat's attachment", theirs.attachment_id.clone()),
+    ] {
+        for (operation, (status, body)) in [
+            (
+                "GetAttachment",
+                get_attachment(&router, &connection_token, &id, None).await,
+            ),
+            (
+                "CompleteAttachmentUpload",
+                complete(&router, &connection_token, &id, &format!("unknown-{case}")).await,
+            ),
+        ] {
+            let case = format!("{operation} with {case}");
+            assert_eq!(status, 400, "case {case:?}: got {body:?}");
+            assert_eq!(
+                error_type(&body),
+                "ValidationException",
+                "case {case:?}: got {body:?}"
+            );
+            let message = error_message(&body);
+            assert_eq!(
+                message, INVALID_PARAMETERS_MESSAGE,
+                "case {case:?}: expected {INVALID_PARAMETERS_MESSAGE:?}, got {message:?}"
+            );
+            assert!(
+                !message.contains(id.as_str()),
+                "case {case:?}: the sentence must carry nothing of the request, but \
+                 {message:?} contains {id:?}"
+            );
+        }
+    }
+}
+
+/// An upload declaring more bytes than this emulator holds, and a `ContentType` that is no
+/// media type at all, are both parameters this service cannot act on: one fixed sentence
+/// for both, carrying neither the declared size, nor the ceiling it was measured against,
+/// nor the rejected media type.
+#[tokio::test]
+async fn an_upload_this_service_cannot_act_on_carries_the_same_fixed_sentence() {
+    let router = router();
+    let connection_token = connect(&router, "participant-unservable-upload").await;
+    let ceiling = participant::state::MAX_ATTACHMENT_BYTES;
+
+    // The rows differ in which parameter cannot be acted on and by how far: one byte past
+    // the ceiling, far past it, and three media types that are not header values.
+    let mut rows: Vec<(String, i64, String)> = vec![
+        ("one byte past the ceiling".to_string(), ceiling + 1, "text/plain".to_string()),
+        ("far past the ceiling".to_string(), ceiling * 4, "text/plain".to_string()),
+    ];
+    for (case, content_type) in [
+        ("a media type carrying a newline", "text/plain\nX: y"),
+        ("a media type carrying a null byte", "text/\u{0}plain"),
+        ("a media type of control characters only", "\u{1}\u{2}"),
+    ] {
+        rows.push((case.to_string(), 11, content_type.to_string()));
+    }
+
+    for (case, size, content_type) in rows {
+        let (status, body) = start_raw(
+            &router,
+            &connection_token,
+            "report.txt",
+            &content_type,
+            size,
+            &format!("unservable-{case}"),
+        )
+        .await;
+        assert_eq!(status, 400, "case {case:?}: got {body:?}");
+        assert_eq!(
+            error_type(&body),
+            "ValidationException",
+            "case {case:?}: got {body:?}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, INVALID_PARAMETERS_MESSAGE,
+            "case {case:?}: expected {INVALID_PARAMETERS_MESSAGE:?}, got {message:?}"
+        );
+        for fragment in [size.to_string(), ceiling.to_string(), content_type.clone()] {
+            assert!(
+                !message.contains(fragment.as_str()),
+                "case {case:?}: the sentence must carry nothing of the request or the \
+                 emulator's own ceiling, but {message:?} contains {fragment:?}"
+            );
+        }
+        assert_eq!(
+            body["UploadMetadata"], Value::Null,
+            "case {case:?}: a refused upload publishes no target, got {body:?}"
+        );
+    }
+}

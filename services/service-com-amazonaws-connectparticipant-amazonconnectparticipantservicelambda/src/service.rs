@@ -46,6 +46,12 @@
 //! space) and named as an operation of this service by [`Service::override_operation`], which
 //! the router authenticates like any other. See [`attachment_plane`].
 //!
+//! Two refusals are worded here rather than left to the framework: a
+//! `CreateParticipantConnection` that asks for no connection type
+//! ([`connection_type_refusal`]), and a `ClientToken` longer than the member's modelled
+//! maximum, which this service rejects as a request body it could not read
+//! ([`client_token_refusal`]).
+//!
 //! A sixth seam is taken as well: `override_protocol`, for the ONE thing about this
 //! service's wire the generic renderer cannot express — the body member a modelled failure
 //! reports its explanatory text in. See [`wire`].
@@ -56,6 +62,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 mod attachment_plane;
+mod client_token_refusal;
 mod connection_type_refusal;
 mod wire;
 
@@ -178,15 +185,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // on the code, so a message without its matching code is worse than
         // leaving both alone.
         //
-        // The one refusal this service states itself is a request for no connection type:
-        // it answers that with one sentence of its own rather than a report of the
-        // modelled bound. See [`connection_type_refusal`].
+        // Two refusals this service states itself, each with one fixed sentence of its own
+        // rather than a report of the modelled bound:
+        //
+        // - a request for no connection type (see [`connection_type_refusal`]), which is
+        //   still the modelled client-input error;
+        // - a `ClientToken` past its modelled maximum (see [`client_token_refusal`]), which
+        //   is rejected where the request BODY is read, ahead of member-level validation,
+        //   so it answers that frontend's own error code instead.
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
-        connection_type_refusal::missing_connection_type(violations).then(|| Refused {
-            code: connection_type_refusal::VALIDATION_EXCEPTION.to_string(),
-            message: connection_type_refusal::MISSING_CONNECTION_TYPE.to_string(),
+        if connection_type_refusal::missing_connection_type(violations) {
+            return Some(Refused {
+                code: connection_type_refusal::VALIDATION_EXCEPTION.to_string(),
+                message: connection_type_refusal::MISSING_CONNECTION_TYPE.to_string(),
+            });
+        }
+        client_token_refusal::overlong_client_token(violations).then(|| Refused {
+            code: client_token_refusal::INVALID_REQUEST_EXCEPTION.to_string(),
+            message: client_token_refusal::INVALID_REQUEST_BODY.to_string(),
         })
     }
 

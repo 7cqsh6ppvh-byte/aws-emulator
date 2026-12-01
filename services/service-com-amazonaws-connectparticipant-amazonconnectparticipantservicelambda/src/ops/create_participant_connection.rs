@@ -216,16 +216,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `Type` is a list of `ConnectionType`. The model carries the value set but the
         // boundary validator does not check enum membership, so refuse an unknown value
-        // here rather than silently serving no connection information for it.
+        // here rather than silently serving no connection information for it. The refusal
+        // states the member and the values this operation serves — the form this service
+        // refuses a value outside a member's closed set with — and nothing of the value
+        // that was sent.
         let requested: Vec<String> = input.r#type.clone().unwrap_or_default();
-        if let Some(unknown) = requested
+        if requested
             .iter()
-            .find(|value| !CONNECTION_TYPE_VALUES.contains(&value.as_str()))
+            .any(|value| !CONNECTION_TYPE_VALUES.contains(&value.as_str()))
         {
-            return Err(crate::scaffolded::Scaffolded::validation(format!(
-                "Type contains '{unknown}', which is not a ConnectionType; expected one of [{}]",
-                CONNECTION_TYPE_VALUES.join(", ")
-            )));
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::unsupported_field_value_message(TYPE_FIELD, CONNECTION_TYPE_VALUES),
+            ));
         }
         // A `WEBRTC_CONNECTION` response carries Chime SDK `Meeting` and `Attendee` data
         // for a real media session. Nothing in this emulator can produce one, so the
@@ -265,9 +267,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (false, _) => None,
             (true, Some(host)) => Some(host),
             (true, None) => {
+                // A request that asks for a websocket but names no host it could be
+                // reported on is a request this service cannot act on, so it carries the
+                // one fixed sentence those are refused with.
                 return Err(crate::scaffolded::Scaffolded::validation(
-                    "the request carries no Host header, so no websocket URL can be reported \
-                     for Type WEBSOCKET",
+                    crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE,
                 ))
             }
         };
@@ -368,6 +372,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The member a connection type outside the modelled set is refused under, as this
+/// operation's input names it (`CreateParticipantConnectionRequest$Type`).
+const TYPE_FIELD: &str = "Type";
 
 /// The host the websocket URL is reported on: this emulator's own endpoint, read off the
 /// request, so the URL names the host the caller reached. `None` when the request names

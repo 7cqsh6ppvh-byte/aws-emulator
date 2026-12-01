@@ -199,25 +199,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // An `AttachmentId` that names no attachment of this contact names nothing this
+        // call can serve, so it is refused with the one fixed sentence this service
+        // refuses a parameter it cannot act on with: the refusal carries neither the id
+        // asked for nor anything the store holds for this chat.
         let Some(attachment) =
             state.attachment_of_contact(&input.attachment_id, &session.contact_id)
         else {
             return Err(GetAttachmentErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "Attachment with id {} does not exist for this contact",
-                    input.attachment_id
-                ),
+                message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
             })
             .into());
         };
         // "Provides a pre-signed URL for download of a COMPLETED attachment": an upload
-        // nothing has confirmed yet has no download at all.
+        // nothing has confirmed yet has no download at all. That is the same refusal — a
+        // parameter this call cannot act on — so it is worded the same way and discloses
+        // neither the attachment's stored status nor that such a status exists.
         if !attachment.is_approved() {
             return Err(GetAttachmentErrorModeled::ValidationException(ValidationException {
-                message: format!(
-                    "Attachment with id {} is not available for download; its status is {}",
-                    attachment.id, attachment.status
-                ),
+                message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
             })
             .into());
         }

@@ -228,17 +228,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same `Id` and the same instant it was acknowledged at, without any token to replay
         // from (see [`crate::state::ChatSession::record_receipt`]).
         if let Some(kind) = receipt_kind(&input.content_type) {
+            // A receipt whose `Content` is not the documented JSON string, or whose
+            // `messageId` names no item of this chat's transcript, names no message to
+            // record an acknowledgement against: both are a request parameter this
+            // service cannot act on, so both carry the one fixed sentence those are
+            // refused with and neither echoes the content that was sent.
             let Some(message_id) = receipt_message_id(input.content.as_deref()) else {
                 return Err(crate::scaffolded::Scaffolded::validation(
-                    "The input fails to satisfy the constraints specified by Amazon Connect: \
-                     Content must name the acknowledged message as a JSON string of the form \
-                     {\"messageId\":\"<chat item id>\"} for a message-receipt ContentType",
+                    crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE,
                 ));
             };
             let Some((id, absolute_time)) = session.record_receipt(&message_id, kind, now) else {
                 return Err(crate::scaffolded::Scaffolded::validation(
-                    "The input fails to satisfy the constraints specified by Amazon Connect: \
-                     Content must name a messageId of this chat's transcript",
+                    crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE,
                 ));
             };
             return Ok(SendEventOutput {

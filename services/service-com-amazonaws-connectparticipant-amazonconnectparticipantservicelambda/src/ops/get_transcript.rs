@@ -198,12 +198,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `ContactId` selects a contact of the connection's own chain; it may not reach
-        // another participant's transcript.
+        // another participant's transcript. A value that does not is a request parameter
+        // this service cannot act on, so it carries the one fixed sentence those are
+        // refused with — naming neither the contact asked for nor the chain this
+        // connection belongs to.
         if let Some(contact_id) = input.contact_id.as_deref() {
             if contact_id != session.contact_id && contact_id != session.initial_contact_id {
-                return Err(crate::scaffolded::Scaffolded::validation(format!(
-                    "ContactId '{contact_id}' is not a contact of this connection"
-                )));
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE,
+                ));
             }
         }
 
@@ -213,14 +216,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // from `SortOrder`, `ScanDirection` and `StartPosition`.
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
+                // A `NextToken` that names no page of this contact's scan — one this
+                // service never issued, or one issued for another contact — is a request
+                // parameter it cannot act on: refused with the one fixed sentence, which
+                // says nothing of the token, of the member, or of how a token is built.
                 let Some(cursor) = TranscriptCursor::decode(token) else {
                     return Err(crate::scaffolded::Scaffolded::validation(
-                        "NextToken is not a transcript pagination token this service issued",
+                        crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE,
                     ));
                 };
                 if cursor.contact_id != session.contact_id {
                     return Err(crate::scaffolded::Scaffolded::validation(
-                        "NextToken was issued for a different contact",
+                        crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE,
                     ));
                 }
                 cursor
@@ -231,11 +238,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     None => SORT_DESCENDING,
                     Some(value) if value == SORT_ASCENDING => SORT_ASCENDING,
                     Some(value) if value == SORT_DESCENDING => SORT_DESCENDING,
-                    Some(value) => {
-                        return Err(crate::scaffolded::Scaffolded::validation(format!(
-                            "SortOrder '{value}' is not a SortKey; expected one of [{}]",
-                            SORT_KEY_VALUES.join(", ")
-                        )))
+                    // A value outside the modelled set is refused by the boundary before
+                    // this handler runs; where it is not, the refusal states the member
+                    // and the values it serves, and nothing of the value sent.
+                    Some(_) => {
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            crate::state::unsupported_field_value_message(
+                                SORT_ORDER_FIELD,
+                                SORT_KEY_VALUES,
+                            ),
+                        ))
                     }
                 };
                 let scan_direction = match input.scan_direction.as_deref() {
@@ -250,11 +262,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     Some(value) if value == SCAN_FORWARD => SCAN_FORWARD,
                     Some(value) if value == SCAN_BACKWARD => SCAN_BACKWARD,
-                    Some(value) => {
-                        return Err(crate::scaffolded::Scaffolded::validation(format!(
-                            "ScanDirection '{value}' is not a ScanDirection; expected one of [{}]",
-                            SCAN_DIRECTION_VALUES.join(", ")
-                        )))
+                    // As for `SortOrder` above.
+                    Some(_) => {
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            crate::state::unsupported_field_value_message(
+                                SCAN_DIRECTION_FIELD,
+                                SCAN_DIRECTION_VALUES,
+                            ),
+                        ))
                     }
                 };
                 let start = match resolve_start(
@@ -263,7 +278,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     scan_direction,
                 ) {
                     Ok(start) => start,
-                    Err(message) => return Err(crate::scaffolded::Scaffolded::validation(message)),
+                    // A `StartPosition` this service cannot resolve is one more request
+                    // parameter it cannot act on, so it is refused with the same fixed
+                    // sentence as every other — whichever member of the start position
+                    // could not be acted on.
+                    Err(UnresolvableStart) => {
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE,
+                        ))
+                    }
                 };
                 let start_index = match start {
                     ScanStart::Nothing => None,
@@ -336,6 +359,14 @@ const SCAN_FORWARD: &str = "FORWARD";
 /// `ScanDirection$BACKWARD`, from `SCAN_DIRECTION_VALUES`.
 const SCAN_BACKWARD: &str = "BACKWARD";
 
+/// The member an unsupported sort order is refused under, as this operation's input names
+/// it (`GetTranscriptRequest$SortOrder`).
+const SORT_ORDER_FIELD: &str = "SortOrder";
+
+/// The member an unsupported scan direction is refused under, as this operation's input
+/// names it (`GetTranscriptRequest$ScanDirection`).
+const SCAN_DIRECTION_FIELD: &str = "ScanDirection";
+
 /// `GetTranscriptRequest$MaxResults` doc: "The maximum number of results to return in
 /// the page. Default: 10."
 const DEFAULT_MAX_RESULTS: usize = 10;
@@ -364,6 +395,14 @@ const TERMINAL_NEXT_TOKEN: &str = "";
 /// maximum of 1000. Anything longer is refused without decoding.
 const MAX_NEXT_TOKEN_LEN: usize = 512;
 
+/// A `StartPosition` this service cannot resolve to a place in the transcript: more than
+/// one of its members selects a position, or the one that does names nothing.
+///
+/// Carries no detail of its own: every such start position is refused with the one fixed
+/// parameter sentence, which says nothing about which member could not be acted on.
+#[derive(Debug, Clone, Copy)]
+struct UnresolvableStart;
+
 /// Where a transcript scan begins.
 #[derive(Debug, Clone, Copy)]
 enum ScanStart {
@@ -379,13 +418,14 @@ enum ScanStart {
 ///
 /// Exactly one of `Id`, `AbsoluteTime` and `MostRecent` selects a position; `MostRecent`
 /// counts back from the newest item ("if you sent 100 messages, start with message 50").
-/// `Err` carries the `ValidationException` message for a start position that cannot be
-/// resolved at all.
+/// `Err` says only that the start position cannot be resolved at all: what the caller is
+/// told about one is the service's one fixed parameter sentence, so there is nothing
+/// per-case to carry out of here.
 fn resolve_start(
     transcript: &[crate::state::TranscriptItem],
     start_position: Option<&StartPosition>,
     scan_direction: &str,
-) -> Result<ScanStart, String> {
+) -> Result<ScanStart, UnresolvableStart> {
     let Some(start_position) = start_position else {
         return Ok(ScanStart::Default);
     };
@@ -399,24 +439,17 @@ fn resolve_start(
     .filter(|set| *set)
     .count();
     if selectors > 1 {
-        return Err(
-            "StartPosition accepts at most one of Id, AbsoluteTime and MostRecent".to_string(),
-        );
+        return Err(UnresolvableStart);
     }
     if let Some(id) = start_position.id.as_deref() {
         let Some(index) = transcript.iter().position(|item| item.id == id) else {
-            return Err(format!(
-                "StartPosition.Id '{id}' is not an item of this transcript"
-            ));
+            return Err(UnresolvableStart);
         };
         return Ok(ScanStart::Index(index));
     }
     if let Some(supplied) = start_position.absolute_time.as_deref() {
         let Some(absolute_time) = crate::state::normalise_instant(supplied) else {
-            return Err(format!(
-                "StartPosition.AbsoluteTime '{supplied}' is not an ISO 8601 timestamp of \
-                 the form yyyy-MM-ddThh:mm:ss.SSSZ"
-            ));
+            return Err(UnresolvableStart);
         };
         // Normalised to the documented precision, `Instant` values compare
         // lexicographically in chronological order.

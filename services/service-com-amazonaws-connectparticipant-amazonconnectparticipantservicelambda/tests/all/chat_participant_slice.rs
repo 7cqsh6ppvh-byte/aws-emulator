@@ -3208,10 +3208,7 @@ async fn every_modelled_refusal_reports_its_text_under_the_wire_message_key() {
             }),
             status: 400,
             class: "ValidationException",
-            text: Text::Exact(format!(
-                "AttachmentSizeInBytes {oversize} exceeds the maximum attachment size of {} bytes",
-                participant::state::MAX_ATTACHMENT_BYTES
-            )),
+            text: Text::Exact("Specified request parameter(s) are invalid.".to_string()),
         },
         RefusalRow {
             case: "CompleteAttachmentUpload naming no attachment of this chat",
@@ -3223,9 +3220,7 @@ async fn every_modelled_refusal_reports_its_text_under_the_wire_message_key() {
             }),
             status: 400,
             class: "ValidationException",
-            text: Text::Exact(format!(
-                "Attachment with id {missing_attachment} does not exist for this contact"
-            )),
+            text: Text::Exact("Specified request parameter(s) are invalid.".to_string()),
         },
         RefusalRow {
             case: "CompleteAttachmentUpload confirming an upload whose file never arrived",
@@ -3324,5 +3319,421 @@ fn append_stored_item(harness: &Harness, participant_token: &str, item_type: &st
                 )
                 .0
         }
+    }
+}
+
+/// One request this service refuses because it carries a parameter it cannot act on.
+struct ParameterRow {
+    /// What the assertions name this row.
+    case: String,
+    /// The operation's modelled path.
+    path: &'static str,
+    /// The request body as sent.
+    body: Value,
+    /// The values the request carried, none of which may reach the refusal.
+    values: Vec<String>,
+}
+
+/// Every refusal of a request parameter this service cannot act on carries the SAME fixed
+/// sentence, whichever operation refuses and whatever was wrong with the parameter: it
+/// names no member, echoes no submitted value and discloses nothing the store holds.
+///
+/// The rows span that class as widely as this slice reaches — a pagination token that names
+/// no page of this caller's scan (including one this service really issued, for another
+/// contact), a `ContactId` outside the connection's own chain, every way a `StartPosition`
+/// can fail to resolve, and a message receipt whose `Content` names no message of this chat
+/// — and each one is a value the model itself admits, so the boundary validator passes it
+/// to the handler.
+#[tokio::test]
+async fn parameter_refusals_all_carry_one_fixed_sentence() {
+    const TRANSCRIPT: &str = "/participant/transcript";
+    const EVENT: &str = "/participant/event";
+    const DELIVERED: &str = "application/vnd.amazonaws.connect.event.message.delivered";
+    const READ: &str = "application/vnd.amazonaws.connect.event.message.read";
+
+    let harness = router();
+    let my_token = "participant-token-fixed-parameters";
+    let their_token = "participant-token-fixed-parameters-other";
+    let mine = connect(&harness, my_token).await;
+    let theirs = connect(&harness, their_token).await;
+    let their_contact = harness.start_chat(their_token);
+
+    // Two chats: a parameter naming something REAL but not of this caller's chat must be
+    // refused exactly like one that names nothing at all.
+    let first = send_message(&harness, &mine, "the first message").await;
+    let second = send_message(&harness, &mine, "the second message").await;
+    let their_item = send_message(&harness, &theirs, "their first message").await;
+    send_message(&harness, &theirs, "their second message").await;
+
+    // A continuation token this service really issued — for the OTHER chat's scan, which
+    // two items and a page of one is enough to produce.
+    let (_, their_page) = get_transcript(
+        &harness,
+        &theirs,
+        &json!({"MaxResults": 1, "SortOrder": "ASCENDING", "ScanDirection": "FORWARD"}),
+    )
+    .await;
+    let their_page =
+        their_page.expect("a two-item transcript paged one at a time continues past its first page");
+
+    let mut rows: Vec<ParameterRow> = Vec::new();
+
+    // `NextToken` is modelled `len 1..1000`, so every token here is one the model admits;
+    // they differ in form and in length, and the last is a token this service issued.
+    let longest = "a".repeat(1000);
+    for (shape, token) in [
+        ("a dash-separated label", "forged-page-token"),
+        ("base64 text", "c2ltMnJlYWwtdW5pc3N1ZWQtcGFnZS1tYXJrZXI="),
+        ("a single character", "x"),
+        ("hexadecimal text that decodes to no cursor", "deadbeef"),
+        ("the longest value the member admits", longest.as_str()),
+        ("a token issued for another contact", their_page.as_str()),
+    ] {
+        rows.push(ParameterRow {
+            case: format!("GetTranscript with a NextToken of {shape}"),
+            path: TRANSCRIPT,
+            body: json!({"NextToken": token}),
+            values: vec![token.to_string()],
+        });
+    }
+
+    // `ContactId` is modelled `len 1..256` and selects a contact of this connection's own
+    // chain; anything else names a transcript this caller may not reach.
+    for (shape, contact_id) in [
+        ("another chat's contact", their_contact.as_str()),
+        ("a uuid naming no contact", "11111111-2222-4333-8444-555555555555"),
+        ("a dash-separated label", "contact-of-nobody"),
+        ("a two-character id", "zz"),
+    ] {
+        rows.push(ParameterRow {
+            case: format!("GetTranscript with a ContactId that is {shape}"),
+            path: TRANSCRIPT,
+            body: json!({"ContactId": contact_id}),
+            values: vec![contact_id.to_string()],
+        });
+    }
+
+    // `StartPosition` selects ONE place to start, by `Id`, by `AbsoluteTime` or by
+    // `MostRecent` ("The time in ISO format where to start. It's specified in ISO 8601
+    // format: yyyy-MM-ddThh:mm:ss.SSSZ"), so the rows cover naming more than one of them and
+    // naming one that resolves to nothing.
+    let an_instant = "2019-11-08T02:41:28.172Z";
+    for (shape, start_position) in [
+        ("both Id and MostRecent", json!({"Id": second, "MostRecent": 1})),
+        (
+            "both Id and AbsoluteTime",
+            json!({"Id": second, "AbsoluteTime": an_instant}),
+        ),
+        (
+            "both AbsoluteTime and MostRecent",
+            json!({"AbsoluteTime": an_instant, "MostRecent": 2}),
+        ),
+        (
+            "all three of its selectors",
+            json!({"Id": second, "AbsoluteTime": an_instant, "MostRecent": 3}),
+        ),
+        (
+            "an Id naming no item of this transcript",
+            json!({"Id": "00000000-0000-4000-8000-000000000000"}),
+        ),
+        (
+            "an Id naming an item of another chat",
+            json!({"Id": their_item}),
+        ),
+        (
+            "an AbsoluteTime that is not a timestamp",
+            json!({"AbsoluteTime": "yesterday"}),
+        ),
+        (
+            "an AbsoluteTime carrying no time of day",
+            json!({"AbsoluteTime": "2019-11-08"}),
+        ),
+    ] {
+        let values = start_position
+            .as_object()
+            .expect("a StartPosition is an object")
+            .values()
+            .map(|value| match value.as_str() {
+                Some(text) => text.to_string(),
+                None => value.to_string(),
+            })
+            .collect();
+        rows.push(ParameterRow {
+            case: format!("GetTranscript with a StartPosition naming {shape}"),
+            path: TRANSCRIPT,
+            body: json!({"StartPosition": start_position}),
+            values,
+        });
+    }
+
+    // A receipt's `Content` is "supported in the form of a JSON string. Sample Content:
+    // "{\"messageId\":\"11111111-aaaa-bbbb-cccc-EXAMPLE01234\"}"", so the rows differ in how
+    // the content fails to name a message of this chat: another key, no object at all, no
+    // id, or an id that is not this transcript's. Both receipt content types are asked.
+    for content_type in [DELIVERED, READ] {
+        let kind = content_type.rsplit('.').next().unwrap_or(content_type);
+        for (shape, content) in [
+            (
+                "a messageID key",
+                json!({"messageID": first.as_str()}).to_string(),
+            ),
+            (
+                "a message_id key",
+                json!({"message_id": first.as_str()}).to_string(),
+            ),
+            ("an id key", json!({"id": first.as_str()}).to_string()),
+            ("no key at all", json!({}).to_string()),
+            (
+                "the bare item id rather than an object",
+                json!(first.as_str()).to_string(),
+            ),
+            ("text that is not JSON", "the first message".to_string()),
+            (
+                "an empty messageId",
+                json!({"messageId": ""}).to_string(),
+            ),
+            (
+                "a messageId of no chat",
+                json!({"messageId": "00000000-0000-4000-8000-000000000000"}).to_string(),
+            ),
+            (
+                "a messageId of another chat's transcript",
+                json!({"messageId": their_item.as_str()}).to_string(),
+            ),
+        ] {
+            rows.push(ParameterRow {
+                case: format!("SendEvent {kind} with {shape}"),
+                path: EVENT,
+                body: json!({"ContentType": content_type, "Content": content}),
+                values: vec![content, first.clone(), their_item.clone()],
+            });
+        }
+    }
+
+    let mut answered_sentences: Vec<(String, String)> = Vec::new();
+    for ParameterRow {
+        case,
+        path,
+        body,
+        values,
+    } in &rows
+    {
+        let (status, document) = post(&harness, path, Some(&mine), body).await;
+        let values: Vec<&str> = values.iter().map(String::as_str).collect();
+        assert_invalid_parameters(case, status, &document, &values);
+        answered_sentences.push((case.clone(), error_message(&document)));
+    }
+
+    // Every row answered the SAME sentence, so no refused parameter is distinguishable from
+    // another by the text a client reads.
+    let (ref first_case, ref first_sentence) = answered_sentences[0];
+    for (case, sentence) in &answered_sentences {
+        assert_eq!(
+            sentence, first_sentence,
+            "case {case:?}: expected the sentence {first_case:?} answered \
+             ({first_sentence:?}), got {sentence:?}"
+        );
+    }
+
+    // Nothing was acted on: the refused receipts left both of my messages unmarked, and the
+    // transcript holds exactly the two messages that were sent.
+    let (items, _) = get_transcript(
+        &harness,
+        &mine,
+        &json!({"MaxResults": 100, "SortOrder": "ASCENDING", "ScanDirection": "FORWARD"}),
+    )
+    .await;
+    assert_eq!(
+        items.len(),
+        2,
+        "expected the two sent messages and nothing else, got {items:?}"
+    );
+    for id in [&first, &second] {
+        let item = items
+            .iter()
+            .find(|item| item["Id"].as_str() == Some(id.as_str()))
+            .unwrap_or_else(|| panic!("the message {id} is missing from {items:?}"));
+        assert_eq!(
+            item["MessageMetadata"]["Receipts"],
+            json!([]),
+            "case \"the message a refused receipt named\": expected it to stay unmarked, \
+             got {item:?}"
+        );
+    }
+}
+
+/// One operation that takes a `ClientToken`, and what it answers a token at the member's
+/// own maximum.
+struct ClientTokenCall {
+    /// The operation's name, which the assertions name the row by.
+    operation: &'static str,
+    /// Its modelled path.
+    path: &'static str,
+    /// Its request body, carrying the client token under test.
+    body: fn(&str) -> Value,
+    /// The status a token of exactly 500 characters answers: a value the body carries, so
+    /// the request is read and served (or refused on its own merits) rather than rejected.
+    at_the_bound: u16,
+}
+
+/// Every operation of this service that takes a `ClientToken` and the body it sends one in.
+///
+/// `ClientToken` / `NonEmptyClientToken` is modelled `@length` max 500 on each of them
+/// (`smithy_query(query="operation",operation="DisconnectParticipant,SendMessage,SendEvent,\
+/// StartAttachmentUpload,CompleteAttachmentUpload")`), and every one carries it in the
+/// request BODY.
+fn client_token_calls() -> Vec<ClientTokenCall> {
+    vec![
+        ClientTokenCall {
+            operation: "DisconnectParticipant",
+            path: "/participant/disconnect",
+            body: |client_token| json!({"ClientToken": client_token}),
+            at_the_bound: 200,
+        },
+        ClientTokenCall {
+            operation: "SendMessage",
+            path: "/participant/message",
+            body: |client_token| {
+                json!({"ContentType": "text/plain", "Content": "hello",
+                       "ClientToken": client_token})
+            },
+            at_the_bound: 200,
+        },
+        ClientTokenCall {
+            operation: "SendEvent",
+            path: "/participant/event",
+            body: |client_token| {
+                json!({"ContentType": "application/vnd.amazonaws.connect.event.typing",
+                       "ClientToken": client_token})
+            },
+            at_the_bound: 200,
+        },
+        ClientTokenCall {
+            operation: "StartAttachmentUpload",
+            path: "/participant/start-attachment-upload",
+            body: |client_token| {
+                json!({"AttachmentName": "notes.txt", "AttachmentSizeInBytes": 11,
+                       "ContentType": "text/plain", "ClientToken": client_token})
+            },
+            at_the_bound: 200,
+        },
+        ClientTokenCall {
+            operation: "CompleteAttachmentUpload",
+            path: "/participant/complete-attachment-upload",
+            body: |client_token| {
+                json!({"AttachmentIds": ["00000000-0000-4000-8000-000000000000"],
+                       "ClientToken": client_token})
+            },
+            // No attachment of this chat carries that id, so the body is READ and the
+            // request refused on the parameter it names — not on the body.
+            at_the_bound: 400,
+        },
+    ]
+}
+
+/// A `ClientToken` longer than the member's modelled maximum is rejected where the request
+/// BODY is read, ahead of the member-level validation the rest of the request goes through:
+/// HTTP 400 with the error code `InvalidRequestException` — which is not a shape of this
+/// service's model — and one wholly fixed sentence, carrying no member name, no submitted
+/// value and no bound. Nothing is acted on, so the session the request named is left as it
+/// was.
+#[tokio::test]
+async fn an_overlong_client_token_is_refused_as_a_request_body_this_service_cannot_read() {
+    /// The error code such a request is refused with, and the whole message. Spelled out
+    /// here rather than read from the service, so this checks the wording instead of
+    /// restating the service's own constant.
+    const INVALID_REQUEST_EXCEPTION: &str = "InvalidRequestException";
+    const INVALID_REQUEST_BODY: &str = "Invalid request body";
+    /// `ClientToken`'s modelled maximum.
+    const MAX_CLIENT_TOKEN: usize = 500;
+
+    let harness = router();
+    let my_token = "participant-token-client-token-bound";
+    let mine = connect(&harness, my_token).await;
+    let before = transcript_len(&harness, &mine).await;
+
+    for call in client_token_calls() {
+        // The rows differ in how far past the bound the token reaches and in what it is
+        // made of; one character past is the boundary itself.
+        for (filler, length) in [('k', 501_usize), ('z', 600), ('0', 1000), ('-', 4000)] {
+            let client_token: String = std::iter::repeat_n(filler, length).collect();
+            let case = format!(
+                "{} with a {length}-character ClientToken",
+                call.operation
+            );
+            let (status, document) =
+                post(&harness, call.path, Some(&mine), &(call.body)(&client_token)).await;
+            assert_eq!(status, 400, "case {case:?}: got {document:?}");
+            assert_eq!(
+                error_type(&document),
+                INVALID_REQUEST_EXCEPTION,
+                "case {case:?}: expected the code {INVALID_REQUEST_EXCEPTION:?}, \
+                 got {document:?}"
+            );
+            let message = error_message(&document);
+            assert_eq!(
+                message, INVALID_REQUEST_BODY,
+                "case {case:?}: expected {INVALID_REQUEST_BODY:?}, got {message:?}"
+            );
+            // The member as the boundary spells it, the rejected value and the bound: a
+            // refusal of a body this service could not read states none of them.
+            for fragment in ["clientToken", "ClientToken", "500", &client_token[..8]] {
+                assert!(
+                    !message.contains(fragment),
+                    "case {case:?}: the sentence must carry nothing of the request, but \
+                     {message:?} contains {fragment:?}"
+                );
+            }
+        }
+    }
+
+    // The refused calls acted on nothing: the participant is still connected, and its
+    // transcript holds exactly what it held before them.
+    let sent = send_message(&harness, &mine, "still connected").await;
+    let (items, _) = get_transcript(
+        &harness,
+        &mine,
+        &json!({"MaxResults": 100, "SortOrder": "ASCENDING", "ScanDirection": "FORWARD"}),
+    )
+    .await;
+    assert_eq!(
+        items.len(),
+        before + 1,
+        "expected only the message sent after the refusals, got {items:?}"
+    );
+    assert!(
+        items
+            .iter()
+            .any(|item| item["Id"].as_str() == Some(sent.as_str())),
+        "expected the message sent after the refusals in {items:?}"
+    );
+
+    // The bound itself is a value the body CARRIES, so the request is read: each operation
+    // answers on its own merits instead. Every row gets its own connection, because the
+    // one that is served disconnects the participant it was sent on.
+    for call in client_token_calls() {
+        let case = format!(
+            "{} with a ClientToken of exactly {MAX_CLIENT_TOKEN} characters",
+            call.operation
+        );
+        let connection = connect(
+            &harness,
+            &format!("participant-token-at-the-bound-{}", call.operation),
+        )
+        .await;
+        let client_token: String = std::iter::repeat_n('k', MAX_CLIENT_TOKEN).collect();
+        let (status, document) =
+            post(&harness, call.path, Some(&connection), &(call.body)(&client_token)).await;
+        assert_eq!(
+            status, call.at_the_bound,
+            "case {case:?}: expected status {}, got {status} and {document:?}",
+            call.at_the_bound
+        );
+        assert_ne!(
+            error_type(&document),
+            INVALID_REQUEST_EXCEPTION,
+            "case {case:?}: a token at the bound is a body this service reads, got \
+             {document:?}"
+        );
     }
 }
