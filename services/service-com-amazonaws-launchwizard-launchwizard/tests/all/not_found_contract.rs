@@ -27,6 +27,42 @@ const DEPLOYMENT_NOT_FOUND: &str = "The specified deployment does not exist.";
 const WORKLOAD_NOT_FOUND: &str =
     "The specified workload does not exist or insufficient permissions.";
 
+/// One `GetWorkload` answer with the signing parameters of its `iconUrl` that are the
+/// SIGNING INSTANT's dropped: `X-Amz-Date`, `X-Amz-Signature` and the credential whose
+/// scope carries that date. Everything else — the address, the entry's own icon token, the
+/// algorithm, the expiry and the signed headers — stays in the comparison.
+///
+/// A presigned URL is signed for the request that hands it out, so those three differ
+/// between two reads of one unchanged entry whenever a second boundary falls between the
+/// two calls, which says nothing about what the catalogue holds.
+fn unsigned(answer: &Value) -> Value {
+    /// The query parameters a second read restates differently, by name.
+    const PER_REQUEST: [&str; 3] = ["X-Amz-Date=", "X-Amz-Signature=", "X-Amz-Credential="];
+
+    let mut answer = answer.clone();
+    let Some(url) = answer
+        .pointer("/workload/iconUrl")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return answer;
+    };
+    let (address, query) = url.split_once('?').unwrap_or((url.as_str(), ""));
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            !pair.is_empty() && !PER_REQUEST.iter().any(|named| pair.starts_with(named))
+        })
+        .collect();
+    let rebuilt = if kept.is_empty() {
+        address.to_string()
+    } else {
+        format!("{address}?{}", kept.join("&"))
+    };
+    answer["workload"]["iconUrl"] = json!(rebuilt);
+    answer
+}
+
 /// The `message` an error body carries (restJson1 serialises the modelled `message`
 /// member; the capitalised spelling is accepted so the assertion is about the text).
 fn error_message(body: &Value) -> String {
@@ -345,12 +381,16 @@ async fn get_workload_reports_every_catalogue_entry_from_state() {
         );
 
         // A read changes nothing a later caller sees: the same call answers the same
-        // thing, and the catalogue is unchanged.
+        // thing, and the catalogue is unchanged. Compared with the `iconUrl`'s signing
+        // instant dropped ([`unsigned`]), which belongs to the request that reported it;
+        // the address it signs, including the entry's icon token, is part of the
+        // comparison.
         let again = harness
             .ok(name, "/getWorkload", json!({"workloadName": name}))
             .await;
         assert_eq!(
-            again, body,
+            unsigned(&again),
+            unsigned(&body),
             "case {name:?}: GetWorkload must be a pure read, got {again} then {body}"
         );
     }

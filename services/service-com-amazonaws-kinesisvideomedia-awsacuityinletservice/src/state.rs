@@ -78,6 +78,13 @@ pub struct MediaStream {
     /// instants an earlier session already covered, takes its place in this order where it
     /// is written
     /// ([`ComAmazonawsKinesisvideomediaAwsacuityinletserviceState::ingest_fragment`]).
+    ///
+    /// Capture order is the only order this vector has, so the other stamp a fragment
+    /// carries — the instant this service RECEIVED it — does not run with the index: the
+    /// fragment received last sits wherever its capture instant puts it. A reader
+    /// resolving a cursor from that stamp takes the LOWEST index of the fragments it has
+    /// to deliver, so the contiguous run it emits leaves none of them behind
+    /// ([`crate::ops::get_media`]).
     pub fragments: Vec<Fragment>,
     /// The number the next fragment written to this stream gets: the stream's minting
     /// high-water mark, which counts over the stream's whole lifetime and not over what

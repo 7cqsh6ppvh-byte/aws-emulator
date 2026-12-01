@@ -599,7 +599,8 @@ struct ResolvedSession {
     stream_id: u64,
     /// The content type the stream's media is reported with.
     content_type: String,
-    /// The server timestamp of the newest fragment on the stream, in epoch milliseconds:
+    /// The greatest server timestamp any fragment on the stream carries, in epoch
+    /// milliseconds — the instant the chunk received most recently reached the service:
     /// what every emitted chunk's `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is measured from.
     newest_server_millis: i64,
     /// Where the session starts, or what stopped it.
@@ -821,10 +822,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // "PRODUCER_TIMESTAMP or SERVER_TIMESTAMP - Start with the chunk
                 // CONTAINING a fragment with the specified timestamp": the chunks that
                 // contain the requested instant are the ones carrying the newest stamp
-                // that is not after it, and the session starts with the FIRST of them,
-                // so a run of fragments sharing one instant is delivered whole rather
-                // than reduced to its newest member. A timestamp older than every
-                // fragment carries no such stamp and lands on the earliest chunk.
+                // that is not after it, and the session delivers them and everything
+                // stamped later, so a run of fragments sharing one instant is delivered
+                // whole rather than reduced to its newest member. A timestamp older than
+                // every fragment carries no such stamp and lands on the earliest chunk.
+                //
+                // A session is a CONTIGUOUS run of the log to its end, so the cursor is
+                // the LOWEST index of the fragments the read has to deliver — every
+                // fragment stamped at or after the instant the cursor was resolved from.
+                // The log is held in one order only, by the instant the producer captured
+                // each fragment at ([`crate::state::MediaStream::fragments`]), so for the
+                // OTHER stamp index order and stamp order need not agree: the first
+                // fragment CARRYING the resolved stamp can sit behind one stamped later,
+                // and starting there would leave that later-stamped fragment undelivered
+                // by every read, and make a read of a later instant deliver more than a
+                // read of an earlier one. Where the log IS ordered by the stamp the
+                // selector reads, the two are the same index.
                 "PRODUCER_TIMESTAMP" | "SERVER_TIMESTAMP" => {
                     let wanted = start_timestamp_millis.unwrap_or_default();
                     let producer = selector_type == "PRODUCER_TIMESTAMP";
@@ -846,7 +859,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .and_then(|covering| {
                                 fragments
                                     .iter()
-                                    .position(|fragment| stamped(fragment) == covering)
+                                    .position(|fragment| stamped(fragment) >= covering)
                             })
                             .unwrap_or(0),
                     )
@@ -903,9 +916,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     chunks += 1;
                 }
             }
+            // "The latest chunk on the stream" is the one the service received most
+            // recently, so it is the GREATEST server stamp the log carries and not the
+            // stamp of its last element: the log is held in capture order
+            // ([`crate::state::MediaStream::fragments`]), so the fragment received last
+            // can sit at any index.
             let newest_server_millis = fragments
-                .last()
+                .iter()
                 .map(|fragment| crate::state::epoch_millis(fragment.server_timestamp))
+                .max()
                 .unwrap_or_default();
             ResolvedSession {
                 stream_name: stream.name.clone(),
@@ -978,8 +997,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::epoch_millis(fragment.producer_timestamp),
                     token,
                     // "how far behind the chunk returned in the response is from the
-                    // latest chunk on the stream".
-                    newest_server_millis.saturating_sub(server_millis).max(0),
+                    // latest chunk on the stream". Never negative: the stamp it is
+                    // measured from is the greatest the log carries, so no chunk's own
+                    // stamp is after it.
+                    newest_server_millis.saturating_sub(server_millis),
                 ));
             }
         }

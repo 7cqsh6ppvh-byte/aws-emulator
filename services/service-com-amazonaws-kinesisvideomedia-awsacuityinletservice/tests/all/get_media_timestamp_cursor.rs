@@ -16,6 +16,11 @@
 //! timestamp selectors. The two end-to-end cases drive the same rule through the real
 //! ingest plane, where one `/putMedia` session stamps every fragment it takes with ONE
 //! server instant and two Clusters may carry one timecode.
+//!
+//! The second table takes the same rule to a log whose index order and the order of the
+//! stamps the selector reads DISAGREE — which a log held in one order only cannot avoid
+//! for the other of its two stamps — where a fragment stamped at or after the requested
+//! instant can sit at a LOWER index than the fragment that instant resolved to.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -207,21 +212,47 @@ fn error_code(response: &http::Response<Bytes>) -> String {
         .to_string()
 }
 
-/// The `(fragment number, server timestamp, producer timestamp)` of every chunk a payload
-/// delivered, read out of the chunks' own MKV tags, given the media bytes the expected
-/// chunks hold.
-fn delivered(case: &str, payload: &[u8], expected_media: &[Vec<u8>]) -> Vec<(String, u64, u64)> {
+/// What one delivered chunk's framing reports, read out of its own MKV tags
+/// (`GetMediaOutput$Payload`).
+#[derive(Debug, Clone)]
+struct Framing {
+    /// `AWS_KINESISVIDEO_FRAGMENT_NUMBER`.
+    number: String,
+    /// `AWS_KINESISVIDEO_SERVER_TIMESTAMP`, in epoch milliseconds.
+    server_millis: u64,
+    /// `AWS_KINESISVIDEO_PRODUCER_TIMESTAMP`, in epoch milliseconds.
+    producer_millis: u64,
+    /// `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW`: "how far behind the chunk returned in the
+    /// response is from the latest chunk on the stream".
+    millis_behind_now: i64,
+}
+
+/// The framing of every chunk a payload delivered, given the media bytes the expected
+/// chunks hold. The one reader of a payload's tags in this suite.
+fn delivered(case: &str, payload: &[u8], expected_media: &[Vec<u8>]) -> Vec<Framing> {
     let borrowed: Vec<&[u8]> = expected_media.iter().map(Vec::as_slice).collect();
     split_payload(case, payload, &borrowed)
         .iter()
         .map(|chunk| {
             let millis = |name: &str| chunk.tag(name).parse::<u64>().unwrap_or_default();
-            (
-                chunk.tag("AWS_KINESISVIDEO_FRAGMENT_NUMBER"),
-                millis("AWS_KINESISVIDEO_SERVER_TIMESTAMP"),
-                millis("AWS_KINESISVIDEO_PRODUCER_TIMESTAMP"),
-            )
+            Framing {
+                number: chunk.tag("AWS_KINESISVIDEO_FRAGMENT_NUMBER"),
+                server_millis: millis("AWS_KINESISVIDEO_SERVER_TIMESTAMP"),
+                producer_millis: millis("AWS_KINESISVIDEO_PRODUCER_TIMESTAMP"),
+                millis_behind_now: chunk
+                    .tag("AWS_KINESISVIDEO_MILLIS_BEHIND_NOW")
+                    .parse::<i64>()
+                    .unwrap_or_default(),
+            }
         })
+        .collect()
+}
+
+/// The fragment numbers a payload's framing reported, in the order it delivered them.
+fn numbers_of(framings: &[Framing]) -> Vec<String> {
+    framings
+        .iter()
+        .map(|framing| framing.number.clone())
         .collect()
 }
 
@@ -393,7 +424,7 @@ async fn a_timestamp_selector_starts_at_the_first_chunk_carrying_the_requested_i
             let want: Vec<String> = (row.expected_start..row.stamps.len())
                 .map(|fragment| (fragment + 1).to_string())
                 .collect();
-            let numbers: Vec<String> = got.iter().map(|(number, _, _)| number.clone()).collect();
+            let numbers = numbers_of(&got);
             assert_eq!(
                 numbers, want,
                 "case {case:?}: expected fragments {want:?}, got {numbers:?}"
@@ -413,9 +444,9 @@ async fn a_timestamp_selector_starts_at_the_first_chunk_carrying_the_requested_i
                 .first()
                 .unwrap_or_else(|| panic!("case {case:?}: the session delivered no chunk"));
             let actual = if selector_type == "PRODUCER_TIMESTAMP" {
-                first.2
+                first.producer_millis
             } else {
-                first.1
+                first.server_millis
             };
             assert_eq!(
                 actual, expected_stamp,
@@ -486,7 +517,7 @@ async fn a_requested_instant_resolves_the_cursor_at_the_millisecond_it_names() {
 
             let expected_media: Vec<Vec<u8>> = chunks[index..].to_vec();
             let got = delivered(&case, response.body(), &expected_media);
-            let numbers: Vec<String> = got.iter().map(|(number, _, _)| number.clone()).collect();
+            let numbers = numbers_of(&got);
             let want: Vec<String> = (index..STAMPS.len())
                 .map(|fragment| (fragment + 1).to_string())
                 .collect();
@@ -557,7 +588,10 @@ async fn one_ingest_sessions_fragments_are_read_from_the_first_of_their_shared_s
         error_code(&response)
     );
     let chunks = delivered("read the whole session", response.body(), &stored);
-    let instants: Vec<u64> = chunks.iter().map(|(_, server, _)| *server).collect();
+    let instants: Vec<u64> = chunks
+        .iter()
+        .map(|framing| framing.server_millis)
+        .collect();
     assert!(
         instants.iter().all(|instant| *instant == instants[0]),
         "case \"read the whole session\": expected one server instant for the session, \
@@ -590,7 +624,7 @@ async fn one_ingest_sessions_fragments_are_read_from_the_first_of_their_shared_s
         response.body(),
         &stored,
     );
-    let numbers: Vec<String> = got.iter().map(|(number, _, _)| number.clone()).collect();
+    let numbers = numbers_of(&got);
     assert_eq!(
         numbers,
         vec!["1".to_string(), "2".to_string(), "3".to_string()],
@@ -670,7 +704,7 @@ async fn two_clusters_on_one_timecode_are_both_read_from_their_producer_instant(
         );
         let expected_media: Vec<Vec<u8>> = stored[expected_start..].to_vec();
         let got = delivered(case, response.body(), &expected_media);
-        let numbers: Vec<String> = got.iter().map(|(number, _, _)| number.clone()).collect();
+        let numbers = numbers_of(&got);
         let want: Vec<String> = (expected_start..stored.len())
             .map(|fragment| (fragment + 1).to_string())
             .collect();
@@ -680,12 +714,424 @@ async fn two_clusters_on_one_timecode_are_both_read_from_their_producer_instant(
         );
         // Nothing older than the requested instant is delivered: the cursor moved to it,
         // it did not fall back to the earliest chunk.
-        for (number, _, producer) in &got {
+        for framing in &got {
+            let (number, producer) = (&framing.number, framing.producer_millis);
             assert!(
-                *producer >= wanted,
+                producer >= wanted,
                 "case {case:?}: fragment {number} carries producer instant {producer}, \
                  which is before the requested {wanted}"
             );
         }
     }
+}
+
+/// One log whose index order and the order of the stamps a timestamp selector reads
+/// DISAGREE, and the instants to request against it.
+struct OutOfOrder {
+    case: &'static str,
+    /// The stamps of the field the selector reads, in milliseconds after [`BASE_MILLIS`],
+    /// one per fragment, in LOG order — never sorted, so index order and stamp order
+    /// disagree.
+    stamps: &'static [u64],
+    /// The instants to request, each with the index of the first fragment the read must
+    /// deliver — written out per row rather than computed, so the table is its own oracle.
+    reads: &'static [(u64, usize)],
+}
+
+/// RULE: a timestamp start selector's session is a contiguous run of the log to its end,
+/// so it starts at the LOWEST-indexed fragment stamped at or after the instant the cursor
+/// resolves to — the newest stamp not after the requested one — and no fragment stamped at
+/// or after that instant is left undelivered, whatever the log's index order. A log is
+/// held in ONE order, so for the other of a fragment's two stamps index order and stamp
+/// order need not agree, and the first fragment CARRYING the resolved stamp can sit behind
+/// a fragment stamped later.
+///
+/// Its corollary, asserted over each row: the delivered run can only SHRINK as the
+/// requested instant moves later, and every chunk reports its distance from the newest
+/// chunk on the stream — the greatest server stamp the log carries, not the stamp of its
+/// last element.
+///
+/// The rows differ along WHERE the out-of-order stamp sits (first index, middle, last),
+/// how far the order is from sorted (one displaced stamp, fully reversed), whether a stamp
+/// is shared, and how many fragments the log holds (one, three, five); each is crossed with
+/// both timestamp selectors and with instants before every stamp, on each stamp, between
+/// two of them and after all of them. Each read states the index it must start at.
+///
+/// The SERVER crossing of each row is the state the ingest plane really writes — one
+/// session's fragments all carry its own receipt instant, and a later session's fragment is
+/// placed at its capture instant, which can be any index. The PRODUCER crossing seeds a log
+/// whose index order is not capture order, which that plane never writes
+/// (`ingest_fragment` places a fragment AT its capture instant), so those rows assert the
+/// weaker thing worth asserting: that one rule resolves the cursor whichever of the two
+/// stamps the selector reads.
+#[tokio::test]
+async fn a_timestamp_selector_omits_no_fragment_stamped_at_or_after_the_requested_instant() {
+    // The newest stamp at the first index: the shape a session received later but captured
+    // earlier leaves behind.
+    const NEWEST_FIRST: &[u64] = &[30_000, 10_000, 20_000];
+    // The newest stamp in the middle of the log.
+    const NEWEST_IN_THE_MIDDLE: &[u64] = &[10_000, 30_000, 20_000];
+    // The oldest stamp at the last index.
+    const OLDEST_LAST: &[u64] = &[10_000, 20_000, 5_000];
+    // Index order exactly against stamp order.
+    const REVERSED: &[u64] = &[30_000, 20_000, 10_000];
+    // One stamp shared by two fragments the log does not hold together.
+    const SHARED_OUT_OF_ORDER: &[u64] = &[20_000, 10_000, 20_000];
+    // A longer log with one late arrival inside it.
+    const ONE_LATE_ARRIVAL: &[u64] = &[10_000, 12_000, 40_000, 14_000, 16_000];
+    // A single fragment: the degenerate log, where every read starts at it.
+    const ONE_FRAGMENT: &[u64] = &[10_000];
+
+    let rows = [
+        OutOfOrder {
+            // Every read starts at index 0: the fragment stamped newest sits there, so no
+            // read of an instant it is at or after may leave it behind.
+            case: "the newest stamp at the first index",
+            stamps: NEWEST_FIRST,
+            reads: &[
+                (5_000, 0),
+                (10_000, 0),
+                (15_000, 0),
+                (20_000, 0),
+                (30_000, 0),
+                (40_000, 0),
+            ],
+        },
+        OutOfOrder {
+            case: "the newest stamp in the middle",
+            stamps: NEWEST_IN_THE_MIDDLE,
+            reads: &[
+                (5_000, 0),
+                (10_000, 0),
+                (20_000, 1),
+                (25_000, 1),
+                (30_000, 1),
+                (40_000, 1),
+            ],
+        },
+        OutOfOrder {
+            case: "the oldest stamp at the last index",
+            stamps: OLDEST_LAST,
+            reads: &[
+                (2_500, 0),
+                (5_000, 0),
+                (7_500, 0),
+                (10_000, 0),
+                (20_000, 1),
+                (30_000, 1),
+            ],
+        },
+        OutOfOrder {
+            case: "index order against stamp order",
+            stamps: REVERSED,
+            reads: &[(5_000, 0), (10_000, 0), (20_000, 0), (30_000, 0), (40_000, 0)],
+        },
+        OutOfOrder {
+            case: "a stamp shared by two fragments the log holds apart",
+            stamps: SHARED_OUT_OF_ORDER,
+            reads: &[(5_000, 0), (10_000, 0), (15_000, 0), (20_000, 0), (25_000, 0)],
+        },
+        OutOfOrder {
+            case: "one late arrival inside a longer log",
+            stamps: ONE_LATE_ARRIVAL,
+            reads: &[
+                (10_000, 0),
+                (12_000, 1),
+                (14_000, 2),
+                (16_000, 2),
+                (40_000, 2),
+                (50_000, 2),
+            ],
+        },
+        OutOfOrder {
+            case: "a single fragment",
+            stamps: ONE_FRAGMENT,
+            reads: &[(5_000, 0), (10_000, 0), (20_000, 0)],
+        },
+    ];
+
+    for (index, row) in rows.iter().enumerate() {
+        for selector_type in ["PRODUCER_TIMESTAMP", "SERVER_TIMESTAMP"] {
+            let harness = Harness::new();
+            let stream_name = format!("ts-unordered-{index}-{selector_type}");
+            harness.create_stream(&stream_name).await;
+
+            // The field the selector does NOT read carries distinct stamps far after every
+            // requested instant, so a read of the wrong field cannot pass.
+            let stamps: Vec<(u64, u64)> = row
+                .stamps
+                .iter()
+                .enumerate()
+                .map(|(fragment, offset)| {
+                    let own = BASE_MILLIS + offset;
+                    let decoy = BASE_MILLIS + DECOY_OFFSET_MILLIS + (fragment as u64) * 1_000;
+                    if selector_type == "PRODUCER_TIMESTAMP" {
+                        (own, decoy)
+                    } else {
+                        (decoy, own)
+                    }
+                })
+                .collect();
+            let chunks = harness.seed(&stream_name, &stamps);
+            // What every chunk's distance from the newest chunk is measured from: the
+            // GREATEST server stamp the log carries, which for a log whose server stamps
+            // are out of index order is not its last element's.
+            let newest_server = stamps
+                .iter()
+                .map(|(_, server)| *server)
+                .max()
+                .unwrap_or_default();
+
+            // Rows of `(requested instant, how many chunks the read delivered)`, for the
+            // monotonicity the selector owes across its own instants.
+            let mut delivered_counts: Vec<(u64, usize)> = Vec::new();
+
+            for (wanted, expected_start) in row.reads.iter().copied() {
+                let case = format!("{} [{selector_type}] at +{wanted} ms", row.case);
+                // The instant the cursor resolves to: the newest stamp the log carries that
+                // is not after the requested one, which is the selector's own definition of
+                // the chunk a read starts with.
+                let covering = row
+                    .stamps
+                    .iter()
+                    .copied()
+                    .filter(|stamp| *stamp <= wanted)
+                    .max();
+
+                let response = harness
+                    .get_media(
+                        &stream_name,
+                        serde_json::json!({
+                            "StartSelectorType": selector_type,
+                            "StartTimestamp": as_epoch_seconds(BASE_MILLIS + wanted),
+                        }),
+                    )
+                    .await;
+                assert_eq!(
+                    response.status().as_u16(),
+                    200,
+                    "case {case:?}: expected 200, got {} ({})",
+                    response.status().as_u16(),
+                    error_code(&response)
+                );
+
+                let expected_media: Vec<Vec<u8>> = chunks[expected_start..].to_vec();
+                let got = delivered(&case, response.body(), &expected_media);
+                let numbers = numbers_of(&got);
+                let want: Vec<String> = (expected_start..row.stamps.len())
+                    .map(|fragment| (fragment + 1).to_string())
+                    .collect();
+                assert_eq!(
+                    numbers, want,
+                    "case {case:?}: expected fragments {want:?}, got {numbers:?}"
+                );
+
+                // The rule itself, stated over the fragments rather than over the cursor:
+                // nothing stamped at or after the resolved instant is left undelivered.
+                for (fragment, stamp) in row.stamps.iter().copied().enumerate() {
+                    if covering.is_none_or(|covering| stamp >= covering) {
+                        let number = (fragment + 1).to_string();
+                        assert!(
+                            numbers.contains(&number),
+                            "case {case:?}: fragment {number}, stamped at +{stamp} ms, is at or \
+                             after the resolved instant {covering:?} and was not delivered; \
+                             got {numbers:?}"
+                        );
+                    }
+                }
+
+                // And every delivered chunk's distance from the newest chunk on the stream
+                // is measured from the greatest server stamp the log carries.
+                for framing in &got {
+                    let (number, server, behind) = (
+                        &framing.number,
+                        framing.server_millis,
+                        framing.millis_behind_now,
+                    );
+                    let expected =
+                        i64::try_from(newest_server.saturating_sub(server)).unwrap_or(i64::MAX);
+                    assert_eq!(
+                        behind, expected,
+                        "case {case:?}: fragment {number}, received at {server}, must report \
+                         {expected} ms behind the newest chunk ({newest_server}), got {behind}"
+                    );
+                }
+
+                delivered_counts.push((wanted, got.len()));
+            }
+
+            // Asking for a LATER instant can never deliver more: the cursor only moves
+            // forward as the requested instant does.
+            delivered_counts.sort_unstable();
+            assert!(
+                delivered_counts
+                    .windows(2)
+                    .all(|pair| pair[0].1 >= pair[1].1),
+                "case \"{} [{selector_type}]\": a later instant must not deliver more chunks, \
+                 got (instant, chunks) {delivered_counts:?}",
+                row.case
+            );
+        }
+    }
+}
+
+/// RULE, through the real ingest plane: a producer session naming capture instants an
+/// earlier session already covered is accepted and its fragment takes its place in capture
+/// order, so the fragment the service received LAST can sit at a lower index than one it
+/// received earlier — and a `SERVER_TIMESTAMP` read at the earlier session's instant still
+/// delivers both, because every fragment received at or after the resolved instant is
+/// delivered.
+#[tokio::test]
+async fn a_server_timestamp_read_delivers_a_fragment_received_after_the_requested_instant() {
+    let harness = Harness::new();
+    let stream_name = "received-after-the-requested-instant";
+    let arn = harness.create_stream(stream_name).await;
+
+    // One baseline for both sessions, so the second session's single Cluster is captured
+    // ten seconds BEFORE the first session's — which the ingest plane accepts, because a
+    // new connection states its own baseline.
+    let producer_start = SystemTime::UNIX_EPOCH + Duration::from_millis(1_761_000_000_000);
+    for (case, timecode, marker) in [
+        ("the first session, captured later", 20_000u64, 0xA1u8),
+        ("the second session, captured earlier", 10_000, 0xB2),
+    ] {
+        let response = harness
+            .put_media(
+                &ingest_headers(
+                    ("x-amzn-stream-name", stream_name.to_string()),
+                    "RELATIVE",
+                    producer_start,
+                ),
+                Container::of(vec![cluster(timecode, 2, 33, marker)]).bytes(),
+            )
+            .await;
+        assert_eq!(
+            response.status().as_u16(),
+            200,
+            "case {case:?}: expected 200, got {} ({}) {}",
+            response.status().as_u16(),
+            error_code(&response),
+            text(&response)
+        );
+    }
+
+    let stored = harness.stored_chunks(&arn);
+    assert_eq!(
+        stored.len(),
+        2,
+        "case \"two sessions\": expected two persisted fragments, got {}",
+        stored.len()
+    );
+
+    // The log is in capture order, so the fragment the service received LAST — number 2,
+    // captured ten seconds earlier — is the one at index 0.
+    let whole = harness
+        .get_media(
+            stream_name,
+            serde_json::json!({"StartSelectorType": "EARLIEST"}),
+        )
+        .await;
+    assert_eq!(
+        whole.status().as_u16(),
+        200,
+        "case \"read the whole log\": expected 200, got {} ({})",
+        whole.status().as_u16(),
+        error_code(&whole)
+    );
+    let held = delivered("read the whole log", whole.body(), &stored);
+    let order = numbers_of(&held);
+    assert_eq!(
+        order,
+        vec!["2".to_string(), "1".to_string()],
+        "case \"read the whole log\": expected the later-received fragment first, got {order:?}"
+    );
+    let newest_server = held
+        .iter()
+        .map(|framing| framing.server_millis)
+        .max()
+        .unwrap_or_default();
+    // The instant the second-received fragment reached the service, which is the instant
+    // the first session's own read resolves to.
+    let first_received = held
+        .iter()
+        .find(|framing| framing.number == "1")
+        .map(|framing| framing.server_millis)
+        .unwrap_or_default();
+
+    // Every chunk reports its distance from the chunk received most recently, whichever
+    // index that chunk sits at.
+    for framing in &held {
+        let (number, server, behind) = (
+            &framing.number,
+            framing.server_millis,
+            framing.millis_behind_now,
+        );
+        let expected = i64::try_from(newest_server.saturating_sub(server)).unwrap_or(i64::MAX);
+        assert_eq!(
+            behind, expected,
+            "case \"read the whole log\": fragment {number}, received at {server}, must report \
+             {expected} ms behind the newest chunk ({newest_server}), got {behind}"
+        );
+    }
+
+    // The read the rule is about: at the instant the first session's fragment was
+    // received, the fragment received AFTER it is still delivered.
+    let response = harness
+        .get_media(
+            stream_name,
+            serde_json::json!({
+                "StartSelectorType": "SERVER_TIMESTAMP",
+                "StartTimestamp": as_epoch_seconds(first_received),
+            }),
+        )
+        .await;
+    assert_eq!(
+        response.status().as_u16(),
+        200,
+        "case \"SERVER_TIMESTAMP at the first session's instant\": expected 200, got {} ({})",
+        response.status().as_u16(),
+        error_code(&response)
+    );
+    let got = delivered(
+        "SERVER_TIMESTAMP at the first session's instant",
+        response.body(),
+        &stored,
+    );
+    let numbers = numbers_of(&got);
+    assert_eq!(
+        numbers,
+        vec!["2".to_string(), "1".to_string()],
+        "case \"SERVER_TIMESTAMP at the first session's instant\": every fragment received at \
+         or after {first_received} must be delivered, got {numbers:?}"
+    );
+
+    // And a read at the instant the MOST RECENTLY received chunk reached the service
+    // starts at that chunk, which the log holds at index 0, so it delivers the log whole
+    // too: the delivered run can only shrink as the requested instant moves later.
+    let later = harness
+        .get_media(
+            stream_name,
+            serde_json::json!({
+                "StartSelectorType": "SERVER_TIMESTAMP",
+                "StartTimestamp": as_epoch_seconds(newest_server),
+            }),
+        )
+        .await;
+    assert_eq!(
+        later.status().as_u16(),
+        200,
+        "case \"SERVER_TIMESTAMP at the newest instant\": expected 200, got {} ({})",
+        later.status().as_u16(),
+        error_code(&later)
+    );
+    let later_numbers = numbers_of(&delivered(
+        "SERVER_TIMESTAMP at the newest instant",
+        later.body(),
+        &stored,
+    ));
+    assert_eq!(
+        later_numbers, numbers,
+        "case \"SERVER_TIMESTAMP at the newest instant\": expected the chunks the read at \
+         {first_received} delivered ({numbers:?}), got {later_numbers:?}"
+    );
 }
