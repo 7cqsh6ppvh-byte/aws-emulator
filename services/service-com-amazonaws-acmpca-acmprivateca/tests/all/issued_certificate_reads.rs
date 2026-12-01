@@ -26,15 +26,22 @@
 //! after its key has signed anything, and the way a certificate ARN fails to resolve on it
 //! (a serial it never allocated, a shorter one, another spelling of one, a serial another
 //! authority allocated, and another authority's certificate ARN).
+//!
+//! Most cases here put the CA in the status they are about, so the transition the clock owes
+//! cannot settle a row out from under them. The last two cases do the opposite and reach every
+//! status THROUGH THE API — created and polled for, deleted, restored — so what the clock
+//! settles a brand-new private CA into is itself part of what they assert: a caller that waits
+//! a creation out and then asks about a certificate nobody ever issued is told that certificate
+//! is absent, which is terminal, rather than being told to keep waiting.
 
 use std::time::{Duration, Instant};
 
 use serde_json::json;
 use service_com_amazonaws_acmpca_acmprivateca::ops::types::CERTIFICATE_AUTHORITY_STATUS_VALUES;
 use service_com_amazonaws_acmpca_acmprivateca::state::{
-    not_in_state_to_have_issued_message, CERTIFICATE_NOT_FOUND_MESSAGE, STATUS_ACTIVE,
-    STATUS_CREATING, STATUS_DELETED, STATUS_DISABLED, STATUS_EXPIRED, STATUS_FAILED,
-    STATUS_PENDING_CERTIFICATE,
+    not_in_state_to_have_issued_message, CERTIFICATE_NOT_FOUND_MESSAGE,
+    ISSUANCE_INVALID_STATE_MESSAGE, STATUS_ACTIVE, STATUS_CREATING, STATUS_DELETED,
+    STATUS_DISABLED, STATUS_EXPIRED, STATUS_FAILED, STATUS_PENDING_CERTIFICATE,
 };
 
 use crate::delete_certificate_authority::force_status;
@@ -944,5 +951,171 @@ async fn creation_completing_turns_the_authority_refusal_into_the_absent_certifi
     for (named, certificate_arn) in &rows {
         let row = format!("{case} holding its own certificate, asked about {named}");
         reports_the_certificate_as_absent(&emulator, &row, &arn, certificate_arn).await;
+    }
+}
+
+/// Poll `DescribeCertificateAuthority` until the authority reports `status`: a transition the
+/// clock owes comes due on the server's clock, so the suite looks again for the condition
+/// rather than waiting a fixed time for it.
+async fn poll_for_status(emulator: &Emulator, case: &str, ca_arn: &str, status: &str) {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let reported = described_status(emulator, ca_arn, case).await;
+        if reported == status {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the authority to report {status:?}, it still reports \
+             {reported:?}"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// Create a private CA and wait its creation out THROUGH THE API: the status creation settles
+/// in is the one a caller observes, so it is polled for and asserted rather than written into
+/// the store.
+async fn settled_ca(emulator: &Emulator, common_name: &str) -> String {
+    let arn = created_ca(emulator, common_name).await;
+    poll_for_status(emulator, common_name, &arn, STATUS_PENDING_CERTIFICATE).await;
+    arn
+}
+
+/// The status a creation settles in is one the authority serves its certificates in, so a
+/// caller that waits a creation out and then asks about a certificate nobody ever issued is
+/// told that CERTIFICATE is absent — the terminal answer — instead of being told to keep
+/// waiting for an authority that is already as ready as creation makes it. Asking changes
+/// nothing about the authority.
+///
+/// Every status here is reached through the API alone, so what the clock settles a brand-new
+/// private CA into is part of what this case asserts. The rows differ along the way the
+/// identity fails to resolve, the operation asking, and the authority asked.
+#[tokio::test]
+async fn a_creation_the_clock_settled_answers_for_the_certificate_it_never_issued() {
+    let emulator = Emulator::new();
+    let first = settled_ca(&emulator, "settled-first-root").await;
+    let second = settled_ca(&emulator, "settled-second-root").await;
+
+    for (authority, ca_arn, neighbour) in [
+        ("the first authority", &first, &second),
+        ("the second authority", &second, &first),
+    ] {
+        let mut rows = unresolvable_certificate_arns(ca_arn);
+        rows.push((
+            "a certificate ARN under the neighbouring authority",
+            format!("{neighbour}/certificate/0a1b2c3d4e5f60718293a4b5c6d7e8f9"),
+        ));
+        for (named, certificate_arn) in &rows {
+            let case = format!("{authority}, creation settled, asked about {named}");
+            reports_the_certificate_as_absent(&emulator, &case, ca_arn, certificate_arn).await;
+            revocation_reports_the_certificate_as_absent(
+                &emulator,
+                &case,
+                ca_arn,
+                &serial_in(certificate_arn, &case),
+            )
+            .await;
+        }
+
+        // Neither refusal moved the authority anywhere: a report stays a report.
+        let status = described_status(&emulator, ca_arn, authority).await;
+        assert_eq!(
+            status, STATUS_PENDING_CERTIFICATE,
+            "case {authority:?}: a refusal must leave the authority's status alone, got \
+             {status:?}"
+        );
+    }
+}
+
+/// The authority's own status is the answer exactly where the AUTHORITY is what stands in the
+/// way, and resolving the certificate first takes none of that away: an issuance signs with the
+/// certificate a settled creation is still waiting for, and a deletion withdraws the authority
+/// from every certificate it holds until a restore puts it back — after which the same requests
+/// are answered about the certificate again.
+///
+/// Each status is reached through the operation that reaches it, so no case here depends on a
+/// status written into the store.
+#[tokio::test]
+async fn the_authority_answers_where_the_authority_is_what_stands_in_the_way() {
+    let emulator = Emulator::new();
+    let ca_arn = settled_ca(&emulator, "guarded-root").await;
+    let rows = unresolvable_certificate_arns(&ca_arn);
+
+    // An issuance is about the AUTHORITY: it signs with the certificate this one is still
+    // waiting for, so the refusal is the one about the authority's state.
+    let case = "an issuance on an authority waiting for its own certificate";
+    let refused = emulator
+        .refused(
+            case,
+            "IssueCertificate",
+            &json!({
+                "CertificateAuthorityArn": ca_arn,
+                "Csr": blob(&csr_pem("an-end-entity")),
+                "SigningAlgorithm": "SHA256WITHRSA",
+                "Validity": {"Type": "DAYS", "Value": 30},
+            }),
+            "InvalidStateException",
+        )
+        .await;
+    let message = error_message(&refused, case);
+    assert_eq!(
+        message, ISSUANCE_INVALID_STATE_MESSAGE,
+        "case {case:?}: expected the sentence about the authority's state, got {message:?}"
+    );
+
+    // A deletion withdraws the authority from service, so every certificate it could hold is
+    // out of reach and the question can only be about the authority.
+    let case = "a withdrawn authority";
+    emulator
+        .ok(
+            case,
+            "DeleteCertificateAuthority",
+            &json!({"CertificateAuthorityArn": ca_arn, "PermanentDeletionTimeInDays": 7}),
+        )
+        .await;
+    let withdrawn = described_status(&emulator, &ca_arn, case).await;
+    assert_eq!(
+        withdrawn, STATUS_DELETED,
+        "case {case:?}: expected the deletion to withdraw the authority, got {withdrawn:?}"
+    );
+    for (named, certificate_arn) in &rows {
+        let row = format!("{case}, asked about {named}");
+        reports_the_authority_as_not_in_state(&emulator, &row, &ca_arn, certificate_arn).await;
+        revocation_reports_the_authority_as_not_in_state(
+            &emulator,
+            &row,
+            &ca_arn,
+            &serial_in(certificate_arn, &row),
+        )
+        .await;
+    }
+
+    // The restore puts the authority back in the status the deletion took it from — not back
+    // into being created — and the same requests are answered about the CERTIFICATE once more.
+    let case = "a restored authority";
+    emulator
+        .ok(
+            case,
+            "RestoreCertificateAuthority",
+            &json!({"CertificateAuthorityArn": ca_arn}),
+        )
+        .await;
+    let restored = described_status(&emulator, &ca_arn, case).await;
+    assert_eq!(
+        restored, STATUS_PENDING_CERTIFICATE,
+        "case {case:?}: expected the restore to put the authority back where the deletion \
+         found it, got {restored:?}"
+    );
+    for (named, certificate_arn) in &rows {
+        let row = format!("{case}, asked about {named}");
+        reports_the_certificate_as_absent(&emulator, &row, &ca_arn, certificate_arn).await;
+        revocation_reports_the_certificate_as_absent(
+            &emulator,
+            &row,
+            &ca_arn,
+            &serial_in(certificate_arn, &row),
+        )
+        .await;
     }
 }
