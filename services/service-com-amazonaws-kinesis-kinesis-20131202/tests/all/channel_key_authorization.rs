@@ -23,6 +23,10 @@
 //! `ValidationException` with the fixed sentence the service publishes for it, whatever the
 //! documents over that key grant, and leaves no channel behind.
 //!
+//! Both halves are about the KEY the identifier RESOLVES to, in every form a KMS key
+//! identifier takes — a key id, a key ARN, an alias name, an alias ARN — so the form a create
+//! names its key by decides nothing: an alias is judged as the key it points at.
+//!
 //! The recorded flows this was derived from create a channel under a key whose policy denies
 //! the data-key actions, and one under a role whose policy omits them, which are rows of the
 //! table below. The rows differ along what the rule generalises over: which document carries
@@ -786,6 +790,393 @@ async fn a_create_is_served_only_where_its_key_is_a_symmetric_encryption_key() {
         assert!(
             !emulator.lists_channel(case, case).await,
             "case {case}: a create refused on its key's kind leaves no channel behind"
+        );
+    }
+}
+
+impl Emulator {
+    /// A KMS alias `alias/<name>` pointing at the key `target_key_id`, as the
+    /// `(alias name, alias ARN)` pair KMS reports for it. The ARN is READ from KMS rather than
+    /// written here, so what a create names the key by is the alias KMS holds.
+    async fn alias(&self, case: &str, name: &str, target_key_id: &str) -> (String, String) {
+        let alias_name = format!("alias/{name}");
+        self.kms(
+            case,
+            "CreateAlias",
+            &json!({ "AliasName": alias_name, "TargetKeyId": target_key_id }),
+        )
+        .await;
+        let listed = self
+            .kms(case, "ListAliases", &json!({ "KeyId": target_key_id }))
+            .await;
+        let arn = listed["Aliases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| entry["AliasName"].as_str() == Some(alias_name.as_str()))
+            .and_then(|entry| entry["AliasArn"].as_str())
+            .unwrap_or_else(|| {
+                panic!("case {case}: ListAliases must report {alias_name}, got {listed}")
+            })
+            .to_string();
+        (alias_name, arn)
+    }
+}
+
+/// The forms a KMS key identifier takes, every one of which KMS resolves to the same key.
+///
+/// Source: the forms this service documents for one — "a globally unique identifier, a fully
+/// specified Amazon Resource Name (ARN) to either an alias or a key, or an alias name prefixed
+/// by `alias/`" (`smithy_query(query="doc",shape="StartStreamEncryptionInput",member="KeyId")`,
+/// the member of this service that spells them out).
+#[derive(Clone, Copy, Debug)]
+enum NamedBy {
+    KeyId,
+    KeyArn,
+    AliasName,
+    AliasArn,
+}
+
+/// The identifier a create names the key by in the form `form`, minting an alias for the two
+/// alias forms. `name` is the alias name used, which has to be free in this account and Region.
+async fn named_by(
+    emulator: &Emulator,
+    case: &str,
+    form: NamedBy,
+    name: &str,
+    key_id: &str,
+    key_arn: &str,
+) -> String {
+    match form {
+        NamedBy::KeyId => key_id.to_string(),
+        NamedBy::KeyArn => key_arn.to_string(),
+        NamedBy::AliasName => emulator.alias(case, name, key_id).await.0,
+        NamedBy::AliasArn => emulator.alias(case, name, key_id).await.1,
+    }
+}
+
+/// One row of the FORM table: the kind of key the create's identifier resolves to, the form it
+/// names it in, and whether a channel can be encrypted under it.
+struct FormRow {
+    case: &'static str,
+    form: NamedBy,
+    /// The `KeySpec` the key is created with.
+    key_spec: &'static str,
+    /// The `KeyUsage` it is created under.
+    key_usage: &'static str,
+    /// Whether a channel can be encrypted under a key of this kind.
+    served: bool,
+}
+
+/// Each form over both answers of the rule: the symmetric encryption key a delivery can run
+/// under, and a key of a kind it cannot — a different unsupported spec per form, so no one row
+/// decides a form.
+fn form_rows() -> Vec<FormRow> {
+    vec![
+        FormRow {
+            case: "channel-form-key-id-symmetric",
+            form: NamedBy::KeyId,
+            key_spec: SYMMETRIC_ENCRYPTION_KEY_SPEC,
+            key_usage: SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            served: true,
+        },
+        FormRow {
+            case: "channel-form-key-id-rsa",
+            form: NamedBy::KeyId,
+            key_spec: "RSA_2048",
+            key_usage: SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            served: false,
+        },
+        FormRow {
+            case: "channel-form-key-arn-symmetric",
+            form: NamedBy::KeyArn,
+            key_spec: SYMMETRIC_ENCRYPTION_KEY_SPEC,
+            key_usage: SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            served: true,
+        },
+        FormRow {
+            case: "channel-form-key-arn-hmac",
+            form: NamedBy::KeyArn,
+            key_spec: "HMAC_384",
+            key_usage: "GENERATE_VERIFY_MAC",
+            served: false,
+        },
+        FormRow {
+            case: "channel-form-alias-name-symmetric",
+            form: NamedBy::AliasName,
+            key_spec: SYMMETRIC_ENCRYPTION_KEY_SPEC,
+            key_usage: SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            served: true,
+        },
+        FormRow {
+            case: "channel-form-alias-name-ecc",
+            form: NamedBy::AliasName,
+            key_spec: "ECC_NIST_P521",
+            key_usage: "SIGN_VERIFY",
+            served: false,
+        },
+        FormRow {
+            case: "channel-form-alias-arn-symmetric",
+            form: NamedBy::AliasArn,
+            key_spec: SYMMETRIC_ENCRYPTION_KEY_SPEC,
+            key_usage: SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            served: true,
+        },
+        FormRow {
+            case: "channel-form-alias-arn-ml-kem",
+            form: NamedBy::AliasArn,
+            key_spec: "ML_KEM_1024",
+            key_usage: "ENCAPSULATE_DECAPSULATE",
+            served: false,
+        },
+    ]
+}
+
+/// The kind that decides a create is the kind of the key the identifier RESOLVES to, in every
+/// form a KMS key identifier takes — so an alias pointing at a key no delivery could run under
+/// is refused exactly as the key itself is, and one pointing at a symmetric encryption key is
+/// served exactly as the key itself is.
+#[tokio::test]
+async fn the_kind_of_the_key_an_identifier_resolves_to_decides_the_create() {
+    let emulator = Emulator::new();
+    let source = emulator
+        .on_demand_stream("channel-form-source", "channel-form-source")
+        .await;
+    // ONE role for every row, granted both delivery actions on every key: a row varies only
+    // the KIND of the key and the FORM it is named in, so no authorization refusal can stand
+    // in for the one under test.
+    let role = emulator
+        .role(
+            "channel-form-role",
+            "channel-form-role",
+            &allowing(&DELIVERY_ACTIONS),
+        )
+        .await;
+
+    for row in form_rows() {
+        let case = row.case;
+        let (key_id, key_arn) = emulator
+            .key_of_kind(case, row.key_spec, row.key_usage, None)
+            .await;
+        let identifier = named_by(&emulator, case, row.form, case, &key_id, &key_arn).await;
+
+        let body = json!({
+            "ChannelName": case,
+            "ServiceExecutionRoleARN": role,
+            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "S3DestinationConfiguration": {
+                "StorageConfiguration": storage_configuration("channel-form-bucket"),
+            },
+            "EncryptionConfiguration": { "EncryptionType": "KMS", "KeyId": identifier },
+        });
+        let (status, response) = emulator.call("CreateChannel", &body).await;
+
+        if row.served {
+            assert_eq!(
+                status, 200,
+                "case {case}: expected a create naming a {} {} key as {:?} to be served, got \
+                 {status} with body {response}",
+                row.key_spec, row.key_usage, row.form
+            );
+            assert_eq!(
+                description(case, &response)["EncryptionConfiguration"]["KeyId"].as_str(),
+                Some(identifier.as_str()),
+                "case {case}: expected the identifier the create named echoed back, got \
+                 {response}"
+            );
+            // The channel is a real one: it settles and reports the identifier on a read back.
+            poll_until(case, "the channel reports ACTIVE", || async {
+                let (status, response) = emulator
+                    .send(
+                        KINESIS_TARGET_PREFIX,
+                        "DescribeChannel",
+                        &json!({ "ChannelARN": channel_arn_of(case) }),
+                    )
+                    .await;
+                status == 200
+                    && response["ChannelDescription"]["ChannelStatus"].as_str()
+                        == Some(CHANNEL_ACTIVE)
+            })
+            .await;
+            let read = emulator
+                .ok(
+                    case,
+                    "DescribeChannel",
+                    &json!({ "ChannelARN": channel_arn_of(case) }),
+                )
+                .await;
+            assert_eq!(
+                description(case, &read)["EncryptionConfiguration"]["KeyId"].as_str(),
+                Some(identifier.as_str()),
+                "case {case}: expected the stored channel to report the identifier it was \
+                 created under, got {read}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case}: expected a create naming a {} {} key as {:?} refused with the \
+             modelled error, got {status} with body {response}",
+            row.key_spec,
+            row.key_usage,
+            row.form
+        );
+        assert_eq!(
+            error_message(&response),
+            UNSUPPORTED_ENCRYPTION_KEY_KIND_MESSAGE,
+            "case {case}: expected the sentence the service publishes for a key that is no \
+             symmetric encryption key, got {response}"
+        );
+        assert!(
+            !emulator.lists_channel(case, case).await,
+            "case {case}: a create refused on its key's kind leaves no channel behind"
+        );
+    }
+}
+
+/// The documents over the key are weighed about the key the identifier RESOLVES to as well:
+/// one key whose policy denies the delivery actions refuses the create in every form the
+/// create can name that key by, and leaves no channel behind in any of them.
+#[tokio::test]
+async fn the_documents_over_the_key_decide_in_every_form_the_create_names_it_by() {
+    let emulator = Emulator::new();
+    let source = emulator
+        .on_demand_stream("channel-denied-source", "channel-denied-source")
+        .await;
+    let role = emulator
+        .role(
+            "channel-denied-role",
+            "channel-denied-role",
+            &allowing(&DELIVERY_ACTIONS),
+        )
+        .await;
+    // ONE symmetric encryption key, so the kind decides nothing here, whose policy denies the
+    // data-key actions to every principal.
+    let denied = key_policy(
+        "Deny",
+        json!("*"),
+        &["kms:GenerateDataKey*", "kms:Decrypt"],
+    );
+    let (key_id, key_arn) = emulator.key("channel-denied-key", Some(&denied)).await;
+    let (alias_name, alias_arn) = emulator
+        .alias("channel-denied-key", "channel-denied-key", &key_id)
+        .await;
+
+    for (label, identifier) in [
+        ("key-id", &key_id),
+        ("key-arn", &key_arn),
+        ("alias-name", &alias_name),
+        ("alias-arn", &alias_arn),
+    ] {
+        let case = format!("channel-denied-by-{label}");
+        let case = case.as_str();
+        let body = json!({
+            "ChannelName": case,
+            "ServiceExecutionRoleARN": role,
+            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "S3DestinationConfiguration": {
+                "StorageConfiguration": storage_configuration("channel-denied-bucket"),
+            },
+            "EncryptionConfiguration": { "EncryptionType": "KMS", "KeyId": identifier },
+        });
+        let (status, response) = emulator.call("CreateChannel", &body).await;
+
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case}: expected the create naming the denied key as {identifier} refused \
+             with the modelled error, got {status} with body {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            ROLE_NOT_AUTHORIZED_FOR_KEY_MESSAGE,
+            "case {case}: expected the sentence the service publishes for a role that may not \
+             use the key, got {response}"
+        );
+        assert!(
+            !emulator.lists_channel(case, case).await,
+            "case {case}: a refused create leaves no channel behind"
+        );
+    }
+}
+
+/// The key's KIND is read BEFORE the documents over it: two creates whose documents forbid the
+/// delivery actions just the same are refused on different grounds — the one naming a key no
+/// delivery could run under on its kind, its symmetric twin on the documents — so the sentence
+/// a client reads names the fault it can act on.
+#[tokio::test]
+async fn the_kind_is_read_before_the_documents_over_the_key() {
+    let emulator = Emulator::new();
+    let source = emulator
+        .on_demand_stream("channel-order-source", "channel-order-source")
+        .await;
+    // A role granted nothing of KMS, over a key policy that denies the delivery actions
+    // outright: both halves of the access decision refuse every row below.
+    let role = emulator
+        .role(
+            "channel-order-role",
+            "channel-order-role",
+            &allowing(&["s3:ListAllMyBuckets"]),
+        )
+        .await;
+    let denied = key_policy(
+        "Deny",
+        json!("*"),
+        &["kms:GenerateDataKey*", "kms:Decrypt"],
+    );
+
+    // The case, the kind of key it names, the form it names it in, and the sentence it earns.
+    let rows = [
+        (
+            "channel-order-asymmetric",
+            "RSA_3072",
+            SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            NamedBy::AliasName,
+            UNSUPPORTED_ENCRYPTION_KEY_KIND_MESSAGE,
+        ),
+        (
+            "channel-order-symmetric-twin",
+            SYMMETRIC_ENCRYPTION_KEY_SPEC,
+            SYMMETRIC_ENCRYPTION_KEY_USAGE,
+            NamedBy::KeyId,
+            ROLE_NOT_AUTHORIZED_FOR_KEY_MESSAGE,
+        ),
+    ];
+
+    for (case, key_spec, key_usage, form, expected) in rows {
+        let (key_id, key_arn) = emulator
+            .key_of_kind(case, key_spec, key_usage, Some(&denied))
+            .await;
+        let identifier = named_by(&emulator, case, form, case, &key_id, &key_arn).await;
+
+        let body = json!({
+            "ChannelName": case,
+            "ServiceExecutionRoleARN": role,
+            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "S3DestinationConfiguration": {
+                "StorageConfiguration": storage_configuration("channel-order-bucket"),
+            },
+            "EncryptionConfiguration": { "EncryptionType": "KMS", "KeyId": identifier },
+        });
+        let (status, response) = emulator.call("CreateChannel", &body).await;
+
+        assert_eq!(
+            (status, error_code(&response).as_str()),
+            (400, "ValidationException"),
+            "case {case}: expected the create refused with the modelled error, got {status} \
+             with body {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            expected,
+            "case {case}: expected the sentence the service publishes for a {key_spec} \
+             {key_usage} key under documents that grant the role nothing, got {response}"
+        );
+        assert!(
+            !emulator.lists_channel(case, case).await,
+            "case {case}: a refused create leaves no channel behind"
         );
     }
 }

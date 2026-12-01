@@ -25,6 +25,11 @@
 //! refuses nothing: no KMS mounted beside this service, a key KMS will not state a policy
 //! for, a role IAM holds nothing under. A refusal here is always grounded in a document that
 //! was read.
+//!
+//! Every document is weighed about the KEY KMS resolves the identifier to, whatever form that
+//! identifier takes — a key id, a key ARN, an alias name or an alias ARN, the forms this
+//! service documents for a KMS key identifier (`StartStreamEncryptionInput$KeyId`) — so the
+//! form a create names the key by changes nothing about the decision.
 
 use ::service_common::iam_authorization::{self as iam, Decision};
 
@@ -62,7 +67,13 @@ pub async fn role_cannot_use_key(
         super::KeyState::Usable(arn) | super::KeyState::Disabled(arn) => arn,
         super::KeyState::NoSuchKey | super::KeyState::Unknown => return false,
     };
-    let Some(policy) = super::key_policy(ctx, region, key_id).await else {
+    // The policy is asked for by the ARN KMS resolved the identifier to, not by the text the
+    // request carried: a key identifier is "a globally unique identifier, a fully specified
+    // Amazon Resource Name (ARN) to either an alias or a key, or an alias name prefixed by
+    // `alias/`" (`StartStreamEncryptionInput$KeyId`), while the read that states a policy takes
+    // "the key ID or key ARN of the KMS key" (`GetKeyPolicyRequest$KeyId`) — so naming the key
+    // by an alias is judged against the key the alias points at rather than against nothing.
+    let Some(policy) = super::key_policy(ctx, region, &key_arn).await else {
         return false;
     };
     for action in DELIVERY_ACTIONS {
