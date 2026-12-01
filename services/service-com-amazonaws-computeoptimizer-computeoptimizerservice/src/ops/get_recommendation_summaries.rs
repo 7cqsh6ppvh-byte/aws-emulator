@@ -32,11 +32,12 @@
 //! answer as it is, because an absent group is a different statement from a group whose counts
 //! are zero — it says the service does not report on that resource type at all.
 //!
-//! The boundary a token names is the GROUP the answer resumes at
-//! (`crate::state::encode_summary_page_token`) rather than an offset, because the sequence
-//! walked is the fixed vocabulary in its reported order: the group names the same position in
-//! every walk of it, whatever the account holds. A value that is not one of this operation's
-//! tokens names no page and is refused.
+//! There is therefore NO cursor over the resource-type vocabulary: a page boundary inside one
+//! account's group list would be exactly the shortened roll-up the size asked for may not
+//! produce. This operation hands out no `nextToken`, so no value a request carries in that
+//! member names a page of this answer, and such a request is refused rather than answered with
+//! part of the account's group list — a token that names no page is refused by the rule this
+//! service's other readers refuse one by.
 //!
 //! Every number is computed from the stored rows, so a count, a saving and a percentage
 //! can never disagree with each other or with the per-resource findings those same rows
@@ -232,30 +233,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let account_id = crate::state::requested_account_id(&state, input.account_ids.as_deref())
             .map_err(invalid_parameter)?;
 
-        // A `nextToken` names the group the next page STARTS at, so it is resolved to that
-        // group's position in the reported order ([`crate::state::TRACKED_SOURCE_TYPES`]) and
-        // the answer resumes there; a token naming no group this operation reports names no
-        // page and is refused, the rule this service's other readers refuse an unknown token
-        // by, worded as the whole crate words that refusal
-        // ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]) so no two readers of this service
-        // refuse the same token differently.
-        let resume_at = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => {
-                match crate::state::decode_summary_page_token(token).and_then(|resource_type| {
-                    crate::state::TRACKED_SOURCE_TYPES
-                        .iter()
-                        .position(|tracked| *tracked == resource_type)
-                }) {
-                    Some(at) => at,
-                    None => {
-                        return Err(invalid_parameter(
-                            crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
-                        ))
-                    }
-                }
-            }
-        };
+        // ONE ACCOUNT'S ROLL-UP IS ANSWERED WHOLE, so this operation hands out no `nextToken`
+        // at all — "this value is null when there are no more pages of recommendation
+        // summaries to return", and after the one account a request summarises there are none.
+        // No value therefore names a page of this answer: a request carrying one is refused
+        // rather than answered with part of the account's group list, which is what a cursor
+        // over the resource-type vocabulary would hand back. The refusal is the rule this
+        // service's other readers refuse a token they cannot resume by, worded as the whole
+        // crate words it ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]) so no two readers of
+        // this service refuse the same token differently.
+        if input.next_token.is_some() {
+            return Err(invalid_parameter(
+                crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+            ));
+        }
 
         // "The maximum number of recommendation summaries to return with a single request":
         // what a single request summarises is ONE ACCOUNT ("Only one account ID can be
@@ -282,11 +273,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let mut recommendation_summaries: Vec<RecommendationSummary> = Vec::with_capacity(
-            crate::state::TRACKED_SOURCE_TYPES
-                .len()
-                .saturating_sub(resume_at),
-        );
+        let mut recommendation_summaries: Vec<RecommendationSummary> =
+            Vec::with_capacity(crate::state::TRACKED_SOURCE_TYPES.len());
         // The databases the account holds an analysis for, by the crate's one rule for it
         // ([`crate::state::analysed_databases`]): a summary of the account's Amazon Aurora and
         // RDS databases counts exactly the databases `GetRDSDatabaseRecommendations` reports
@@ -421,14 +409,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // nothing to optimize — an absent entry would say the type is not reported at all.
         // Every group the store holds is in that vocabulary, because a record names its
         // resource type with one of its values. ONE ANSWER carries the whole of this one
-        // account's roll-up: the groups that follow the one a cursor resumed at, to the end of
-        // the vocabulary, since the size a request asks for bounds the accounts summarised
-        // rather than the groups of one account.
-        for resource_type in crate::state::TRACKED_SOURCE_TYPES
-            .iter()
-            .skip(resume_at)
-            .copied()
-        {
+        // account's roll-up — the whole vocabulary, with no boundary inside it — since the size
+        // a request asks for bounds the accounts summarised rather than the groups of one
+        // account.
+        for resource_type in crate::state::TRACKED_SOURCE_TYPES.iter().copied() {
             let resources = analysed
                 .get(resource_type)
                 .map(Vec::as_slice)

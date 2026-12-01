@@ -17,10 +17,10 @@
 //!   same order, and with no `nextToken`: it is "null when there are no more pages of
 //!   recommendation summaries to return", and after one account's groups there are none. The
 //!   rule generalises over the size asked for, so the rows below are the forms `maxResults`
-//!   can take: absent, the modelled range's bounds, a size smaller than the set, one that
-//!   divides it unevenly, exactly its size, and one larger. The `nextToken` cursor is the one
-//!   the model declares: a token naming a group resumes the answer at it, and a value that is
-//!   not one of this operation's tokens is refused.
+//!   can take: absent, every size at the bottom of the modelled range (`@range min 0 max
+//!   1000`), a stride across the rest of it and its upper bound. Because the answer is never
+//!   a page of a longer walk, this operation hands out no `nextToken` at all, so no value a
+//!   request carries in that member names a page of it and such a request is refused.
 //! * A summary row counts the account's resources at the finding vocabulary of THAT resource
 //!   type's own recommendations, which is not narrowed to the values the model's `Finding`
 //!   enum lists: a commercial software license is counted at the three `LicenseFinding`
@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    encode_summary_page_token, MAX_PAGE_SIZE, TRACKED_SOURCE_TYPES,
+    INVALID_NEXT_TOKEN_MESSAGE, MAX_PAGE_SIZE, TRACKED_SOURCE_TYPES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -237,71 +237,111 @@ async fn a_token_is_handed_out_exactly_while_summaries_remain() {
     }
 }
 
-/// The `nextToken` cursor names the group an answer RESUMES at, so a token of this
-/// operation's own cursor (`crate::state::encode_summary_page_token`, the one place its
-/// format lives) is answered with the rest of the set and a value that is not one of its
-/// tokens names no page at all — the modelled `InvalidParameterValueException` (HTTP 400).
+/// Every size the modelled range admits is answered with the SAME whole roll-up: the range is
+/// `MaxResults @range min 0 max 1000`, so the rows are every size at the bottom of it, a stride
+/// across the rest and its upper bound — no size anywhere in it may shorten one account's group
+/// list or hand out a page boundary.
 #[tokio::test]
-async fn a_next_token_resumes_at_the_group_it_names_and_a_value_that_is_not_one_is_refused() {
+async fn no_size_the_modelled_range_admits_shortens_the_roll_up() {
     let router = emulator();
     opt_in(&router).await;
-    let whole = summary_set(&router, "the whole set", json!({})).await;
 
-    // Rows: the cursor of each group of the vocabulary — the answer resumes at that group and
-    // reports the rest of the set from there, which for the first group is the whole of it.
-    for (at, resource_type) in TRACKED_SOURCE_TYPES.iter().enumerate() {
-        let case = format!("resuming at {resource_type}");
-        let token = encode_summary_page_token(resource_type);
-        let answer = summary_set(&router, &case, json!({"nextToken": token})).await;
+    let whole = summary_set(&router, "no maxResults", json!({})).await;
+    assert_eq!(
+        summary_resource_types("no maxResults", &whole),
+        TRACKED_SOURCE_TYPES.to_vec(),
+        "expected one summary per resource type the service reports on, got {whole}"
+    );
+
+    // Rows: 0..=20 (the sizes around and below the vocabulary, where a page bound would show
+    // first), then a stride of 37 to the top of the range, and the bound itself.
+    let sizes = (0..=20)
+        .chain((21..MAX_PAGE_SIZE as i64).step_by(37))
+        .chain(std::iter::once(MAX_PAGE_SIZE as i64));
+    for size in sizes {
+        let case = format!("maxResults={size}");
+        let answer = summary_set(&router, &case, json!({"maxResults": size})).await;
         assert_eq!(
-            summary_resource_types(&case, &answer),
-            TRACKED_SOURCE_TYPES[at..].to_vec(),
-            "case {case:?}: expected the groups from {resource_type} on, got {answer}"
-        );
-        assert!(
-            answer["nextToken"].is_null(),
-            "case {case:?}: the rest of the set is answered whole, so there is no page to \
-             advance to, got {answer}"
-        );
-        assert_eq!(
-            summary_of(&case, &answer, resource_type),
-            summary_of(&case, &whole, resource_type),
-            "case {case:?}: resuming must not change what a summary says"
+            answer, whole,
+            "case {case:?}: no size the modelled range admits may change the roll-up the one \
+             account summarised is answered with"
         );
     }
+}
 
-    // Rows: a value that is not hex, one that is hex but carries no group, one that is hex and
-    // decodes to JSON naming no group, one a client built from a resource type it can see in
-    // the answer, one naming a resource type outside the vocabulary, and the empty string.
-    for token in [
+/// This operation hands out no `nextToken` — "this value is null when there are no more pages of
+/// recommendation summaries to return", and one account's roll-up leaves none — so NO value a
+/// request carries in that member names a page of it: each is refused with the modelled
+/// `InvalidParameterValueException` (HTTP 400) and the one sentence the whole crate refuses an
+/// unresumable token with, rather than answered with part of the account's group list.
+#[tokio::test]
+async fn no_next_token_value_names_a_page_of_one_accounts_roll_up() {
+    let router = emulator();
+    opt_in(&router).await;
+
+    // Rows: the class of values a `nextToken` can arrive as — the empty string, a value that is
+    // not hex, one that is hex but carries no JSON, one that is hex and decodes to JSON naming
+    // no group, a resource type a client can read off the answer, and the hex-wrapped group
+    // names a vocabulary cursor would have carried (one group of the answer, and a string that
+    // is no group at all), which name no page either now that the roll-up has no boundary.
+    let group_cursor = |group: &str| ::hex::encode(json!({ "summariesFrom": group }).to_string());
+    let tokens = [
+        String::new(),
         "not-a-token".to_string(),
         "6e6f742d612d746f6b656e".to_string(),
         "7b7d".to_string(),
         "Ec2Instance".to_string(),
-        encode_summary_page_token("NotAResourceType"),
-        String::new(),
-    ] {
-        let (status, body) = call(
-            &router,
-            "GetRecommendationSummaries",
-            json!({"nextToken": token}),
-        )
-        .await;
-        assert_eq!(
-            status, 400,
-            "case {token:?}: a value that is not one of this operation's tokens names no \
-             page, got {status}: {body}"
-        );
-        assert_eq!(
-            error_code(&body),
-            "InvalidParameterValueException",
-            "case {token:?}: expected InvalidParameterValueException, got {body}"
-        );
-        assert!(
-            body["recommendationSummaries"].is_null(),
-            "case {token:?}: a refused request summarises nothing, got {body}"
-        );
+        group_cursor(TRACKED_SOURCE_TYPES[0]),
+        group_cursor(TRACKED_SOURCE_TYPES[TRACKED_SOURCE_TYPES.len() - 1]),
+        group_cursor("NotAResourceType"),
+    ];
+
+    // Crossed with the size asked for, because the size never makes a page boundary either:
+    // the member left out, the smallest size, and the top of the modelled range.
+    for token in &tokens {
+        for size in [None, Some(1), Some(MAX_PAGE_SIZE as i64)] {
+            let case = format!("nextToken={token:?} maxResults={size:?}");
+            let mut request = json!({"nextToken": token});
+            if let Some(size) = size {
+                request["maxResults"] = json!(size);
+            }
+            let (status, body) = call(&router, "GetRecommendationSummaries", request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: this operation issues no token, so no value names a page, got \
+                 {status}: {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "InvalidParameterValueException",
+                "case {case:?}: expected InvalidParameterValueException, got {body}"
+            );
+            assert_eq!(
+                body["message"].as_str().unwrap_or_default(),
+                INVALID_NEXT_TOKEN_MESSAGE,
+                "case {case:?}: expected the crate's one sentence for an unresumable token, got \
+                 {body}"
+            );
+            assert!(
+                body["recommendationSummaries"].is_null(),
+                "case {case:?}: a refused request summarises nothing, got {body}"
+            );
+        }
     }
+
+    // The control: the same reader with no token at all still answers the whole roll-up, so what
+    // is pinned above is the refusal of a value that names no page and not a reader that refuses
+    // every request.
+    let whole = summary_set(&router, "no token", json!({})).await;
+    assert_eq!(
+        summary_resource_types("no token", &whole),
+        TRACKED_SOURCE_TYPES.to_vec(),
+        "case \"no token\": expected the whole roll-up, got {whole}"
+    );
+    assert!(
+        whole["nextToken"].is_null(),
+        "case \"no token\": the answer hands out no token, got {whole}"
+    );
 }
 
 /// How many licenses `GetLicenseRecommendations` reports at each `LicenseFinding`.

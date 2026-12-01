@@ -3859,29 +3859,12 @@ pub const METRIC_REASON_MEMORY_OVERPROVISIONED: &str = "MemoryOverprovisioned";
 /// See [`METRIC_REASON_MEMORY_OVERPROVISIONED`].
 pub const METRIC_REASON_MEMORY_UNDERPROVISIONED: &str = "MemoryUnderprovisioned";
 
-/// The `nextToken` shape `GetRecommendationSummaries` pages its answer with: the
-/// `RecommendationSourceType` the next page starts from, hex-encoded so a client can neither
-/// read nor construct one.
-///
-/// The sequence that operation walks is the fixed vocabulary in its reported order
-/// ([`TRACKED_SOURCE_TYPES`]), so the group a token names is the same position in every walk of
-/// it, whatever the account holds; the format lives here beside [`decode_summary_page_token`]
-/// so the two cannot drift apart, and a token from the other paginated readers decodes to
-/// nothing here (and this one to nothing there), so neither can resume the other's walk.
-pub fn encode_summary_page_token(resource_type: &str) -> String {
-    ::hex::encode(::serde_json::json!({ "summariesFrom": resource_type }).to_string())
-}
-
-/// The resource type a `nextToken` of this operation's cursor stands for, or `None` for a
-/// value that is not one ([`encode_summary_page_token`] states the format).
-pub fn decode_summary_page_token(token: &str) -> Option<String> {
-    let bytes = ::hex::decode(token).ok()?;
-    let decoded = ::serde_json::from_slice::<::serde_json::Value>(&bytes).ok()?;
-    decoded
-        .get("summariesFrom")?
-        .as_str()
-        .map(ToString::to_string)
-}
+// `GetRecommendationSummaries` has no page cursor of its own: it summarises exactly one
+// account ("Only one account ID can be specified per request") and that account's roll-up is
+// the whole resource-type vocabulary ([`TRACKED_SOURCE_TYPES`]) in one answer, so it hands out
+// no `nextToken` and no value a request carries in that member names a page of it. A token it
+// is handed is refused with [`INVALID_NEXT_TOKEN_MESSAGE`], the wording every reader of this
+// service refuses an unresumable token with.
 
 impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// Whether a `PutRecommendationPreferences` for `key` may be stored: an update to a
