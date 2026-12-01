@@ -61,7 +61,7 @@ async fn read_set_metadata(
 ///
 /// Polling rather than sleeping a fixed span: the status is owed to the clock, so what is
 /// waited on is the condition and not a span of wall clock.
-async fn await_active(
+pub(crate) async fn await_active(
     router: &MultiServiceRouter,
     sequence_store_id: &str,
     read_set_id: &str,
@@ -87,7 +87,7 @@ async fn await_active(
 
 /// Form one read set inside `store` out of `parts` — initiate an upload, upload every
 /// part, complete it — and answer its id once the read set is active.
-async fn form_read_set(
+pub(crate) async fn form_read_set(
     router: &MultiServiceRouter,
     case: &str,
     store: &str,

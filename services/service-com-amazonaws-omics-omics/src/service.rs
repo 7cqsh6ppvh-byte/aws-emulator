@@ -47,11 +47,19 @@
 //! `override_refusal` is taken too, and its whole body is [`validation`]: the two renderings
 //! this service's constraint-violation messages differ from the framework's by are stated
 //! there, for a constraint CLASS rather than for an operation or a member.
+//!
+//! `override_operation` is taken for the reason stated in [`payload_media_type`]: the reads
+//! whose body is a stored file's bytes are labelled with the media type this API's storage
+//! endpoint announces rather than with the one the payload's blob implies. It is NOT a
+//! re-route — the operation served is the one the generated routing table names.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
 use std::sync::Arc;
+
+/// The media type a read answering with a stored file's bytes labels that body with.
+mod payload_media_type;
 
 /// How a request the framework refused before any handler ran is worded.
 mod validation;
@@ -66,6 +74,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// This service's wire protocol, built ONCE here because
     /// [`Service::override_protocol`] hands back a borrow of it.
     protocol: service_common::date_time_json::DateTimeRestJson,
+    /// The walk of one modelled read, with the media type this API announces on a stored
+    /// file's bytes. Held in a field because [`Service::override_operation`] hands back a
+    /// borrow of it; see [`payload_media_type`].
+    file_payload: service_common::response_media_type::ResponseMediaTypeOperation,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -76,6 +88,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(engine),
             protocol: service_common::date_time_json::DateTimeRestJson::new(),
+            file_payload: payload_media_type::ANNOUNCED_FILE_PAYLOAD,
         }
     }
 }
@@ -102,12 +115,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the key is the one the generated table's own protocol resolves,
+        // and the operation it names is the one served — the wrapper runs that very walk
+        // and owns ONE response header, the media type a stored file's bytes are labelled
+        // with (see [`payload_media_type`]). Only the two reads whose body is such a
+        // payload are claimed; every other key resolves to `None` here, so every other
+        // request walks the generated table exactly as before.
+        let key = self.entry.protocol().routing_key(req).ok()?;
+        payload_media_type::answers_with_a_file_payload(key)
+            .then_some(&self.file_payload as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
