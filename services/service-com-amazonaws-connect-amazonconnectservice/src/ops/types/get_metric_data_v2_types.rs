@@ -11,7 +11,25 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#GetMetricDataV2Request")]
+// `skip_validation` names the two list members this operation judges itself, because the service
+// states its own sentence for each:
+//
+// * a `Filters` list that names the same `FilterKey` twice is refused by NAMING that key
+//   (`crate::state::duplicate_filter`), and that rule is checked AHEAD of the list's own modelled
+//   bound — an order the boundary cannot take, since it would refuse the length first and tell a
+//   caller repeating a key to shorten its list instead of de-duplicating it — while a list
+//   outside that bound is named as the list it is
+//   (`crate::state::invalid_filter_list`);
+// * a `Groupings` list past the bound this endpoint admits is this endpoint's own sentence for
+//   that limit (`crate::state::too_many_groupings_v2`), which is not the one the v1 endpoints
+//   state for theirs.
+//
+// Only those members' own constraints come off: `FilterV2`'s members keep theirs, because that
+// structure's schema is declared below in its own right.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#GetMetricDataV2Request",
+    skip_validation = ["Filters", "Groupings"]
+)]
 #[derive(Debug, Clone)]
 pub struct GetMetricDataV2Input {
     pub resource_arn: String,

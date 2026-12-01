@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The wire form of the FAILURES of this service's newer operations: the body member a modelled
-//! exception reports its explanatory text in, and how the layer in FRONT of those operations
-//! names (or does not name) an error shape.
+//! The wire form of the FAILURES of this service's operations: the body member a modelled
+//! exception reports its explanatory text in, and how the layer in FRONT of a handler names (or
+//! does not name) an error shape.
 //!
 //! Amazon Connect's surface is fronted by more than one stack, and the operations this module
 //! names are served through the newer one. Three facts of that stack's wire cannot be expressed
@@ -17,10 +17,10 @@
 //!   reports `{"Message": {"target": "Message"}}` for each), and the JSON codecs key a member by
 //!   its `@jsonName` or else by its member name — neither of which this model makes lowercase.
 //!   The recorded refusals of the contact and metric operations beside them DO key it `Message`,
-//!   so the key is a fact of the stack rather than of the model. Keyed otherwise, a client
+//!   so the key is a fact of the plane rather than of the model. Keyed otherwise, a client
 //!   reading one of these operations' refusals finds no text at all — an SDK substitutes the
 //!   empty string for a key the document does not carry — so the sentence reaches nobody.
-//! * THE VALIDATION SHAPE'S FORM. A value that stack's own validation refuses is answered under
+//! * THE VALIDATION SHAPE'S FORM. A value that plane's own validation refuses is answered under
 //!   [`VALIDATION_SHAPE`], which this model declares for no operation, and named in that layer's
 //!   own form: the shape name, a `:`, and the locator of the namespace that declares it. A
 //!   modelled error one of this service's HANDLERS answers names its shape bare, so only the
@@ -29,11 +29,13 @@
 //!   body that gateway reads. A violation naming a member the model binds to the request BODY is
 //!   the body the gateway in front of the operation could not read against the model, whatever the
 //!   value broke — a member the model requires that the request did not carry, a value outside the
-//!   set its member's enum admits — so the request never reaches the service: the gateway refuses
+//!   set its member's enum admits, a number outside a declared range, a string or list outside a
+//!   declared length, at any depth — so the request never reaches the service: the gateway refuses
 //!   it under its OWN error shape ([`BODY_REJECTION_SHAPE`]) and with its own fixed sentence, in a
 //!   document that carries that sentence alone — no body discriminator, because the shape is the
-//!   gateway's rather than one of this model's. A violation naming a member the URI binds (a
-//!   label, a query parameter) is no body at all and keeps the validation envelope above, which
+//!   gateway's rather than one of this model's — and that reflects back neither the member path nor
+//!   the value the caller sent. A violation naming a member the URI binds (a label, a query
+//!   parameter) is no body at all and keeps the validation envelope above, which
 //!   names the member path. The service's refusal seam states the shape and the sentence
 //!   (`crate::service::EmulatedService::override_refusal`) and notes the class for this module,
 //!   which is the only place that can see the rendered response.
@@ -42,9 +44,9 @@
 //! [`service_common::error_detail_member::with_renamed_detail_member`] moves the member,
 //! [`service_common::error_type_locator`] owns both the qualified form and the dropping of the
 //! body's discriminator, and [`service_common::restated_refusal`] is the plumbing that carries
-//! the refusal seam's words to the rendered response. This module states WHICH of them this
-//! service's newer operations take, and nothing else about a response changes: the status, the
-//! routing, the request deserialization and every success body stay with the framework.
+//! the refusal seam's words to the rendered response. This module states WHICH of them an
+//! operation takes, and nothing else about a response changes: the status, the routing, the
+//! request deserialization and every success body stay with the framework.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use service_common::error_detail_member::with_renamed_detail_member;
@@ -70,16 +72,6 @@ pub const LOWERCASE_DETAIL_OPERATIONS: &[&str] =
 /// schema this service's model generated for it.
 ///
 /// WHICH of an operation's members that gateway read is not written here: it is read off those
-/// bindings ([`carried_in_the_body`]) — a member the model binds to a label, a query parameter, a
-/// header or the query-parameter map travels in the URI, and every other member is the body — so
-/// no list of member names is kept beside the model, and none can drift from it.
-///
-/// An operation not named here is not served through that gateway as far as its own recordings
-/// say, so its refusals keep the framework's.
-/// The operations whose request BODY the gateway in FRONT of them reads, each with the input
-/// schema this service's model generated for it.
-///
-/// WHICH of an operation's members that gateway read is not written here: it is read off those
 /// bindings ([`service_common::front_door::binds_to_body`]) — a member the model binds to a
 /// label, a query parameter, a header or the query-parameter map travels in the URI, and every
 /// other member is the body — so no list of member names is kept beside the model, and none can
@@ -90,8 +82,11 @@ pub const LOWERCASE_DETAIL_OPERATIONS: &[&str] =
 /// recorded refusal of a body it could not read carries that shape and that sentence, and the
 /// stop beside it words a body rejection identically rather than in a second voice (no violation
 /// can reach it today — both of its members carry `skip_validation` in `crate::ops::types` — so
-/// listing it states the wording rather than changing an answer). An operation NOT listed is one
-/// no recording puts behind that gateway, so its refusals keep the framework's.
+/// listing it states the wording rather than changing an answer). The three metric endpoints are
+/// listed on the same evidence: the recorded refusal of an off-enum `Filters.Channels` value, of
+/// an absent `HistoricalMetrics` and of an off-enum `FailureMode` beside them all carry that
+/// shape and that one sentence, and the three are one plane with each other. An operation NOT
+/// listed is one no recording puts behind that gateway, so its refusals keep the framework's.
 ///
 /// The list is what this service's own seam needs and what
 /// [`service_common::front_door::FrontDoor`] would otherwise remove: that wrapper answers a
@@ -115,6 +110,18 @@ pub const GATEWAY_READ_BODY_MEMBERS: &[(&str, &::aws_smithy_schema::Schema)] = &
     (
         "StopContactMediaProcessing",
         crate::ops::types::STOP_CONTACT_MEDIA_PROCESSING_INPUT_SCHEMA,
+    ),
+    (
+        "GetCurrentMetricData",
+        crate::ops::types::GET_CURRENT_METRIC_DATA_INPUT_SCHEMA,
+    ),
+    (
+        "GetMetricData",
+        crate::ops::types::GET_METRIC_DATA_INPUT_SCHEMA,
+    ),
+    (
+        "GetMetricDataV2",
+        crate::ops::types::GET_METRIC_DATA_V2_INPUT_SCHEMA,
     ),
 ];
 
@@ -165,20 +172,19 @@ pub use service_common::front_door::BAD_REQUEST_EXCEPTION as BODY_REJECTION_SHAP
 
 /// The words the gateway in front of these operations refuses a request body it could not read
 /// with, noted by this service's refusal seam so the restatement below recognises that one
-/// refusal class. It is a note, not a second copy of the sentence: the seam states the words
-/// (`crate::state::invalid_request_body`).
+/// refusal class. It is a note, not a second copy of the sentence: the seam states the words.
 pub const BODY_REJECTION_NOTE: &str = "body-rejection";
 
 /// The per-operation layer `service.rs` serves the operations above through: it delegates to the
-/// operation this service's routing table names and then states that stack's wire facts over
-/// whatever it answered.
+/// operation this service's routing table names and then states the wire facts that apply to that
+/// operation over whatever it answered.
 pub const LAYER: RestatedRefusalOperation = RestatedRefusalOperation::new(restate);
 
-/// How one of those operations answers: the response the framework rendered, with the member the
-/// text travels in and the way an error shape is named (or not named) corrected.
+/// How an operation answers: the response the framework rendered, with the member the text
+/// travels in and the way an error shape is named (or not named) corrected.
 fn restate(req: &RtRequest, resp: RtResponse, noted: Option<String>) -> RtResponse {
-    // The request decides nothing here: which operation was served is what the layer was chosen
-    // for, and the rest is read off the response.
+    // The request decides nothing here: which operation was served is read from the scope this
+    // layer opens, and the rest is read off the response.
     let _ = req;
     let reported = if serving_a_lowercase_detail_operation() {
         with_renamed_detail_member(

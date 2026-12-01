@@ -11,7 +11,19 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#GetCurrentMetricDataRequest")]
+// `skip_validation` names the grouping list, because this operation judges it itself: the limit
+// on how many dimensions one metric request may aggregate by is one this service states in its
+// own published sentence (`crate::state::too_many_groupings`), while the boundary's generic walk
+// would report the member path, the modelled bound and the length of the list the caller sent,
+// under a shape this model declares for no operation. The member's value set is judged in the
+// handler for the same reason — dropping the member's constraints drops the set with the bound.
+//
+// Every other member is left to the boundary, whose refusal this service words as the body it
+// could not read (`crate::service::EmulatedService::override_refusal`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#GetCurrentMetricDataRequest",
+    skip_validation = ["Groupings"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetCurrentMetricDataInput {
     pub instance_id: String,

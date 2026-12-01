@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-connect-amazonconnectservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.connect#GetMetricDataRequest")]
+// `skip_validation` names the grouping list, for the reason
+// `super::get_current_metric_data_types` states for the same member of the real-time endpoint:
+// the limit on how many dimensions one metric request may aggregate by is this service's own
+// published sentence (`crate::state::too_many_groupings`), and the historical and real-time
+// endpoints state the one rule in the one place.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.connect#GetMetricDataRequest",
+    skip_validation = ["Groupings"]
+)]
 #[derive(Debug, Clone)]
 pub struct GetMetricDataInput {
     pub instance_id: String,

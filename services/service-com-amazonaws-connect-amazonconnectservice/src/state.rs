@@ -125,6 +125,18 @@ pub use refusals::{
     RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
 };
 
+/// The rules a metric request's own members are held to — how many dimensions it may aggregate
+/// by, and the filter keys it may name — shared by the real-time and historical metric
+/// endpoints: one concern of its own, so its own file, re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod metric_requests;
+pub use metric_requests::{
+    duplicate_filter, duplicate_filter_key, filters_refusal, groupings_refusal,
+    groupings_v2_refusal, invalid_filter_list, too_many_groupings, too_many_groupings_v2,
+    MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, GROUPINGS_MAXIMUM,
+    GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, TOO_MANY_GROUPINGS_V2_MESSAGE,
+};
+
 /// The test-case executions an instance holds, the filters a listing of them applies and the
 /// status values this service accepts for one: one concern of its own, so its own file,
 /// re-exported so a handler reaches it through `crate::state` like everything else here.

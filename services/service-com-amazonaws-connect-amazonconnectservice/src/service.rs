@@ -128,8 +128,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // The operations the newer stack serves are answered through the layer that states
-        // that stack's wire facts (`wire`); every other request resolves through the generated
+        // The operations whose wire this service states a fact about are answered through the
+        // layer that states it (`wire`); every other request resolves through the generated
         // routing table, which that layer also delegates to, so no routing decision is made
         // here.
         wire::claims(self, req).then(wire::layer)
@@ -140,19 +140,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // RULE: a request BODY one of the operations the newer stack serves (`wire`) could not be
+        // RULE: a request BODY one of the operations the gateway fronts (`wire`) could not be
         // read against the model never reaches that operation's handler at all — the gateway in
         // front of it refuses the body, under its own error shape and with the fixed sentence
         // `Invalid request body`, rather than with the framework's per-member constraint report,
-        // which names the member path and whether the value was null. What that gateway READ is
-        // the body, so the rule holds for a member the model binds there, whatever the value
-        // broke — an absent member the model requires, a value outside the set its member's enum
-        // admits — and NOT for a member the URI binds, whose refusal the recorded wire carries in
-        // the validation envelope instead.
-        //
-        // The DOCUMENT that refusal travels in is the gateway's too — it names no shape in the
-        // body — which this seam cannot state (it is handed the violations alone, and returns a
-        // code and a message): the class is noted for the per-operation layer, which can.
+        // which names the member path, the rule and whether the value was null. What that gateway
+        // READ is the body, so the rule holds for a member the model binds there, whatever the
+        // value broke — an absent member the model requires, a value outside the set its member's
+        // enum admits, a number outside a declared range, a list or string outside a declared
+        // length, at any depth — and NOT for a member the URI binds, whose refusal the recorded
+        // wire carries in the validation envelope instead.
         //
         // Every other refusal, and every operation whose own wording for this class is not
         // recorded, keeps the framework's: which operation is being served is read from the

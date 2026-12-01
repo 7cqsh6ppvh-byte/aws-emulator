@@ -11,6 +11,14 @@
 //! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
 //! so leaving it on an implemented operation under-reports progress.
 //!
+//! RULE (the half that IS written): this operation judges its own `Filters` and `Groupings`
+//! members ahead of anything it reads, because Amazon Connect states its own sentence for each —
+//! a filter list that names one key twice is refused by NAMING that key, ahead of that list's own
+//! modelled bound, and a grouping list past the bound this endpoint admits is refused in this
+//! endpoint's published sentence for that limit (`crate::state::metric_requests`). The metric
+//! RESULTS are what is still scaffolded; the request rules above are not, so a request that
+//! breaks one is answered with the modelled 400 rather than with the 501 below.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -215,7 +223,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
+        let _ = (ctx, &self.engine);
+
+        // The filter and grouping lists are judged by this operation rather than at the request
+        // boundary (`skip_validation` in `super::types::get_metric_data_v2_types`), because this
+        // service states its own sentence for each: a list that names the same `FilterKey` twice
+        // is refused by naming that key, ahead of that list's own modelled bound, and a grouping
+        // list past the bound this endpoint admits is this endpoint's own sentence for that
+        // limit. They are applied in the input's own member order.
+        if let Some(refusal) = crate::state::filters_refusal(&input.filters) {
+            return Err(GetMetricDataV2ErrorModeled::InvalidRequestException(refusal).into());
+        }
+        if let Some(refusal) = crate::state::groupings_v2_refusal(input.groupings.as_deref()) {
+            return Err(GetMetricDataV2ErrorModeled::InvalidParameterException(refusal).into());
+        }
         // Implement `GetMetricDataV2` here, then delete the SCAFFOLDED marker at the top of
         // this file. Return modeled failures as
         // `Err(GetMetricDataV2ErrorModeled::Variant(..).into())` — the `From` impl above lifts it.

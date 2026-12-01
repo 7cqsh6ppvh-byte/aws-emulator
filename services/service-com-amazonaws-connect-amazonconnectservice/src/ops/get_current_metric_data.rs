@@ -11,6 +11,13 @@
 //! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
 //! so leaving it on an implemented operation under-reports progress.
 //!
+//! RULE (the half that IS written): this operation judges its own `Groupings` member ahead of
+//! anything it reads, because the limit on how many dimensions one metric request may aggregate by
+//! is one Amazon Connect states in its own published sentence
+//! (`crate::state::metric_requests`), shared with the historical endpoint beside it. The metric
+//! RESULTS are what is still scaffolded; that request rule is not, so a request that breaks it is
+//! answered with the modelled 400 rather than with the 501 below.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -204,7 +211,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
+        let _ = (ctx, &self.engine);
+
+        // The grouping list is judged by this operation rather than at the request boundary
+        // (`skip_validation` in `super::types::get_current_metric_data_types`), because the
+        // limit on how many dimensions one metric request may aggregate by is one this service
+        // states in its own sentence. The rule, the order its halves are applied in and which
+        // modelled 400 each is live beside the historical endpoint's copy of them in
+        // `crate::state`.
+        match crate::state::groupings_refusal(input.groupings.as_deref()) {
+            Some(crate::state::MetricRequestRefusal::Request(refusal)) => {
+                return Err(
+                    GetCurrentMetricDataErrorModeled::InvalidRequestException(refusal).into(),
+                )
+            }
+            Some(crate::state::MetricRequestRefusal::Parameter(refusal)) => {
+                return Err(
+                    GetCurrentMetricDataErrorModeled::InvalidParameterException(refusal).into(),
+                )
+            }
+            None => {}
+        }
         // Implement `GetCurrentMetricData` here, then delete the SCAFFOLDED marker at the top of
         // this file. Return modeled failures as
         // `Err(GetCurrentMetricDataErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
