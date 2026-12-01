@@ -35,9 +35,9 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      SignedHeaders=host;x-amz-date, Signature=0000";
 
 /// The `ClientType` the service reports for an ordinary app client — the kind
-/// `CreateUserPoolClient` mints. Recorded behavior: this copy of the model
-/// declares no `ClientType` member, and the service reports this token on every
-/// app client it answers with.
+/// `CreateUserPoolClient` mints: "the app client wasn't created through dynamic
+/// client registration. For example, you created it with `CreateUserPoolClient`"
+/// (`smithy_query(query="shape", shape="ClientTypeType")`, value `REGULAR`).
 const REGULAR_CLIENT_TYPE: &str = "REGULAR";
 
 /// The `ExplicitAuthFlows` a create that names none leaves the app client

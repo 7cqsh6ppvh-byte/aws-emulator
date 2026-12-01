@@ -522,8 +522,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::effective_issuer_configuration(input.issuer_configuration);
         pool.acr_configuration =
             crate::state::effective_acr_configuration(input.acr_configuration);
+        // `DcrConfiguration` is one of the two members an absent value does NOT
+        // reset: "If you omit this parameter, Amazon Cognito keeps the existing
+        // configuration. If you include it, Amazon Cognito replaces the existing
+        // configuration with the one that you provide. Members that you omit
+        // revert to their default values" (this operation), so an update that
+        // names none asks for no registration change.
+        //
+        // One configuration REPLACES one configuration, so the pool holds no more
+        // after this than before; what a request may carry is bounded by the
+        // model's own `@length` traits on `DcrConfigurationType`'s collections
+        // (`OAuthFlowsType` 0..3, `ScopeListType` 0..50 of `ScopeType` 1..256),
+        // refused by the framework's constraint check before this handler runs,
+        // and the defaulting moves those checked values rather than reading or
+        // growing them (`crate::state::effective_dcr_configuration`).
+        if let Some(dcr_configuration) = input.dcr_configuration {
+            pool.dcr_configuration = Some(crate::state::effective_dcr_configuration(
+                dcr_configuration,
+            ));
+        }
         pool.sms_authentication_message = input.sms_authentication_message;
-        // `UserPoolTags` is the one member an absent value does NOT reset: a
+        // `UserPoolTags` is the other member an absent value does NOT reset: a
         // pool's tags are assigned and removed through the tagging operations
         // (`TagResource`, `UntagResource`), so an update that names no tag asks
         // for no tag change and the pool keeps the tags it holds.

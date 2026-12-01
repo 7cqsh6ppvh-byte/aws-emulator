@@ -32,6 +32,7 @@ pub struct UpdateUserPoolInput {
     pub user_pool_tags: Option<std::collections::HashMap<String, String>>,
     pub admin_create_user_config: Option<AdminCreateUserConfigType>,
     pub user_pool_add_ons: Option<UserPoolAddOnsType>,
+    pub dcr_configuration: Option<DcrConfigurationType>,
     pub account_recovery_setting: Option<AccountRecoverySettingType>,
     pub pool_name: Option<String>,
     pub user_pool_tier: Option<String>,

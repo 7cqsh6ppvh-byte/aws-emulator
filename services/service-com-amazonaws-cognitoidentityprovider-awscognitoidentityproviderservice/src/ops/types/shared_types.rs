@@ -317,6 +317,28 @@ pub struct UserPoolAddOnNotEnabledException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#SessionDescriptionType")]
+#[derive(Debug, Clone, Default)]
+pub struct SessionDescriptionType {
+    pub session_id: Option<String>,
+    pub session_type: Option<String>,
+    pub client_id: Option<String>,
+    pub create_date: Option<::aws_smithy_types::DateTime>,
+    pub last_active_date: Option<::aws_smithy_types::DateTime>,
+    pub device_type: Option<String>,
+    pub last_ip_address: Option<String>,
+    pub last_location: Option<SessionLocationType>,
+    pub origin_session_id: Option<String>,
+    pub is_current_session: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#SessionLocationType")]
+#[derive(Debug, Clone, Default)]
+pub struct SessionLocationType {
+    pub city: Option<String>,
+    pub country: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#CodeMismatchException")]
 #[derive(Debug, Clone, Default)]
 pub struct CodeMismatchException {
@@ -380,6 +402,25 @@ pub struct ForbiddenException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#RestorationType")]
+#[derive(Debug, Clone, Default)]
+pub struct RestorationType {
+    pub restore_id: Option<String>,
+    pub restore_status: Option<String>,
+    pub restore_timestamp: Option<::aws_smithy_types::DateTime>,
+    pub trigger_timestamp: Option<::aws_smithy_types::DateTime>,
+    pub restore_preview: Option<Vec<RestorePreviewType>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#RestorePreviewType")]
+#[derive(Debug, Clone, Default)]
+pub struct RestorePreviewType {
+    pub entity: Option<String>,
+    pub create_count: i64,
+    pub update_count: i64,
+    pub delete_count: i64,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#WebAuthnNotEnabledException")]
 #[derive(Debug, Clone, Default)]
 pub struct WebAuthnNotEnabledException {
@@ -391,6 +432,19 @@ pub struct WebAuthnNotEnabledException {
 pub struct UserContextDataType {
     pub ip_address: Option<String>,
     pub encoded_data: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#CIMDPolicyType")]
+#[derive(Debug, Clone, Default)]
+pub struct CIMDPolicyType {
+    pub user_pool_id: String,
+    pub cimd_policy_id: String,
+    pub client_id: Option<String>,
+    pub policy_name: String,
+    pub cache_duration: Option<i32>,
+    pub url_patterns: Option<Vec<String>>,
+    pub creation_date: Option<::aws_smithy_types::DateTime>,
+    pub last_modified_date: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#IdentityProviderType")]
@@ -443,6 +497,7 @@ pub struct ResourceServerType {
     pub identifier: Option<String>,
     pub name: Option<String>,
     pub scopes: Option<Vec<ResourceServerScopeType>>,
+    pub managed_by: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#TermsType")]
@@ -641,6 +696,16 @@ pub struct AdvancedSecurityAdditionalFlowsType {
     pub custom_auth_mode: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#DcrConfigurationType")]
+#[derive(Debug, Clone, Default)]
+pub struct DcrConfigurationType {
+    pub enable_status: Option<String>,
+    pub open_dcr_enabled: bool,
+    pub authenticated_grant_types: Option<Vec<String>>,
+    pub open_dcr_grant_types: Option<Vec<String>>,
+    pub allowed_scopes: Option<Vec<String>>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#UsernameConfigurationType")]
 #[derive(Debug, Clone, Default)]
 pub struct UsernameConfigurationType {
@@ -712,6 +777,7 @@ pub struct UserPoolType {
     pub custom_domain: Option<String>,
     pub admin_create_user_config: Option<AdminCreateUserConfigType>,
     pub user_pool_add_ons: Option<UserPoolAddOnsType>,
+    pub dcr_configuration: Option<DcrConfigurationType>,
     pub username_configuration: Option<UsernameConfigurationType>,
     pub arn: Option<String>,
     pub account_recovery_setting: Option<AccountRecoverySettingType>,
@@ -758,20 +824,14 @@ pub struct RefreshTokenRotationType {
     pub retry_grace_period_seconds: Option<i32>,
 }
 
-/// The configuration of one app client, as every operation that answers with one reports
-/// it: the `UserPoolClientType` members the model declares, in the model's own member
-/// order, and the `ClientType` the service reports on every app client appended last.
-///
-/// Member set and order from `smithy_query(query="shape", shape="UserPoolClientType")`,
-/// plus `ClientType` — a member the real service carries on every app client it answers
-/// with and the on-disk model omits, which is why the schema and the codec come from
-/// `types/recorded_member_wire.rs` rather than from the derive (see that module's note).
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#UserPoolClientType")]
 #[derive(Debug, Clone, Default)]
 pub struct UserPoolClientType {
     pub user_pool_id: Option<String>,
     pub client_name: Option<String>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
+    pub client_secret_arn: Option<String>,
     pub last_modified_date: Option<::aws_smithy_types::DateTime>,
     pub creation_date: Option<::aws_smithy_types::DateTime>,
     pub refresh_token_validity: i32,
@@ -794,205 +854,8 @@ pub struct UserPoolClientType {
     pub enable_propagate_additional_user_context_data: Option<bool>,
     pub auth_session_validity: Option<i32>,
     pub refresh_token_rotation: Option<RefreshTokenRotationType>,
-    /// What kind of app client this is ([`crate::state::UserPoolClient::client_type`]).
-    pub client_type: String,
+    pub client_type: Option<String>,
 }
-
-cip_schema_and_codec!(
-    UserPoolClientType,
-    USER_POOL_CLIENT_TYPE_SCHEMA,
-    "com.amazonaws.cognitoidentityprovider#UserPoolClientType",
-    "com.amazonaws.cognitoidentityprovider",
-    "UserPoolClientType",
-    (M_USER_POOL_ID, user_pool_id, "UserPoolId", 0, opt, string),
-    (M_CLIENT_NAME, client_name, "ClientName", 1, opt, string),
-    (M_CLIENT_ID, client_id, "ClientId", 2, opt, string),
-    (M_CLIENT_SECRET, client_secret, "ClientSecret", 3, opt, string),
-    (
-        M_LAST_MODIFIED_DATE,
-        last_modified_date,
-        "LastModifiedDate",
-        4,
-        opt,
-        timestamp
-    ),
-    (
-        M_CREATION_DATE,
-        creation_date,
-        "CreationDate",
-        5,
-        opt,
-        timestamp
-    ),
-    (
-        M_REFRESH_TOKEN_VALIDITY,
-        refresh_token_validity,
-        "RefreshTokenValidity",
-        6,
-        req,
-        integer
-    ),
-    (
-        M_ACCESS_TOKEN_VALIDITY,
-        access_token_validity,
-        "AccessTokenValidity",
-        7,
-        opt,
-        integer
-    ),
-    (
-        M_ID_TOKEN_VALIDITY,
-        id_token_validity,
-        "IdTokenValidity",
-        8,
-        opt,
-        integer
-    ),
-    (
-        M_TOKEN_VALIDITY_UNITS,
-        token_validity_units,
-        "TokenValidityUnits",
-        9,
-        opt,
-        structure(TokenValidityUnitsType)
-    ),
-    (
-        M_READ_ATTRIBUTES,
-        read_attributes,
-        "ReadAttributes",
-        10,
-        opt,
-        list(string)
-    ),
-    (
-        M_WRITE_ATTRIBUTES,
-        write_attributes,
-        "WriteAttributes",
-        11,
-        opt,
-        list(string)
-    ),
-    (
-        M_EXPLICIT_AUTH_FLOWS,
-        explicit_auth_flows,
-        "ExplicitAuthFlows",
-        12,
-        opt,
-        list(string)
-    ),
-    (
-        M_SUPPORTED_IDENTITY_PROVIDERS,
-        supported_identity_providers,
-        "SupportedIdentityProviders",
-        13,
-        opt,
-        list(string)
-    ),
-    (
-        M_CALLBACK_URLS,
-        callback_ur_ls,
-        "CallbackURLs",
-        14,
-        opt,
-        list(string)
-    ),
-    (
-        M_LOGOUT_URLS,
-        logout_ur_ls,
-        "LogoutURLs",
-        15,
-        opt,
-        list(string)
-    ),
-    (
-        M_DEFAULT_REDIRECT_URI,
-        default_redirect_uri,
-        "DefaultRedirectURI",
-        16,
-        opt,
-        string
-    ),
-    (
-        M_ALLOWED_OAUTH_FLOWS,
-        allowed_o_auth_flows,
-        "AllowedOAuthFlows",
-        17,
-        opt,
-        list(string)
-    ),
-    (
-        M_ALLOWED_OAUTH_SCOPES,
-        allowed_o_auth_scopes,
-        "AllowedOAuthScopes",
-        18,
-        opt,
-        list(string)
-    ),
-    (
-        M_ALLOWED_OAUTH_FLOWS_USER_POOL_CLIENT,
-        allowed_o_auth_flows_user_pool_client,
-        "AllowedOAuthFlowsUserPoolClient",
-        19,
-        opt,
-        boolean
-    ),
-    (
-        M_ANALYTICS_CONFIGURATION,
-        analytics_configuration,
-        "AnalyticsConfiguration",
-        20,
-        opt,
-        structure(AnalyticsConfigurationType)
-    ),
-    (
-        M_PREVENT_USER_EXISTENCE_ERRORS,
-        prevent_user_existence_errors,
-        "PreventUserExistenceErrors",
-        21,
-        opt,
-        string
-    ),
-    (
-        M_ENABLE_TOKEN_REVOCATION,
-        enable_token_revocation,
-        "EnableTokenRevocation",
-        22,
-        opt,
-        boolean
-    ),
-    (
-        M_ENABLE_PROPAGATE_ADDITIONAL_USER_CONTEXT_DATA,
-        enable_propagate_additional_user_context_data,
-        "EnablePropagateAdditionalUserContextData",
-        23,
-        opt,
-        boolean
-    ),
-    (
-        M_AUTH_SESSION_VALIDITY,
-        auth_session_validity,
-        "AuthSessionValidity",
-        24,
-        opt,
-        integer
-    ),
-    (
-        M_REFRESH_TOKEN_ROTATION,
-        refresh_token_rotation,
-        "RefreshTokenRotation",
-        25,
-        opt,
-        structure(RefreshTokenRotationType)
-    ),
-    (
-        M_CLIENT_TYPE,
-        client_type,
-        "ClientType",
-        26,
-        req,
-        recorded("aws.emulator.recorded.cognitoidentityprovider", string)
-    ),
-);
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#InvalidOAuthFlowException")]
 #[derive(Debug, Clone, Default)]
@@ -1171,66 +1034,17 @@ pub struct LimitType {
     pub free_limit_value: i32,
 }
 
-/// The hosted UI customization of one level of a user pool, as every operation that
-/// answers with one reports it: the `UICustomizationType` members the model declares, in
-/// the model's own member order, and the `CSSUrl` the service reports on every
-/// customization it answers with appended last.
-///
-/// Member set and order from `smithy_query(query="shape", shape="UICustomizationType")`,
-/// plus `CSSUrl` — a member the real service carries on the hosted UI customization it
-/// answers with and the on-disk model omits, which is why the schema and the codec come
-/// from `types/recorded_member_wire.rs` rather than from the derive (see that module's
-/// note).
-#[derive(Debug, Clone, Default)]
-pub struct UICustomizationType {
-    pub user_pool_id: Option<String>,
-    pub client_id: Option<String>,
-    pub image_url: Option<String>,
-    pub css: Option<String>,
-    pub css_version: Option<String>,
-    pub last_modified_date: Option<::aws_smithy_types::DateTime>,
-    pub creation_date: Option<::aws_smithy_types::DateTime>,
-    /// Where the stored CSS document of this level is published
-    /// ([`crate::state::hosted_css_url`]).
-    pub css_url: Option<String>,
-}
+// `com.amazonaws.cognitoidentityprovider#UICustomizationType` is NOT declared here: AWS
+// answers it with a member this snapshot does not declare (`CSSUrl`, the locator of the
+// style sheet the customization has stored), so the shape is declared in
+// `ui_customization_wire.rs` from the overlay model `smithy-model/local-additions.json`
+// (see `smithy-model/LOCAL-ADDITIONS.md`).
 
-cip_schema_and_codec!(
-    UICustomizationType,
-    UI_CUSTOMIZATION_TYPE_SCHEMA,
-    "com.amazonaws.cognitoidentityprovider#UICustomizationType",
-    "com.amazonaws.cognitoidentityprovider",
-    "UICustomizationType",
-    (M_USER_POOL_ID, user_pool_id, "UserPoolId", 0, opt, string),
-    (M_CLIENT_ID, client_id, "ClientId", 1, opt, string),
-    (M_IMAGE_URL, image_url, "ImageUrl", 2, opt, string),
-    (M_CSS, css, "CSS", 3, opt, string),
-    (M_CSS_VERSION, css_version, "CSSVersion", 4, opt, string),
-    (
-        M_LAST_MODIFIED_DATE,
-        last_modified_date,
-        "LastModifiedDate",
-        5,
-        opt,
-        timestamp
-    ),
-    (
-        M_CREATION_DATE,
-        creation_date,
-        "CreationDate",
-        6,
-        opt,
-        timestamp
-    ),
-    (
-        M_CSS_URL,
-        css_url,
-        "CSSUrl",
-        7,
-        opt,
-        recorded("aws.emulator.recorded.cognitoidentityprovider", string)
-    ),
-);
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#ClientSSOSessionConfigType")]
+#[derive(Debug, Clone, Default)]
+pub struct ClientSSOSessionConfigType {
+    pub max_validity_minutes: i32,
+}
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#SmsMfaConfigType")]
 #[derive(Debug, Clone, Default)]
@@ -1258,6 +1072,12 @@ pub struct WebAuthnConfigurationType {
     pub relying_party_id: Option<String>,
     pub user_verification: Option<String>,
     pub factor_configuration: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#UserPoolTokenSessionConfigType")]
+#[derive(Debug, Clone, Default)]
+pub struct UserPoolTokenSessionConfigType {
+    pub max_per_user: i32,
 }
 
 /// The values `AccountTakeoverEventActionType` accepts on the wire.
@@ -1296,6 +1116,10 @@ pub const AUTH_FACTOR_TYPE_VALUES: &[&str] = &["EMAIL_OTP", "PASSWORD", "SMS_OTP
 pub const AUTH_FLOW_TYPE_VALUES: &[&str] = &["ADMIN_NO_SRP_AUTH", "ADMIN_USER_PASSWORD_AUTH", "CUSTOM_AUTH", "REFRESH_TOKEN", "REFRESH_TOKEN_AUTH", "USER_AUTH", "USER_PASSWORD_AUTH", "USER_SRP_AUTH"];
 
 
+/// The values `CIMDCacheActionType` accepts on the wire.
+pub const C_I_M_D_CACHE_ACTION_TYPE_VALUES: &[&str] = &["INVALIDATE", "REFRESH"];
+
+
 /// The values `ChallengeName` accepts on the wire.
 pub const CHALLENGE_NAME_VALUES: &[&str] = &["Mfa", "Password"];
 
@@ -1306,6 +1130,10 @@ pub const CHALLENGE_NAME_TYPE_VALUES: &[&str] = &["ADMIN_NO_SRP_AUTH", "CUSTOM_C
 
 /// The values `ChallengeResponse` accepts on the wire.
 pub const CHALLENGE_RESPONSE_VALUES: &[&str] = &["Failure", "Success"];
+
+
+/// The values `ClientTypeType` accepts on the wire.
+pub const CLIENT_TYPE_TYPE_VALUES: &[&str] = &["DCR", "REGULAR"];
 
 
 /// The values `ColorSchemeModeType` accepts on the wire.
@@ -1368,8 +1196,11 @@ pub const EVENT_SOURCE_NAME_VALUES: &[&str] = &["userAuthEvents", "userNotificat
 pub const EVENT_TYPE_VALUES: &[&str] = &["ForgotPassword", "PasswordChange", "ResendCode", "SignIn", "SignUp"];
 
 
-/// The values `ExplicitAuthFlowsType` accepts on the wire.
-pub const EXPLICIT_AUTH_FLOWS_TYPE_VALUES: &[&str] = &["ADMIN_NO_SRP_AUTH", "ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_CLIENT_TOKEN_AUTH", "ALLOW_CUSTOM_AUTH", "ALLOW_REFRESH_TOKEN_AUTH", "ALLOW_USER_AUTH", "ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_SRP_AUTH", "CUSTOM_AUTH_FLOW_ONLY", "USER_PASSWORD_AUTH"];
+// The values `ExplicitAuthFlowsType` accepts on the wire are NOT listed here: the
+// service admits one more than this snapshot declares (`ALLOW_CLIENT_TOKEN_AUTH`, the
+// flow `GetClientToken`'s own documentation requires), so the set is declared in
+// `client_auth_flow_wire.rs` beside this crate's overlay model
+// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`).
 
 
 /// The values `FeatureType` accepts on the wire.
@@ -1386,6 +1217,10 @@ pub const IDENTITY_PROVIDER_TYPE_TYPE_VALUES: &[&str] = &["Facebook", "Google", 
 
 /// The values `InboundFederationLambdaVersionType` accepts on the wire.
 pub const INBOUND_FEDERATION_LAMBDA_VERSION_TYPE_VALUES: &[&str] = &["V1_0"];
+
+
+/// The values `IssuedTokenTypeIdentifierType` accepts on the wire.
+pub const ISSUED_TOKEN_TYPE_IDENTIFIER_TYPE_VALUES: &[&str] = &["ACCESS_TOKEN", "ID_TOKEN"];
 
 
 /// The values `IssuerType` accepts on the wire.
@@ -1406,6 +1241,10 @@ pub const MESSAGE_ACTION_TYPE_VALUES: &[&str] = &["RESEND", "SUPPRESS"];
 
 /// The values `OAuthFlowType` accepts on the wire.
 pub const O_AUTH_FLOW_TYPE_VALUES: &[&str] = &["client_credentials", "code", "implicit"];
+
+
+/// The values `OAuthTokenTypeType` accepts on the wire.
+pub const O_AUTH_TOKEN_TYPE_TYPE_VALUES: &[&str] = &["Bearer", "N_A"];
 
 
 /// The values `PasswordHashingAlgorithmType` accepts on the wire.
@@ -1432,6 +1271,18 @@ pub const REPLICA_ROLE_TYPE_VALUES: &[&str] = &["PRIMARY", "SECONDARY"];
 pub const REPLICA_STATUS_TYPE_VALUES: &[&str] = &["ACTIVE", "CREATING", "DELETING", "INACTIVE"];
 
 
+/// The values `ResourceServerManagedByType` accepts on the wire.
+pub const RESOURCE_SERVER_MANAGED_BY_TYPE_VALUES: &[&str] = &["COGNITO"];
+
+
+/// The values `RestoreStatusType` accepts on the wire.
+pub const RESTORE_STATUS_TYPE_VALUES: &[&str] = &["AWS_ABORTED", "PREVIEW_CANCELLED", "PREVIEW_EXPIRED", "PREVIEW_GENERATED", "PREVIEW_GENERATING", "PREVIEW_GENERATION_FAILED", "RESTORE_COMPLETED", "RESTORING", "TEMPORARY_INTERNAL_ERROR_SEE_SUPPORT_CASE"];
+
+
+/// The values `RevokeAssociatedSessionsType` accepts on the wire.
+pub const REVOKE_ASSOCIATED_SESSIONS_TYPE_VALUES: &[&str] = &["LINKED", "NONE"];
+
+
 /// The values `RiskDecisionType` accepts on the wire.
 pub const RISK_DECISION_TYPE_VALUES: &[&str] = &["AccountTakeover", "Block", "NoRisk"];
 
@@ -1442,6 +1293,10 @@ pub const RISK_LEVEL_TYPE_VALUES: &[&str] = &["High", "Low", "Medium"];
 
 /// The values `SecurityPolicyType` accepts on the wire.
 pub const SECURITY_POLICY_TYPE_VALUES: &[&str] = &["TLS_V1", "TLS_V1_2_2021", "TLS_V1_3_2025"];
+
+
+/// The values `SessionTypeType` accepts on the wire.
+pub const SESSION_TYPE_TYPE_VALUES: &[&str] = &["SSO", "TOKEN"];
 
 
 /// The values `StatusType` accepts on the wire.
@@ -1460,6 +1315,10 @@ pub const TERMS_SOURCE_TYPE_VALUES: &[&str] = &["LINK"];
 pub const TIME_UNITS_TYPE_VALUES: &[&str] = &["days", "hours", "minutes", "seconds"];
 
 
+/// The values `TokenTypeIdentifierType` accepts on the wire.
+pub const TOKEN_TYPE_IDENTIFIER_TYPE_VALUES: &[&str] = &["ACCESS_TOKEN", "ID_TOKEN", "SAML2"];
+
+
 /// The values `UpdateReplicaStatusType` accepts on the wire.
 pub const UPDATE_REPLICA_STATUS_TYPE_VALUES: &[&str] = &["ACTIVE", "INACTIVE"];
 
@@ -1474,6 +1333,10 @@ pub const USER_POOL_MFA_TYPE_VALUES: &[&str] = &["OFF", "ON", "OPTIONAL"];
 
 /// The values `UserPoolTierType` accepts on the wire.
 pub const USER_POOL_TIER_TYPE_VALUES: &[&str] = &["ESSENTIALS", "LITE", "PLUS"];
+
+
+/// The values `UserSessionTrackingType` accepts on the wire.
+pub const USER_SESSION_TRACKING_TYPE_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `UserStatusType` accepts on the wire.

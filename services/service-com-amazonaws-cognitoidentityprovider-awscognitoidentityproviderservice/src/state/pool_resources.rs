@@ -523,13 +523,11 @@ pub fn app_client_not_found_in_pool_message(client_id: &str, user_pool_id: &str)
     format!("User pool client {client_id} does not exist in user pool {user_pool_id}.")
 }
 
-/// The `ClientType` an app client minted through `CreateUserPoolClient` carries: an
-/// ordinary app client of a user pool, the kind an API create produces, as against the
-/// other client kinds a caller may have to tell apart.
-///
-/// Recorded behavior: this copy of the model declares no `ClientType` member at all,
-/// while the service reports one on every app client it answers with, and the value it
-/// reports for an app client created through this API is a fixed token.
+/// The `ClientType` an app client minted through `CreateUserPoolClient` carries: "The
+/// app client wasn't created through dynamic client registration. For example, you created
+/// it with `CreateUserPoolClient`" (`ClientTypeType.REGULAR`, this service's model), as
+/// against `DCR`, which only an app client an application registered at a pool's
+/// registration endpoint carries.
 pub const REGULAR_CLIENT_TYPE: &str = "REGULAR";
 
 /// One stored app client of a user pool.
@@ -921,7 +919,15 @@ impl UserPoolClient {
             ),
             auth_session_validity: Some(self.auth_session_validity),
             refresh_token_rotation: self.refresh_token_rotation.clone(),
-            client_type: self.client_type.clone(),
+            client_type: Some(self.client_type.clone()),
+            // `UserPoolClientType.ClientSecretArn` is the ARN of the Secrets
+            // Manager secret "when Amazon Cognito manages the secret in Secrets
+            // Manager", which AWS "returns instead of `ClientSecret`" for such
+            // an app client (this service's model). This service holds every app
+            // client's secrets itself ([`UserPoolClient::client_secrets`]) and
+            // publishes none to Secrets Manager, so there is no secret of that
+            // kind to address and the ARN is absent rather than invented.
+            client_secret_arn: None,
         }
     }
 }

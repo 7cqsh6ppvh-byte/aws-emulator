@@ -1262,6 +1262,12 @@ impl ResourceServer {
             identifier: Some(self.identifier.clone()),
             name: Some(self.name.clone()),
             scopes: Some(self.scopes.clone()),
+            // `ResourceServerType.ManagedBy` "is reserved for resource servers
+            // that Amazon Cognito manages. Resource servers that you create
+            // don't have this value" (this service's model). Every resource
+            // server this service holds was declared through
+            // `CreateResourceServer`, so none of them carries one.
+            managed_by: None,
         }
     }
 }

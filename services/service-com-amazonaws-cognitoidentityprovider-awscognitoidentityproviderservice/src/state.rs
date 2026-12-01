@@ -112,6 +112,9 @@ mod domain_name;
 /// The four fixed authentication context class reference levels a user pool
 /// reports, and the name each one carries for a pool that overrides none.
 mod acr_levels;
+/// The dynamic client registration configuration a user pool holds, and the
+/// value each member a write leaves out takes.
+mod dcr_configuration;
 /// The URLs this service publishes for a client to fetch or write later: a user
 /// import job's pre-signed CSV upload target, and the hosted UI (classic) logo
 /// and style sheet of a level of a user pool.
@@ -119,6 +122,7 @@ mod locators;
 pub use locators::*;
 pub use access_token_signature::*;
 pub use acr_levels::*;
+pub use dcr_configuration::*;
 pub use device_auth::*;
 pub use device_records::*;
 pub use domain_name::*;
@@ -160,6 +164,7 @@ use crate::ops::types::{
     ClientAuthenticationResultType, ClientSecretDescriptorType,
     CodeDeliveryDetailsType, CompromisedCredentialsRiskConfigurationType, CustomDomainConfigType,
     DeviceConfigurationType, DeviceSecretVerifierConfigType, DeviceType, DomainDescriptionType,
+    DcrConfigurationType,
     EmailConfigurationType, EmailMfaConfigType, GroupType, IdentityProviderType,
     IssuerConfigurationType, ISSUER_TYPE_VALUES,
     KeyConfigurationType, LambdaConfigType, LimitDefinitionType, LimitType,

@@ -417,6 +417,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::effective_issuer_configuration(input.issuer_configuration);
         pool.acr_configuration =
             crate::state::effective_acr_configuration(input.acr_configuration);
+        // "The dynamic client registration configuration for the user pool"
+        // (this operation): a create that carries one stores it with every
+        // member it left out at that member's documented default, and a create
+        // that carries none leaves the pool with no registration configuration
+        // at all.
+        //
+        // What reaches memory is bounded by the MODEL, before this handler runs:
+        // `DcrConfigurationType` is `EnableStatus` (a two-value `StatusType`),
+        // `OpenDcrEnabled` (a boolean), `AuthenticatedGrantTypes` and
+        // `OpenDcrGrantTypes` (`OAuthFlowsType`, `@length 0..3` of a three-value
+        // enum) and `AllowedScopes` (`ScopeListType`, `@length 0..50` of
+        // `ScopeType`, `@length 1..256`) — so the framework's own constraint
+        // check refuses anything larger than roughly 13 KB before the walk
+        // reaches here, and the whole set of them is held per pool, of which
+        // this store admits `crate::state::MAX_USER_POOLS` (the bound taken
+        // above). The defaulting MOVES those already-checked values and
+        // allocates nothing beyond the fixed default lists it names
+        // (`crate::state::effective_dcr_configuration`), so it reads no value
+        // the request carried and grows with nothing.
+        pool.dcr_configuration = input
+            .dcr_configuration
+            .map(crate::state::effective_dcr_configuration);
         pool.sms_authentication_message = input.sms_authentication_message;
         pool.tags = input.user_pool_tags.unwrap_or_default();
 

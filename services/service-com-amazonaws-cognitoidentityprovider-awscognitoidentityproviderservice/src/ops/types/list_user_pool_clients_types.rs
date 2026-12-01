@@ -17,6 +17,7 @@ pub struct ListUserPoolClientsInput {
     pub user_pool_id: String,
     pub max_results: Option<i32>,
     pub next_token: Option<String>,
+    pub client_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#ListUserPoolClientsResponse")]

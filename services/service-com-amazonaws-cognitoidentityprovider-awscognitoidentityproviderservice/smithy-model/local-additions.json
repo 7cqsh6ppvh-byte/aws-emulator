@@ -1,0 +1,394 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.cognitoidentityprovider#UICustomizationType": {
+      "type": "structure",
+      "members": {
+        "UserPoolId": { "target": "com.amazonaws.cognitoidentityprovider#UserPoolIdType" },
+        "ClientId": { "target": "com.amazonaws.cognitoidentityprovider#ClientIdType" },
+        "ImageUrl": { "target": "com.amazonaws.cognitoidentityprovider#ImageUrlType" },
+        "CSS": { "target": "com.amazonaws.cognitoidentityprovider#CSSType" },
+        "CSSUrl": { "target": "com.amazonaws.cognitoidentityprovider#ImageUrlType" },
+        "CSSVersion": { "target": "com.amazonaws.cognitoidentityprovider#CSSVersionType" },
+        "LastModifiedDate": { "target": "com.amazonaws.cognitoidentityprovider#DateType" },
+        "CreationDate": { "target": "com.amazonaws.cognitoidentityprovider#DateType" }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#CreateUserPoolClientRequest": {
+      "type": "structure",
+      "traits": { "smithy.api#input": {} },
+      "members": {
+        "UserPoolId": {
+          "target": "com.amazonaws.cognitoidentityprovider#UserPoolIdType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ClientName": {
+          "target": "com.amazonaws.cognitoidentityprovider#ClientNameType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "GenerateSecret": {
+          "target": "com.amazonaws.cognitoidentityprovider#GenerateSecret",
+          "traits": { "smithy.api#default": false }
+        },
+        "ClientSecret": { "target": "com.amazonaws.cognitoidentityprovider#ClientSecretType" },
+        "RefreshTokenValidity": {
+          "target": "com.amazonaws.cognitoidentityprovider#RefreshTokenValidityType",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "AccessTokenValidity": {
+          "target": "com.amazonaws.cognitoidentityprovider#AccessTokenValidityType"
+        },
+        "IdTokenValidity": {
+          "target": "com.amazonaws.cognitoidentityprovider#IdTokenValidityType"
+        },
+        "TokenValidityUnits": {
+          "target": "com.amazonaws.cognitoidentityprovider#TokenValidityUnitsType"
+        },
+        "ReadAttributes": {
+          "target": "com.amazonaws.cognitoidentityprovider#ClientPermissionListType"
+        },
+        "WriteAttributes": {
+          "target": "com.amazonaws.cognitoidentityprovider#ClientPermissionListType"
+        },
+        "ExplicitAuthFlows": {
+          "target": "com.amazonaws.cognitoidentityprovider#ExplicitAuthFlowsListType"
+        },
+        "SupportedIdentityProviders": {
+          "target": "com.amazonaws.cognitoidentityprovider#SupportedIdentityProvidersListType"
+        },
+        "CallbackURLs": {
+          "target": "com.amazonaws.cognitoidentityprovider#CallbackURLsListType"
+        },
+        "LogoutURLs": { "target": "com.amazonaws.cognitoidentityprovider#LogoutURLsListType" },
+        "DefaultRedirectURI": {
+          "target": "com.amazonaws.cognitoidentityprovider#RedirectUrlType"
+        },
+        "AllowedOAuthFlows": { "target": "com.amazonaws.cognitoidentityprovider#OAuthFlowsType" },
+        "AllowedOAuthScopes": { "target": "com.amazonaws.cognitoidentityprovider#ScopeListType" },
+        "AllowedOAuthFlowsUserPoolClient": {
+          "target": "com.amazonaws.cognitoidentityprovider#BooleanType",
+          "traits": { "smithy.api#default": false }
+        },
+        "AnalyticsConfiguration": {
+          "target": "com.amazonaws.cognitoidentityprovider#AnalyticsConfigurationType"
+        },
+        "PreventUserExistenceErrors": {
+          "target": "com.amazonaws.cognitoidentityprovider#PreventUserExistenceErrorTypes"
+        },
+        "EnableTokenRevocation": {
+          "target": "com.amazonaws.cognitoidentityprovider#WrappedBooleanType"
+        },
+        "EnablePropagateAdditionalUserContextData": {
+          "target": "com.amazonaws.cognitoidentityprovider#WrappedBooleanType"
+        },
+        "AuthSessionValidity": {
+          "target": "com.amazonaws.cognitoidentityprovider#AuthSessionValidityType"
+        },
+        "RefreshTokenRotation": {
+          "target": "com.amazonaws.cognitoidentityprovider#RefreshTokenRotationType"
+        },
+        "PublishSecretsInAWSSecretsManager": {
+          "target": "com.amazonaws.cognitoidentityprovider#WrappedBooleanType"
+        }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#UpdateUserPoolClientRequest": {
+      "type": "structure",
+      "traits": { "smithy.api#input": {} },
+      "members": {
+        "UserPoolId": {
+          "target": "com.amazonaws.cognitoidentityprovider#UserPoolIdType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ClientId": {
+          "target": "com.amazonaws.cognitoidentityprovider#ClientIdType",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ClientName": { "target": "com.amazonaws.cognitoidentityprovider#ClientNameType" },
+        "RefreshTokenValidity": {
+          "target": "com.amazonaws.cognitoidentityprovider#RefreshTokenValidityType",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "AccessTokenValidity": {
+          "target": "com.amazonaws.cognitoidentityprovider#AccessTokenValidityType"
+        },
+        "IdTokenValidity": {
+          "target": "com.amazonaws.cognitoidentityprovider#IdTokenValidityType"
+        },
+        "TokenValidityUnits": {
+          "target": "com.amazonaws.cognitoidentityprovider#TokenValidityUnitsType"
+        },
+        "ReadAttributes": {
+          "target": "com.amazonaws.cognitoidentityprovider#ClientPermissionListType"
+        },
+        "WriteAttributes": {
+          "target": "com.amazonaws.cognitoidentityprovider#ClientPermissionListType"
+        },
+        "ExplicitAuthFlows": {
+          "target": "com.amazonaws.cognitoidentityprovider#ExplicitAuthFlowsListType"
+        },
+        "SupportedIdentityProviders": {
+          "target": "com.amazonaws.cognitoidentityprovider#SupportedIdentityProvidersListType"
+        },
+        "CallbackURLs": {
+          "target": "com.amazonaws.cognitoidentityprovider#CallbackURLsListType"
+        },
+        "LogoutURLs": { "target": "com.amazonaws.cognitoidentityprovider#LogoutURLsListType" },
+        "DefaultRedirectURI": {
+          "target": "com.amazonaws.cognitoidentityprovider#RedirectUrlType"
+        },
+        "AllowedOAuthFlows": { "target": "com.amazonaws.cognitoidentityprovider#OAuthFlowsType" },
+        "AllowedOAuthScopes": { "target": "com.amazonaws.cognitoidentityprovider#ScopeListType" },
+        "AllowedOAuthFlowsUserPoolClient": {
+          "target": "com.amazonaws.cognitoidentityprovider#BooleanType",
+          "traits": { "smithy.api#default": false }
+        },
+        "AnalyticsConfiguration": {
+          "target": "com.amazonaws.cognitoidentityprovider#AnalyticsConfigurationType"
+        },
+        "PreventUserExistenceErrors": {
+          "target": "com.amazonaws.cognitoidentityprovider#PreventUserExistenceErrorTypes"
+        },
+        "EnableTokenRevocation": {
+          "target": "com.amazonaws.cognitoidentityprovider#WrappedBooleanType"
+        },
+        "EnablePropagateAdditionalUserContextData": {
+          "target": "com.amazonaws.cognitoidentityprovider#WrappedBooleanType"
+        },
+        "AuthSessionValidity": {
+          "target": "com.amazonaws.cognitoidentityprovider#AuthSessionValidityType"
+        },
+        "RefreshTokenRotation": {
+          "target": "com.amazonaws.cognitoidentityprovider#RefreshTokenRotationType"
+        },
+        "PublishSecretsInAWSSecretsManager": {
+          "target": "com.amazonaws.cognitoidentityprovider#WrappedBooleanType"
+        }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#ExplicitAuthFlowsListType": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cognitoidentityprovider#ExplicitAuthFlowsType" }
+    },
+    "com.amazonaws.cognitoidentityprovider#ExplicitAuthFlowsType": {
+      "type": "enum",
+      "members": {
+        "ADMIN_NO_SRP_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ADMIN_NO_SRP_AUTH" }
+        },
+        "CUSTOM_AUTH_FLOW_ONLY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CUSTOM_AUTH_FLOW_ONLY" }
+        },
+        "USER_PASSWORD_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "USER_PASSWORD_AUTH" }
+        },
+        "ALLOW_ADMIN_USER_PASSWORD_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_ADMIN_USER_PASSWORD_AUTH" }
+        },
+        "ALLOW_CUSTOM_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_CUSTOM_AUTH" }
+        },
+        "ALLOW_USER_PASSWORD_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_USER_PASSWORD_AUTH" }
+        },
+        "ALLOW_USER_SRP_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_USER_SRP_AUTH" }
+        },
+        "ALLOW_REFRESH_TOKEN_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_REFRESH_TOKEN_AUTH" }
+        },
+        "ALLOW_USER_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_USER_AUTH" }
+        },
+        "ALLOW_TOKEN_EXCHANGE_DELEGATION": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_TOKEN_EXCHANGE_DELEGATION" }
+        },
+        "ALLOW_TOKEN_EXCHANGE_IMPERSONATION": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_TOKEN_EXCHANGE_IMPERSONATION" }
+        },
+        "ALLOW_CLIENT_TOKEN_AUTH": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ALLOW_CLIENT_TOKEN_AUTH" }
+        }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#UserPoolIdType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 55 },
+        "smithy.api#pattern": "^[\\w-]+_[0-9a-zA-Z]+$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#ClientIdType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^[\\w+]+$",
+        "smithy.api#sensitive": {}
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#ClientNameType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 },
+        "smithy.api#pattern": "^[\\w\\s+=,.@-]+$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#ClientSecretType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 24, "max": 64 },
+        "smithy.api#pattern": "^[\\w+]+$",
+        "smithy.api#sensitive": {}
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#GenerateSecret": {
+      "type": "boolean",
+      "traits": { "smithy.api#default": false }
+    },
+    "com.amazonaws.cognitoidentityprovider#BooleanType": {
+      "type": "boolean",
+      "traits": { "smithy.api#default": false }
+    },
+    "com.amazonaws.cognitoidentityprovider#WrappedBooleanType": {
+      "type": "boolean"
+    },
+    "com.amazonaws.cognitoidentityprovider#RefreshTokenValidityType": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#default": 0,
+        "smithy.api#range": { "min": 0, "max": 315360000 }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#AccessTokenValidityType": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 86400 } }
+    },
+    "com.amazonaws.cognitoidentityprovider#IdTokenValidityType": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 1, "max": 86400 } }
+    },
+    "com.amazonaws.cognitoidentityprovider#AuthSessionValidityType": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 3, "max": 15 } }
+    },
+    "com.amazonaws.cognitoidentityprovider#ClientPermissionListType": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cognitoidentityprovider#ClientPermissionType" }
+    },
+    "com.amazonaws.cognitoidentityprovider#ClientPermissionType": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 2048 } }
+    },
+    "com.amazonaws.cognitoidentityprovider#SupportedIdentityProvidersListType": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cognitoidentityprovider#ProviderNameType" }
+    },
+    "com.amazonaws.cognitoidentityprovider#ProviderNameType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 32 },
+        "smithy.api#pattern": "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Z}]+$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#CallbackURLsListType": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cognitoidentityprovider#RedirectUrlType" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 100 } }
+    },
+    "com.amazonaws.cognitoidentityprovider#LogoutURLsListType": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cognitoidentityprovider#RedirectUrlType" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 100 } }
+    },
+    "com.amazonaws.cognitoidentityprovider#RedirectUrlType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 1024 },
+        "smithy.api#pattern": "^[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}]+$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#OAuthFlowsType": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cognitoidentityprovider#OAuthFlowType" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 3 } }
+    },
+    "com.amazonaws.cognitoidentityprovider#OAuthFlowType": {
+      "type": "enum",
+      "members": {
+        "code": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "code" }
+        },
+        "implicit": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "implicit" }
+        },
+        "client_credentials": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "client_credentials" }
+        }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#ScopeListType": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cognitoidentityprovider#ScopeType" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 50 } }
+    },
+    "com.amazonaws.cognitoidentityprovider#ScopeType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]+$"
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#PreventUserExistenceErrorTypes": {
+      "type": "enum",
+      "members": {
+        "LEGACY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "LEGACY" }
+        },
+        "ENABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ENABLED" }
+        }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#ImageUrlType": {
+      "type": "string"
+    },
+    "com.amazonaws.cognitoidentityprovider#CSSType": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 131072 }
+      }
+    },
+    "com.amazonaws.cognitoidentityprovider#CSSVersionType": {
+      "type": "string"
+    },
+    "com.amazonaws.cognitoidentityprovider#DateType": {
+      "type": "timestamp"
+    },
+    "com.amazonaws.cognitoidentityprovider#TokenValidityUnitsType": {
+      "type": "structure"
+    },
+    "com.amazonaws.cognitoidentityprovider#AnalyticsConfigurationType": {
+      "type": "structure"
+    },
+    "com.amazonaws.cognitoidentityprovider#RefreshTokenRotationType": {
+      "type": "structure"
+    }
+  }
+}

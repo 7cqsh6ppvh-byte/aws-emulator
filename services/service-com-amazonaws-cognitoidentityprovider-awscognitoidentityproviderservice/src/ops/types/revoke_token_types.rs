@@ -17,6 +17,7 @@ pub struct RevokeTokenInput {
     pub token: String,
     pub client_id: String,
     pub client_secret: Option<String>,
+    pub revoke_associated_sessions: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cognitoidentityprovider#RevokeTokenResponse")]

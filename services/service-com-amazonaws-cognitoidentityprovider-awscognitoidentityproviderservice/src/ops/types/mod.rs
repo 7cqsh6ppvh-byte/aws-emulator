@@ -14,12 +14,6 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// The schema and codec macros a structure needs when the wire carries a member the on-disk
-// model does not declare — see that module's own note. `#[macro_use]`, and declared FIRST, so
-// the macros are in the textual scope of every `*_types` module below.
-#[macro_use]
-pub mod recorded_member_wire;
-
 pub mod add_custom_attributes_types;
 pub mod add_user_pool_client_secret_types;
 pub mod admin_add_user_to_group_types;
@@ -40,9 +34,11 @@ pub mod admin_link_provider_for_user_types;
 pub mod admin_list_devices_types;
 pub mod admin_list_groups_for_user_types;
 pub mod admin_list_user_auth_events_types;
+pub mod admin_list_user_sessions_types;
 pub mod admin_remove_user_from_group_types;
 pub mod admin_reset_user_password_types;
 pub mod admin_respond_to_auth_challenge_types;
+pub mod admin_revoke_user_session_types;
 pub mod admin_set_user_mfa_preference_types;
 pub mod admin_set_user_password_types;
 pub mod admin_set_user_settings_types;
@@ -51,11 +47,13 @@ pub mod admin_update_device_status_types;
 pub mod admin_update_user_attributes_types;
 pub mod admin_user_global_sign_out_types;
 pub mod associate_software_token_types;
+pub mod cancel_point_in_time_recovery_types;
 pub mod change_password_types;
 pub mod complete_web_authn_registration_types;
 pub mod confirm_device_types;
 pub mod confirm_forgot_password_types;
 pub mod confirm_sign_up_types;
+pub mod create_cimd_policy_types;
 pub mod create_group_types;
 pub mod create_identity_provider_types;
 pub mod create_managed_login_branding_types;
@@ -66,6 +64,7 @@ pub mod create_user_pool_client_types;
 pub mod create_user_pool_domain_types;
 pub mod create_user_pool_replica_types;
 pub mod create_user_pool_types;
+pub mod delete_cimd_policy_types;
 pub mod delete_group_types;
 pub mod delete_identity_provider_types;
 pub mod delete_managed_login_branding_types;
@@ -79,9 +78,11 @@ pub mod delete_user_pool_replica_types;
 pub mod delete_user_pool_types;
 pub mod delete_user_types;
 pub mod delete_web_authn_credential_types;
+pub mod describe_cimd_policy_types;
 pub mod describe_identity_provider_types;
 pub mod describe_managed_login_branding_by_client_types;
 pub mod describe_managed_login_branding_types;
+pub mod describe_point_in_time_recovery_types;
 pub mod describe_resource_server_types;
 pub mod describe_risk_configuration_types;
 pub mod describe_terms_by_client_types;
@@ -94,6 +95,7 @@ pub mod forget_device_types;
 pub mod forgot_password_types;
 pub mod get_client_token_types;
 pub mod get_csv_header_types;
+pub mod get_derived_token_types;
 pub mod get_device_types;
 pub mod get_group_types;
 pub mod get_identity_provider_by_identifier_types;
@@ -104,13 +106,19 @@ pub mod get_tokens_from_refresh_token_types;
 pub mod get_ui_customization_types;
 pub mod get_user_attribute_verification_code_types;
 pub mod get_user_auth_factors_types;
+pub mod get_user_pool_client_session_configuration_types;
 pub mod get_user_pool_mfa_config_types;
+pub mod get_user_pool_session_configuration_types;
 pub mod get_user_types;
 pub mod global_sign_out_types;
 pub mod initiate_auth_types;
+pub mod initiate_point_in_time_recovery_types;
+pub mod list_cimd_policies_types;
+pub mod list_client_metadata_ur_ls_types;
 pub mod list_devices_types;
 pub mod list_groups_types;
 pub mod list_identity_providers_types;
+pub mod list_point_in_time_recoveries_types;
 pub mod list_resource_servers_types;
 pub mod list_tags_for_resource_types;
 pub mod list_terms_types;
@@ -119,26 +127,33 @@ pub mod list_user_pool_client_secrets_types;
 pub mod list_user_pool_clients_types;
 pub mod list_user_pool_replicas_types;
 pub mod list_user_pools_types;
+pub mod list_user_sessions_types;
 pub mod list_users_in_group_types;
 pub mod list_users_types;
 pub mod list_web_authn_credentials_types;
 pub mod resend_confirmation_code_types;
 pub mod respond_to_auth_challenge_types;
 pub mod revoke_token_types;
+pub mod revoke_user_session_types;
 pub mod set_log_delivery_configuration_types;
 pub mod set_risk_configuration_types;
 pub mod set_ui_customization_types;
 pub mod set_user_mfa_preference_types;
+pub mod set_user_pool_client_session_configuration_types;
 pub mod set_user_pool_mfa_config_types;
+pub mod set_user_pool_session_configuration_types;
 pub mod set_user_settings_types;
 pub mod shared_types;
 pub mod sign_up_types;
+pub mod start_point_in_time_recovery_types;
 pub mod start_user_import_job_types;
 pub mod start_web_authn_registration_types;
 pub mod stop_user_import_job_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod update_auth_event_feedback_types;
+pub mod update_cimd_policy_types;
+pub mod update_client_metadata_url_state_types;
 pub mod update_device_status_types;
 pub mod update_group_types;
 pub mod update_identity_provider_types;
@@ -153,6 +168,20 @@ pub mod update_user_pool_replica_types;
 pub mod update_user_pool_types;
 pub mod verify_software_token_types;
 pub mod verify_user_attribute_types;
+
+/// `UICustomizationType`, which AWS answers with a member the model snapshot does
+/// not declare, so it is declared from this crate's overlay model rather than
+/// rendered from the snapshot beside the other shapes several operations reach
+/// (`smithy-model/LOCAL-ADDITIONS.md`). Not `@generated`: a model update neither
+/// overwrites nor deletes it.
+pub mod ui_customization_wire;
+/// The authentication flows an app client may be configured with, whose value set
+/// on the wire is wider than the snapshot declares, for the same reason and from
+/// the same overlay model. Not `@generated` either.
+pub mod client_auth_flow_wire;
+/// One name for the whole set of declarations the two modules above generate from
+/// that overlay model.
+pub mod local_additions;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_custom_attributes_types::*;
@@ -195,11 +224,15 @@ pub use admin_list_groups_for_user_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use admin_list_user_auth_events_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use admin_list_user_sessions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use admin_remove_user_from_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use admin_reset_user_password_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use admin_respond_to_auth_challenge_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use admin_revoke_user_session_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use admin_set_user_mfa_preference_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -217,6 +250,8 @@ pub use admin_user_global_sign_out_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_software_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use cancel_point_in_time_recovery_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use change_password_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use complete_web_authn_registration_types::*;
@@ -226,6 +261,8 @@ pub use confirm_device_types::*;
 pub use confirm_forgot_password_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use confirm_sign_up_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_cimd_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -246,6 +283,8 @@ pub use create_user_pool_domain_types::*;
 pub use create_user_pool_replica_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_user_pool_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_cimd_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -273,11 +312,15 @@ pub use delete_user_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_web_authn_credential_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_cimd_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_identity_provider_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_managed_login_branding_by_client_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_managed_login_branding_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_point_in_time_recovery_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_resource_server_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -303,6 +346,8 @@ pub use get_client_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_csv_header_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_derived_token_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_device_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_group_types::*;
@@ -323,7 +368,11 @@ pub use get_user_attribute_verification_code_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_user_auth_factors_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_user_pool_client_session_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_user_pool_mfa_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_user_pool_session_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_user_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -331,11 +380,19 @@ pub use global_sign_out_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use initiate_auth_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use initiate_point_in_time_recovery_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_cimd_policies_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_client_metadata_ur_ls_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_devices_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_identity_providers_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_point_in_time_recoveries_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_resource_servers_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -353,6 +410,8 @@ pub use list_user_pool_replicas_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_user_pools_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_user_sessions_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_users_in_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_users_types::*;
@@ -365,6 +424,8 @@ pub use respond_to_auth_challenge_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use revoke_token_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use revoke_user_session_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use set_log_delivery_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use set_risk_configuration_types::*;
@@ -373,13 +434,19 @@ pub use set_ui_customization_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use set_user_mfa_preference_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use set_user_pool_client_session_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use set_user_pool_mfa_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use set_user_pool_session_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use set_user_settings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use sign_up_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_point_in_time_recovery_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_user_import_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -389,9 +456,17 @@ pub use stop_user_import_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use client_auth_flow_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use ui_customization_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_auth_event_feedback_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_cimd_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_client_metadata_url_state_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_device_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

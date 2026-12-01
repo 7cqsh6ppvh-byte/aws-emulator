@@ -54,6 +54,11 @@
 //!
 //! ## Input
 //!
+//! * `ClientType` (ClientTypeType, one of: DCR | REGULAR) — Returns only app clients of
+//!   this type. If you omit `ClientType`, the response includes app clients of all types.
+//!   When you set this filter, a page of results can contain fewer app clients than
+//!   `MaxResults`, or none, while the response still includes a `NextToken`. The app
+//!   clients in the response don't include their type.
 //! * `MaxResults` (QueryLimit, range 1..60) — The maximum number of app clients that you want
 //!   Amazon Cognito to return in the response.
 //! * `NextToken` (PaginationKey, len 1..131072, pattern ^[\S]+$) — This API operation returns
@@ -196,10 +201,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .ok_or_else(invalid_next_token)?;
 
         // Rendered from the STORED clients: this read changes nothing.
+        //
+        // `ClientType` "returns only app clients of this type", and "if you omit
+        // ClientType, the response includes app clients of all types" (this
+        // operation). The filter is applied to the PAGE rather than to the set
+        // the page indexes into, which is what the same sentence documents:
+        // "when you set this filter, a page of results can contain fewer app
+        // clients than MaxResults, or none, while the response still includes a
+        // NextToken".
         let user_pool_clients: Vec<UserPoolClientDescription> = page
             .keys
             .iter()
             .filter_map(|client_id| pool.clients.get(client_id))
+            .filter(|client| {
+                input
+                    .client_type
+                    .as_deref()
+                    .is_none_or(|wanted| client.client_type == wanted)
+            })
             .map(to_user_pool_client_description)
             .collect();
 
@@ -215,7 +234,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The listing's view of one STORED app client. `UserPoolClientDescription` is
 /// "a short description of a user pool app client" and this listing "Includes
 /// app client ID and name" beside the pool the client belongs to (this
-/// service's model), and none of the configuration a single-client read renders.
+/// service's model), and none of the configuration a single-client read renders
+/// — not even the client's type: "the app clients in the response don't include
+/// their type. To get the type of an app client, call
+/// `DescribeUserPoolClient`" (this operation's `ClientType`).
 fn to_user_pool_client_description(
     client: &crate::state::UserPoolClient,
 ) -> UserPoolClientDescription {

@@ -36,7 +36,10 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 
 /// Every value `ExplicitAuthFlowsType` declares, in the order the model lists
 /// them (`smithy_query(query="shape", shape="ExplicitAuthFlowsType")` on
-/// `smithy-model/com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice.json`).
+/// `smithy-model/com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice.json`),
+/// plus the machine-to-machine flow this crate's overlay model declares beside
+/// them (`smithy-model/local-additions.json`, see
+/// `smithy-model/LOCAL-ADDITIONS.md`).
 const MODELLED_AUTH_FLOWS: &[&str] = &[
     "ADMIN_NO_SRP_AUTH",
     "CUSTOM_AUTH_FLOW_ONLY",
@@ -47,6 +50,8 @@ const MODELLED_AUTH_FLOWS: &[&str] = &[
     "ALLOW_USER_SRP_AUTH",
     "ALLOW_REFRESH_TOKEN_AUTH",
     "ALLOW_USER_AUTH",
+    "ALLOW_TOKEN_EXCHANGE_DELEGATION",
+    "ALLOW_TOKEN_EXCHANGE_IMPERSONATION",
     "ALLOW_CLIENT_TOKEN_AUTH",
 ];
 

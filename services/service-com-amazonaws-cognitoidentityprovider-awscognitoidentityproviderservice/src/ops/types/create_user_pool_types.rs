@@ -35,6 +35,7 @@ pub struct CreateUserPoolInput {
     pub admin_create_user_config: Option<AdminCreateUserConfigType>,
     pub schema: Option<Vec<SchemaAttributeType>>,
     pub user_pool_add_ons: Option<UserPoolAddOnsType>,
+    pub dcr_configuration: Option<DcrConfigurationType>,
     pub username_configuration: Option<UsernameConfigurationType>,
     pub account_recovery_setting: Option<AccountRecoverySettingType>,
     pub user_pool_tier: Option<String>,

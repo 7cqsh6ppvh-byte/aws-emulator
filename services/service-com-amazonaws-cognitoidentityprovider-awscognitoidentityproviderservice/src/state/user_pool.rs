@@ -83,6 +83,15 @@ pub struct UserPool {
     /// still holds the service's default name for each
     /// ([`effective_acr_configuration`]).
     pub acr_configuration: HashMap<String, AcrLevelConfigType>,
+    /// This pool's dynamic client registration configuration, once a write has
+    /// carried one: `UserPoolType.DcrConfiguration` is "the dynamic client
+    /// registration configuration for the user pool", which lets "applications
+    /// register their own app clients at runtime through the registration
+    /// endpoint of your user pool domain". `None` for a pool no write has
+    /// configured registration for, so such a pool reports no configuration
+    /// rather than an invented one; a write that carries one stores it complete
+    /// ([`effective_dcr_configuration`]).
+    pub dcr_configuration: Option<DcrConfigurationType>,
     pub sms_authentication_message: Option<String>,
     /// This pool's TOTP MFA configuration: "Settings for time-based one-time
     /// password (TOTP) multi-factor authentication (MFA) in a user pool"
@@ -2309,6 +2318,7 @@ impl UserPool {
             key_configuration: Some(self.key_configuration.clone()),
             issuer_configuration: Some(self.issuer_configuration.clone()),
             acr_configuration: Some(self.acr_configuration.clone()),
+            dcr_configuration: self.dcr_configuration.clone(),
         }
     }
 
@@ -2397,6 +2407,7 @@ pub fn new_user_pool(
         issuer_configuration: effective_issuer_configuration(None),
         issuer_endpoint,
         acr_configuration: effective_acr_configuration(None),
+        dcr_configuration: None,
         sms_authentication_message: None,
         software_token_mfa_configuration: None,
         email_mfa_configuration: None,
