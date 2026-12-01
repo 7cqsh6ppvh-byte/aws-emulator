@@ -13,9 +13,9 @@
 //! latest or default version of EVERY template of the account, which is the only thing
 //! `Versions` may ask for then. `MinVersion`/`MaxVersion` bound the version numbers
 //! reported, the documented filters select on the version's own launch parameters, and the
-//! page is cut in (template id, ascending version number) order with a cursor naming the
+//! page is cut in (template id, DESCENDING version number) order with a cursor naming the
 //! version the next page starts at — the order the versions of one template are reported in,
-//! the oldest version first.
+//! the NEWEST version first.
 //!
 //! A version whose `ImageId` names a Systems Manager parameter instead of an AMI reports that
 //! reference as stored, or the AMI it resolves to when `ResolveAlias` asks for it — the value
@@ -580,9 +580,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        // Page in (launch template id, ascending version number) order, which the cursor
+        // Page in (launch template id, DESCENDING version number) order, which the cursor
         // below names a position in: the one order every page of one request is cut in,
-        // whichever templates it spans.
+        // whichever templates it spans — a template's newest version first.
         selected.sort_by_key(page_cursor);
         let from = match start_at.as_deref() {
             None => 0,
@@ -728,17 +728,20 @@ fn version_bound(
 }
 
 /// The position of `view` in the one order a page of this operation is cut in: its
-/// template's id, then its version number ASCENDING — the order AWS reports a template's
-/// versions in, version 1 ahead of version 2.
+/// template's id, then its version number DESCENDING — the order AWS reports a template's
+/// versions in, the NEWEST version first, as the recorded answers of this operation report
+/// (a two-version template answers `versionNumber` 2 and then 1).
 ///
-/// A version's position is its own number, zero-padded, so the text order the cursor is
-/// compared in is the ascending numeric order of the versions: a page's token then names the
-/// next version of the SAME order the page was cut in, whichever templates the request spans.
+/// A version's position is its own number COMPLEMENTED against the largest a version can
+/// carry and zero-padded, so the text order the cursor is compared in is the descending
+/// numeric order of the versions: a page's token then names the next version of the SAME
+/// order the page was cut in, whichever templates the request spans, and resuming a page
+/// stays one comparison on text.
 fn page_cursor(view: &LaunchTemplateVersion) -> String {
     format!(
         "{}#{:020}",
         view.launch_template_id.as_deref().unwrap_or_default(),
-        view.version_number.unwrap_or_default().max(0)
+        i64::MAX - view.version_number.unwrap_or_default().max(0)
     )
 }
 

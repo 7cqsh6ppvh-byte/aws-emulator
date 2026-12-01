@@ -416,10 +416,11 @@ async fn the_read_after_a_partial_failure_delete_reports_only_the_survivors() {
             );
         }
 
-        // The read that follows reports exactly the versions that survived — each with its
-        // own instance type, the first version still the default one, and all of them still
-        // attributed to the calling principal.
+        // The read that follows reports exactly the versions that survived, newest first —
+        // each with its own instance type, the first version still the default one, and all
+        // of them still attributed to the calling principal.
         let expected: Vec<ReportedVersion> = (1..=row.held)
+            .rev()
             .filter(|number| !row.deleted.contains(number))
             .map(|number| ReportedVersion {
                 number,

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Deleting a DataSync transfer location, what a read of a location the account does not
-//! hold answers, and what becomes of a transfer task that still references a location
-//! after it is deleted, driven end to end over HTTP.
+//! hold answers, and what a transfer task that still references a location does to a
+//! delete of it, driven end to end over HTTP.
 //!
 //! Every case goes through the same front door a client uses: `POST /` with
 //! `X-Amz-Target: FmrsService.<Operation>` and an `awsJson1_1` body, dispatched by the
@@ -22,6 +22,10 @@ const ACCOUNT: &str = "000000000000";
 /// The discriminator DataSync reports, in both `errorCode` and `datasyncErrorCode`, for
 /// a request that names a location the account does not hold.
 const LOCATION_NOT_FOUND: &str = "LocationNotFound";
+
+/// The discriminator DataSync reports, in both code members, for a delete of a location a
+/// transfer task still names as one of its endpoints.
+const LOCATION_IN_USE: &str = "LocationInUse";
 
 /// A router with just this service mounted on a fresh engine.
 fn service() -> MultiServiceRouter {
@@ -542,11 +546,54 @@ async fn assert_deleted(
     assert_location_not_found(&gone, location_arn, case);
 }
 
+/// The bare `loc-…` id of a location ARN — how DataSync identifies the location in the
+/// sentence that reports it is in use.
+fn location_id(location_arn: &str) -> &str {
+    location_arn.split('/').next_back().unwrap_or(location_arn)
+}
+
+/// Assert the delete of `location_arn` is refused as the location that is IN USE, and that
+/// the location is still there afterwards — read back through the `Describe*` of its own
+/// kind, so a refusal that removed the location anyway cannot pass.
+async fn assert_in_use(
+    router: &MultiServiceRouter,
+    location_arn: &str,
+    describe_operation: &str,
+    case: &str,
+) {
+    let refusal = refused(
+        router,
+        "DeleteLocation",
+        serde_json::json!({ "LocationArn": location_arn }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        string(&refusal, "message", case),
+        format!("Location {} is in use.", location_id(location_arn)),
+        "case {case:?}: the refusal must name the location that is in use, got {refusal}"
+    );
+    for member in ["errorCode", "datasyncErrorCode"] {
+        assert_eq!(
+            string(&refusal, member, case),
+            LOCATION_IN_USE,
+            "case {case:?}: expected {member} {LOCATION_IN_USE:?}, got {refusal}"
+        );
+    }
+    ok(
+        router,
+        describe_operation,
+        serde_json::json!({ "LocationArn": location_arn }),
+        case,
+    )
+    .await;
+}
+
 /// Assert `task_arn` still reads back and still names `location_arn` as the endpoint it
-/// was created with, after that location was deleted.
+/// was created with.
 ///
-/// A task names its endpoints by ARN and nothing else resolves them, so the delete leaves
-/// the task where it was — holding a reference nothing resolves — rather than editing it.
+/// A task names its endpoints by ARN and nothing else resolves them, so a refused delete
+/// leaves the task exactly where it was rather than editing it.
 async fn assert_task_still_names(
     router: &MultiServiceRouter,
     task_arn: &str,
@@ -598,16 +645,16 @@ async fn poll_task_status(router: &MultiServiceRouter, task_arn: &str, want: &st
     }
 }
 
-/// RULE: `DeleteLocation` removes the location its ARN addresses whatever else this
-/// account holds — a transfer task that still names the location as one of its endpoints
-/// does not hold it back, and the model declares no refusal for a reference. The task is
-/// left naming an ARN nothing resolves.
+/// RULE: a location a transfer task still names as one of its endpoints is the location
+/// that is IN USE — `DeleteLocation` refuses it HTTP 400 `InvalidRequestException`,
+/// `LocationInUse` in both code members, naming the location by its bare id, and removes
+/// nothing. The task is what holds it, so once the task is gone the delete is served.
 ///
 /// The rows differ along what the rule generalises over: which endpoint member of the
-/// task holds the ARN (source and destination are both deleted per row) and which KIND
+/// task holds the ARN (source and destination are both tried per row) and which KIND
 /// of location each endpoint is, so no pairing of kinds is privileged.
 #[tokio::test]
-async fn a_location_a_task_references_is_deleted_like_any_other() {
+async fn a_location_a_task_references_cannot_be_deleted() {
     let kinds = kinds();
 
     for source_index in 0..kinds.len() {
@@ -640,20 +687,32 @@ async fn a_location_a_task_references_is_deleted_like_any_other() {
         let destination = string(&created, "LocationArn", &case);
         let task = create_task(&router, &source, &destination, "referenced", &case).await;
 
-        // Both endpoints go while the task still references them, and each delete leaves
-        // the task reading back with the ARN it was created with.
+        // Neither endpoint goes while the task still references it, and the refused
+        // delete leaves both the location and the task exactly as they were.
         for (endpoint, arn, kind) in [
             ("source", &source, source_kind),
             ("destination", &destination, destination_kind),
         ] {
             let case = format!("{case}, deleting the {endpoint}");
-            assert_deleted(&router, arn, kind.describe_operation, &case).await;
+            assert_in_use(&router, arn, kind.describe_operation, &case).await;
             assert_task_still_names(&router, &task, arn, &case).await;
         }
 
-        // A second delete of either ARN finds nothing: the first one removed the location.
-        for (endpoint, arn) in [("source", &source), ("destination", &destination)] {
-            let case = format!("{case}, deleting the {endpoint} twice");
+        // The task is the only thing that held them: once it is gone both deletes are
+        // served, and a second delete of either ARN then finds nothing.
+        ok(
+            &router,
+            "DeleteTask",
+            serde_json::json!({ "TaskArn": task }),
+            &case,
+        )
+        .await;
+        for (endpoint, arn, kind) in [
+            ("source", &source, source_kind),
+            ("destination", &destination, destination_kind),
+        ] {
+            let case = format!("{case}, deleting the {endpoint} after the task");
+            assert_deleted(&router, arn, kind.describe_operation, &case).await;
             let gone = refused(
                 &router,
                 "DeleteLocation",
@@ -663,23 +722,14 @@ async fn a_location_a_task_references_is_deleted_like_any_other() {
             .await;
             assert_location_not_found(&gone, arn, &case);
         }
-
-        // And the task the deletes left behind is still this account's to remove.
-        ok(
-            &router,
-            "DeleteTask",
-            serde_json::json!({ "TaskArn": task }),
-            &case,
-        )
-        .await;
     }
 }
 
 /// RULE (the same one, over the COUNT of references): how many tasks name a location is
-/// no part of whether it can be deleted, so a location two tasks share goes at the first
-/// delete, with both tasks still held.
+/// no part of whether it is in use, so a location two tasks share is refused while EITHER
+/// of them still holds it and goes only once both are gone.
 #[tokio::test]
-async fn a_location_two_tasks_share_is_deleted_with_both_tasks_held() {
+async fn a_location_two_tasks_share_stays_until_both_tasks_go() {
     let router = service();
     let case = "one location shared by two tasks";
     let kinds = kinds();
@@ -699,13 +749,31 @@ async fn a_location_two_tasks_share_is_deleted_with_both_tasks_held() {
     let first = create_task(&router, &arns[0], &arns[1], "shared-first", case).await;
     let second = create_task(&router, &arns[1], &arns[2], "shared-second", case).await;
 
-    assert_deleted(&router, &arns[1], kinds[1].describe_operation, case).await;
+    assert_in_use(&router, &arns[1], kinds[1].describe_operation, case).await;
     for task in [&first, &second] {
         assert_task_still_names(&router, task, &arns[1], case).await;
     }
 
-    // That delete is what removed the location: a second one finds nothing, and the two
-    // locations the tasks also reference are deletable as well.
+    // One of the two holders going is not enough: the other still names the location.
+    ok(
+        &router,
+        "DeleteTask",
+        serde_json::json!({ "TaskArn": first }),
+        case,
+    )
+    .await;
+    assert_in_use(&router, &arns[1], kinds[1].describe_operation, case).await;
+
+    // With both holders gone the shared location is deletable, and so are the two
+    // locations the tasks also referenced.
+    ok(
+        &router,
+        "DeleteTask",
+        serde_json::json!({ "TaskArn": second }),
+        case,
+    )
+    .await;
+    assert_deleted(&router, &arns[1], kinds[1].describe_operation, case).await;
     let second_delete = refused(
         &router,
         "DeleteLocation",
@@ -717,24 +785,13 @@ async fn a_location_two_tasks_share_is_deleted_with_both_tasks_held() {
     for (index, arn) in [(0usize, &arns[0]), (2usize, &arns[2])] {
         assert_deleted(&router, arn, kinds[index].describe_operation, case).await;
     }
-
-    // Deleting the tasks afterwards is served too: neither depends on its endpoints.
-    for task in [&first, &second] {
-        ok(
-            &router,
-            "DeleteTask",
-            serde_json::json!({ "TaskArn": task }),
-            case,
-        )
-        .await;
-    }
 }
 
 /// RULE (the same one, over the task's lifecycle status): a task references its two
-/// locations from the moment it is created, and that reference never holds a delete back,
+/// locations from the moment it is created, and that reference holds the delete back
 /// whichever status the task has reached.
 #[tokio::test]
-async fn a_referenced_location_is_deleted_whatever_status_the_task_has() {
+async fn a_referenced_location_is_refused_whatever_status_the_task_has() {
     let kinds = kinds();
 
     // (case, whether the referencing task is polled to the status it settles in first)
@@ -773,7 +830,7 @@ async fn a_referenced_location_is_deleted_whatever_status_the_task_has() {
             poll_task_status(&router, &task, "AVAILABLE", case).await;
         }
 
-        assert_deleted(&router, &source, kinds[0].describe_operation, case).await;
+        assert_in_use(&router, &source, kinds[0].describe_operation, case).await;
         assert_task_still_names(&router, &task, &source, case).await;
     }
 }
@@ -798,17 +855,17 @@ struct ReferencedCase {
     holders: usize,
 }
 
-/// RULE (the same one, over every shape a reference can take): a location is removed by
-/// the one ARN that addresses it, so neither the kind of location, nor which endpoint
-/// member of a task holds it, nor how many tasks hold it changes the answer — the delete
-/// is served and every holding task is left naming an ARN that resolves to nothing.
+/// RULE (the same one, over every shape a reference can take): a location is in use while
+/// any task names it, so neither the kind of location, nor which endpoint member of a task
+/// holds it, nor how many tasks hold it changes the answer — the delete is refused and
+/// every holding task is left naming the location it was created with.
 ///
 /// The rows differ along everything the rule generalises over and the answer therefore
 /// must NOT vary with: the kind of location being deleted, which endpoint member of a
 /// task holds it, and how many tasks hold it (one, two, three, from either member or
 /// both). Every row holds its own freshly minted location.
 #[tokio::test]
-async fn a_referenced_location_is_deleted_however_its_reference_is_shaped() {
+async fn a_referenced_location_is_refused_however_its_reference_is_shaped() {
     let router = service();
     let kinds = kinds();
 
@@ -886,9 +943,21 @@ async fn a_referenced_location_is_deleted_however_its_reference_is_shaped() {
             );
         }
 
-        assert_deleted(&router, &held, kind.describe_operation, case).await;
+        assert_in_use(&router, &held, kind.describe_operation, case).await;
         for holder in &holders {
             assert_task_still_names(&router, holder, &held, case).await;
         }
+
+        // Every holder going is what releases it: the delete is then served.
+        for holder in &holders {
+            ok(
+                &router,
+                "DeleteTask",
+                serde_json::json!({ "TaskArn": holder }),
+                case,
+            )
+            .await;
+        }
+        assert_deleted(&router, &held, kind.describe_operation, case).await;
     }
 }

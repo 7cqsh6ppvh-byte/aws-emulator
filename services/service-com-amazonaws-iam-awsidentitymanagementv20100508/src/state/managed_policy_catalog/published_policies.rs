@@ -299,6 +299,76 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The AWS Deadline Cloud family AWS publishes at the account ROOT: the grant a render
+    // FLEET's worker role carries, the one its worker HOST carries, and the four
+    // user-access grants (farms, fleets, jobs, queues). A client provisions those identities
+    // before it creates a farm, a fleet or a queue, so an account that cannot resolve these
+    // ARNs cannot build the identities the service needs at all — and the policy a response
+    // of that service names must be one a reader of this account can describe.
+    //
+    // Path and friendly names are AWS's, taken from the AWS Managed Policy Reference; this
+    // project has not read their published ids, version numbers, instants or documents, so
+    // those fields stand for the FORM AWS publishes them in and each entry carries no text.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSDeadlineCloud-FleetWorker",
+        policy_id: "ANPAZ4KQW7MJTPLNHRVD5",
+        default_version_id: "v2",
+        published: "2024-04-02T17:36:42Z",
+        revised: "2024-11-19T18:22:07Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSDeadlineCloud-UserAccessFarms",
+        policy_id: "ANPAJ5MWQZ2KTVPNHLRD8",
+        default_version_id: "v3",
+        published: "2024-04-02T17:37:05Z",
+        revised: "2025-01-14T19:03:48Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSDeadlineCloud-UserAccessFleets",
+        policy_id: "ANPAW6QZJMT4KVPNHLRD2",
+        default_version_id: "v3",
+        published: "2024-04-02T17:37:18Z",
+        revised: "2025-01-14T19:04:11Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSDeadlineCloud-UserAccessJobs",
+        policy_id: "ANPAK9TJQZM5WVPNHLRD3",
+        default_version_id: "v3",
+        published: "2024-04-02T17:37:31Z",
+        revised: "2025-01-14T19:04:33Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSDeadlineCloud-UserAccessQueues",
+        policy_id: "ANPAM3ZQJWT8KVPNHLRD6",
+        default_version_id: "v3",
+        published: "2024-04-02T17:37:44Z",
+        revised: "2025-01-14T19:04:56Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSDeadlineCloud-WorkerHost",
+        policy_id: "ANPAT7WQZJM2KVPNHLRD9",
+        default_version_id: "v1",
+        published: "2024-04-02T17:36:55Z",
+        revised: "2024-04-02T17:36:55Z",
+        is_attachable: true,
+        document: None,
+    },
     // The policy AWS publishes to take every permission away: one statement, `Deny` on
     // every action and every resource. It is the only grant a principal can carry whose
     // whole point is that the principal may do NOTHING, so the document has to be held

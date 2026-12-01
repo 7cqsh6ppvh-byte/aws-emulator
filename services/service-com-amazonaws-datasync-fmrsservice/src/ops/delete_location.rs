@@ -3,9 +3,9 @@
 //! @op DeleteLocation
 //!
 //! Removes the transfer location a `CreateLocation*` stored in [`crate::state`], so no
-//! later read of its ARN resolves it again. The only refusal is an ARN this account holds
-//! no location under; a task that still names the location as an endpoint does not hold
-//! it back.
+//! later read of its ARN resolves it again. Two refusals: an ARN this account holds no
+//! location under, and an ARN naming a location a transfer task still references as its
+//! source or its destination, which is the location that is IN USE.
 //!
 //! ## Shape of an operation
 //!
@@ -147,14 +147,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         store.advance_clock(crate::state::clock_now(&*self.engine));
-        // ONE refusal, worded and classified in `crate::state` so every operation that
-        // resolves a `LocationArn` reports it the same way: the service holds a location
-        // only because a create stored it, so an ARN that resolves to nothing is refused
-        // and nothing is removed. A location another resource still REFERENCES goes like
-        // any other — a task names its endpoints by ARN alone and the model declares no
-        // refusal for a reference, so the task is left unable to run rather than keeping
-        // the location alive. A location of any kind is removed by the one ARN that
-        // addresses it, so no kind is named here.
+        // The refusals are worded and classified in `crate::state` so every operation
+        // that resolves a `LocationArn` reports them the same way: the service holds a
+        // location only because a create stored it, so an ARN that resolves to nothing is
+        // refused and nothing is removed, and a location a transfer task still names as
+        // its source or its destination is the location that is IN USE — the task keeps
+        // both endpoints for as long as it exists, so the caller deletes the task first.
+        // A location of any kind is removed by the one ARN that addresses it, so no kind
+        // is named here.
         store
             .remove_location(&input.location_arn)
             .map_err(|refusal| {

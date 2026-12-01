@@ -6,12 +6,13 @@
 //!
 //! The rules under test:
 //!
-//! 1. ONE RESPONSE CARRIES THE SELECTED VERSIONS IN ASCENDING `versionNumber` ORDER, whatever
-//!    order the request named them in, however many versions the template holds, and
-//!    whichever way the page was cut: the token resumes the same order, so walking the pages
-//!    reports every version once, oldest first. A client that reads
-//!    `launchTemplateVersionSet` positionally therefore resolves the same version the real
-//!    service puts there;
+//! 1. ONE RESPONSE CARRIES THE SELECTED VERSIONS IN DESCENDING `versionNumber` ORDER — the
+//!    NEWEST version first — whatever order the request named them in, however many versions
+//!    the template holds, and whichever way the page was cut: the token resumes the same
+//!    order, so walking the pages reports every version once, newest first. A client that
+//!    reads `launchTemplateVersionSet` positionally therefore resolves the same version the
+//!    real service puts there (the recorded answers of this operation report a two-version
+//!    template as `versionNumber` 2 and then 1);
 //! 2. `defaultVersion` is true for EXACTLY the version the template's `DefaultVersionNumber`
 //!    names — "indicates whether the version is the default version"
 //!    (`LaunchTemplateVersion$DefaultVersion`) — wherever that version sits in the reported
@@ -181,15 +182,15 @@ struct OrderRow {
     expected: Vec<i64>,
 }
 
-/// RULES 1 and 2: one response carries the selected versions in ascending `versionNumber`
-/// order, and the `defaultVersion` flag sits on the template's own default version wherever
-/// that is.
+/// RULES 1 and 2: one response carries the selected versions in descending `versionNumber`
+/// order — the newest first — and the `defaultVersion` flag sits on the template's own
+/// default version wherever that is.
 ///
 /// The rows differ along how many versions the template holds, where its default sits, and how
-/// the request selects the versions it asks for — including numbers named newest first, which
+/// the request selects the versions it asks for — including numbers named oldest first, which
 /// is the order a client could mistake for the reported one.
 #[tokio::test]
-async fn one_response_carries_the_versions_in_ascending_version_number_order() {
+async fn one_response_carries_the_versions_in_descending_version_number_order() {
     let (router, _engine) = super::ec2_query::emulator();
     // `Versions` reaches the wire under its xmlName, `LaunchTemplateVersion.N`.
     let versions = |values: &[&str]| indexed("LaunchTemplateVersion", values);
@@ -207,49 +208,49 @@ async fn one_response_carries_the_versions_in_ascending_version_number_order() {
             held: 2,
             default_version: 1,
             selection: Vec::new(),
-            expected: vec![1, 2],
+            expected: vec![2, 1],
         },
         OrderRow {
-            case: "two versions held, the numbers named newest first",
+            case: "two versions held, the numbers named oldest first",
             held: 2,
             default_version: 2,
-            selection: versions(&["2", "1"]),
-            expected: vec![1, 2],
+            selection: versions(&["1", "2"]),
+            expected: vec![2, 1],
         },
         OrderRow {
             case: "three versions held, the default on the middle one",
             held: 3,
             default_version: 2,
             selection: Vec::new(),
-            expected: vec![1, 2, 3],
+            expected: vec![3, 2, 1],
         },
         OrderRow {
             case: "five versions held, three numbers named out of order",
             held: 5,
             default_version: 5,
             selection: versions(&["4", "1", "5"]),
-            expected: vec![1, 4, 5],
+            expected: vec![5, 4, 1],
         },
         OrderRow {
             case: "five versions held, both aliases at once",
             held: 5,
             default_version: 3,
             selection: versions(&["$Latest", "$Default"]),
-            expected: vec![3, 5],
+            expected: vec![5, 3],
         },
         OrderRow {
             case: "five versions held, bounded below",
             held: 5,
             default_version: 4,
             selection: vec![p("MinVersion", "2")],
-            expected: vec![3, 4, 5],
+            expected: vec![5, 4, 3],
         },
         OrderRow {
             case: "five versions held, bounded above",
             held: 5,
             default_version: 1,
             selection: vec![p("MaxVersion", "3")],
-            expected: vec![1, 2, 3],
+            expected: vec![3, 2, 1],
         },
     ];
 
@@ -307,12 +308,12 @@ async fn one_response_carries_the_versions_in_ascending_version_number_order() {
 }
 
 /// RULE 1 across a PAGE BOUNDARY: a page carries at most `MaxResults` versions and its token
-/// resumes the same ascending order, so a walk reports every version once, oldest first.
+/// resumes the same descending order, so a walk reports every version once, newest first.
 ///
 /// The rows are the page sizes that cut a five-version template at every position, including
 /// one page size past the versions held.
 #[tokio::test]
-async fn a_page_and_its_token_follow_the_same_ascending_order() {
+async fn a_page_and_its_token_follow_the_same_descending_order() {
     let (router, _engine) = super::ec2_query::emulator();
     let case = "five versions held, the default on the middle one";
     let launch_template_id =
@@ -347,10 +348,10 @@ async fn a_page_and_its_token_follow_the_same_ascending_order() {
             }
         }
         let expected: Vec<ReportedVersion> =
-            (1..=5).map(|number| (number, number == 3)).collect();
+            (1..=5).rev().map(|number| (number, number == 3)).collect();
         assert_eq!(
             walked, expected,
-            "case {case:?}: walking the pages must report every version once, oldest first, \
+            "case {case:?}: walking the pages must report every version once, newest first, \
              got {walked:?}"
         );
     }
@@ -500,7 +501,7 @@ fn reported_interface(
     (members, groups)
 }
 
-/// RULES 1 and 3: every version of one template is reported in ascending `versionNumber`
+/// RULES 1 and 3: every version of one template is reported in descending `versionNumber`
 /// order, each echoing the network-interface members THAT version was stored with — the
 /// security groups it was given and its public-IP association among them.
 ///
@@ -550,16 +551,18 @@ async fn each_reported_version_echoes_the_network_interface_it_was_stored_with()
     for (index, row) in INTERFACE_ROWS.iter().enumerate() {
         let case = row.case;
         let number = i64::try_from(index).unwrap_or_default() + 1;
-        let item = items[index];
-        // RULE 1: position `index` is version `index + 1`, so the interface asserted below is
-        // the one THAT version was created with.
+        // RULE 1: the newest version is reported first, so version `index + 1` sits at the
+        // position that many places from the END of the set — and the interface asserted
+        // below is the one THAT version was created with.
+        let item = items[INTERFACE_ROWS.len() - 1 - index];
         let reported_number = child_text(item, "versionNumber")
             .and_then(|number| number.parse::<i64>().ok());
         assert_eq!(
             reported_number,
             Some(number),
-            "case {case:?}: expected version {number} at position {index} of the version set, \
-             got {reported_number:?} in body {body}"
+            "case {case:?}: expected version {number} at position {} of the version set, \
+             got {reported_number:?} in body {body}",
+            INTERFACE_ROWS.len() - 1 - index
         );
 
         let (members, groups) = reported_interface(case, item);

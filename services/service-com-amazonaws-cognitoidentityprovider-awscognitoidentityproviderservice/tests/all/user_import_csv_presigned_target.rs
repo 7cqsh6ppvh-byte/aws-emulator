@@ -585,9 +585,20 @@ async fn only_a_write_presenting_the_published_signature_reaches_the_job() {
     let tampered = query
         .split('&')
         .map(|field| match field.strip_prefix("X-Amz-Signature=") {
-            // One hexadecimal digit of the signature changed, which is a signature of
-            // nothing: the rest of the address is the one that was handed out.
-            Some(value) => format!("X-Amz-Signature=0{}", &value[1..]),
+            // One hexadecimal digit of the signature changed — to a DIFFERENT digit than
+            // the published signature carries there, whichever digit that is, so what the
+            // write presents is a signature of nothing rather than the one that was handed
+            // out: writing `0` over a digit that is already `0` would leave the address
+            // exactly as it was minted, and the emulator would be right to honour it.
+            Some(value) => {
+                let first = value.chars().next();
+                let altered = match first {
+                    Some('0') => format!("1{}", &value[1..]),
+                    Some(_) => format!("0{}", &value[1..]),
+                    None => "0".to_string(),
+                };
+                format!("X-Amz-Signature={altered}")
+            }
             None => field.to_string(),
         })
         .collect::<Vec<String>>()

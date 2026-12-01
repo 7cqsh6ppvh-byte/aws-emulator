@@ -1332,18 +1332,39 @@ impl ComAmazonawsDatasyncFmrsserviceState {
 
     /// Remove the location stored under `arn`, as `DeleteLocation` does.
     ///
-    /// Exactly ONE refusal: an ARN naming no location this account holds. The service
-    /// holds a location only because a create stored it, so a delete of an ARN that
-    /// resolves to nothing is a client error and removes nothing.
+    /// TWO refusals, each of them a property of the account's state rather than of the
+    /// request:
     ///
-    /// A location another resource still REFERENCES is removed like any other: a task
-    /// names its endpoints by ARN alone, and the model declares no refusal for a
-    /// reference, so the delete goes through and the task that pointed at the location is
-    /// left unable to run rather than keeping the location alive.
+    /// * an ARN naming no location this account holds — the service holds a location only
+    ///   because a create stored it, so a delete of an ARN that resolves to nothing is a
+    ///   client error and removes nothing;
+    /// * an ARN naming a location a transfer task still references as its source or its
+    ///   destination ([`LocationRefusal::in_use`]) — a task keeps both of its endpoints
+    ///   for as long as it exists, so the location it names cannot be taken out from
+    ///   under it, and the caller deletes the task first.
+    ///
+    /// A delete that is refused removes nothing: the location is still there for the next
+    /// read of its ARN.
     pub fn remove_location(&mut self, arn: &str) -> Result<Location, LocationRefusal> {
+        if !self.locations.contains_key(arn) {
+            return Err(LocationRefusal::not_found(arn));
+        }
+        if self.location_is_referenced(arn) {
+            return Err(LocationRefusal::in_use(arn));
+        }
         self.locations
             .remove(arn)
             .ok_or_else(|| LocationRefusal::not_found(arn))
+    }
+
+    /// Whether any transfer task this account holds names `arn` as one of its endpoints.
+    ///
+    /// A task names its source and its destination by ARN alone, so this is the whole of
+    /// what makes a location one another resource DEPENDS on.
+    pub fn location_is_referenced(&self, arn: &str) -> bool {
+        self.tasks.values().any(|task| {
+            task.source_location_arn == arn || task.destination_location_arn == arn
+        })
     }
 
     /// Tasks in creation order — the order `ListTasks` pages over.
@@ -1513,6 +1534,16 @@ pub fn resolved_qop_configuration(requested: Option<&QopConfiguration>) -> QopCo
 /// it there.
 pub const LOCATION_NOT_FOUND_CODE: &str = "LocationNotFound";
 
+/// The class discriminator DataSync reports for a delete of a location a transfer task
+/// still names as one of its endpoints.
+///
+/// A task copies one location onto another and keeps both endpoints for as long as it
+/// exists, so the location is a resource another resource DEPENDS on rather than a bad
+/// parameter value: the refusal names that dependency, and a caller branching on "something
+/// still uses this location" reads the discriminator in both code members like every other
+/// refusal class of this service.
+pub const LOCATION_IN_USE_CODE: &str = "LocationInUse";
+
 /// The class discriminator DataSync reports for a request whose parameters it will not
 /// accept — a member outside the values the operation takes, or a dependency between
 /// members that the shapes alone cannot state.
@@ -1636,6 +1667,21 @@ impl LocationRefusal {
         Self {
             message: format!("Location {location_arn} is not found."),
             error_code: Some(LOCATION_NOT_FOUND_CODE.to_string()),
+        }
+    }
+
+    /// The refusal a delete of a location a transfer task still names as an endpoint
+    /// earns.
+    ///
+    /// The location is identified by its bare resource id ([`resource_id`]), as the task
+    /// surface identifies a location it references ([`referenced_location_not_found`]):
+    /// what the sentence states is the DEPENDENCY another resource has on this location,
+    /// which is a fact of the location rather than of the ARN the request happened to
+    /// address it by.
+    pub fn in_use(location_arn: &str) -> Self {
+        Self {
+            message: format!("Location {} is in use.", resource_id(location_arn)),
+            error_code: Some(LOCATION_IN_USE_CODE.to_string()),
         }
     }
 
