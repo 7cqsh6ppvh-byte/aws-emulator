@@ -61,13 +61,13 @@ const REGION: &str = "us-east-1";
 
 /// Every value of `AppInstanceUserEndpointType`
 /// (`smithy_query(query="shape",shape="AppInstanceUserEndpointType")`).
-const ENDPOINT_TYPES: [&str; 3] = ["APNS", "APNS_SANDBOX", "GCM"];
+pub(crate) const ENDPOINT_TYPES: [&str; 3] = ["APNS", "APNS_SANDBOX", "GCM"];
 
 /// The SigV4 signing name every Chime SDK service shares (`chime`).
 const CHIME: &str = "chime";
 
 /// Pinpoint's own signing name (`sigv4Name` `mobiletargeting`).
-const MOBILETARGETING: &str = "mobiletargeting";
+pub(crate) const MOBILETARGETING: &str = "mobiletargeting";
 
 /// The endpoint Chime SDK Identity publishes, which is what makes it the claimant of a
 /// request signed for the shared `chime` name.
@@ -82,7 +82,7 @@ fn pinpoint_host() -> String {
 
 /// Chime SDK Identity and Amazon Pinpoint, mounted on ONE engine exactly as `build_router`
 /// mounts them, so the applications Pinpoint holds are the ones Chime's register resolves.
-fn router() -> MultiServiceRouter {
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -101,17 +101,17 @@ fn authorization(signing_name: &str) -> String {
 }
 
 /// One answer: its HTTP status and its body as JSON (`Value::Null` when it carries none).
-struct Reply {
-    status: u16,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
     /// The `x-amzn-errortype` header, verbatim, when the answer carried one.
-    error_type: Option<String>,
-    body: Value,
+    pub(crate) error_type: Option<String>,
+    pub(crate) body: Value,
 }
 
 impl Reply {
     /// The error code a restJson1 failure names, from the header a REST client resolves the
     /// shape from, else the body's own discriminator.
-    fn error_code(&self) -> String {
+    pub(crate) fn error_code(&self) -> String {
         if let Some(named) = &self.error_type {
             return named.split(':').next().unwrap_or(named).to_string();
         }
@@ -124,7 +124,7 @@ impl Reply {
 
     /// The error envelope's `Message`, or `""` when there is none. This family states its
     /// refusal text under `Message`.
-    fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         self.body
             .get("Message")
             .and_then(Value::as_str)
@@ -132,7 +132,7 @@ impl Reply {
     }
 
     /// The string at `member`, or `""`.
-    fn string(&self, member: &str) -> &str {
+    pub(crate) fn string(&self, member: &str) -> &str {
         self.body
             .get(member)
             .and_then(Value::as_str)
@@ -146,7 +146,7 @@ impl Reply {
 /// Chime SDK services share the `chime` signing name, so Chime SDK Identity claims a request
 /// by the endpoint it addresses ([`identity_host`]) and Pinpoint by the prefix it publishes
 /// ([`pinpoint_host`]).
-async fn call(
+pub(crate) async fn call(
     router: &MultiServiceRouter,
     signing_name: &str,
     method: &str,
@@ -207,7 +207,7 @@ fn uri_encode(value: &str) -> String {
 
 /// Create a Pinpoint application through Pinpoint's own `CreateApp` (`POST /v1/apps`) and
 /// answer the id it minted.
-async fn create_application(router: &MultiServiceRouter, name: &str) -> String {
+pub(crate) async fn create_application(router: &MultiServiceRouter, name: &str) -> String {
     let created = call(
         router,
         MOBILETARGETING,
@@ -230,10 +230,29 @@ async fn create_application(router: &MultiServiceRouter, name: &str) -> String {
     id
 }
 
+/// Delete a Pinpoint application through Pinpoint's own `DeleteApp`
+/// (`DELETE /v1/apps/{ApplicationId}`), so its id is a real application's that no longer
+/// resolves.
+pub(crate) async fn delete_application(router: &MultiServiceRouter, application_id: &str) {
+    let deleted = call(
+        router,
+        MOBILETARGETING,
+        "DELETE",
+        &format!("/v1/apps/{application_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        deleted.status, 200,
+        "DeleteApp must answer 200, got {} {:?}",
+        deleted.status, deleted.body
+    );
+}
+
 /// The ARN of the Pinpoint application `application_id`, as Pinpoint writes one:
 /// `mobiletargeting` is the vendor it publishes and an application is `apps/<id>`
 /// (`smithy_query(query="service_info")` on the Pinpoint model).
-fn pinpoint_arn(application_id: &str) -> String {
+pub(crate) fn pinpoint_arn(application_id: &str) -> String {
     format!("arn:aws:mobiletargeting:{REGION}:000000000000:apps/{application_id}")
 }
 
@@ -279,13 +298,13 @@ async fn user_under(router: &MultiServiceRouter, instance: &str, label: &str) ->
 }
 
 /// An `AppInstanceUser` to register endpoints under, answered as its ARN.
-async fn app_instance_user(router: &MultiServiceRouter, label: &str) -> String {
+pub(crate) async fn app_instance_user(router: &MultiServiceRouter, label: &str) -> String {
     let instance = app_instance(router, label).await;
     user_under(router, &instance, label).await
 }
 
 /// `POST /app-instance-users/{AppInstanceUserArn}/endpoints`.
-async fn register(
+pub(crate) async fn register(
     router: &MultiServiceRouter,
     user_arn: &str,
     token: &str,
@@ -307,40 +326,79 @@ async fn register(
     .await
 }
 
-/// The `EndpointId`s `ListAppInstanceUserEndpoints` reports for one user.
-async fn registered_endpoint_ids(router: &MultiServiceRouter, user_arn: &str) -> Vec<String> {
-    let listed = call(
-        router,
-        CHIME,
-        "GET",
-        &format!(
-            "/app-instance-users/{}/endpoints?max-results=50",
-            uri_encode(user_arn)
-        ),
-        None,
-    )
-    .await;
-    assert_eq!(
-        listed.status, 200,
-        "ListAppInstanceUserEndpoints must answer 200, got {} {:?}",
-        listed.status, listed.body
-    );
-    listed
-        .body
-        .get("AppInstanceUserEndpoints")
-        .and_then(Value::as_array)
-        .map(|summaries| {
-            summaries
-                .iter()
-                .filter_map(|summary| summary.get("EndpointId").and_then(Value::as_str))
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+/// The largest page `ListAppInstanceUserEndpoints` may be asked for (`MaxResults` carries
+/// `@range` 1..50), which is smaller than the endpoints one user may hold — so the whole set is
+/// read by following `NextToken`.
+const MAX_PAGE: usize = 50;
+
+/// How many pages are followed before the reader gives up, which only a listing that stops
+/// advancing its `NextToken` reaches: enough for every endpoint a user may hold
+/// (`MAX_APP_INSTANCE_USER_ENDPOINTS`), and bounded so such a listing fails the case instead of
+/// looping.
+const MAX_PAGES: usize = 8;
+
+/// Every `EndpointId` `ListAppInstanceUserEndpoints` reports for one user, read across every
+/// page it offers.
+pub(crate) async fn registered_endpoint_ids(
+    router: &MultiServiceRouter,
+    user_arn: &str,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut next: Option<String> = None;
+    for page_number in 0..MAX_PAGES {
+        let query = match &next {
+            None => format!("?max-results={MAX_PAGE}"),
+            Some(token) => format!("?max-results={MAX_PAGE}&next-token={}", uri_encode(token)),
+        };
+        let listed = call(
+            router,
+            CHIME,
+            "GET",
+            &format!(
+                "/app-instance-users/{}/endpoints{query}",
+                uri_encode(user_arn)
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(
+            listed.status, 200,
+            "ListAppInstanceUserEndpoints must answer 200, got {} {:?}",
+            listed.status, listed.body
+        );
+        if let Some(summaries) = listed
+            .body
+            .get("AppInstanceUserEndpoints")
+            .and_then(Value::as_array)
+        {
+            ids.extend(
+                summaries
+                    .iter()
+                    .filter_map(|summary| summary.get("EndpointId").and_then(Value::as_str))
+                    .map(str::to_string),
+            );
+        }
+        next = listed
+            .body
+            .get("NextToken")
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_string);
+        if next.is_none() {
+            return ids;
+        }
+        assert!(
+            page_number + 1 < MAX_PAGES,
+            "expected the listing of {user_arn} to end within {MAX_PAGES} pages, got another \
+             NextToken after {} endpoint(s)",
+            ids.len()
+        );
+    }
+    ids
 }
 
 /// The `EndpointState` a registered endpoint reports, as `(Status, StatusReason)`.
-async fn endpoint_state(
+pub(crate) async fn endpoint_state(
     router: &MultiServiceRouter,
     user_arn: &str,
     endpoint_id: &str,
@@ -396,19 +454,7 @@ async fn a_register_resolves_its_pinpoint_application_before_it_mints_an_endpoin
     // application's existence rather than the id's form.
     let held = create_application(&router, "held").await;
     let withdrawn = create_application(&router, "withdrawn").await;
-    let deleted = call(
-        &router,
-        MOBILETARGETING,
-        "DELETE",
-        &format!("/v1/apps/{withdrawn}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        deleted.status, 200,
-        "DeleteApp must answer 200, got {} {:?}",
-        deleted.status, deleted.body
-    );
+    delete_application(&router, &withdrawn).await;
 
     // Rows: the application the `ResourceArn` addresses, against the answer the register must
     // give — one Pinpoint holds, one of the form Pinpoint mints that it never created, one it
@@ -595,19 +641,7 @@ async fn a_register_resolves_its_app_instance_user_before_its_pinpoint_applicati
     // One application Pinpoint holds, and one it minted and has since deleted.
     let held = create_application(&router, "order-held").await;
     let withdrawn = create_application(&router, "order-withdrawn").await;
-    let deleted = call(
-        &router,
-        MOBILETARGETING,
-        "DELETE",
-        &format!("/v1/apps/{withdrawn}"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        deleted.status, 200,
-        "DeleteApp must answer 200, got {} {:?}",
-        deleted.status, deleted.body
-    );
+    delete_application(&router, &withdrawn).await;
 
     // A user deleted on its own, under an `AppInstance` that is still alive: an ARN this
     // service held once and holds no live user for now.
