@@ -1284,13 +1284,17 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     ///
     /// Unique and stable for the same reason [`next_user_id`](Self::next_user_id) is: the
     /// counter is bijectively mixed into the value, and the id is minted once and then
-    /// stored with the provider. It carries no entity-type prefix — `privateKeyIdType`
-    /// publishes none — and the member names the value a uuid, so it is the 128 bits of
-    /// [`opaque_uuid`] spelled in the uppercase hex that type's `^[A-Z0-9]+$` leaves,
-    /// 32 characters, inside its len 22..64.
+    /// stored with the provider, so nothing of the request the provider was created from
+    /// enters it. It carries no entity-type prefix — `privateKeyIdType` publishes none — so
+    /// the whole value is [`opaque_id`] over that type's own alphabet, at the width a uuid
+    /// is spelled in ([`SAML_PROVIDER_UUID_CHARACTERS`]).
     pub fn next_saml_provider_uuid(&mut self) -> String {
         self.saml_provider_uuid_seq += 1;
-        opaque_uuid(SAML_PROVIDER_UUID_FAMILY_KEY, self.saml_provider_uuid_seq)
+        opaque_id(
+            SAML_PROVIDER_UUID_FAMILY_KEY,
+            self.saml_provider_uuid_seq,
+            SAML_PROVIDER_UUID_CHARACTERS,
+        )
     }
 
     /// Mint the next uploaded SAML private key's `KeyId`.

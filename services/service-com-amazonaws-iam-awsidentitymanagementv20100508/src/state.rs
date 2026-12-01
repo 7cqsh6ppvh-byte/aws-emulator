@@ -530,12 +530,26 @@ const SAML_KEY_DESCRIPTOR_ANCESTRY: usize = 4;
 /// Guide does for a user, a role or a certificate. So an id of this type is OPAQUE: every
 /// character is base32 ([`BASE32_ALPHABET`], uppercase alphanumerics), none of them spelling
 /// out what minted the value, and the count is the type's minimum length.
+///
+/// The alphabet is the type's own in either id family this type covers: an id whose
+/// characters were narrowed to the sixteen a digest is written in would publish the shape of
+/// a value COMPUTED over the resource's inputs rather than of one the service MINTED, and
+/// telling those two apart is exactly what a client keying off an opaque id does.
 pub const PRIVATE_KEY_ID_CHARACTERS: usize = 22;
+
+/// How many characters a minted `GetSAMLProvider$SAMLProviderUUID` carries.
+///
+/// The member names the provider's identifier a uuid, and a uuid is 32 characters once the
+/// four `-` separators `privateKeyIdType`'s `^[A-Z0-9]+$` admits none of are dropped, which
+/// sits inside that type's len 22..64. Only the WIDTH comes from the uuid spelling: the
+/// characters are drawn from the type's own alphabet, as every id of this type is
+/// ([`PRIVATE_KEY_ID_CHARACTERS`]).
+const SAML_PROVIDER_UUID_CHARACTERS: usize = 32;
 
 /// What the counter behind a minted `SAMLProviderUUID` is keyed with, so the provider uuids
 /// and the private key ids — two id families of one opaque type, each counted from its own
 /// sequence — are drawn from independent mixes and a key id is never a provider uuid
-/// ([`opaque_id`], [`opaque_uuid`]). Keying the counter is what a visible prefix would
+/// ([`opaque_id`]). Keying the counter is what a visible prefix would
 /// otherwise have to do, and it leaves no trace of the family in the value.
 const SAML_PROVIDER_UUID_FAMILY_KEY: u64 = 0x5A4D_4C50_524F_5649;
 
@@ -3958,22 +3972,6 @@ fn unique_id_of_length(prefix: &str, seq: u64, suffix_len: usize) -> String {
 /// counted from their own sequences do not spell one id twice.
 fn opaque_id(family: u64, seq: u64, characters: usize) -> String {
     unique_id_of_length("", seq ^ family, characters)
-}
-
-/// The uuid at position `seq` of the id family keyed by `family`, spelled for an id type
-/// that admits neither separators nor lowercase: 128 bits as 32 uppercase hex characters.
-///
-/// `privateKeyIdType`'s `^[A-Z0-9]+$` admits no `-`, so a member that NAMES its value a uuid
-/// (`GetSAMLProvider$SAMLProviderUUID`) carries the same 128 bits the 8-4-4-4-12 grouping
-/// spells ([`uuid_from_counter`]) without the grouping, and in the one case the pattern
-/// leaves. Unique for the same reason: the high word carries all 64 bits of the counter's
-/// bijective mix, and `family` keys the counter so two id families do not spell one id
-/// twice.
-fn opaque_uuid(family: u64, seq: u64) -> String {
-    let keyed = seq ^ family;
-    let high = splitmix64(keyed);
-    let low = splitmix64(keyed ^ JOB_ID_LOW_WORD_KEY);
-    format!("{high:016X}{low:016X}")
 }
 
 /// SplitMix64's finalizer: a bijection on `u64` that scatters consecutive inputs.
