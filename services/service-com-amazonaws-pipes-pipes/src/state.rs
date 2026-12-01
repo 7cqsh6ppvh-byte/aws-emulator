@@ -918,17 +918,177 @@ fn missing_source_parameters_fields(
         .collect()
 }
 
+/// One `TargetParameters` member that belongs to a target TYPE.
+///
+/// The mirror of [`SourceTypeMember`] for the other half of a pipe: the member that carries
+/// the parameters of ONE kind of target resource, for the kinds that cannot be configured
+/// without it.
+pub struct TargetTypeMember {
+    /// The member, as the model names it.
+    pub member: &'static str,
+    /// The target type it belongs to: the service namespace of the resource ARN such a
+    /// target is named by, as [`::service_common::arn`] reads one.
+    pub target_type: &'static str,
+    /// Whether a target configuration carries this member. The ONE place the member's name
+    /// and the field that holds it are paired, so a rule about the member reads it off the
+    /// table rather than naming the field again.
+    pub carried: fn(&PipeTargetParameters) -> bool,
+}
+
+/// Every `TargetParameters` member whose own shape declares a `@required` member, beside the
+/// kind of target it configures.
+///
+/// Source: the members of `PipeTargetParameters` in
+/// `smithy-model/com-amazonaws-pipes-pipes.json` whose parameters shape declares at least one
+/// `@required` member — `PipeTargetKinesisStreamParameters` (`PartitionKey`),
+/// `PipeTargetEcsTaskParameters` (`TaskDefinitionArn`), `PipeTargetBatchJobParameters`
+/// (`JobDefinition`, `JobName`), `PipeTargetRedshiftDataParameters` (`Database`, `Sqls`) and
+/// `PipeTargetTimestreamParameters` (`TimeValue`, `VersionValue`, `DimensionMappings`) —
+/// paired with the service namespace of the resource ARN such a target carries. No legal
+/// configuration of such a target leaves the member out: the parameters it would have to
+/// carry have no value to default to.
+///
+/// A target whose parameters shape declares no required member at all (an Amazon SQS queue,
+/// an EventBridge event bus, a Lambda function, a Step Functions state machine, a CloudWatch
+/// Logs log stream, a SageMaker pipeline, an API destination) is deliberately absent: such a
+/// target has a legal configuration carrying no parameters whatever. The ONE requirement a
+/// queue target can have is the FIFO one, which is a property of the queue rather than of the
+/// member's shape and is stated with the other cross-member rules
+/// ([`cross_resource_field`]).
+///
+/// The Amazon Redshift Data API target is reached by two kinds of ARN — a provisioned cluster
+/// and a serverless workgroup — and ONE member configures both, so it appears once per type.
+pub const TARGET_TYPE_MEMBERS: &[TargetTypeMember] = &[
+    TargetTypeMember {
+        member: "KinesisStreamParameters",
+        target_type: "kinesis",
+        carried: |parameters| parameters.kinesis_stream_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "EcsTaskParameters",
+        target_type: "ecs",
+        carried: |parameters| parameters.ecs_task_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "BatchJobParameters",
+        target_type: "batch",
+        carried: |parameters| parameters.batch_job_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "RedshiftDataParameters",
+        target_type: "redshift",
+        carried: |parameters| parameters.redshift_data_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "RedshiftDataParameters",
+        target_type: "redshift-serverless",
+        carried: |parameters| parameters.redshift_data_parameters.is_some(),
+    },
+    TargetTypeMember {
+        member: "TimestreamParameters",
+        target_type: "timestream",
+        carried: |parameters| parameters.timestream_parameters.is_some(),
+    },
+];
+
+/// The field a configuration whose `Target` names a kind of resource that cannot be configured
+/// without its own `TargetParameters` member is refused at — `None` when the configuration
+/// carries that member, and when the target's kind needs none.
+///
+/// This is the requirement the SERVICE derives from the resource the `Target` ARN names: the
+/// model makes every member of `PipeTargetParameters` optional, so no boundary constraint can
+/// express it, but the parameters shape of a target kind may itself declare a `@required`
+/// member ([`TARGET_TYPE_MEMBERS`]), and then no legal configuration of such a target leaves
+/// that member out. Reported at the `TargetParameters` member that configures that kind of
+/// target — the parameters the pipe needed and has not got, not the leaf inside them — with
+/// the one sentence that states a target parameter is missing
+/// ([`MISSING_TARGET_PARAMETER_MESSAGE`]).
+fn missing_target_parameters_field(
+    target: &str,
+    target_parameters: Option<&PipeTargetParameters>,
+) -> Option<ValidationExceptionField> {
+    let target_type = ::service_common::arn::vendor(target)?;
+    let entry = TARGET_TYPE_MEMBERS
+        .iter()
+        .find(|entry| entry.target_type == target_type)?;
+    let carried = target_parameters.is_some_and(|parameters| (entry.carried)(parameters));
+    (!carried).then(|| {
+        validation_field(
+            format!("{TARGET_PARAMETERS_MEMBER}.{}", entry.member),
+            MISSING_TARGET_PARAMETER_MESSAGE,
+        )
+    })
+}
+
+/// The field a target parameter written as a JSON PATH into the event that is no such path
+/// is refused at, or `None` when every path-valued parameter the configuration carries is
+/// one.
+///
+/// A target parameter's value is used as configured unless it is written in the dynamic-path
+/// form, in which case it is a path into each event the pipe delivers and is resolved per
+/// record — so whether it IS such a path is a property of the value alone, and it is decided
+/// HERE, before anything is stored, rather than left for a delivery to discover. WHICH
+/// parameters are read that way is the delivery's own reading
+/// ([`data_plane::resolved_parameters`]), so a write judges exactly the values a delivery
+/// resolves; what FORM such a path takes is the model's ([`TARGET_JSON_PATH_PATTERN`]).
+///
+/// The refusal names the LEAF member that carried the value, as the model names it, and the
+/// reason interpolates the submitted path into the fixed sentence
+/// ([`invalid_json_path_reason`]).
+fn invalid_target_path_field(
+    target_parameters: Option<&PipeTargetParameters>,
+) -> Option<ValidationExceptionField> {
+    target_parameters
+        .map(data_plane::resolved_parameters)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(_, value)| {
+            data_plane::written_as_a_dynamic_path(value)
+                && !::service_common::unapplied_patterns::modelled_pattern_admits(
+                    TARGET_JSON_PATH_PATTERN,
+                    value,
+                )
+        })
+        .map(|(member, value)| validation_field(member, invalid_json_path_reason(value)))
+}
+
+/// The FORM a target parameter written as a JSON path into the event takes, as the model
+/// states it: the `@pattern` of `JsonPath` in `smithy-model/com-amazonaws-pipes-pipes.json`,
+/// which is the shape the target parameters the model DOES type as paths target
+/// (`PipeTargetEventBridgeEventBusParameters$Time`,
+/// `PipeTargetCloudWatchLogsParameters$Timestamp`) and the path alternative of
+/// `ArnOrJsonPath` and `SecretManagerArnOrJsonPath`.
+///
+/// The other path-valued target parameters are modelled as plain strings — a partition key or
+/// a message group id is a literal value just as often as a path — so no constraint of their
+/// own states this form, and this is where it is stated for them. Held to the value the one
+/// way every modelled expression in this tree is applied
+/// (`service_common::unapplied_patterns`), so a path accepted at such a member is one the
+/// boundary would have accepted at a member the model types as a path.
+const TARGET_JSON_PATH_PATTERN: &str = r"^\$(\.[\w/_-]+(\[(\d+|\*)\])*)*$";
+
+/// What this service reports for a target parameter written in the dynamic-path form that is
+/// no JSON path: ONE sentence whose fixed text is `Invalid JSON path ` and
+/// ` provided in the service target parameters.`, with the submitted path echoed verbatim
+/// between them — the member it arrived on being reported by the field itself.
+fn invalid_json_path_reason(path: &str) -> String {
+    format!("Invalid JSON path {path} provided in the service target parameters.")
+}
+
 /// The `ValidationException` a pipe configuration is refused with when it breaks a rule
 /// about the RESOURCES the pipe names rather than about the shape of the request, or `None`
 /// when it breaks none.
 ///
 /// These are the rules no modelled constraint can express, because each spans two members:
 /// the `SourceParameters` member a source needs is the one for the kind of resource its
-/// `Source` names ([`missing_source_parameters_fields`]), the batch size the source reads is
-/// bounded by what the TARGET accepts per delivery ([`target_batch_size_cap`]), a FIFO
-/// queue target needs the message group id its sends are ordered by, and a filter pattern
-/// has to be an event pattern ([`filter_criteria_field`]). Checked by both writes that can
-/// configure a pipe, against the configuration the pipe would END UP with, so neither a
+/// `Source` names ([`missing_source_parameters_fields`]), the `TargetParameters` member a
+/// target needs is the one for the kind of resource its `Target` names
+/// ([`missing_target_parameters_field`]), a target parameter written as a path into the event
+/// has to be a path this service resolves ([`invalid_target_path_field`]), the batch size the
+/// source reads is bounded by what the TARGET accepts per delivery ([`target_batch_size_cap`]),
+/// a FIFO queue target needs the message group id its sends are ordered by, and a filter
+/// pattern has to be an event pattern ([`filter_criteria_field`]). Checked by both writes that
+/// can configure a pipe, against the configuration the pipe would END UP with, so neither a
 /// create nor an update can leave a pipe AWS would never have accepted.
 pub fn cross_resource_violation(
     source: &str,
@@ -1029,6 +1189,16 @@ fn cross_resource_field(
             format!("{TARGET_PARAMETERS_MEMBER}.{SQS_QUEUE_PARAMETERS_MEMBER}"),
             MISSING_TARGET_PARAMETER_MESSAGE,
         ));
+    }
+
+    // The TARGET's own parameters: the member a target of this kind cannot be configured
+    // without, and then — for a configuration that does carry its parameters — whether every
+    // value written as a path into the event is one the deliveries can resolve.
+    if let Some(field) = missing_target_parameters_field(target, target_parameters) {
+        return Some(field);
+    }
+    if let Some(field) = invalid_target_path_field(target_parameters) {
+        return Some(field);
     }
 
     None

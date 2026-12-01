@@ -5,7 +5,9 @@
 //! answers from the record it just stored. A name that already exists is refused with
 //! `ConflictException` (409); a configuration the resources the pipe names cannot hold —
 //! a source with no `SourceParameters` for the kind of resource its `Source` names, a
-//! batch size past what the target takes per delivery, a FIFO queue target with no
+//! target with no `TargetParameters` for the kind of resource its `Target` names, a target
+//! parameter written as a JSON path into the event that does not parse, a batch size past
+//! what the target takes per delivery, a FIFO queue target with no
 //! message group id, a filter that is not an event pattern — is refused with the modelled
 //! `ValidationException` (400); a `KmsKeyIdentifier` naming a customer managed key KMS holds
 //! none for is refused with that same `ValidationException` ([`crate::state::kms_key`])

@@ -95,6 +95,31 @@ impl Bus {
     }
 }
 
+/// Every member of `parameters` this stage RESOLVES per event, by the name the model gives it:
+/// what [`super::resolved_parameters`] collects for a bus target, so the write that configures
+/// a pipe judges exactly the values a publication reads.
+pub(super) fn resolved_parameters(
+    parameters: &PipeTargetEventBridgeEventBusParameters,
+) -> Vec<(&'static str, &str)> {
+    let single = [
+        (SOURCE, parameters.source.as_deref()),
+        (DETAIL_TYPE, parameters.detail_type.as_deref()),
+        (TIME, parameters.time.as_deref()),
+    ];
+    single
+        .into_iter()
+        .filter_map(|(member, value)| value.map(|value| (member, value)))
+        .chain(
+            parameters
+                .resources
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .map(|resource| (RESOURCES, resource.as_str())),
+        )
+        .collect()
+}
+
 /// The bus the `Target` ARN `arn` names, carrying the event members `parameters` configure.
 pub(super) fn resolve(
     arn: &str,

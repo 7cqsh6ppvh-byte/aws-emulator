@@ -1,24 +1,35 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! What a pipe is refused with when its TARGET resource requires a target parameter the
-//! configuration does not supply, end to end over the wire.
+//! configuration does not supply, or when a target parameter is written as a JSON path into
+//! the event that is not one, end to end over the wire.
 //!
-//! One rule, and it is about the WORDING of that refusal as much as about which
-//! configurations are refused: a target parameter the target resource requires and the
-//! configuration does not supply is refused with `ValidationException` (400) whose single
-//! entry — in the exception's `ValidationErrorFields` message document and in the modelled
-//! `fieldList` alike — names the `TargetParameters` member that had to carry the
-//! configuration (`TargetParameters.SqsQueueParameters` for an Amazon SQS queue target) and
-//! states that a required target parameter is missing. Neither part is derived from the
-//! request, so a row that changes the queue's name, account or region changes nothing in
-//! the refusal.
+//! Three rules, and each is about the WORDING of the refusal as much as about which
+//! configurations are refused:
 //!
-//! The one such requirement this service has is the message group a FIFO queue orders its
-//! messages by (`PipeTargetSqsQueueParameters.MessageGroupId`, optional in the model
-//! because it is a property of the queue the `Target` names — a `.fifo` queue — that makes
-//! it required), so this is where that rule's whole table lives: both which configurations
-//! it refuses and what the refusal says, over both writes that can configure a pipe.
-//! `tests/all/pipe_configuration_rules.rs` owns the other two cross-resource rules and the
+//! * a target parameter the target RESOURCE requires and the configuration does not supply is
+//!   refused with `ValidationException` (400) whose single entry — in the exception's
+//!   `ValidationErrorFields` message document and in the modelled `fieldList` alike — names
+//!   the `TargetParameters` member that had to carry the configuration
+//!   (`TargetParameters.SqsQueueParameters` for an Amazon SQS queue target) and states that a
+//!   required target parameter is missing. Neither part is derived from the request, so a row
+//!   that changes the queue's name, account or region changes nothing in the refusal. The one
+//!   such requirement that comes from the resource rather than from a shape is the message
+//!   group a FIFO queue orders its messages by
+//!   (`PipeTargetSqsQueueParameters.MessageGroupId`, optional in the model because it is a
+//!   property of the queue the `Target` names — a `.fifo` queue — that makes it required);
+//! * the same refusal states a `TargetParameters` member whose own SHAPE declares a
+//!   `@required` member and that the configuration leaves out altogether — a Kinesis data
+//!   stream target's `KinesisStreamParameters`, an Amazon ECS task's, a Batch job's, a
+//!   Redshift cluster's, a Timestream table's — because no legal configuration of such a
+//!   target omits it;
+//! * a target parameter whose value is written as a JSON path into the event has to take the
+//!   form the model states for a path-valued target parameter, and one that does not is
+//!   refused naming the LEAF member that carried it and echoing the submitted path.
+//!
+//! So this is where those rules' whole table lives: both which configurations they refuse and
+//! what the refusal says, over both writes that can configure a pipe.
+//! `tests/all/pipe_configuration_rules.rs` owns the other cross-resource rules and the
 //! [`assert_refused`] this suite reaches for rather than copying.
 //!
 //! Every assertion goes through `MultiServiceRouter::dispatch` — the one path a
@@ -309,4 +320,395 @@ fn reported_target_parameters(configured: &Value) -> Value {
         return json!({});
     }
     configured.clone()
+}
+
+/// The `TargetParameters` member a target of each kind cannot be configured without, as the
+/// model names it under the request member that holds it. Source: the members of
+/// `PipeTargetParameters` whose own shape declares a `@required` member
+/// (`smithy_query(query="shape",shape="PipeTargetKinesisStreamParameters,PipeTargetEcsTaskParameters,PipeTargetBatchJobParameters,PipeTargetRedshiftDataParameters,PipeTargetTimestreamParameters")`).
+const KINESIS_FIELD: &str = "TargetParameters.KinesisStreamParameters";
+/// See [`KINESIS_FIELD`].
+const ECS_FIELD: &str = "TargetParameters.EcsTaskParameters";
+/// See [`KINESIS_FIELD`].
+const BATCH_FIELD: &str = "TargetParameters.BatchJobParameters";
+/// See [`KINESIS_FIELD`].
+const REDSHIFT_FIELD: &str = "TargetParameters.RedshiftDataParameters";
+/// See [`KINESIS_FIELD`].
+const TIMESTREAM_FIELD: &str = "TargetParameters.TimestreamParameters";
+
+/// One row of the required-member table: a target, the parameters the request carries for it,
+/// and the member the refusal must name — `None` for a configuration the target's kind
+/// admits.
+struct Required {
+    /// Also the pipe's name, so every row is independent.
+    case: &'static str,
+    target: &'static str,
+    /// The `TargetParameters` the request carries, or `Value::Null` for none at all.
+    target_parameters: Value,
+    /// The `TargetParameters` member path the refusal names, or `None` for an accepted row.
+    missing: Option<&'static str>,
+}
+
+/// RULE: a target whose own `TargetParameters` member shape declares a `@required` member has
+/// no legal configuration that omits that member, so a write whose `Target` names such a
+/// resource and whose `TargetParameters` do not carry it is refused with
+/// `ValidationException` (400) — one entry, in the message document and in `fieldList` alike,
+/// naming `TargetParameters.<Member>` and stating that a required target parameter is missing
+/// — and stores no pipe; a target whose parameters shape requires nothing is accepted with no
+/// parameters at all.
+///
+/// The rows differ along what the rule generalises over: the KIND of target resource (a
+/// Kinesis data stream, an Amazon ECS task, a Batch job, a Redshift cluster, a Timestream
+/// table — and, on the accepted side, a Lambda function, an EventBridge event bus and a
+/// CloudWatch Logs log group), the form the configuration takes (absent altogether, present
+/// carrying only another member), and the identity of the resource (name, account, region —
+/// none of which the refusal may echo).
+#[tokio::test]
+async fn a_target_whose_parameters_shape_requires_a_member_is_refused_without_it() {
+    let rows = vec![
+        Required {
+            case: "kinesis-stream-with-no-target-parameters",
+            target: "arn:aws:kinesis:us-west-2:000000000000:stream/results",
+            target_parameters: Value::Null,
+            missing: Some(KINESIS_FIELD),
+        },
+        Required {
+            case: "kinesis-stream-with-only-an-input-template",
+            target: "arn:aws:kinesis:us-west-2:000000000000:stream/results",
+            target_parameters: json!({"InputTemplate": "<$.body>"}),
+            missing: Some(KINESIS_FIELD),
+        },
+        Required {
+            // Another account, another region, another stream name: the refusal states the
+            // same member path and the same sentence, because neither comes from the request.
+            case: "another-accounts-kinesis-stream-in-another-region",
+            target: "arn:aws:kinesis:eu-west-1:111122223333:stream/eu-results",
+            target_parameters: Value::Null,
+            missing: Some(KINESIS_FIELD),
+        },
+        Required {
+            case: "ecs-task-with-no-target-parameters",
+            target: "arn:aws:ecs:us-west-2:000000000000:cluster/orders",
+            target_parameters: Value::Null,
+            missing: Some(ECS_FIELD),
+        },
+        Required {
+            case: "batch-job-with-no-target-parameters",
+            target: "arn:aws:batch:us-west-2:000000000000:job-queue/orders",
+            target_parameters: Value::Null,
+            missing: Some(BATCH_FIELD),
+        },
+        Required {
+            case: "redshift-cluster-with-no-target-parameters",
+            target: "arn:aws:redshift:us-west-2:000000000000:cluster:orders",
+            target_parameters: Value::Null,
+            missing: Some(REDSHIFT_FIELD),
+        },
+        Required {
+            case: "timestream-table-with-no-target-parameters",
+            target: "arn:aws:timestream:us-west-2:000000000000:database/orders/table/events",
+            target_parameters: Value::Null,
+            missing: Some(TIMESTREAM_FIELD),
+        },
+        Required {
+            case: "kinesis-stream-with-a-partition-key",
+            target: "arn:aws:kinesis:us-west-2:000000000000:stream/results",
+            target_parameters: json!({
+                "KinesisStreamParameters": {"PartitionKey": "orders"},
+            }),
+            missing: None,
+        },
+        Required {
+            case: "kinesis-stream-with-a-partition-key-and-a-template",
+            target: "arn:aws:kinesis:us-west-2:000000000000:stream/results",
+            target_parameters: json!({
+                "InputTemplate": "<$.body>",
+                "KinesisStreamParameters": {"PartitionKey": "$.body.tenant"},
+            }),
+            missing: None,
+        },
+        Required {
+            case: "function-target-requires-no-parameters",
+            target: "arn:aws:lambda:us-west-2:000000000000:function:handler",
+            target_parameters: Value::Null,
+            missing: None,
+        },
+        Required {
+            case: "event-bus-target-requires-no-parameters",
+            target: "arn:aws:events:us-west-2:000000000000:event-bus/default",
+            target_parameters: Value::Null,
+            missing: None,
+        },
+        Required {
+            case: "log-group-target-requires-no-parameters",
+            target: "arn:aws:logs:us-west-2:000000000000:log-group:/aws/pipes/demo",
+            target_parameters: Value::Null,
+            missing: None,
+        },
+    ];
+
+    for row in rows {
+        let router = router();
+        let mut extra = json!({});
+        if !row.target_parameters.is_null() {
+            extra["TargetParameters"] = row.target_parameters.clone();
+        }
+        let created = create(&router, row.case, create_body(SOURCE_SQS, row.target, extra)).await;
+
+        let Some(missing) = row.missing else {
+            assert_eq!(
+                created.status, 200,
+                "case {:?}: this configuration must be accepted, got {created:?}",
+                row.case
+            );
+            let described = describe(&router, row.case).await;
+            assert_eq!(
+                described.member("TargetParameters"),
+                &reported_target_parameters(&row.target_parameters),
+                "case {:?}: the accepted pipe must read back its target parameters, \
+                 got {described:?}",
+                row.case
+            );
+            continue;
+        };
+
+        assert_refused(row.case, &created, missing, MISSING_MESSAGE);
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {:?}: a refused CreatePipe must have stored no pipe, got {described:?}",
+            row.case
+        );
+    }
+}
+
+/// One row of the dynamic-path table: the target parameters the request carries and the leaf
+/// member the refusal must name, or `None` for a configuration that is accepted.
+struct Path {
+    /// Also the pipe's name.
+    case: &'static str,
+    target: &'static str,
+    target_parameters: Value,
+    /// The leaf member the refusal names and the path it echoes, or `None` when the write is
+    /// accepted.
+    refused: Option<(&'static str, &'static str)>,
+}
+
+/// The sentence a target parameter written as a JSON path that is not one is refused with:
+/// fixed text around the submitted path, which is the only part taken from the request.
+fn invalid_path_message(path: &str) -> String {
+    format!("Invalid JSON path {path} provided in the service target parameters.")
+}
+
+/// RULE: a target parameter whose value is written as a JSON path into the event (it begins
+/// `$.`) is read as such a path and resolved against every event the pipe delivers, so it has
+/// to take the form the model states for a path-valued target parameter (`JsonPath`'s own
+/// `@pattern`); one that does not is refused with `ValidationException` (400) whose single
+/// entry — message document and `fieldList` alike — names the LEAF member that carried it and
+/// echoes the submitted path in the service's invalid-JSON-path sentence, and no pipe is
+/// stored. A value that is not written as a path at all is a literal value and is stored
+/// verbatim.
+///
+/// The rows differ along what the rule generalises over: WHICH path-valued target parameter
+/// carries it (a stream's `PartitionKey`, a FIFO queue's `MessageGroupId`, an event bus's
+/// `Source`), what makes the text no path (a bracket that never closes beside an empty member
+/// name, a descendant segment, a quoted name selector, a path naming no member at all), and
+/// the forms that ARE paths (a member, a member of a member, an indexed element, a wildcard
+/// element) beside a literal value that merely contains a dollar.
+#[tokio::test]
+async fn a_target_parameter_written_as_a_json_path_that_is_not_one_is_refused() {
+    const STREAM: &str = "arn:aws:kinesis:us-west-2:000000000000:stream/results";
+    const FIFO: &str = "arn:aws:sqs:us-west-2:000000000000:results.fifo";
+    const BUS: &str = "arn:aws:events:us-west-2:000000000000:event-bus/default";
+    let rows = vec![
+        Path {
+            case: "a-partition-key-path-that-does-not-parse",
+            target: STREAM,
+            target_parameters: json!({
+                "KinesisStreamParameters": {"PartitionKey": "$.body.order..id["},
+            }),
+            refused: Some(("PartitionKey", "$.body.order..id[")),
+        },
+        Path {
+            case: "a-partition-key-path-naming-no-member",
+            target: STREAM,
+            target_parameters: json!({"KinesisStreamParameters": {"PartitionKey": "$."}}),
+            refused: Some(("PartitionKey", "$.")),
+        },
+        Path {
+            case: "a-partition-key-path-with-a-quoted-name-selector",
+            target: STREAM,
+            target_parameters: json!({
+                "KinesisStreamParameters": {"PartitionKey": "$.body['tenant']"},
+            }),
+            refused: Some(("PartitionKey", "$.body['tenant']")),
+        },
+        Path {
+            case: "a-message-group-path-with-a-descendant-segment",
+            target: FIFO,
+            target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "$..group"}}),
+            refused: Some(("MessageGroupId", "$..group")),
+        },
+        Path {
+            case: "an-event-bus-source-path-that-does-not-parse",
+            target: BUS,
+            target_parameters: json!({
+                "EventBridgeEventBusParameters": {"Source": "$.body.tenant[", "DetailType": "x"},
+            }),
+            refused: Some(("Source", "$.body.tenant[")),
+        },
+        Path {
+            case: "a-partition-key-path-naming-a-member",
+            target: STREAM,
+            target_parameters: json!({
+                "KinesisStreamParameters": {"PartitionKey": "$.body.order.id"},
+            }),
+            refused: None,
+        },
+        Path {
+            case: "a-partition-key-path-naming-an-indexed-element",
+            target: STREAM,
+            target_parameters: json!({
+                "KinesisStreamParameters": {"PartitionKey": "$.body.items[0].sku"},
+            }),
+            refused: None,
+        },
+        Path {
+            case: "a-partition-key-path-naming-every-element",
+            target: STREAM,
+            target_parameters: json!({
+                "KinesisStreamParameters": {"PartitionKey": "$.body.items[*]"},
+            }),
+            refused: None,
+        },
+        Path {
+            case: "a-literal-partition-key",
+            target: STREAM,
+            target_parameters: json!({
+                "KinesisStreamParameters": {"PartitionKey": "orders-$-2026"},
+            }),
+            refused: None,
+        },
+        Path {
+            case: "a-message-group-path-naming-a-member",
+            target: FIFO,
+            target_parameters: json!({"SqsQueueParameters": {"MessageGroupId": "$.body.group"}}),
+            refused: None,
+        },
+    ];
+
+    for row in rows {
+        let router = router();
+        let created = create(
+            &router,
+            row.case,
+            create_body(
+                SOURCE_SQS,
+                row.target,
+                json!({"TargetParameters": row.target_parameters.clone()}),
+            ),
+        )
+        .await;
+
+        let Some((member, path)) = row.refused else {
+            assert_eq!(
+                created.status, 200,
+                "case {:?}: this configuration must be accepted, got {created:?}",
+                row.case
+            );
+            let described = describe(&router, row.case).await;
+            assert_eq!(
+                described.member("TargetParameters"),
+                &row.target_parameters,
+                "case {:?}: the accepted pipe must read back its target parameters \
+                 verbatim, got {described:?}",
+                row.case
+            );
+            continue;
+        };
+
+        assert_refused(row.case, &created, member, &invalid_path_message(path));
+        let described = describe(&router, row.case).await;
+        assert_eq!(
+            described.status, 404,
+            "case {:?}: a refused CreatePipe must have stored no pipe, got {described:?}",
+            row.case
+        );
+    }
+}
+
+/// RULE: both rules above are checked against what an UPDATE would leave the pipe with, so
+/// each refusal reads identically on that write and a refused update stores nothing.
+///
+/// The rows differ along which rule the update would break (the target's required member, the
+/// form of a path-valued parameter) and along how it would break it (moving the pipe to a
+/// target of another kind, replacing the stored target parameters — the update replaces that
+/// object as a whole).
+#[tokio::test]
+async fn an_update_into_a_target_configuration_the_rules_refuse_is_refused() {
+    const STREAM: &str = "arn:aws:kinesis:us-west-2:000000000000:stream/results";
+    const STANDARD: &str = "arn:aws:sqs:us-west-2:000000000000:results";
+    let key = json!({"KinesisStreamParameters": {"PartitionKey": "orders"}});
+    // (case, the target the pipe is created with, the parameters it is created with, the
+    // update, the field the refusal names, the sentence it states)
+    let rows: Vec<(&str, &str, Value, Value, &str, String)> = vec![
+        (
+            "moved-to-a-stream-target-with-no-partition-key",
+            STANDARD,
+            Value::Null,
+            json!({"RoleArn": ROLE, "Target": STREAM}),
+            KINESIS_FIELD,
+            MISSING_MESSAGE.to_string(),
+        ),
+        (
+            "stream-parameters-replaced-by-ones-without-the-key",
+            STREAM,
+            key.clone(),
+            json!({"RoleArn": ROLE, "TargetParameters": {"InputTemplate": "<$.body>"}}),
+            KINESIS_FIELD,
+            MISSING_MESSAGE.to_string(),
+        ),
+        (
+            "stream-parameters-replaced-by-a-path-that-does-not-parse",
+            STREAM,
+            key.clone(),
+            json!({
+                "RoleArn": ROLE,
+                "TargetParameters": {"KinesisStreamParameters": {"PartitionKey": "$.body..id"}},
+            }),
+            "PartitionKey",
+            invalid_path_message("$.body..id"),
+        ),
+    ];
+
+    for (case, created_target, created_parameters, body, field, message) in rows {
+        let router = router();
+        let mut extra = json!({});
+        if !created_parameters.is_null() {
+            extra["TargetParameters"] = created_parameters.clone();
+        }
+        let created = create(&router, case, create_body(SOURCE_SQS, created_target, extra)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the fixture pipe must be created, got {created:?}"
+        );
+        tokio::time::sleep(PAST_SETTLE).await;
+
+        let refused = update(&router, case, body).await;
+        assert_refused(case, &refused, field, &message);
+
+        let described = describe(&router, case).await;
+        assert_eq!(
+            described.string("Target"),
+            created_target,
+            "case {case:?}: a refused update must leave the stored Target as it was, \
+             got {described:?}"
+        );
+        assert_eq!(
+            described.member("TargetParameters"),
+            &reported_target_parameters(&created_parameters),
+            "case {case:?}: a refused update must leave the stored TargetParameters as they \
+             were, got {described:?}"
+        );
+    }
 }

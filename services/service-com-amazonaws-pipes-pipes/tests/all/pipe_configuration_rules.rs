@@ -90,6 +90,20 @@ pub(crate) fn assert_refused(case: &str, reply: &Reply, name: &str, message: &st
     );
 }
 
+/// The `TargetParameters` a target of this kind cannot be configured without, for the rows
+/// below that are about another rule entirely.
+///
+/// A Kinesis data stream target carries `KinesisStreamParameters.PartitionKey` — the member's
+/// own shape declares it `@required` — so a row whose target is one supplies it and the rule
+/// it IS about (the batch size the target caps) is the only thing the row turns on. The suite
+/// for the requirement itself is `tests/all/pipe_target_parameter_refusal.rs`.
+fn required_target_parameters(target: &str) -> Value {
+    if target == TARGET_KINESIS {
+        return json!({ "KinesisStreamParameters": { "PartitionKey": "results" } });
+    }
+    Value::Null
+}
+
 /// One row of the batch-size table.
 struct Batch {
     case: &'static str,
@@ -269,16 +283,12 @@ async fn a_batch_size_past_what_the_target_takes_is_refused() {
 
     for row in rows {
         let router = router();
-        let created = create(
-            &router,
-            row.case,
-            create_body(
-                row.source,
-                row.target,
-                json!({"SourceParameters": row.source_parameters}),
-            ),
-        )
-        .await;
+        let mut extra = json!({"SourceParameters": row.source_parameters});
+        let target_parameters = required_target_parameters(row.target);
+        if !target_parameters.is_null() {
+            extra["TargetParameters"] = target_parameters;
+        }
+        let created = create(&router, row.case, create_body(row.source, row.target, extra)).await;
 
         let Some(cap) = row.cap else {
             assert_eq!(
