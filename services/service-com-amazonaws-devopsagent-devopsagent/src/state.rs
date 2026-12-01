@@ -94,6 +94,16 @@ pub struct AssetTypeRule {
     pub display_name: &'static str,
     /// The metadata fields an asset of this type must carry.
     pub required_metadata: &'static [&'static str],
+    /// Whether an item of this type is ONE file, so the asset holds exactly the
+    /// file it was created with and no further file can be created in it.
+    ///
+    /// A type whose item is a single document (one named by its title, or by the
+    /// name of the file it carries) holds one file; a type whose item is a set of
+    /// files — a skill, which is an entry point beside the references it reads —
+    /// holds as many as the service stores for one asset. Which of the two a type
+    /// is belongs to the TYPE, which is what the refusal of a further file
+    /// reports ([`asset_type_holds_one_file_message`]).
+    pub holds_one_file: bool,
 }
 
 /// The asset types whose requirements this service enforces, each with the
@@ -112,16 +122,19 @@ pub const ASSET_TYPE_RULES: &[AssetTypeRule] = &[
         asset_type: "skill",
         display_name: "Skill knowledge",
         required_metadata: &["name"],
+        holds_one_file: false,
     },
     AssetTypeRule {
         asset_type: "artifact",
         display_name: "Artifact knowledge",
         required_metadata: &["title"],
+        holds_one_file: true,
     },
     AssetTypeRule {
         asset_type: "attachment",
         display_name: "Attachment knowledge",
         required_metadata: &["filename"],
+        holds_one_file: true,
     },
 ];
 
@@ -130,6 +143,16 @@ pub fn asset_type_rule(asset_type: &str) -> Option<&'static AssetTypeRule> {
     ASSET_TYPE_RULES
         .iter()
         .find(|rule| rule.asset_type == asset_type)
+}
+
+/// Whether an asset of `asset_type` holds exactly one file
+/// ([`AssetTypeRule::holds_one_file`]).
+///
+/// A type this table knows nothing about bounds the files of its assets no
+/// further than the service does, so nothing is refused for a limit this service
+/// cannot know an open `AssetType` value has.
+pub fn asset_type_holds_one_file(asset_type: &str) -> bool {
+    asset_type_rule(asset_type).is_some_and(|rule| rule.holds_one_file)
 }
 
 /// The refusal message for an asset whose metadata omits a field its type requires.
@@ -566,8 +589,8 @@ pub fn not_a_file_of_the_asset_message(path: &str) -> String {
     format!("{path} does not name a file of the asset")
 }
 
-/// The refusal message a file create answers with when the asset's content IS one
-/// file and the asset already holds it.
+/// The refusal message a file create answers with when an asset of a type that
+/// holds one file already holds it.
 ///
 /// How many files an asset holds is a property of its TYPE, so that is what the
 /// refusal reports: the fixed text is "Assets of type '<assetType>' support only

@@ -344,10 +344,17 @@ async fn an_update_mints_a_revision_and_the_previous_one_keeps_its_content() {
         let created =
             create_file(&router, &space, &asset, name, case.wire_path, &case.initial).await;
 
-        // A request that names neither content nor metadata changes nothing, so the
-        // asset stays at the revision it was at; anything else mints the next one.
+        // Creating the row's file minted the asset's second revision, so that is the
+        // revision it is at when the update arrives. A request that names neither
+        // content nor metadata changes nothing and leaves the asset there; anything
+        // else mints the next one.
+        let created_version = 2;
         let changes = case.update.get("content").is_some() || case.update.get("metadata").is_some();
-        let expected_version = if changes { 2 } else { 1 };
+        let expected_version = if changes {
+            created_version + 1
+        } else {
+            created_version
+        };
 
         let uri = asset_file_uri(&space, &asset, case.wire_path);
         let (status, updated) = call(&router, "PATCH", &uri, Some(case.update.clone())).await;
@@ -432,14 +439,20 @@ async fn an_update_mints_a_revision_and_the_previous_one_keeps_its_content() {
             current_by_version["file"]
         );
 
-        let (status, previous) = call(&router, "GET", &format!("{uri}?assetVersion=1"), None).await;
+        let (status, previous) = call(
+            &router,
+            "GET",
+            &format!("{uri}?assetVersion={created_version}"),
+            None,
+        )
+        .await;
         assert_eq!(
             status, 200,
-            "case {name:?}: expected 200 reading revision 1, got {status}: {previous}"
+            "case {name:?}: expected 200 reading revision {created_version}, got {status}: {previous}"
         );
         assert_eq!(
             previous["file"], created,
-            "case {name:?}: revision 1 read back as {:?}, not the content it held ({created:?})",
+            "case {name:?}: revision {created_version} read back as {:?}, not the content it held ({created:?})",
             previous["file"]
         );
 
@@ -500,13 +513,15 @@ async fn each_retained_revision_answers_the_content_it_held() {
     let space = create_space(&router, "revision-history-space").await;
     let asset = create_bundle_asset(&router, &space, "history").await;
     let path = "history.md";
+    // Creating the file mints the asset's second revision, so the content of each
+    // revision names the revision it belongs to from there on.
     create_file(
         &router,
         &space,
         &asset,
         "history",
         path,
-        &json!({"content": {"text": "revision 1"}}),
+        &json!({"content": {"text": "revision 2"}}),
     )
     .await;
 
@@ -515,7 +530,7 @@ async fn each_retained_revision_answers_the_content_it_held() {
     let updates = MAX_ASSET_VERSIONS_RETAINED + 2;
     let uri = asset_file_uri(&space, &asset, path);
     for update in 1..=updates {
-        let version = update + 1;
+        let version = update + 2;
         let (status, body) = call(
             &router,
             "PATCH",
@@ -535,7 +550,7 @@ async fn each_retained_revision_answers_the_content_it_held() {
         );
     }
 
-    let current = updates + 1;
+    let current = updates + 2;
     let oldest_retained = current - MAX_ASSET_VERSIONS_RETAINED;
     for version in 1..=current + 1 {
         let (status, body) = call(&router, "GET", &format!("{uri}?assetVersion={version}"), None).await;
@@ -618,7 +633,7 @@ async fn repeating_a_client_token_reports_the_first_update() {
         );
         assert_eq!(
             asset_version(&router, &space, &asset, case).await,
-            2,
+            3,
             "case {case:?}: the replay minted a further revision"
         );
     }
@@ -637,7 +652,7 @@ async fn repeating_a_client_token_reports_the_first_update() {
     );
     assert_eq!(
         second["file"]["version"],
-        json!(3),
+        json!(4),
         "case \"fresh token\": the update minted revision {:?}",
         second["file"]["version"]
     );
@@ -656,14 +671,14 @@ async fn repeating_a_client_token_reports_the_first_update() {
     );
     assert_eq!(
         asset_version(&router, &space, &asset, "replay after a later update").await,
-        3,
+        4,
         "case \"replay after a later update\": the replay minted a further revision"
     );
 
     // Past what this service retains, the revision the token named is no longer
     // there — the replay then reports the file as it stands, and still applies
     // nothing a second time.
-    let mut version = 3;
+    let mut version = 4;
     for update in 0..=MAX_ASSET_VERSIONS_RETAINED {
         version += 1;
         let (status, body) = call(
@@ -852,7 +867,7 @@ async fn update_asset_file_refuses_what_it_cannot_persist() {
     );
 
     // Nothing above was persisted: the file still holds what it was created with
-    // and the asset is still at the revision it was created at.
+    // and the asset is still at the revision creating that file minted.
     let (status, fetched) = call(&router, "GET", &asset_file_uri(&space, &asset, path), None).await;
     assert_eq!(
         status, 200,
@@ -865,7 +880,7 @@ async fn update_asset_file_refuses_what_it_cannot_persist() {
     );
     assert_eq!(
         asset_version(&router, &space, &asset, "refused updates").await,
-        1,
+        2,
         "a refused update minted a revision"
     );
 }

@@ -208,7 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The record to store, once every rule the asset imposes on a new file of it
         // holds. The asset is read here and written below, so the borrow this needs
         // ends with the block.
-        let record = {
+        let mut record = {
             let asset = store
                 .agent_spaces
                 .get(&input.agent_space_id)
@@ -252,20 +252,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            // An asset whose content IS one file has no room for a second: the file it
-            // was created with is the whole of its content, so no path at all names a
-            // file that can be created in it. An asset whose content is a SET of files
-            // (a bundle, or an import) takes one more, up to what this service stores
-            // for an asset.
+            // An asset whose content IS one file holds exactly that file when the
+            // asset's TYPE is one whose item is a single document: no path then names
+            // a file that can be created in it, and the caller is pointed at the
+            // operation that replaces the stored file. A type whose item is a SET of
+            // files — a skill, an entry point beside the references it reads — takes
+            // further files whichever way its content arrived, as does an asset whose
+            // content arrived as a set, up to what this service stores for an asset.
             //
-            // How many files an asset holds follows from its TYPE, so that is what the
-            // refusal reports, and the caller is pointed at the operation that replaces
-            // the file the asset already holds.
-            if asset.content_is_one_file && !asset.files.is_empty() {
+            // How many files an asset of a type holds belongs to the TYPE, so that is
+            // what the refusal reports.
+            if asset.content_is_one_file
+                && crate::state::asset_type_holds_one_file(&asset.asset_type)
+                && !asset.files.is_empty()
+            {
                 return Err(invalid_path(
                     crate::state::asset_type_holds_one_file_message(&asset.asset_type),
                 ));
             }
+
             if asset.files.len() >= crate::state::MAX_ASSET_FILES {
                 return Err(CreateAssetFileErrorModeled::ServiceQuotaExceededException(
                     ServiceQuotaExceededException {
@@ -279,8 +284,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 path: input.path.clone(),
                 body: input.content.clone(),
                 metadata: input.metadata.clone(),
-                // `AssetFile$version` is "the asset version this file belongs to", and
-                // a file created in an asset belongs to the revision the asset is at.
+                // `AssetFile$version` is "the asset version this file belongs to",
+                // and adding a file mints the asset's next revision, which is the
+                // one this file belongs to — filled in below, once the asset has
+                // moved to it.
                 version: asset.version,
                 created_at: now,
                 updated_at: now,
@@ -311,6 +318,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: crate::state::asset_not_found_message(&input.asset_id),
                 })
             })?;
+        // A revision of an asset is a snapshot of its content, so adding a file to it
+        // moves the asset to its next revision and freezes the content the previous one
+        // was read with — the same rule a change to a stored file follows.
+        record.version = asset.begin_next_version(now);
         asset.files.insert(input.path.clone(), record);
         // The asset's content changed, so the asset was updated at this instant, by
         // the identity that changed it.

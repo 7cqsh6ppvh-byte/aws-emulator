@@ -469,8 +469,8 @@ async fn an_earlier_revision_exports_the_content_it_held() {
             files: vec![("doc.md", text.into_bytes())],
         });
     }
-    // A file ADDED to the asset joins the revision the asset is at, so the newest
-    // snapshot holds two files while the earlier ones hold one: the snapshots
+    // A file ADDED to the asset changes its content, so the create mints a further
+    // revision, holding both files where the earlier ones hold one: the snapshots
     // differ in how many files they hold as well as in their content.
     create_file(
         &router,
@@ -481,16 +481,22 @@ async fn an_earlier_revision_exports_the_content_it_held() {
         json!({"text": "extra"}),
     )
     .await;
-    snapshots
-        .last_mut()
-        .expect("at least the asset's first revision")
-        .files
-        .push(("extra.md", b"extra".to_vec()));
+    let (superseded, mut files) = {
+        let latest = snapshots
+            .last()
+            .expect("at least the asset's first revision");
+        (latest.version, latest.files.clone())
+    };
+    files.push(("extra.md", b"extra".to_vec()));
+    snapshots.push(Snapshot {
+        version: superseded + 1,
+        files,
+    });
 
     let current = asset_version(&router, &space, &asset, case).await;
     assert_eq!(
-        current, 4,
-        "case {case:?}: expected the asset at revision 4, got {current}"
+        current, 5,
+        "case {case:?}: expected the asset at revision 5, got {current}"
     );
 
     for snapshot in &snapshots {

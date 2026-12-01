@@ -73,7 +73,7 @@ pub(crate) async fn call(
 }
 
 /// The wire error code (`__type`) of an error response.
-fn error_code(body: &Value) -> String {
+pub(crate) fn error_code(body: &Value) -> String {
     body.get("__type")
         .and_then(Value::as_str)
         .unwrap_or("<no __type>")
@@ -84,7 +84,7 @@ fn error_code(body: &Value) -> String {
 }
 
 /// The `message` of an error response.
-fn error_message(body: &Value) -> String {
+pub(crate) fn error_message(body: &Value) -> String {
     body.get("message")
         .or_else(|| body.get("Message"))
         .and_then(Value::as_str)
@@ -109,7 +109,7 @@ pub(crate) async fn create_space(router: &MultiServiceRouter, name: &str) -> Str
 ///
 /// The metadata member each type is named by comes from this service's own asset
 /// type table (`ASSET_TYPE_RULES` in `src/state.rs`).
-async fn create_asset_of_type(
+pub(crate) async fn create_asset_of_type(
     router: &MultiServiceRouter,
     space: &str,
     case: &str,
@@ -158,7 +158,7 @@ pub(crate) async fn create_asset(
 
 /// A zip archive carrying `entries`, built with the same crate the handler reads
 /// one with.
-fn zip_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
+pub(crate) fn zip_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -627,27 +627,29 @@ async fn a_listing_of_something_that_resolves_to_nothing_is_refused() {
     }
 }
 
-/// RULE: an asset whose content IS one file holds exactly that file, so a create
-/// of another is refused with HTTP 400 `ValidationException` reporting how many
-/// files an asset of its TYPE supports and pointing the caller at the operation
-/// that replaces a stored file — and the refusal changes nothing: the listing
-/// still reports the one file, at the content it was created with.
+/// RULE: how many files an asset holds follows from its asset TYPE — a type whose
+/// item is a single document holds exactly the file its content named, so a create
+/// of another file in it is refused with HTTP 400 `ValidationException` reporting
+/// how many files an asset of that type supports and pointing the caller at the
+/// operation that replaces a stored file, and the refusal changes nothing; a type
+/// whose item is a SET of files takes the created file, which the listing then
+/// reports beside the one the asset was created with.
 #[tokio::test]
-async fn the_refused_second_file_leaves_the_single_file_asset_as_it_was() {
+async fn whether_a_second_file_is_taken_follows_the_asset_type() {
     let router = new_router();
     let space = create_space(&router, "one-file-asset-refusal").await;
 
     // The rows differ along the asset's TYPE — the member of its metadata each
-    // type is named by comes from this service's own asset type table
-    // (`ASSET_TYPE_RULES` in `src/state.rs`), and the quoted type in the refusal
-    // is the asset's own.
-    let cases: Vec<(&str, Value)> = vec![
-        ("artifact", json!({"title": "an artifact"})),
-        ("skill", json!({"name": "a skill"})),
-        ("attachment", json!({"filename": "held.md"})),
+    // type is named by, and whether an item of it is one document or a set of
+    // files, come from this service's own asset type table (`ASSET_TYPE_RULES` in
+    // `src/state.rs`); the quoted type in a refusal is the asset's own.
+    let cases: Vec<(&str, Value, bool)> = vec![
+        ("artifact", json!({"title": "an artifact"}), true),
+        ("skill", json!({"name": "a skill"}), false),
+        ("attachment", json!({"filename": "held.md"}), true),
     ];
 
-    for (asset_type, metadata) in &cases {
+    for (asset_type, metadata, holds_one_file) in &cases {
         let case = format!("an asset of type {asset_type:?}");
         let asset = create_asset_of_type(
             &router,
@@ -659,40 +661,59 @@ async fn the_refused_second_file_leaves_the_single_file_asset_as_it_was() {
         )
         .await;
 
-        let (status, refusal) = call(
+        let (status, answer) = call(
             &router,
             "POST",
             &asset_file_uri(&space, &asset, "second.md"),
             Some(json!({"content": {"text": "second"}})),
         )
         .await;
-        assert_eq!(
-            status, 400,
-            "case {case:?}: expected 400 from CreateAssetFile, got {status}: {refusal}"
-        );
-        assert_eq!(
-            error_code(&refusal),
-            "ValidationException",
-            "case {case:?}: refusal answered {:?}",
-            error_code(&refusal)
-        );
-        assert_eq!(
-            error_message(&refusal),
-            format!(
-                "Assets of type '{asset_type}' support only one file. \
-                 Use UpdateAssetFile to replace the existing file."
-            ),
-            "case {case:?}: refusal message was {:?}",
-            error_message(&refusal)
-        );
 
-        // Nothing of the asset moved: the listing still reports the one file it
-        // was created with, and that file still holds its original content.
+        let expected_paths = if *holds_one_file {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected 400 from CreateAssetFile, got {status}: {answer}"
+            );
+            assert_eq!(
+                error_code(&answer),
+                "ValidationException",
+                "case {case:?}: refusal answered {:?}",
+                error_code(&answer)
+            );
+            assert_eq!(
+                error_message(&answer),
+                format!(
+                    "Assets of type '{asset_type}' support only one file. \
+                     Use UpdateAssetFile to replace the existing file."
+                ),
+                "case {case:?}: refusal message was {:?}",
+                error_message(&answer)
+            );
+            vec!["held.md".to_string()]
+        } else {
+            assert_eq!(
+                status, 201,
+                "case {case:?}: expected 201 from CreateAssetFile, got {status}: {answer}"
+            );
+            // Adding a file changes the asset's content, so the created file belongs
+            // to the revision that create moved the asset to.
+            assert_eq!(
+                answer["file"]["version"],
+                json!(2),
+                "case {case:?}: the created file belongs to revision {:?}",
+                answer["file"]["version"]
+            );
+            vec!["held.md".to_string(), "second.md".to_string()]
+        };
+
+        // What the asset holds afterwards: the one file of a single-document type,
+        // both files of a type whose item is a set of them — and the file the asset
+        // was created with still holds its original content either way.
         let body = list_files(&router, &space, &asset, &case, "").await;
         assert_eq!(
             paths(&case, &body),
-            vec!["held.md".to_string()],
-            "case {case:?}: listing after the refusal reported {:?}",
+            expected_paths,
+            "case {case:?}: listing after the create reported {:?}",
             paths(&case, &body)
         );
         let (status, read) = call(

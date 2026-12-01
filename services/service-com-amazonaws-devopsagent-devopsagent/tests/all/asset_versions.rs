@@ -136,10 +136,17 @@ const BUNDLED: &str = "bundled.md";
 /// A second file every asset gets, so a case can delete one and still hold content.
 const EXTRA: &str = "extra.md";
 
-/// Create an asset whose content arrived as a bundle — so the file plane may add
-/// files to it — and return its id.
+/// Create an asset whose content arrived as a bundle of both files — so a case can
+/// change or delete one and still hold content — and return its id.
+///
+/// Every file comes from the create, so the asset is at its FIRST revision when a
+/// case starts: adding a file is itself a change to the asset's content, which
+/// would mint a revision of its own.
 async fn create_asset(router: &MultiServiceRouter, space: &str, case: &str) -> String {
-    let zip = aws_smithy_types::base64::encode(zip_bundle(&[(BUNDLED, b"bundled")]));
+    let zip = aws_smithy_types::base64::encode(zip_bundle(&[
+        (BUNDLED, b"bundled"),
+        (EXTRA, b"extra"),
+    ]));
     let (status, body) = call(
         router,
         "POST",
@@ -155,23 +162,10 @@ async fn create_asset(router: &MultiServiceRouter, space: &str, case: &str) -> S
         status, 201,
         "case {case:?}: expected 201 from CreateAsset, got {status}: {body}"
     );
-    let asset = body["asset"]["assetId"]
+    body["asset"]["assetId"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no assetId in {body}"))
-        .to_string();
-
-    let (status, created) = call(
-        router,
-        "POST",
-        &asset_file_uri(space, &asset, EXTRA),
-        Some(json!({"content": {"text": "extra"}})),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "case {case:?}: expected 201 from CreateAssetFile, got {status}: {created}"
-    );
-    asset
+        .to_string()
 }
 
 /// The `ListAssetVersions` URI for one asset.

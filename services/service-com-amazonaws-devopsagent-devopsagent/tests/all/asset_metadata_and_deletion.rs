@@ -231,35 +231,41 @@ async fn served_asset_metadata_carries_the_lifecycle_state() {
     }
 }
 
-/// RULE: an asset whose content IS one file holds exactly that file, so creating
-/// another file in it is refused with HTTP 400 `ValidationException` reporting how
-/// many files an asset of that TYPE supports and the operation that replaces the
-/// one it holds.
+/// RULE: how many files an asset holds follows from its asset TYPE — an asset
+/// whose content IS one file holds exactly that file when its type is one whose
+/// item is a single document, so creating another file in it is refused with HTTP
+/// 400 `ValidationException` reporting how many files an asset of that TYPE
+/// supports and the operation that replaces the one it holds, while a type whose
+/// item is a set of files, and a type this service knows no rule for, take the
+/// created file.
 #[tokio::test]
-async fn one_file_asset_refuses_another_file_naming_its_asset_type() {
+async fn whether_another_file_can_be_created_follows_the_asset_type() {
     let router = new_router();
     let space = create_space(&router, "one-file-message-space").await;
 
     // The rows differ along the asset type the refusal is parameterised on —
     // including every type this service enforces a metadata rule for, and one it
     // knows no rule for — and along the path and body of the file the asset holds
-    // and of the one the create names.
-    let described: Vec<(&str, Value)> = vec![
-        ("skill", json!({"name": "a skill"})),
-        ("artifact", json!({"title": "an artifact"})),
-        ("attachment", json!({"filename": "an attachment"})),
-        ("runbook", json!({})),
+    // and of the one the create names. Whether an item of a type is one document
+    // or a set of files comes from this service's own asset type table
+    // (`ASSET_TYPE_RULES` in `src/state.rs`); a type with no entry there holds no
+    // fewer files than the service does.
+    let described: Vec<(&str, Value, bool)> = vec![
+        ("skill", json!({"name": "a skill"}), false),
+        ("artifact", json!({"title": "an artifact"}), true),
+        ("attachment", json!({"filename": "an attachment"}), true),
+        ("runbook", json!({}), false),
     ];
     // Every type this service enforces a metadata rule for is covered above.
     for rule in ASSET_TYPE_RULES {
         assert!(
-            described.iter().any(|(name, _)| *name == rule.asset_type),
+            described.iter().any(|(name, ..)| *name == rule.asset_type),
             "asset type {:?} has a rule but no case",
             rule.asset_type
         );
     }
 
-    for (asset_type, metadata) in &described {
+    for (asset_type, metadata, holds_one_file) in &described {
         for (existing, body) in [
             ("only.md", json!({"text": "only"})),
             ("dir/only.bin", json!({"bytes": "AAECAw=="})),
@@ -285,47 +291,55 @@ async fn one_file_asset_refuses_another_file_naming_its_asset_type() {
                 .to_string();
 
             for added in ["added.md", "dir/added.bin"] {
-                let (status, refused) = call(
+                let (status, answer) = call(
                     &router,
                     "POST",
                     &asset_file_uri(&space, &asset, added),
                     Some(json!({"content": {"text": "added"}})),
                 )
                 .await;
+                if !holds_one_file {
+                    assert_eq!(
+                        status, 201,
+                        "case {asset_type:?} adding {added:?}: expected 201, got {status}: {answer}"
+                    );
+                    continue;
+                }
                 assert_eq!(
                     status, 400,
-                    "case {asset_type:?} adding {added:?}: expected 400, got {status}: {refused}"
+                    "case {asset_type:?} adding {added:?}: expected 400, got {status}: {answer}"
                 );
                 assert_eq!(
-                    error_code(&refused),
+                    error_code(&answer),
                     "ValidationException",
                     "case {asset_type:?} adding {added:?}: refusal answered {:?}",
-                    error_code(&refused)
+                    error_code(&answer)
                 );
                 assert_eq!(
-                    error_message(&refused),
+                    error_message(&answer),
                     format!(
                         "Assets of type '{asset_type}' support only one file. \
                          Use UpdateAssetFile to replace the existing file."
                     ),
                     "case {asset_type:?} adding {added:?}: message was {:?}",
-                    error_message(&refused)
+                    error_message(&answer)
                 );
             }
 
-            // The refusal left the asset as it was: the one file it holds is still
-            // readable and the path the create named holds nothing.
+            // The file the asset was created with is still readable either way, and
+            // the path the create named holds a file only where the create was taken.
             let (status, held) =
                 call(&router, "GET", &asset_file_uri(&space, &asset, existing), None).await;
             assert_eq!(
                 status, 200,
                 "case {asset_type:?}: expected 200 reading {existing:?}, got {status}: {held}"
             );
-            let (status, missing) =
+            let (status, added) =
                 call(&router, "GET", &asset_file_uri(&space, &asset, "added.md"), None).await;
+            let expected_status = if *holds_one_file { 404 } else { 200 };
             assert_eq!(
-                status, 404,
-                "case {asset_type:?}: a refused create persisted a file: {status}: {missing}"
+                status, expected_status,
+                "case {asset_type:?}: reading the added path answered {status}, not {expected_status}: {added}"
             );
         }
     }

@@ -233,7 +233,11 @@ async fn created_file_round_trips_through_get() {
     let space = create_space(&router, "asset-file-space").await;
     let asset = create_bundle_asset(&router, &space, "round trip").await;
 
-    for (case, wire_path, stored_path, input) in &cases {
+    for (row, (case, wire_path, stored_path, input)) in cases.iter().enumerate() {
+        // Adding a file changes the asset's content, so each create mints the next
+        // revision: the asset starts at revision 1 holding the bundle, and the file
+        // this row creates belongs to the revision that create moves it to.
+        let created_version = row + 2;
         let (status, created) = call(
             &router,
             "POST",
@@ -270,10 +274,10 @@ async fn created_file_round_trips_through_get() {
             file["metadata"]
         );
         // `AssetFile$version` is the asset revision the file belongs to, which is
-        // the revision the asset it was created in is at.
+        // the revision creating it moved the asset to.
         assert_eq!(
             file["version"],
-            json!(1),
+            json!(created_version),
             "case {case:?}: file belongs to revision {:?}, not the asset's",
             file["version"]
         );
@@ -301,19 +305,31 @@ async fn created_file_round_trips_through_get() {
             "case {case:?}: two reads of one file disagree: {again:?}"
         );
 
-        // The revision the file belongs to is readable by name; any other version
-        // names no revision of the asset.
-        let (status, by_version) = call(&router, "GET", &format!("{uri}?assetVersion=1"), None).await;
+        // The revision the file belongs to is readable by name; a version past the
+        // revision the asset is at names no revision of the asset.
+        let (status, by_version) = call(
+            &router,
+            "GET",
+            &format!("{uri}?assetVersion={created_version}"),
+            None,
+        )
+        .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected 200 reading revision 1, got {status}: {by_version}"
+            "case {case:?}: expected 200 reading revision {created_version}, got {status}: {by_version}"
         );
         assert_eq!(
             by_version["file"], created["file"],
-            "case {case:?}: revision 1 read back as {:?}",
+            "case {case:?}: revision {created_version} read back as {:?}",
             by_version["file"]
         );
-        let (status, missing) = call(&router, "GET", &format!("{uri}?assetVersion=2"), None).await;
+        let (status, missing) = call(
+            &router,
+            "GET",
+            &format!("{uri}?assetVersion={}", created_version + 1),
+            None,
+        )
+        .await;
         assert_eq!(
             status, 404,
             "case {case:?}: expected 404 for a revision the asset never had, got {status}: {missing}"
@@ -327,11 +343,12 @@ async fn created_file_round_trips_through_get() {
     }
 }
 
-/// RULE: an asset whose content IS one file holds exactly that file, so a request
-/// to create another file in it is refused with HTTP 400 `ValidationException`
-/// reporting how many files an asset of its TYPE supports; an asset whose content
-/// is a SET of files (a bundle, or an import that materialises none) takes a
-/// created file.
+/// RULE: an asset whose content IS one file, and whose asset TYPE is one whose
+/// item is a single document, holds exactly that file, so a request to create
+/// another file in it is refused with HTTP 400 `ValidationException` reporting how
+/// many files an asset of that type supports; an asset whose content is a SET of
+/// files (a bundle, or an import that materialises none) takes a created file. The
+/// types whose item is a set of files are covered by `asset_file_additions`.
 #[tokio::test]
 async fn an_asset_whose_content_is_one_file_takes_no_other_file() {
     let router = new_router();
@@ -768,7 +785,7 @@ async fn a_file_read_reports_the_revision_it_names() {
     let space = create_space(&router, "revision-read-space").await;
     let asset = create_bundle_asset(&router, &space, "revision reads").await;
 
-    // Three files, created while the asset is at its first revision.
+    // Three files, each create minting the next revision of the asset's content.
     for (path, content) in [("a.md", "a"), ("b.md", "b"), ("dir/c.md", "c")] {
         let (status, created) = call(
             &router,
@@ -820,11 +837,14 @@ async fn a_file_read_reports_the_revision_it_names() {
     let current_version = read_asset["asset"]["version"].as_i64().unwrap_or_else(|| {
         panic!("setup: no asset version to read the current revision from: {read_asset}")
     });
-    // Changing a stored file and removing one each mint a revision, so the asset
-    // left its first one twice.
+    // Adding a file, changing a stored one and removing one each mint a revision,
+    // so the asset left the revision it was created at five times: three creates,
+    // one update and one delete.
+    let created_version = 4;
+    let updated_version = 5;
     assert_eq!(
-        current_version, 3,
-        "setup: expected the two changes to mint two revisions, got revision {current_version}"
+        current_version, 6,
+        "setup: expected the three creates and the two changes to mint five revisions, got revision {current_version}"
     );
 
     /// One read: the revision it names (`None` names no revision at all, so the
@@ -843,56 +863,56 @@ async fn a_file_read_reports_the_revision_it_names() {
     // or never there.
     let rows = vec![
         RevisionRead {
-            case: "first revision, file later changed",
-            version: Some(1),
+            case: "the revision the creates left, file later changed",
+            version: Some(created_version),
             path: "a.md",
             holds: Some(("a", "a.md")),
         },
         RevisionRead {
-            case: "first revision, file later deleted",
-            version: Some(1),
+            case: "the revision the creates left, file later deleted",
+            version: Some(created_version),
             path: "b.md",
             holds: Some(("b", "b.md")),
         },
         RevisionRead {
-            case: "first revision, nested file",
-            version: Some(1),
+            case: "the revision the creates left, nested file",
+            version: Some(created_version),
             path: "dir/c.md",
             holds: Some(("c", "dir/c.md")),
         },
         RevisionRead {
-            case: "second revision, changed file",
-            version: Some(2),
+            case: "the revision the update minted, changed file",
+            version: Some(updated_version),
             path: "a.md",
             holds: Some(("a-again", "updated")),
         },
         RevisionRead {
-            case: "second revision, file not yet deleted",
-            version: Some(2),
+            case: "the revision the update minted, file not yet deleted",
+            version: Some(updated_version),
             path: "b.md",
             holds: Some(("b", "b.md")),
         },
         RevisionRead {
-            case: "second revision, untouched file",
-            version: Some(2),
+            case: "the revision the update minted, untouched file",
+            version: Some(updated_version),
             path: "dir/c.md",
             holds: Some(("c", "dir/c.md")),
         },
         RevisionRead {
             case: "current revision, changed file",
-            version: Some(3),
+            version: Some(current_version),
             path: "a.md",
             holds: Some(("a-again", "updated")),
         },
         RevisionRead {
             case: "current revision, deleted file",
-            version: Some(3),
+            version: Some(current_version),
             path: "b.md",
             holds: None,
         },
         RevisionRead {
             case: "current revision, untouched file",
-            version: Some(3),
+            version: Some(current_version),
             path: "dir/c.md",
             holds: Some(("c", "dir/c.md")),
         },
