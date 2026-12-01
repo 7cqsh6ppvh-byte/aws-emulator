@@ -150,16 +150,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every handler settles, so no two readers disagree about the current state.
         let now = ::std::time::SystemTime::now();
         crate::state::settle_due(&state, ctx.callback(), now).await;
-        let store = state.lock();
-        let mut plans = Vec::with_capacity(page_size);
-        let mut next_token = None;
-        for (arn, record) in store.plans.range((from, ::std::ops::Bound::Unbounded)) {
-            if plans.len() == page_size {
-                next_token = Some(arn.clone());
-                break;
-            }
-            plans.push(record.as_abbreviated_plan());
-        }
+        // The account-wide listing narrows nothing: every stored plan belongs on a page.
+        // `ListPlansInRegion` serves this same projection and paging, narrowed to the
+        // plans available in the Region it was called in.
+        let (plans, next_token) = state.lock().page_of_plans(from, page_size, |_| true);
 
         Ok(ListPlansOutput {
             plans: Some(plans),

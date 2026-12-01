@@ -1395,6 +1395,42 @@ impl ComAmazonawsArcregionswitchArcregionswitchState {
             .filter(|record| record.is_available_in_region(region))
     }
 
+    /// One page of the plans this account holds, projected as `AbbreviatedPlan` in ARN
+    /// order: what the account-wide listing (`ListPlans`) and the Region-scoped one
+    /// (`ListPlansInRegion`) each report.
+    ///
+    /// `from` is where the page resumes — the ARN a `nextToken` named, or `Unbounded` for
+    /// a first page — `page_size` how many entries it carries at most, and `include` what
+    /// narrows the listing: every stored plan account-wide, and the plans
+    /// [`StoredPlan::is_available_in_region`] holds for the Region a Region-scoped listing
+    /// was called in. The second element is the token the NEXT page resumes from, `None`
+    /// when this page is the last — so a caller paginating until the token is null
+    /// terminates.
+    ///
+    /// One function so both listings page alike: the token is the ARN to resume from, so
+    /// paging stays correct when a plan is created or deleted between pages, and a plan
+    /// the narrowing excludes is never served and never ends a page.
+    pub fn page_of_plans(
+        &self,
+        from: ::std::ops::Bound<String>,
+        page_size: usize,
+        include: impl Fn(&StoredPlan) -> bool,
+    ) -> (Vec<AbbreviatedPlan>, Option<String>) {
+        let mut plans = Vec::with_capacity(page_size.min(self.plans.len()));
+        let mut next_token = None;
+        for (arn, record) in self.plans.range((from, ::std::ops::Bound::Unbounded)) {
+            if !include(record) {
+                continue;
+            }
+            if plans.len() == page_size {
+                next_token = Some(arn.clone());
+                break;
+            }
+            plans.push(record.as_abbreviated_plan());
+        }
+        (plans, next_token)
+    }
+
     /// Apply the state changes the clock already made due at `now`.
     ///
     /// Only clock-owed work: a transition that was owed at `now` even if nobody had
