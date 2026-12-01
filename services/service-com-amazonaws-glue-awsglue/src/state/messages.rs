@@ -1702,8 +1702,11 @@ pub fn entity_read_names_no_connection() -> String {
     members_must_not_be_null(&[CONNECTION_NAME_MEMBER])
 }
 
-/// An entity read whose `ParentEntityName` names no entity the source behind the connection
-/// holds ("Name of the parent entity for which you want to list the children").
+/// An entity read that names no entity the source behind the connection holds: the
+/// `ParentEntityName` of the listing ("Name of the parent entity for which you want to list
+/// the children") and the `EntityName` of the description ("The name of the entity that you
+/// want to describe from the connection type") — ONE sentence for the one condition, so the
+/// two reads cannot drift apart.
 ///
 /// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
 /// `EntityNotFoundException`, the class of "a specified entity does not exist" — and the

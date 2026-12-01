@@ -48,7 +48,7 @@ use crate::wire::{call, constraint_message, error_code, error_message, ok, ACCOU
 
 /// The connection type whose data source this emulator serves itself: Amazon DynamoDB, one
 /// of the modelled `ConnectionType` values.
-const DYNAMODB: &str = "DYNAMODB";
+pub const DYNAMODB: &str = "DYNAMODB";
 
 /// The `Entity$Category` of an entity that is a table of its source.
 const TABLES_CATEGORY: &str = "tables";
@@ -56,7 +56,7 @@ const TABLES_CATEGORY: &str = "tables";
 /// An emulator with Glue AND Amazon DynamoDB mounted on one shared engine: the entities of a
 /// DynamoDB connection are the tables that service holds, so without it mounted there is no
 /// source to read.
-fn emulator_with_dynamodb() -> MultiServiceRouter {
+pub fn emulator_with_dynamodb() -> MultiServiceRouter {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -71,7 +71,7 @@ fn emulator_with_dynamodb() -> MultiServiceRouter {
 
 /// An Amazon DynamoDB client over this emulator's own in-process callback — the seam the
 /// entity read takes, so what a suite stages here is what that read reports.
-fn dynamodb(router: &MultiServiceRouter) -> aws_sdk_dynamodb::Client {
+pub fn dynamodb(router: &MultiServiceRouter) -> aws_sdk_dynamodb::Client {
     let callback = smithy_server_runtime::EmbeddedEmulator::from_router(router.clone());
     let config = aws_sdk_dynamodb::Config::builder()
         .behavior_version(aws_sdk_dynamodb::config::BehaviorVersion::latest())
@@ -118,7 +118,7 @@ async fn given_table(client: &aws_sdk_dynamodb::Client, name: &str) {
 }
 
 /// Create the Glue connection `name` of `connection_type`.
-async fn given_connection(router: &MultiServiceRouter, name: &str, connection_type: &str) {
+pub async fn given_connection(router: &MultiServiceRouter, name: &str, connection_type: &str) {
     ok(
         router,
         "CreateConnection",

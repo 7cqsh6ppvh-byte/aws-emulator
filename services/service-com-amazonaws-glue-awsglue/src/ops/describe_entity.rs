@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeEntity
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeEntity`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: reports the DATA MODEL the data source behind the named connection publishes
+//! for ONE of its entities — one `Field` per attribute of that object, read through the
+//! source's own description of it — and refuses a `ConnectionName` the addressed Data Catalog
+//! holds no connection under with the modelled `EntityNotFoundException`, as it refuses an
+//! `EntityName` the source holds no object under.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeEntity::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An entity is an object of the SOURCE, not a record of this service, so what can be
+//! described about one is decided by the connector behind the connection
+//! ([`crate::state::connector_entities`]), exactly as the listing of the same entities is
+//! ([`crate::ops::list_entities`]): a connection whose source is another service of this
+//! emulator is read through that service's own answer, and one whose source is outside this
+//! emulator has no connector here, which is the modelled `FederationSourceException`.
+//!
+//! A read: it reports what the source publishes and writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -90,6 +95,72 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The scope this description's continuation tokens are bound to: the set being paged is the
+/// fields of ONE entity of ONE connection, in the catalog that holds the connection and the
+/// Region the request is served in, so a token minted while paging them resolves against
+/// nothing else ([`crate::state::listing_scope`]).
+fn page_token_scope(
+    operation: &str,
+    catalog_id: &str,
+    region: &str,
+    connection: &str,
+    entity: &str,
+) -> String {
+    crate::state::listing_scope(operation, &[catalog_id, region, connection, entity])
+}
+
+/// The modelled refusal a source whose data model could not be read is reported with.
+///
+/// Both conditions are federation failures — the read is of another system — so both answer
+/// the operation's `FederationSourceException`, with the `FederationSourceErrorCode` that
+/// states which of the two it was and the one sentence this service words for a connection
+/// whose data source it did not reach. The detail of a source that answered something else
+/// goes to this service's own log and never to the client.
+fn federation_refusal(
+    connection_type: &str,
+    refusal: &crate::state::EntitySourceRefusal,
+) -> DescribeEntityError {
+    let error_code = match refusal {
+        crate::state::EntitySourceRefusal::NoConnectorHere => {
+            crate::state::FEDERATION_SOURCE_OPERATION_NOT_SUPPORTED
+        }
+        crate::state::EntitySourceRefusal::SourceNotReached(detail) => {
+            ::tracing::debug!(
+                operation = "DescribeEntity",
+                connection_type = %connection_type,
+                detail = %detail,
+                "a Glue entity read did not reach the data source behind its connection"
+            );
+            crate::state::FEDERATION_SOURCE_INVALID_RESPONSE
+        }
+    };
+    DescribeEntityErrorModeled::FederationSourceException(FederationSourceException {
+        federation_source_error_code: Some(error_code.to_string()),
+        message: Some(crate::state::messages::connection_did_not_reach_the_source(
+            connection_type,
+        )),
+    })
+    .into()
+}
+
+/// The operation's `EntityNotFoundException` carrying `message`.
+fn entity_not_found(message: String) -> DescribeEntityError {
+    DescribeEntityErrorModeled::EntityNotFoundException(EntityNotFoundException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
+/// The operation's `InvalidInputException` carrying `message`.
+fn invalid_input(message: String) -> DescribeEntityError {
+    DescribeEntityErrorModeled::InvalidInputException(InvalidInputException {
+        message: Some(message),
+        from_federation_source: None,
+    })
+    .into()
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -164,18 +235,152 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeEntity` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeEntityErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeEntity"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(invalid_input(
+                "the Glue Data Catalog store is unavailable".to_string(),
+            ));
+        };
+
+        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
+        // Whether the caller may read this catalog at all is decided BEFORE the connection
+        // is looked up: a `CatalogId` of another account is reachable only through that
+        // catalog's own resource policy (see `crate::state::catalog_refusal`).
+        let catalog_refusal =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME);
+        match catalog_refusal {
+            None => {}
+            Some(crate::state::CatalogRefusal::Invalid(message)) => {
+                return Err(invalid_input(message))
+            }
+            Some(crate::state::CatalogRefusal::NotFound(message)) => {
+                return Err(entity_not_found(message))
+            }
+            Some(crate::state::CatalogRefusal::NotAuthorized(message)) => {
+                return Err(DescribeEntityErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
+        }
+
+        let token_scope = page_token_scope(
+            Self::NAME,
+            &catalog_id,
+            &region,
+            &input.connection_name,
+            &input.entity_name,
+        );
+        // Read-only, and the store is released before the source is read: the stored
+        // definition says WHICH source to read, and the source itself is what publishes the
+        // data model of the entity.
+        let (connection_type, cursor) = {
+            let store = state.lock();
+            // The connection is resolved out of the catalog the request named exactly as a
+            // read of it resolves one, so a name that catalog holds nothing under earns that
+            // read's miss.
+            let Some(entry) = store.connection(&catalog_id, &input.connection_name) else {
+                return Err(entity_not_found(
+                    crate::state::messages::connection_not_found(
+                        &input.connection_name,
+                        &catalog_id,
+                    ),
+                ));
+            };
+            let connection_type = entry
+                .definition
+                .connection_type
+                .clone()
+                .unwrap_or_default();
+            // "A continuation token, included if this is a continuation call": the token names
+            // the field the previous segment ended at. It is opaque and bound to THIS entity's
+            // description ([`crate::state::pagination`]), so a value this store did not mint
+            // for it — a forged cursor, one minted for another entity or connection, or by
+            // another process — names no position and is refused rather than resolved against
+            // a name that happens to sort somewhere.
+            let cursor = match input.next_token.as_deref() {
+                Some(token) => {
+                    let Some(cursor) =
+                        crate::state::decode_page_token(&store.page_token_key, &token_scope, token)
+                    else {
+                        return Err(invalid_input(
+                            crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                        ));
+                    };
+                    Some(cursor)
+                }
+                None => None,
+            };
+            (connection_type, cursor)
+        };
+
+        // A connection whose source is outside this emulator has no connector here, so there
+        // is no data model to describe: that is the federation failure it is, never an empty
+        // list of fields.
+        let Some(source) = crate::state::entity_source(&connection_type) else {
+            return Err(federation_refusal(
+                &connection_type,
+                &crate::state::EntitySourceRefusal::NoConnectorHere,
+            ));
+        };
+
+        // "The version of the API used for the data store": the member names a version of the
+        // API a SaaS connector calls, which is what selects between two versions of ONE SaaS
+        // application's API. No source served here is reached that way
+        // ([`crate::state::reached_through_a_saas_api`]), so there is no such version to
+        // select between: the data model reported is the same whatever the member carries, and
+        // a connector that IS a SaaS one would read the member against its own version.
+
+        // "The name of the entity that you want to describe from the connection type": the
+        // object is described by the source's own read of it, so a name the source holds no
+        // object under is a miss — decided by that read and not by this service.
+        let Some(fields) =
+            crate::state::read_entity_fields(ctx, &region, source, &input.entity_name)
+                .await
+                .map_err(|refusal| federation_refusal(&connection_type, &refusal))?
+        else {
+            return Err(entity_not_found(
+                crate::state::messages::source_entity_not_found(&input.entity_name),
+            ));
+        };
+
+        // One answer is one SEGMENT of that data model, taken in the order the connector
+        // reports the fields in — field-NAME order, which [`crate::state::read_entity_fields`]
+        // is what decides and every field of it carries. So the cursor names the field the
+        // previous segment ended at and this one resumes at the first field strictly after
+        // it, which stays correct across a field the source added or dropped between two
+        // calls.
+        let start = match cursor {
+            Some(cursor) => fields.partition_point(|field| {
+                field.field_name.as_deref().unwrap_or_default() <= cursor.as_str()
+            }),
+            None => 0,
+        };
+        // Taken with `skip`/`take` rather than by slicing, so a cursor the request chose can
+        // never index outside the set.
+        let segment: Vec<Field> = fields
+            .iter()
+            .skip(start)
+            .take(crate::state::FIELDS_PER_PAGE)
+            .cloned()
+            .collect();
+        let end = start.saturating_add(segment.len());
+        // "A continuation token, present if the current segment is not the last": it names the
+        // last field of this segment, read off the segment itself so there is no index
+        // arithmetic to underflow on an empty one.
+        let next_token = (end < fields.len()).then(|| {
+            let cursor = segment.last().map_or_else(String::new, |field| {
+                field.field_name.clone().unwrap_or_default()
+            });
+            crate::state::encode_page_token(&state.lock().page_token_key, &token_scope, &cursor)
+        });
+
+        Ok(DescribeEntityOutput {
+            // "Describes the fields for that connector entity", one per field of this segment.
+            fields: Some(segment),
+            next_token,
+        })
     }
 }
