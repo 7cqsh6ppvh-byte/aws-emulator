@@ -908,7 +908,15 @@ fn decide(
     let from_boundary = iam::identity_outcome_prepared(simulated.boundary, &granting);
     let allowed_by_boundary =
         no_boundary || iam::is_allowed(from_boundary.decision, iam::Decision::NotStated);
-    let decision = if allowed_by_boundary || decision == DECISION_EXPLICIT_DENY {
+    // A deny is EXPLICIT wherever it is written: a boundary that states `Deny` for the
+    // request denies it explicitly, exactly as a statement of the identity-based policies or
+    // of an SCP does, so the decision reported is the explicit deny and not the implicit one
+    // ([`decision_alone`] names the three values a side's own outcome takes). Only a request
+    // no document denies and the boundary does not ALLOW is the implicit deny: it is outside
+    // the ceiling, which states nothing about it.
+    let decision = if !no_boundary && from_boundary.decision == iam::Decision::Denied {
+        DECISION_EXPLICIT_DENY
+    } else if allowed_by_boundary || decision == DECISION_EXPLICIT_DENY {
         decision
     } else {
         DECISION_IMPLICIT_DENY
