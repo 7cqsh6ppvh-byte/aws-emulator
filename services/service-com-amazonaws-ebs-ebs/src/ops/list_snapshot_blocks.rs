@@ -101,7 +101,7 @@ use super::types::*;
 
 use std::time::SystemTime;
 
-use crate::state::{encode_page_token, page_resume_index, page_size};
+use crate::state::{encode_page_token, page_resume_index, page_size, SnapshotIdRefusal};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -201,32 +201,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let page_size = page_size(input.max_results);
 
-        let Some(snapshot) = store
-            .snapshots
-            .get(&input.snapshot_id)
-            .filter(|snapshot| snapshot.is_readable())
-        else {
-            // A value that is not even shaped like a snapshot id is a malformed
-            // parameter, not a snapshot the service does not hold.
-            if !crate::state::is_well_formed_snapshot_id(&input.snapshot_id) {
-                return Err(validation(
-                    "INVALID_SNAPSHOT_ID",
-                    crate::state::malformed_snapshot_id_message(
-                        "snapshotId",
-                        &input.snapshot_id,
-                    ),
-                ));
-            }
-            // The READ path sees only a snapshot whose content is final
-            // ([`crate::state::Snapshot::is_readable`]): a snapshot still being written,
-            // and one its `Timeout` cancelled, resolve to nothing here exactly as an id
-            // no snapshot was ever minted for does. Reporting one of those as an empty
-            // 200 would say the snapshot exists and holds no block, which is how a caller
-            // decides a half-written snapshot is complete.
-            return Err(not_found(crate::state::snapshot_not_found_message(
-                &input.snapshot_id,
-            )));
-        };
+        // The READ path sees only a snapshot whose content is final
+        // ([`crate::state::ComAmazonawsEbsEbsState::readable_snapshot`]): a snapshot still
+        // being written, and one its `Timeout` cancelled, resolve to nothing here exactly
+        // as an id no snapshot was ever minted for does. Reporting one of those as an
+        // empty 200 would say the snapshot exists and holds no block, which is how a
+        // caller decides a half-written snapshot is complete. Which refusal an id that
+        // resolves to nothing earns is the service's one rule, lifted into this
+        // operation's own errors by [`unresolved_snapshot`].
+        let snapshot = store
+            .readable_snapshot("snapshotId", &input.snapshot_id)
+            .map_err(unresolved_snapshot)?;
 
         // Where the page starts, by the rule both listings of this service share
         // ([`crate::state::page_resume_index`]): a `NextToken` wins over
@@ -303,11 +288,23 @@ fn validation(reason: &str, message: String) -> ListSnapshotBlocksError {
     .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) for an absent snapshot.
-fn not_found(message: String) -> ListSnapshotBlocksError {
+/// The modelled `ResourceNotFoundException` (HTTP 404) with one of
+/// `ResourceNotFoundExceptionReason`'s values.
+fn not_found(reason: &str, message: String) -> ListSnapshotBlocksError {
     ListSnapshotBlocksErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
-        reason: Some("SNAPSHOT_NOT_FOUND".to_string()),
+        reason: Some(reason.to_string()),
     })
     .into()
+}
+
+/// A snapshot id this operation could not resolve, as its own modelled errors: the
+/// service's one resolution rule ([`crate::state::SnapshotIdRefusal`]) decided which
+/// refusal, under which `Reason` and in which words, and this only puts it in the shape
+/// this operation declares.
+fn unresolved_snapshot(refusal: SnapshotIdRefusal) -> ListSnapshotBlocksError {
+    match refusal {
+        SnapshotIdRefusal::Malformed { reason, message } => validation(reason, message),
+        SnapshotIdRefusal::NotFound { reason, message } => not_found(reason, message),
+    }
 }

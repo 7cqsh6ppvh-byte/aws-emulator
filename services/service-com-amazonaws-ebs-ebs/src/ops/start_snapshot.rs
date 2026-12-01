@@ -153,12 +153,12 @@ use std::time::SystemTime;
 use crate::state::kms_reference::{self, request_region, KeyReference};
 use crate::state::{
     blocks_in_volume, expiry_from_timeout, fingerprint_hex_sha256, invalid_volume_size_message,
-    is_well_formed_snapshot_id, malformed_snapshot_id_message, snapshot_encryption,
-    snapshot_not_found_message, too_many_tags_message, BlockEntry, Snapshot, SnapshotStatus,
-    StartSnapshotAnswer, StartSnapshotIdempotencyRecord, StoredTag, CLIENT_TOKEN_CONFLICT_MESSAGE,
-    DEFAULT_SNAPSHOT_TIMEOUT_MINUTES, MAX_STORED_BLOCKS_PER_SNAPSHOT, MAX_STORED_BLOCKS_TOTAL,
-    MAX_STORED_SNAPSHOTS, MAX_TAGS_PER_SNAPSHOT, MAX_VOLUME_SIZE_GIB,
-    PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE, SNAPSHOT_BLOCK_SIZE_BYTES,
+    snapshot_encryption, too_many_tags_message, BlockEntry, Snapshot, SnapshotIdRefusal,
+    SnapshotStatus, StartSnapshotAnswer, StartSnapshotIdempotencyRecord, StoredTag,
+    CLIENT_TOKEN_CONFLICT_MESSAGE, DEFAULT_SNAPSHOT_TIMEOUT_MINUTES,
+    MAX_STORED_BLOCKS_PER_SNAPSHOT, MAX_STORED_BLOCKS_TOTAL, MAX_STORED_SNAPSHOTS,
+    MAX_TAGS_PER_SNAPSHOT, MAX_VOLUME_SIZE_GIB, PARENT_SNAPSHOT_ID_AND_ENCRYPT_MESSAGE,
+    SNAPSHOT_BLOCK_SIZE_BYTES,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -346,19 +346,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ValidationException` naming that state.
         let (parent_blocks, parent_encryption) = match input.parent_snapshot_id.as_deref() {
             Some(parent_id) => {
-                let parent = store.snapshots.get(parent_id).ok_or_else(|| {
-                    // A value that is not even shaped like a snapshot id is a malformed
-                    // parameter, not a snapshot the service does not hold. The parameter
-                    // named is the one it arrived in.
-                    if is_well_formed_snapshot_id(parent_id) {
-                        not_found(snapshot_not_found_message(parent_id))
-                    } else {
-                        validation(
-                            "INVALID_SNAPSHOT_ID",
-                            malformed_snapshot_id_message("parentSnapshotId", parent_id),
-                        )
-                    }
-                })?;
+                // Which refusal an id that resolves to nothing earns is the service's one
+                // rule ([`crate::state::ComAmazonawsEbsEbsState::stored_snapshot`]),
+                // naming the member the value arrived in and lifted into this operation's
+                // own errors by [`unresolved_snapshot`].
+                let parent = store
+                    .stored_snapshot("parentSnapshotId", parent_id)
+                    .map_err(unresolved_snapshot)?;
                 if !parent.is_sealed() {
                     return Err(validation(
                         "INVALID_SNAPSHOT_ID",
@@ -527,13 +521,25 @@ fn validation(reason: &str, message: String) -> StartSnapshotError {
     .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) for an absent snapshot.
-fn not_found(message: String) -> StartSnapshotError {
+/// The modelled `ResourceNotFoundException` (HTTP 404) with one of
+/// `ResourceNotFoundExceptionReason`'s values.
+fn not_found(reason: &str, message: String) -> StartSnapshotError {
     StartSnapshotErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
-        reason: Some("SNAPSHOT_NOT_FOUND".to_string()),
+        reason: Some(reason.to_string()),
     })
     .into()
+}
+
+/// A snapshot id this operation could not resolve — the `ParentSnapshotId` a new snapshot
+/// starts from — as its own modelled errors: the service's one resolution rule
+/// ([`crate::state::SnapshotIdRefusal`]) decided which refusal, under which `Reason` and in
+/// which words, and this only puts it in the shape this operation declares.
+fn unresolved_snapshot(refusal: SnapshotIdRefusal) -> StartSnapshotError {
+    match refusal {
+        SnapshotIdRefusal::Malformed { reason, message } => validation(reason, message),
+        SnapshotIdRefusal::NotFound { reason, message } => not_found(reason, message),
+    }
 }
 
 /// The modelled `ServiceQuotaExceededException` (HTTP 402) for an emulator storage limit.

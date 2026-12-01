@@ -101,8 +101,7 @@ use ::aws_smithy_schema_server::constraints::{
 };
 
 use crate::state::{
-    checksum_base64_sha256, invalid_block_token_message, is_well_formed_snapshot_id,
-    malformed_snapshot_id_message, snapshot_not_found_message, BLOCK_TOKEN_LENGTH,
+    checksum_base64_sha256, invalid_block_token_message, SnapshotIdRefusal, BLOCK_TOKEN_LENGTH,
     BLOCK_TOKEN_PATTERN, CHECKSUM_ALGORITHM_SHA256,
 };
 
@@ -220,24 +219,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.apply_due_transitions(now);
 
         // The READ path sees only a snapshot whose content is final
-        // ([`crate::state::Snapshot::is_readable`]): one still being written, and one its
-        // `Timeout` cancelled, resolve to nothing here exactly as an id no snapshot was
-        // ever minted for does, and all three are the one refusal.
-        let readable = store
-            .snapshots
-            .get(&input.snapshot_id)
-            .filter(|snapshot| snapshot.is_readable());
-        let Some(snapshot) = readable else {
-            // A value that is not even shaped like a snapshot id is a malformed
-            // parameter, not a snapshot the service does not hold.
-            if !is_well_formed_snapshot_id(&input.snapshot_id) {
-                return Err(validation(
-                    "INVALID_SNAPSHOT_ID",
-                    malformed_snapshot_id_message("snapshotId", &input.snapshot_id),
-                ));
-            }
-            return Err(not_found(snapshot_not_found_message(&input.snapshot_id)));
-        };
+        // ([`crate::state::ComAmazonawsEbsEbsState::readable_snapshot`]): one still being
+        // written, and one its `Timeout` cancelled, resolve to nothing here exactly as an
+        // id no snapshot was ever minted for does, and all three are the one refusal —
+        // the one every operation of this service makes for a snapshot id it cannot
+        // resolve, lifted into this operation's own errors by [`unresolved_snapshot`].
+        let snapshot = store
+            .readable_snapshot("snapshotId", &input.snapshot_id)
+            .map_err(unresolved_snapshot)?;
 
         // A `BlockToken` is what NAMES the block to read, and the request already carries
         // the `SnapshotId` and `BlockIndex` the token was minted for, so the token is
@@ -343,11 +332,23 @@ fn validation(reason: &str, message: String) -> GetSnapshotBlockError {
     .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) for an absent snapshot or block.
-fn not_found(message: String) -> GetSnapshotBlockError {
+/// The modelled `ResourceNotFoundException` (HTTP 404) with one of
+/// `ResourceNotFoundExceptionReason`'s values.
+fn not_found(reason: &str, message: String) -> GetSnapshotBlockError {
     GetSnapshotBlockErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
-        reason: Some("SNAPSHOT_NOT_FOUND".to_string()),
+        reason: Some(reason.to_string()),
     })
     .into()
+}
+
+/// A snapshot id this operation could not resolve, as its own modelled errors: the
+/// service's one resolution rule ([`crate::state::SnapshotIdRefusal`]) decided which
+/// refusal, under which `Reason` and in which words, and this only puts it in the shape
+/// this operation declares.
+fn unresolved_snapshot(refusal: SnapshotIdRefusal) -> GetSnapshotBlockError {
+    match refusal {
+        SnapshotIdRefusal::Malformed { reason, message } => validation(reason, message),
+        SnapshotIdRefusal::NotFound { reason, message } => not_found(reason, message),
+    }
 }

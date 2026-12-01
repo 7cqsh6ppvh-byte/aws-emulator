@@ -103,9 +103,8 @@ use ::aws_smithy_schema_server::constraints::{
 };
 
 use crate::state::{
-    checksum_mismatch_message, is_well_formed_snapshot_id, malformed_snapshot_id_message,
-    snapshot_not_found_message, unsupported_checksum_algorithm_message, SnapshotStatus,
-    CHECKSUM_ALGORITHM_SHA256,
+    checksum_mismatch_message, unsupported_checksum_algorithm_message, SnapshotIdRefusal,
+    SnapshotStatus, CHECKSUM_ALGORITHM_SHA256,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -228,17 +227,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.apply_due_transitions(now);
 
-        let Some(snapshot) = store.snapshots.get_mut(&input.snapshot_id) else {
-            // A value that is not even shaped like a snapshot id is a malformed
-            // parameter, not a snapshot the service does not hold.
-            if !is_well_formed_snapshot_id(&input.snapshot_id) {
-                return Err(validation(
-                    "INVALID_SNAPSHOT_ID",
-                    malformed_snapshot_id_message("snapshotId", &input.snapshot_id),
-                ));
-            }
-            return Err(not_found(snapshot_not_found_message(&input.snapshot_id)));
-        };
+        // The snapshot the completion is for, whatever status it is in — the status itself
+        // is judged below. Which refusal an id that resolves to nothing earns is the
+        // service's one rule
+        // ([`crate::state::ComAmazonawsEbsEbsState::stored_snapshot_mut`]), lifted into
+        // this operation's own errors by [`unresolved_snapshot`].
+        let snapshot = store
+            .stored_snapshot_mut("snapshotId", &input.snapshot_id)
+            .map_err(unresolved_snapshot)?;
 
         // The aggregate `Checksum`, once its FORM has been judged above, is judged on what
         // it SAYS: it is the producer's checksum over the content it wrote, so the service
@@ -467,11 +463,23 @@ fn validation(reason: &str, message: String) -> CompleteSnapshotError {
     .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) for an absent snapshot.
-fn not_found(message: String) -> CompleteSnapshotError {
+/// The modelled `ResourceNotFoundException` (HTTP 404) with one of
+/// `ResourceNotFoundExceptionReason`'s values.
+fn not_found(reason: &str, message: String) -> CompleteSnapshotError {
     CompleteSnapshotErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
-        reason: Some("SNAPSHOT_NOT_FOUND".to_string()),
+        reason: Some(reason.to_string()),
     })
     .into()
+}
+
+/// A snapshot id this operation could not resolve, as its own modelled errors: the
+/// service's one resolution rule ([`crate::state::SnapshotIdRefusal`]) decided which
+/// refusal, under which `Reason` and in which words, and this only puts it in the shape
+/// this operation declares.
+fn unresolved_snapshot(refusal: SnapshotIdRefusal) -> CompleteSnapshotError {
+    match refusal {
+        SnapshotIdRefusal::Malformed { reason, message } => validation(reason, message),
+        SnapshotIdRefusal::NotFound { reason, message } => not_found(reason, message),
+    }
 }

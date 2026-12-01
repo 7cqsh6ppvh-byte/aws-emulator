@@ -103,9 +103,8 @@ use super::types::*;
 use std::time::SystemTime;
 
 use crate::state::{
-    empty_snapshot_message, encode_page_token, is_well_formed_snapshot_id,
-    malformed_snapshot_id_message, page_resume_index, page_size, snapshot_not_found_message,
-    unrelated_snapshots_message, Snapshot, MISSING_FIRST_SNAPSHOT_MESSAGE,
+    empty_snapshot_message, encode_page_token, page_resume_index, page_size,
+    unrelated_snapshots_message, Snapshot, SnapshotIdRefusal, MISSING_FIRST_SNAPSHOT_MESSAGE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -205,9 +204,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The snapshot the URI names, resolved first because every other member is read
         // relative to it. The READ path sees only a snapshot whose content is final
-        // ([`crate::state::Snapshot::is_readable`]), for the reason `ListSnapshotBlocks`
-        // records: a snapshot still being written has no final set of blocks to compare.
-        let second = resolve(&store, "secondSnapshotId", &input.second_snapshot_id)?;
+        // ([`crate::state::ComAmazonawsEbsEbsState::readable_snapshot`]), for the reason
+        // `ListSnapshotBlocks` records: a snapshot still being written has no final set of
+        // blocks to compare. Both sides of the comparison resolve by that one rule, so
+        // neither can be refused in a different class from the other.
+        let second = store
+            .readable_snapshot("secondSnapshotId", &input.second_snapshot_id)
+            .map_err(unresolved_snapshot)?;
 
         // "The FirstSnapshotID parameter must be specified with a SecondSnapshotId
         // parameter; otherwise, an error occurs" (`FirstSnapshotId`): a comparison is OF
@@ -223,7 +226,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 MISSING_FIRST_SNAPSHOT_MESSAGE.to_string(),
             ));
         };
-        let first = resolve(&store, "firstSnapshotId", first_snapshot_id)?;
+        let first = store
+            .readable_snapshot("firstSnapshotId", first_snapshot_id)
+            .map_err(unresolved_snapshot)?;
 
         // A comparison is of the CONTENT of the snapshot the URI names, so one that holds
         // no block at all gives it nothing to report: the comparison is refused as a bad
@@ -319,33 +324,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The stored snapshot `snapshot_id` names, as the READ path resolves one.
-///
-/// The refusals are the ones every operation of this service makes for a snapshot id it
-/// cannot resolve: a value that is not even shaped like a snapshot id is a malformed
-/// PARAMETER naming the member it arrived in, and a well-formed id that resolves to
-/// nothing — or to a snapshot whose content is not final — is the snapshot not-found 404.
-fn resolve<'store>(
-    store: &'store crate::state::ComAmazonawsEbsEbsState,
-    parameter: &str,
-    snapshot_id: &str,
-) -> Result<&'store Snapshot, ListChangedBlocksError> {
-    if let Some(snapshot) = store
-        .snapshots
-        .get(snapshot_id)
-        .filter(|snapshot| snapshot.is_readable())
-    {
-        return Ok(snapshot);
-    }
-    if !is_well_formed_snapshot_id(snapshot_id) {
-        return Err(validation(
-            "INVALID_SNAPSHOT_ID",
-            malformed_snapshot_id_message(parameter, snapshot_id),
-        ));
-    }
-    Err(not_found(snapshot_not_found_message(snapshot_id)))
-}
-
 /// Every changed block of `second` relative to `first`, ascending by block index.
 ///
 /// A `ChangedBlock` is "a block of data in an Amazon Elastic Block Store snapshot that is
@@ -402,11 +380,23 @@ fn validation(reason: &str, message: String) -> ListChangedBlocksError {
     .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) for an absent snapshot.
-fn not_found(message: String) -> ListChangedBlocksError {
+/// The modelled `ResourceNotFoundException` (HTTP 404) with one of
+/// `ResourceNotFoundExceptionReason`'s values.
+fn not_found(reason: &str, message: String) -> ListChangedBlocksError {
     ListChangedBlocksErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
-        reason: Some("SNAPSHOT_NOT_FOUND".to_string()),
+        reason: Some(reason.to_string()),
     })
     .into()
+}
+
+/// A snapshot id this operation could not resolve — either side of the comparison — as its
+/// own modelled errors: the service's one resolution rule
+/// ([`crate::state::SnapshotIdRefusal`]) decided which refusal, under which `Reason` and in
+/// which words, and this only puts it in the shape this operation declares.
+fn unresolved_snapshot(refusal: SnapshotIdRefusal) -> ListChangedBlocksError {
+    match refusal {
+        SnapshotIdRefusal::Malformed { reason, message } => validation(reason, message),
+        SnapshotIdRefusal::NotFound { reason, message } => not_found(reason, message),
+    }
 }

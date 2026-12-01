@@ -117,11 +117,11 @@ use ::aws_smithy_schema_server::constraints::{
 
 use crate::state::{
     block_index_beyond_volume_message, blocks_in_volume, checksum_base64_sha256,
-    checksum_mismatch_message, invalid_block_data_length_message, is_well_formed_snapshot_id,
-    malformed_snapshot_id_message, snapshot_not_found_message,
-    unsupported_checksum_algorithm_message, BlockEntry, CHECKSUM_ALGORITHM_SHA256,
-    FAILED_TO_READ_BLOCK_DATA_MESSAGE, MAX_STORED_BLOCKS_PER_SNAPSHOT, MAX_STORED_BLOCKS_TOTAL,
-    SNAPSHOT_ALREADY_COMPLETED_MESSAGE, SNAPSHOT_BLOCK_SIZE_BYTES,
+    checksum_mismatch_message, invalid_block_data_length_message, snapshot_not_found_message,
+    unsupported_checksum_algorithm_message, BlockEntry, SnapshotIdRefusal,
+    CHECKSUM_ALGORITHM_SHA256, FAILED_TO_READ_BLOCK_DATA_MESSAGE,
+    MAX_STORED_BLOCKS_PER_SNAPSHOT, MAX_STORED_BLOCKS_TOTAL, SNAPSHOT_ALREADY_COMPLETED_MESSAGE,
+    SNAPSHOT_BLOCK_SIZE_BYTES, SNAPSHOT_NOT_FOUND_REASON,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -265,17 +265,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.apply_due_transitions(now);
 
-        let Some(snapshot) = store.snapshots.get(&input.snapshot_id) else {
-            // A value that is not even shaped like a snapshot id is a malformed
-            // parameter, not a snapshot the service does not hold.
-            if !is_well_formed_snapshot_id(&input.snapshot_id) {
-                return Err(validation(
-                    "INVALID_SNAPSHOT_ID",
-                    malformed_snapshot_id_message("snapshotId", &input.snapshot_id),
-                ));
-            }
-            return Err(not_found(snapshot_not_found_message(&input.snapshot_id)));
-        };
+        // The snapshot the write is for, whatever status it is in — the status itself is
+        // judged below. Which refusal an id that resolves to nothing earns is the
+        // service's one rule
+        // ([`crate::state::ComAmazonawsEbsEbsState::stored_snapshot`]), lifted into this
+        // operation's own errors by [`unresolved_snapshot`].
+        let snapshot = store
+            .stored_snapshot("snapshotId", &input.snapshot_id)
+            .map_err(unresolved_snapshot)?;
         let volume_size = snapshot.volume_size;
         let stored_blocks = snapshot.blocks.len();
         let index_already_written = snapshot.blocks.contains_key(&input.block_index);
@@ -390,7 +387,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // keeps that whole window to write the next block or complete the snapshot.
         let stored = store
             .write_block(&input.snapshot_id, input.block_index, entry, now)
-            .ok_or_else(|| not_found(snapshot_not_found_message(&input.snapshot_id)))?;
+            .ok_or_else(|| {
+                not_found(
+                    SNAPSHOT_NOT_FOUND_REASON,
+                    snapshot_not_found_message(&input.snapshot_id),
+                )
+            })?;
 
         // Answer from the stored block, so the checksum on the wire is the one computed
         // over the persisted bytes rather than the one the request carried.
@@ -503,13 +505,25 @@ fn validation(reason: &str, message: String) -> PutSnapshotBlockError {
     .into()
 }
 
-/// The modelled `ResourceNotFoundException` (HTTP 404) for an absent snapshot.
-fn not_found(message: String) -> PutSnapshotBlockError {
+/// The modelled `ResourceNotFoundException` (HTTP 404) with one of
+/// `ResourceNotFoundExceptionReason`'s values.
+fn not_found(reason: &str, message: String) -> PutSnapshotBlockError {
     PutSnapshotBlockErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
-        reason: Some("SNAPSHOT_NOT_FOUND".to_string()),
+        reason: Some(reason.to_string()),
     })
     .into()
+}
+
+/// A snapshot id this operation could not resolve, as its own modelled errors: the
+/// service's one resolution rule ([`crate::state::SnapshotIdRefusal`]) decided which
+/// refusal, under which `Reason` and in which words, and this only puts it in the shape
+/// this operation declares.
+fn unresolved_snapshot(refusal: SnapshotIdRefusal) -> PutSnapshotBlockError {
+    match refusal {
+        SnapshotIdRefusal::Malformed { reason, message } => validation(reason, message),
+        SnapshotIdRefusal::NotFound { reason, message } => not_found(reason, message),
+    }
 }
 
 /// The modelled `ServiceQuotaExceededException` (HTTP 402) for an emulator storage limit.

@@ -797,6 +797,51 @@ impl ComAmazonawsEbsEbsState {
             .sum()
     }
 
+    /// The snapshot `snapshot_id` names, as the READ path resolves one: a stored snapshot
+    /// whose content is final ([`Snapshot::is_readable`]).
+    ///
+    /// An id that resolves to no such snapshot is refused as [`SnapshotIdRefusal`] decides,
+    /// which is the one rule every operation of this service follows. `parameter` is the
+    /// member the id arrived in, which only the malformed refusal names.
+    pub fn readable_snapshot(
+        &self,
+        parameter: &str,
+        snapshot_id: &str,
+    ) -> Result<&Snapshot, SnapshotIdRefusal> {
+        self.snapshots
+            .get(snapshot_id)
+            .filter(|snapshot| snapshot.is_readable())
+            .ok_or_else(|| SnapshotIdRefusal::of(parameter, snapshot_id))
+    }
+
+    /// The snapshot `snapshot_id` names, whatever status it is in: what the operations that
+    /// act on a snapshot still being assembled — writing a block into it, completing it,
+    /// starting another from it — resolve, each judging that status itself afterwards.
+    ///
+    /// Refused exactly as [`Self::readable_snapshot`] is, so the two paths cannot answer
+    /// the same unresolvable id in different classes.
+    pub fn stored_snapshot(
+        &self,
+        parameter: &str,
+        snapshot_id: &str,
+    ) -> Result<&Snapshot, SnapshotIdRefusal> {
+        self.snapshots
+            .get(snapshot_id)
+            .ok_or_else(|| SnapshotIdRefusal::of(parameter, snapshot_id))
+    }
+
+    /// [`Self::stored_snapshot`] for a caller that goes on to CHANGE the record it
+    /// resolved.
+    pub fn stored_snapshot_mut(
+        &mut self,
+        parameter: &str,
+        snapshot_id: &str,
+    ) -> Result<&mut Snapshot, SnapshotIdRefusal> {
+        self.snapshots
+            .get_mut(snapshot_id)
+            .ok_or_else(|| SnapshotIdRefusal::of(parameter, snapshot_id))
+    }
+
     /// A 32-byte digest unique to this mint: the domain, the caller's extra parts, a
     /// monotonically bumped counter and the wall clock.
     fn mint_digest(&mut self, domain: &[u8], parts: &[&[u8]]) -> [u8; 32] {
@@ -977,6 +1022,66 @@ pub fn snapshot_not_found_message(snapshot_id: &str) -> String {
         MessagePart::Echoed(snapshot_id),
         MessagePart::Fixed("' does not exist."),
     ])
+}
+
+/// The `ValidationExceptionReason` a value that is not even shaped like a snapshot id is
+/// refused under.
+pub const INVALID_SNAPSHOT_ID_REASON: &str = "INVALID_SNAPSHOT_ID";
+
+/// The `ResourceNotFoundExceptionReason` a well-formed snapshot id that resolves to no
+/// snapshot is refused under.
+pub const SNAPSHOT_NOT_FOUND_REASON: &str = "SNAPSHOT_NOT_FOUND";
+
+/// A snapshot id this service could not resolve, as the modelled error the refusing
+/// operation answers it with: which shape carries it, under which `Reason`, and in which
+/// words.
+///
+/// Neutral in the same way [`PageTokenRefusal`] is, and for the same obstacle: every
+/// operation declares its OWN error enum, so the condition is decided once here and each
+/// call site lifts the answer into its enum. The two refusals therefore cannot drift —
+/// neither which one an id earns, nor the order the two conditions are judged in, nor the
+/// `Reason` and `Message` either carries — however many operations resolve a snapshot id.
+#[derive(Debug, Clone)]
+pub enum SnapshotIdRefusal {
+    /// A value that is not shaped like a snapshot id at all
+    /// ([`is_well_formed_snapshot_id`]): the refusing operation's own modelled
+    /// `ValidationException` (HTTP 400) carrying these.
+    Malformed {
+        /// [`INVALID_SNAPSHOT_ID_REASON`].
+        reason: &'static str,
+        /// The sentence [`malformed_snapshot_id_message`] words for the member the value
+        /// arrived in.
+        message: String,
+    },
+    /// A well-formed id this store holds no such snapshot under: the refusing operation's
+    /// own modelled `ResourceNotFoundException` (HTTP 404) carrying these.
+    NotFound {
+        /// [`SNAPSHOT_NOT_FOUND_REASON`].
+        reason: &'static str,
+        /// The sentence [`snapshot_not_found_message`] words for the id.
+        message: String,
+    },
+}
+
+impl SnapshotIdRefusal {
+    /// Which of the two refusals the id `snapshot_id`, carried by the member `parameter`,
+    /// earns once it has resolved to nothing.
+    ///
+    /// The FORM is judged first: a value that is not even shaped like a snapshot id is a
+    /// malformed parameter, not a snapshot the service does not hold.
+    pub fn of(parameter: &str, snapshot_id: &str) -> Self {
+        if is_well_formed_snapshot_id(snapshot_id) {
+            Self::NotFound {
+                reason: SNAPSHOT_NOT_FOUND_REASON,
+                message: snapshot_not_found_message(snapshot_id),
+            }
+        } else {
+            Self::Malformed {
+                reason: INVALID_SNAPSHOT_ID_REASON,
+                message: malformed_snapshot_id_message(parameter, snapshot_id),
+            }
+        }
+    }
 }
 
 /// The message `PutSnapshotBlock` answers with when the request carries no
