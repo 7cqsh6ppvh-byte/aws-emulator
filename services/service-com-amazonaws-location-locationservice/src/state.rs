@@ -36,12 +36,12 @@ mod ring_geometry;
 /// units a request asks it in.
 mod geofence_forecast;
 pub use geofence_forecast::{
-    forecasted_events_page_size, forecasted_reach, geofence_reach, metres_per_distance_unit,
-    new_forecast_event_id, same_measurement_system, DeviceMovement, ForecastedReach, GeofenceReach,
-    DISTANCE_UNIT_KILOMETERS, DISTANCE_UNIT_MILES, FORECASTED_EVENTS_CURSOR,
-    FORECASTED_EVENT_ENTER, FORECASTED_EVENT_EXIT, FORECASTED_EVENT_IDLE,
-    MAX_FORECASTED_EVENTS_PER_PAGE, MEASUREMENT_SYSTEMS_MUST_MATCH,
-    SPEED_UNIT_KILOMETERS_PER_HOUR, SPEED_UNIT_MILES_PER_HOUR,
+    forecasted_events_page_size, forecasted_reach, geofence_reach, measurement_systems_must_match,
+    metres_per_distance_unit, new_forecast_event_id, same_measurement_system, DeviceMovement,
+    ForecastedReach, GeofenceReach, DISTANCE_UNIT_KILOMETERS, DISTANCE_UNIT_MILES,
+    FORECASTED_EVENTS_CURSOR, FORECASTED_EVENT_ENTER, FORECASTED_EVENT_EXIT,
+    FORECASTED_EVENT_IDLE, MAX_FORECASTED_EVENTS_PER_PAGE, SPEED_UNIT_KILOMETERS_PER_HOUR,
+    SPEED_UNIT_MILES_PER_HOUR,
 };
 
 /// What evaluating a reported device position against a collection's geofences

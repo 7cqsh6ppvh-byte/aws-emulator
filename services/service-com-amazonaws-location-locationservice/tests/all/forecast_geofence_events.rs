@@ -576,9 +576,19 @@ async fn a_forecast_measures_in_the_units_the_request_named() {
         );
     }
 
-    for (case, distance_unit, speed_unit) in [
-        ("a metric distance with an imperial speed", "Kilometers", "MilesPerHour"),
-        ("an imperial distance with a metric speed", "Miles", "KilometersPerHour"),
+    for (case, distance_unit, speed_unit, required_distance_unit) in [
+        (
+            "a metric distance with an imperial speed",
+            "Kilometers",
+            "MilesPerHour",
+            "Miles",
+        ),
+        (
+            "an imperial distance with a metric speed",
+            "Miles",
+            "KilometersPerHour",
+            "Kilometers",
+        ),
     ] {
         let refused = forecast(
             &router,
@@ -602,16 +612,29 @@ async fn a_forecast_measures_in_the_units_the_request_named() {
             "case {case:?}: expected a ValidationException, got {:?}",
             refused.body
         );
-        let field = refused
+        // The sentence states the value the distance unit would have had to carry for
+        // the speed unit the request named, and the speed unit it named.
+        let expected = format!(
+            "'DistanceUnit' must have value {required_distance_unit} when 'SpeedUnit' \
+             has value {speed_unit}."
+        );
+        assert_eq!(
+            refused.message(),
+            expected,
+            "case {case:?}: expected message {expected:?}, got {:?}",
+            refused.message()
+        );
+        // The two units have to agree, so no single input field is at fault and the
+        // refusal names none: the member the model requires carries no entry.
+        let entries = refused
             .json()
             .get("fieldList")
             .and_then(Value::as_array)
-            .and_then(|entries| entries.first().cloned())
-            .unwrap_or_else(|| panic!("case {case:?}: the refusal names the member it is about"));
-        assert_eq!(
-            field.get("name").and_then(Value::as_str),
-            Some("SpeedUnit"),
-            "case {case:?}: the refusal is about the speed unit, got {field}"
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: the body carries the modelled fieldList"));
+        assert!(
+            entries.is_empty(),
+            "case {case:?}: a rule spanning two members blames no field, got {entries:?}"
         );
     }
 }

@@ -88,14 +88,29 @@ pub fn forecasted_events_page_size(max_results: Option<i32>) -> usize {
 }
 
 /// The `ValidationException` sentence a forecast whose two units name different
-/// measurement systems is refused with.
+/// measurement systems is refused with: the value `DistanceUnit` would have had to
+/// carry for the `SpeedUnit` the request named, and that speed unit.
 ///
 /// The requirement is stated on both members — "The measurement system must match for
 /// DistanceUnit and SpeedUnit; if Kilometers is specified for DistanceUnit, then
-/// SpeedUnit must be KilometersPerHour" — so the sentence names the two members and
-/// the requirement, and carries no request value.
-pub const MEASUREMENT_SYSTEMS_MUST_MATCH: &str =
-    "'SpeedUnit' must measure in the same measurement system as 'DistanceUnit'.";
+/// SpeedUnit must be KilometersPerHour" — and the sentence states it as the
+/// consequence for the distance unit: the member whose value has to follow, the value
+/// it has to take, then the member and value it follows. Both values are the enum
+/// members the model declares, read from the request's own speed unit rather than
+/// written out per direction.
+pub fn measurement_systems_must_match(speed_unit: &str) -> String {
+    let required = implied_distance_unit(speed_unit);
+    format!("'DistanceUnit' must have value {required} when 'SpeedUnit' has value {speed_unit}.")
+}
+
+/// The one `DistanceUnit` that measures in the same system as `speed_unit`.
+fn implied_distance_unit(speed_unit: &str) -> &'static str {
+    if imperial_speed(speed_unit) {
+        DISTANCE_UNIT_MILES
+    } else {
+        DISTANCE_UNIT_KILOMETERS
+    }
+}
 
 /// Whether a distance unit and a speed unit measure in the same measurement system.
 ///

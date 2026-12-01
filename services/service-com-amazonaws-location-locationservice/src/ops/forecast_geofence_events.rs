@@ -227,10 +227,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .speed_unit
             .unwrap_or_else(|| crate::state::SPEED_UNIT_KILOMETERS_PER_HOUR.to_string());
         if !crate::state::same_measurement_system(&distance_unit, &speed_unit) {
-            return Err(validation_failed(
-                crate::state::MEASUREMENT_SYSTEMS_MUST_MATCH.to_string(),
-                SPEED_UNIT_MEMBER,
-            ));
+            // The two units have to agree, so neither member's value is the one at
+            // fault: the refusal states the pair and names no field, which is why it
+            // is not the per-member body [`validation_failed`] builds.
+            return Err(ForecastGeofenceEventsErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::measurement_systems_must_match(&speed_unit),
+                    reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: Vec::new(),
+                },
+            )
+            .into());
         }
 
         // A cursor this service did not mint is refused rather than read as a page
@@ -342,10 +349,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The input member a refusal about the device's position names.
 const DEVICE_POSITION_MEMBER: &str = "DeviceState.Position";
-
-/// The input member a refusal about the two units' measurement systems names: the
-/// one that has to follow the other.
-const SPEED_UNIT_MEMBER: &str = "SpeedUnit";
 
 /// The input member a refusal about the pagination cursor names.
 const NEXT_TOKEN_MEMBER: &str = "NextToken";
