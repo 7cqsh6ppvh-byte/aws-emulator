@@ -19,16 +19,18 @@
 //! few or too many, trailing text) and every operation of this service that carries a
 //! `scopeId` label — `UpdateScope` excepted, which is still a 501 stub.
 //!
-//! RULE 2 (an unresolvable reference is not a malformed request): a request that names
-//! an ARN-bearing resource of this service (a scope or a monitor), by id or by ARN,
-//! which the store does not hold is refused with the operation's own modelled
-//! resolution error: `ResourceNotFoundException` (404) where the operation models one,
-//! and `AccessDeniedException` (403) where it models none — a reference the service
-//! cannot resolve it also cannot authorize, and a scope and a monitor each carry their
-//! own ARN and so their own resource-level permission. The rows span the member the
-//! reference arrives in (`scopeArn`, `scopeId`, `monitorName`), the resource type, the
-//! operation, and how the reference became unresolvable (never minted, deleted, an ARN
-//! of another resource type, of another service, of another Region).
+//! RULE 2 (a reference that resolves to nothing is refused as the operation's own
+//! modelled resolution error): a request naming a scope or a monitor the store does
+//! not hold is refused differently depending on WHAT the reference is to that call.
+//! A control-plane call that ADDRESSES the resource reports its absence,
+//! `ResourceNotFoundException` (404); a create that NAMES a scope in its body cannot
+//! authorize what it cannot resolve, `AccessDeniedException` (403); and a QUERY
+//! operation, which resolves the owner of the query out of the request before
+//! anything else, refuses the identifier as input it will not accept,
+//! `ValidationException` (400). The rows span the member the reference arrives in
+//! (`scopeArn`, `scopeId`, `monitorName`), the resource type, the operation, and how
+//! the reference became unresolvable (never minted, deleted, an ARN of another
+//! resource type, of another service, of another Region).
 //!
 //! RULE 3 (a bodiless success is 204): a successful call whose output shape declares
 //! NO members has no content to report, so the tag mutations answer 204 No Content.
@@ -111,6 +113,20 @@ fn monitor_query() -> Value {
     })
 }
 
+/// The sentence AWS words a query-interface call whose owning SCOPE does not exist
+/// with: entirely fixed text, with no scope id and no ARN interpolated into it.
+const SCOPE_DOES_NOT_EXIST: &str = "Specified scope does not exist.";
+
+/// The monitor counterpart of [`SCOPE_DOES_NOT_EXIST`], for the query family whose
+/// owner is a monitor.
+const MONITOR_DOES_NOT_EXIST: &str = "Specified monitor does not exist.";
+
+/// The sentence AWS words a QUERY call carrying a `scopeId` that is not of the
+/// generated form with: the input member the identifier arrived in, and nothing of the
+/// value it carried. The scope-resource operations word the same fault after the ARN
+/// form they address a scope by (`nfm::state::INVALID_SCOPE_ID`).
+const SCOPE_ID_NOT_VALID: &str = "ScopeId provided isn't valid.";
+
 /// One operation of this service that carries a `scopeId` `@httpLabel`.
 struct ScopeOp {
     /// The operation, named in every assertion.
@@ -120,10 +136,16 @@ struct ScopeOp {
     template: &'static str,
     /// Whether the request carries a `StartQuery*` body.
     body: bool,
+    /// The sentence this operation refuses an identifier of another FORM with.
+    malformed_sentence: &'static str,
     /// What this operation answers for a WELL-FORMED `scopeId` the store does not
     /// hold: its own modelled resolution error.
     absent_status: u16,
     absent_code: &'static str,
+    /// The sentence that refusal words, where the rule fixes it. `None` for the
+    /// control-plane readers, whose wording is built from the request's own ARN and
+    /// is pinned by `error_message_rules.rs` instead.
+    absent_sentence: Option<&'static str>,
 }
 
 /// Every implemented operation of this service whose input carries a `scopeId`, with
@@ -135,80 +157,100 @@ const SCOPE_OPS: &[ScopeOp] = &[
         method: "GET",
         template: "/scopes/{scopeId}",
         body: false,
+        malformed_sentence: nfm::state::INVALID_SCOPE_ID,
         absent_status: NOT_FOUND,
         absent_code: RESOURCE_NOT_FOUND,
+        absent_sentence: None,
     },
     ScopeOp {
         operation: "DeleteScope",
         method: "DELETE",
         template: "/scopes/{scopeId}",
         body: false,
+        malformed_sentence: nfm::state::INVALID_SCOPE_ID,
         absent_status: NOT_FOUND,
         absent_code: RESOURCE_NOT_FOUND,
+        absent_sentence: None,
     },
     ScopeOp {
         operation: "StartQueryWorkloadInsightsTopContributors",
         method: "POST",
         template: "/workloadInsights/{scopeId}/topContributorsQueries",
         body: true,
-        absent_status: FORBIDDEN,
-        absent_code: ACCESS_DENIED,
+        malformed_sentence: SCOPE_ID_NOT_VALID,
+        absent_status: BAD_REQUEST,
+        absent_code: VALIDATION,
+        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
         operation: "StartQueryWorkloadInsightsTopContributorsData",
         method: "POST",
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries",
         body: true,
-        absent_status: FORBIDDEN,
-        absent_code: ACCESS_DENIED,
+        malformed_sentence: SCOPE_ID_NOT_VALID,
+        absent_status: BAD_REQUEST,
+        absent_code: VALIDATION,
+        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
         operation: "GetQueryStatusWorkloadInsightsTopContributors",
         method: "GET",
         template: "/workloadInsights/{scopeId}/topContributorsQueries/{queryId}/status",
         body: false,
-        absent_status: FORBIDDEN,
-        absent_code: ACCESS_DENIED,
+        malformed_sentence: SCOPE_ID_NOT_VALID,
+        absent_status: BAD_REQUEST,
+        absent_code: VALIDATION,
+        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
         operation: "GetQueryStatusWorkloadInsightsTopContributorsData",
         method: "GET",
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries/{queryId}/status",
         body: false,
-        absent_status: FORBIDDEN,
-        absent_code: ACCESS_DENIED,
+        malformed_sentence: SCOPE_ID_NOT_VALID,
+        absent_status: BAD_REQUEST,
+        absent_code: VALIDATION,
+        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
         operation: "StopQueryWorkloadInsightsTopContributors",
         method: "DELETE",
         template: "/workloadInsights/{scopeId}/topContributorsQueries/{queryId}",
         body: false,
-        absent_status: FORBIDDEN,
-        absent_code: ACCESS_DENIED,
+        malformed_sentence: SCOPE_ID_NOT_VALID,
+        absent_status: BAD_REQUEST,
+        absent_code: VALIDATION,
+        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
         operation: "StopQueryWorkloadInsightsTopContributorsData",
         method: "DELETE",
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries/{queryId}",
         body: false,
-        absent_status: FORBIDDEN,
-        absent_code: ACCESS_DENIED,
+        malformed_sentence: SCOPE_ID_NOT_VALID,
+        absent_status: BAD_REQUEST,
+        absent_code: VALIDATION,
+        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
         operation: "GetQueryResultsWorkloadInsightsTopContributors",
         method: "GET",
         template: "/workloadInsights/{scopeId}/topContributorsQueries/{queryId}/results",
         body: false,
-        absent_status: NOT_FOUND,
-        absent_code: RESOURCE_NOT_FOUND,
+        malformed_sentence: SCOPE_ID_NOT_VALID,
+        absent_status: BAD_REQUEST,
+        absent_code: VALIDATION,
+        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
         operation: "GetQueryResultsWorkloadInsightsTopContributorsData",
         method: "GET",
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries/{queryId}/results",
         body: false,
-        absent_status: NOT_FOUND,
-        absent_code: RESOURCE_NOT_FOUND,
+        malformed_sentence: SCOPE_ID_NOT_VALID,
+        absent_status: BAD_REQUEST,
+        absent_code: VALIDATION,
+        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
 ];
 
@@ -278,7 +320,8 @@ const WELL_FORMED_UNKNOWN_SCOPE_IDS: &[(&str, &str)] = &[
 
 /// RULE 1: a `scopeId` of another form is a fault in the request's shape — 400
 /// `ValidationException` — for every operation that takes one, decided before the
-/// store is consulted.
+/// store is consulted. The sentence names what the caller supplied: the input member
+/// on a query call, the ARN form on the operations that address the scope itself.
 #[tokio::test]
 async fn a_scope_id_of_another_form_is_refused_for_its_shape() {
     let emulator = Emulator::new();
@@ -300,8 +343,9 @@ async fn a_scope_id_of_another_form_is_refused_for_its_shape() {
             assert_refusal(&case, &answer, BAD_REQUEST, VALIDATION);
             assert_eq!(
                 answer.sentence(),
-                nfm::state::INVALID_SCOPE_ID,
-                "case {case:?}: expected the invalid-identifier wording, got {:?}",
+                op.malformed_sentence,
+                "case {case:?}: expected the invalid-identifier wording {:?}, got {:?}",
+                op.malformed_sentence,
                 answer.sentence()
             );
         }
@@ -319,7 +363,7 @@ async fn a_scope_id_of_another_form_is_refused_for_its_shape() {
         let answer = op.call(&emulator, &live.text("scopeId")).await;
         assert_ne!(
             answer.sentence(),
-            nfm::state::INVALID_SCOPE_ID,
+            op.malformed_sentence,
             "case {case:?}: a well-formed id must not be refused for its form, got {} with \
              body {}",
             answer.status,
@@ -335,8 +379,9 @@ async fn a_scope_id_of_another_form_is_refused_for_its_shape() {
 }
 
 /// RULE 2, through a `scopeId`: a WELL-FORMED id the store does not hold is the
-/// operation's own resolution error — 404 where it models `ResourceNotFoundException`,
-/// 403 where it models none.
+/// operation's own resolution error — 404 for the control-plane readers that ADDRESS
+/// the scope, and 400 with the fixed missing-scope sentence for every query operation,
+/// which resolves the owner of a query out of the request before anything else.
 #[tokio::test]
 async fn a_well_formed_scope_id_the_store_does_not_hold_is_the_operations_resolution_error() {
     let emulator = Emulator::new();
@@ -354,6 +399,14 @@ async fn a_well_formed_scope_id_the_store_does_not_hold_is_the_operations_resolu
             let case = format!("{} / {form} ({scope_id:?})", op.operation);
             let answer = op.call(&emulator, scope_id).await;
             assert_refusal(&case, &answer, op.absent_status, op.absent_code);
+            if let Some(sentence) = op.absent_sentence {
+                assert_eq!(
+                    answer.sentence(),
+                    sentence,
+                    "case {case:?}: expected the fixed sentence {sentence:?}, got {:?}",
+                    answer.sentence()
+                );
+            }
         }
     }
 }
@@ -369,11 +422,15 @@ struct Reference {
     body: Option<Value>,
     status: u16,
     code: &'static str,
+    /// The sentence the refusal words.
+    sentence: &'static str,
 }
 
 /// RULE 2, through every member a reference arrives in: an ARN or a name that resolves
-/// to no scope or monitor is 403 `AccessDeniedException` on the operations that model
-/// no `ResourceNotFoundException`, and 404 on the ones that do.
+/// to no scope or monitor is 403 `AccessDeniedException` where a create NAMES it in its
+/// body, 404 where a control-plane reader ADDRESSES it, and 400 with the fixed
+/// missing-owner sentence on every query operation, which resolves the query's owner
+/// out of the request before anything else.
 #[tokio::test]
 async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
     let emulator = Emulator::new();
@@ -486,7 +543,7 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
 
     // The query plane, over both parent types and all four operation families: the
     // parent the URI names is resolved before the query id, so an absent parent is the
-    // operation's own resolution error.
+    // fixed missing-owner refusal of the kind the URI named.
     const ABSENT_MONITOR: &str = "wire-absent-monitor";
     const ABSENT_SCOPE: &str = "00000000-0000-4000-8000-00000000fffe";
     let references = vec![
@@ -496,8 +553,9 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
             method: "POST",
             uri: format!("/monitors/{ABSENT_MONITOR}/topContributorsQueries"),
             body: Some(monitor_query()),
-            status: FORBIDDEN,
-            code: ACCESS_DENIED,
+            status: BAD_REQUEST,
+            code: VALIDATION,
+            sentence: MONITOR_DOES_NOT_EXIST,
         },
         Reference {
             case: "a monitorName the store does not hold",
@@ -507,8 +565,9 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
                 "/monitors/{ABSENT_MONITOR}/topContributorsQueries/{UNMINTED_QUERY_ID}/status"
             ),
             body: None,
-            status: FORBIDDEN,
-            code: ACCESS_DENIED,
+            status: BAD_REQUEST,
+            code: VALIDATION,
+            sentence: MONITOR_DOES_NOT_EXIST,
         },
         Reference {
             case: "a monitorName the store does not hold",
@@ -516,12 +575,13 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
             method: "DELETE",
             uri: format!("/monitors/{ABSENT_MONITOR}/topContributorsQueries/{UNMINTED_QUERY_ID}"),
             body: None,
-            status: FORBIDDEN,
-            code: ACCESS_DENIED,
+            status: BAD_REQUEST,
+            code: VALIDATION,
+            sentence: MONITOR_DOES_NOT_EXIST,
         },
         Reference {
-            // This family DOES model `ResourceNotFoundException`, so the same absence
-            // is reported as an absence.
+            // This family DOES model `ResourceNotFoundException` — for the `queryId`
+            // it addresses. The OWNER it resolves first is still the fixed refusal.
             case: "a monitorName the store does not hold",
             operation: "GetQueryResultsMonitorTopContributors",
             method: "GET",
@@ -529,8 +589,9 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
                 "/monitors/{ABSENT_MONITOR}/topContributorsQueries/{UNMINTED_QUERY_ID}/results"
             ),
             body: None,
-            status: NOT_FOUND,
-            code: RESOURCE_NOT_FOUND,
+            status: BAD_REQUEST,
+            code: VALIDATION,
+            sentence: MONITOR_DOES_NOT_EXIST,
         },
         Reference {
             case: "a scopeId the store does not hold",
@@ -538,8 +599,9 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
             method: "POST",
             uri: format!("/workloadInsights/{ABSENT_SCOPE}/topContributorsQueries"),
             body: Some(workload_insights_query()),
-            status: FORBIDDEN,
-            code: ACCESS_DENIED,
+            status: BAD_REQUEST,
+            code: VALIDATION,
+            sentence: SCOPE_DOES_NOT_EXIST,
         },
         Reference {
             case: "a scopeId the store does not hold",
@@ -549,8 +611,9 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
                 "/workloadInsights/{ABSENT_SCOPE}/topContributorsDataQueries/{UNMINTED_QUERY_ID}"
             ),
             body: None,
-            status: FORBIDDEN,
-            code: ACCESS_DENIED,
+            status: BAD_REQUEST,
+            code: VALIDATION,
+            sentence: SCOPE_DOES_NOT_EXIST,
         },
         Reference {
             case: "a scopeId the store does not hold",
@@ -561,8 +624,9 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
                  {UNMINTED_QUERY_ID}/results"
             ),
             body: None,
-            status: NOT_FOUND,
-            code: RESOURCE_NOT_FOUND,
+            status: BAD_REQUEST,
+            code: VALIDATION,
+            sentence: SCOPE_DOES_NOT_EXIST,
         },
     ];
 
@@ -570,16 +634,19 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
         let answer = emulator
             .call(reference.method, &reference.uri, reference.body)
             .await;
-        assert_refusal(
-            &format!("{} / {}", reference.operation, reference.case),
-            &answer,
-            reference.status,
-            reference.code,
+        let case = format!("{} / {}", reference.operation, reference.case);
+        assert_refusal(&case, &answer, reference.status, reference.code);
+        assert_eq!(
+            answer.sentence(),
+            reference.sentence,
+            "case {case:?}: expected the fixed sentence {:?}, got {:?}",
+            reference.sentence,
+            answer.sentence()
         );
     }
 
-    // And with the LIVE monitor the same status read is not a 403: a query id that
-    // names nothing under a parent that EXISTS is a different fault.
+    // And with the LIVE monitor the same status read is not the missing-owner refusal:
+    // a query id that names nothing under a parent that EXISTS is a different fault.
     let under_live = emulator
         .call(
             "GET",
@@ -590,8 +657,11 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
         )
         .await;
     assert_ne!(
-        under_live.status, FORBIDDEN,
-        "a query id under a live monitor must not be refused as unauthorizable, got body {}",
+        under_live.sentence(),
+        MONITOR_DOES_NOT_EXIST,
+        "a query id under a live monitor must not be refused as a missing monitor, got {} \
+         with body {}",
+        under_live.status,
         under_live.body
     );
 }

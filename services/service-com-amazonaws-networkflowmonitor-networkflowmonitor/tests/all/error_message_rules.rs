@@ -1233,12 +1233,12 @@ impl QueryFamily {
     }
 
     /// The sentence a reference to an owner of this family's kind that the store cannot
-    /// resolve is refused with: the resource TYPE the request named, in this service's
-    /// wording for a reference it can neither resolve nor authorize.
+    /// resolve is refused with: the fixed text AWS words a missing query owner of that
+    /// kind with, carrying no identifier and no ARN.
     fn unresolved_owner(self) -> &'static str {
         match self {
-            QueryFamily::Monitor => "monitor supplied doesn't exist",
-            _ => "scope supplied doesn't exist",
+            QueryFamily::Monitor => "Specified monitor does not exist.",
+            _ => "Specified scope does not exist.",
         }
     }
 }
@@ -1274,11 +1274,10 @@ struct QueryRefusalRow {
 /// refused, and the id of each call travels in the header alone.
 ///
 /// The rows span all three families, the condition that is refused (a window that names
-/// no interval, an owner the store cannot resolve, an id that names no query), the three
-/// statuses those conditions are modelled under (400 `ValidationException`, 403
-/// `AccessDeniedException`, 404 `ResourceNotFoundException`), the HTTP method (POST, GET
-/// and DELETE), and both kinds of sentence: one built from the request and one wholly
-/// fixed.
+/// no interval, an owner the store cannot resolve, an id that names no query), the two
+/// statuses those conditions are modelled under (400 `ValidationException`, 404
+/// `ResourceNotFoundException`), the HTTP method (POST, GET and DELETE), and both kinds
+/// of sentence: one built from the request and one wholly fixed.
 #[tokio::test]
 async fn every_query_plane_refusal_states_its_sentence_alone() {
     let emulator = Emulator::new();
@@ -1331,12 +1330,6 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
         };
         let live = family.collection(&owner);
         let unresolved = family.collection(&absent_owner);
-        // The reader that DOES model an absence reports the owner by its ARN, each kind in
-        // its own wording (rule 1).
-        let absent_owner_sentence = match family {
-            QueryFamily::Monitor => monitor_not_found(REGION, absent_monitor),
-            _ => scope_not_found(REGION, ABSENT_SCOPE_ID),
-        };
         rows.extend([
             QueryRefusalRow {
                 case: format!("{family:?}: a window whose end precedes its start"),
@@ -1360,8 +1353,8 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
                     "2026-10-22T19:07:07Z",
                     "2026-10-22T20:07:07Z",
                 )),
-                status: 403,
-                class: "AccessDeniedException",
+                status: 400,
+                class: "ValidationException",
                 sentence: family.unresolved_owner().to_string(),
             },
             QueryRefusalRow {
@@ -1396,9 +1389,27 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
                 method: "GET",
                 uri: format!("{unresolved}/{UNMINTED_QUERY_ID}/results"),
                 body: None,
-                status: 404,
-                class: "ResourceNotFoundException",
-                sentence: absent_owner_sentence,
+                status: 400,
+                class: "ValidationException",
+                sentence: family.unresolved_owner().to_string(),
+            },
+            QueryRefusalRow {
+                case: format!("{family:?}: a status read under an owner nothing resolves"),
+                method: "GET",
+                uri: format!("{unresolved}/{UNMINTED_QUERY_ID}/status"),
+                body: None,
+                status: 400,
+                class: "ValidationException",
+                sentence: family.unresolved_owner().to_string(),
+            },
+            QueryRefusalRow {
+                case: format!("{family:?}: a stop under an owner nothing resolves"),
+                method: "DELETE",
+                uri: format!("{unresolved}/{UNMINTED_QUERY_ID}"),
+                body: None,
+                status: 400,
+                class: "ValidationException",
+                sentence: family.unresolved_owner().to_string(),
             },
         ]);
     }
@@ -1426,7 +1437,7 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
     // repeated across the three families.
     assert_eq!(
         statuses,
-        BTreeSet::from([400u16, 403, 404]),
+        BTreeSet::from([400u16, 404]),
         "the rows must span the statuses the query plane refuses a client with, got \
          {statuses:?}"
     );

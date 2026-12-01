@@ -199,13 +199,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         state.settle(now);
 
-        // The monitor the query hangs off has to exist. This operation models no
-        // `ResourceNotFoundException`, so a reference the store cannot resolve — and
-        // therefore cannot authorize — is the modelled 403, not a 400.
+        // The monitor the query hangs off has to exist, and resolving it is the
+        // first thing this operation does with the request: an identifier that
+        // resolves to no monitor is input this service will not accept, so it is the
+        // modelled `ValidationException` (400) in the one sentence a missing query
+        // owner reads.
         if !state.monitors.contains_key(&input.monitor_name) {
             return Err(
-                StartQueryMonitorTopContributorsErrorModeled::AccessDeniedException(
-                    crate::state::reference_denied(crate::state::MONITOR_RESOURCE),
+                StartQueryMonitorTopContributorsErrorModeled::ValidationException(
+                    crate::state::query_owner_missing(crate::state::MONITOR_RESOURCE),
                 )
                 .into(),
             );

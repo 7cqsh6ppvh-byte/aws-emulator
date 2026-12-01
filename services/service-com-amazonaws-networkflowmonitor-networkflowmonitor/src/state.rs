@@ -15,10 +15,12 @@
 //! request signatures in the framework, before any handler runs.
 //!
 //! `AccessDeniedException` is still reachable, for the one condition that does not
-//! need a principal: an operation that models no `ResourceNotFoundException` cannot
-//! report a reference to a scope or a monitor the store does not hold as an absence,
+//! need a principal: a CREATE that names a scope the store does not hold cannot
+//! report the reference it was handed as an absence of the resource it is minting,
 //! and a reference it cannot resolve it also cannot authorize, so that is the
-//! modelled 403 ([`reference_denied`]).
+//! modelled 403 ([`reference_denied`]). The QUERY interface words the same
+//! unresolvable owner differently, because resolving the owner is the first thing it
+//! does with the caller's input ([`query_owner_missing`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, SystemTime};
@@ -1470,6 +1472,16 @@ pub fn field_validation(member: &str, message: impl Into<String>) -> ValidationE
     }
 }
 
+/// The fixed sentence this service refuses a MEMBER whose form it cannot accept
+/// with: the member's own name, spelled as the model spells the shape it targets,
+/// followed by the fixed words. One template words every such refusal
+/// ([`invalid_next_token`], [`invalid_query_scope_id`]), so a client reading one
+/// learns which input it has to correct and nothing of the value it supplied is
+/// echoed back.
+fn member_not_valid(member: &str) -> String {
+    format!("{member} provided isn't valid.")
+}
+
 /// The modelled 400 for a `nextToken` this service did not issue.
 ///
 /// A constant for the condition rather than a rendering of the rejected token:
@@ -1478,20 +1490,23 @@ pub fn field_validation(member: &str, message: impl Into<String>) -> ValidationE
 /// anything out of the message.
 pub fn invalid_next_token() -> ValidationException {
     ValidationException {
-        message: Some(refusal_message("NextToken provided isn't valid.")),
+        message: Some(refusal_message(member_not_valid("NextToken"))),
     }
 }
 
-/// The wording a `scopeId` that is not of the generated form is refused with.
+/// The wording the SCOPE RESOURCE operations refuse a `scopeId` that is not of the
+/// generated form with.
 ///
 /// The status (400) and the code (`ValidationException`) are the contract; the text is
-/// the fixed sentence the real service answers this condition with, recorded rather
-/// than built from the request, which is why it is a constant and echoes nothing of
-/// the `scopeId` that failed.
+/// the fixed sentence the real service answers this condition with on the operations
+/// that address the scope itself, recorded rather than built from the request, which is
+/// why it is a constant and echoes nothing of the `scopeId` that failed. The QUERY
+/// interface, which takes the same identifier as an input member of a query call, words
+/// it after that member instead ([`invalid_query_scope_id`]).
 pub const INVALID_SCOPE_ID: &str = "The provided Scope ARN is not valid";
 
 /// The modelled 400 for a `scopeId` whose FORM is not one this service generates
-/// ([`is_scope_id`]).
+/// ([`is_scope_id`]), on the operations that address the scope as a resource.
 ///
 /// Raised BEFORE the store is consulted: a malformed identifier is a fault in the
 /// request itself (the client's own bug, never retryable), and reporting it as the
@@ -1499,6 +1514,19 @@ pub const INVALID_SCOPE_ID: &str = "The provided Scope ARN is not valid";
 pub fn invalid_scope_id() -> ValidationException {
     ValidationException {
         message: Some(refusal_message(INVALID_SCOPE_ID)),
+    }
+}
+
+/// The same condition on the QUERY interface, whose `scopeId` is an input member of a
+/// query call rather than the resource the call addresses.
+///
+/// What the caller has to correct is that member, so the refusal names it — the one
+/// template this service words an unacceptable member with ([`member_not_valid`]) —
+/// rather than describing the input as an ARN the caller never supplied. Raised before
+/// the store is consulted, for the same reason as [`invalid_scope_id`].
+pub fn invalid_query_scope_id() -> ValidationException {
+    ValidationException {
+        message: Some(refusal_message(member_not_valid("ScopeId"))),
     }
 }
 
@@ -1523,20 +1551,44 @@ pub fn scope_in_use() -> ValidationException {
     }
 }
 
-/// The modelled 403 for a reference to a scope or a monitor the store does not hold,
-/// on an operation whose model declares NO `ResourceNotFoundException`.
+/// The modelled 403 for a CREATE that names, in a member of its body, a scope this
+/// store does not hold.
 ///
-/// Those operations cannot report an unresolvable reference as an absence, and a
-/// reference the service cannot resolve it also cannot authorize — a scope and a
-/// monitor each carry their own ARN, and so their own resource-level permission — so
-/// the refusal is the modelled `AccessDeniedException` (403) rather than a 400, which
-/// belongs to a request this service would refuse whatever the store held. The text is
-/// built from the resource TYPE the request named, in the wording the real service
-/// answers this condition with.
+/// A create cannot report such a reference as the absence of the resource it is
+/// minting, and a scope it cannot resolve it also cannot authorize — a scope carries
+/// its own ARN, and so its own resource-level permission — so the refusal is the
+/// modelled `AccessDeniedException` (403), in the wording the real service answers
+/// this condition with. An owner the QUERY interface resolves out of the request's
+/// own URI is a different condition and reads differently
+/// ([`query_owner_missing`]).
 pub fn reference_denied(resource_type: &str) -> AccessDeniedException {
     AccessDeniedException {
         message: Some(refusal_message(format!(
             "{resource_type} supplied doesn't exist"
+        ))),
+    }
+}
+
+/// The modelled 400 for a query-interface call whose OWNER — the monitor or the
+/// scope the query hangs off — this store does not hold.
+///
+/// Resolving that owner is the first thing every `StartQuery*` / `GetQueryStatus*` /
+/// `GetQueryResults*` / `StopQuery*` of the top-contributors families does, before
+/// any `queryId` is looked at: an identifier that resolves to no owner is therefore a
+/// fault in what the CALLER supplied — not an authorization decision about a
+/// principal, and not the absence of the resource the call addresses — so it is
+/// refused with the `ValidationException` (HTTP 400) every one of those operations
+/// models, including the ones whose model declares no `ResourceNotFoundException` at
+/// all.
+///
+/// The sentence's only variable part is the KIND of owner the request named
+/// ([`MONITOR_RESOURCE`] or [`SCOPE_RESOURCE`]), which is why one renderer words both
+/// families; nothing of the request or of the store — no name, no id, no ARN — is
+/// interpolated, so a client matching the text matches it for every owner.
+pub fn query_owner_missing(owner_type: &str) -> ValidationException {
+    ValidationException {
+        message: Some(refusal_message(format!(
+            "Specified {owner_type} does not exist."
         ))),
     }
 }

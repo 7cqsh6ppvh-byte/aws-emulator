@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let region = crate::state::request_region(ctx.parts());
+        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
                 GetQueryResultsMonitorTopContributorsErrorModeled::InternalServerException(
@@ -200,14 +200,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(::std::time::SystemTime::now());
 
-        // The monitor the query hangs off, before the query itself: this operation
-        // DOES model `ResourceNotFoundException`, so a monitor reference the store
-        // cannot resolve is reported as the absence it is — in this service's
-        // missing-monitor wording — rather than as a refusal naming the `queryId`.
+        // The monitor the query hangs off, before the query itself: resolving the
+        // owner is the first thing this operation does with the request, so a
+        // `monitorName` that resolves to nothing is input this service will not
+        // accept — the modelled `ValidationException` (400) in the one sentence a
+        // missing query owner reads — rather than the absence of the result page the
+        // `queryId` addresses.
         if !state.monitors.contains_key(&input.monitor_name) {
             return Err(
-                GetQueryResultsMonitorTopContributorsErrorModeled::ResourceNotFoundException(
-                    crate::state::monitor_not_found(&region, &input.monitor_name),
+                GetQueryResultsMonitorTopContributorsErrorModeled::ValidationException(
+                    crate::state::query_owner_missing(crate::state::MONITOR_RESOURCE),
                 )
                 .into(),
             );

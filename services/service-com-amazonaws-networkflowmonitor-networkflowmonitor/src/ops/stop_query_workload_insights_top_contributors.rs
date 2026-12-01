@@ -156,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::state::is_scope_id(&input.scope_id) {
             return Err(
                 StopQueryWorkloadInsightsTopContributorsErrorModeled::ValidationException(
-                    crate::state::invalid_scope_id(),
+                    crate::state::invalid_query_scope_id(),
                 )
                 .into(),
             );
@@ -174,14 +174,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(::std::time::SystemTime::now());
 
-        // The scope the query hangs off, before the query itself: this operation
-        // models no `ResourceNotFoundException`, so a well-formed scope reference the
-        // store cannot resolve — and therefore cannot authorize — is the modelled
-        // 403 rather than a refusal naming the `queryId`.
+        // The scope the query hangs off, before the query itself: resolving the owner
+        // is the first thing this operation does with the request, so a `scopeId`
+        // that resolves to nothing is input this service will not accept — the
+        // modelled `ValidationException` (400) in the one sentence a missing query
+        // owner reads — rather than a refusal naming the `queryId`.
         if !state.scopes.contains_key(&input.scope_id) {
             return Err(
-                StopQueryWorkloadInsightsTopContributorsErrorModeled::AccessDeniedException(
-                    crate::state::reference_denied(crate::state::SCOPE_RESOURCE),
+                StopQueryWorkloadInsightsTopContributorsErrorModeled::ValidationException(
+                    crate::state::query_owner_missing(crate::state::SCOPE_RESOURCE),
                 )
                 .into(),
             );

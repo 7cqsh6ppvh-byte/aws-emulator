@@ -908,9 +908,9 @@ async fn an_unknown_query_id_is_refused_by_each_reader_with_its_own_modelled_err
     }
 }
 
-/// A `StartQuery*` whose parent resource the store does not hold is refused: none of
-/// the three models a `ResourceNotFoundException`, so the reference it cannot resolve
-/// is the modelled `AccessDeniedException` (403).
+/// A `StartQuery*` whose parent resource the store does not hold is refused as input
+/// the service will not accept: the modelled `ValidationException` (400), worded with
+/// the fixed sentence for the kind of owner the URI named.
 ///
 /// Each family's absent owner is of its OWN identifier form — a `ResourceName` for the
 /// monitor family, a `scopeId` for the two workload-insights ones — so every row
@@ -921,6 +921,12 @@ async fn a_start_query_for_a_resource_the_store_does_not_hold_is_refused() {
     let plane = Plane::new().await;
 
     for family in FAMILIES {
+        // The owner kind decides the sentence: the monitor family's own, the scope's
+        // for the two workload-insights families.
+        let expected = match family {
+            Family::Monitor => "Specified monitor does not exist.",
+            _ => "Specified scope does not exist.",
+        };
         for owner in absent_owners(*family) {
             let body = json!({
                 "startTime": "2026-10-22T19:07:07Z",
@@ -930,15 +936,21 @@ async fn a_start_query_for_a_resource_the_store_does_not_hold_is_refused() {
             });
             let answer = plane.start_raw(*family, owner, body).await;
             assert_eq!(
-                answer.status, 403,
-                "case {family:?}/{owner:?}: expected 403, got {} with body {}",
+                answer.status, 400,
+                "case {family:?}/{owner:?}: expected 400, got {} with body {}",
                 answer.status, answer.body
             );
             assert!(
-                is_error(&answer, "AccessDeniedException"),
-                "case {family:?}/{owner:?}: expected AccessDeniedException, got {:?} / body {}",
+                is_error(&answer, "ValidationException"),
+                "case {family:?}/{owner:?}: expected ValidationException, got {:?} / body {}",
                 answer.error_type,
                 answer.body
+            );
+            assert_eq!(
+                answer.sentence(),
+                expected,
+                "case {family:?}/{owner:?}: expected {expected:?}, got {:?}",
+                answer.sentence()
             );
         }
     }

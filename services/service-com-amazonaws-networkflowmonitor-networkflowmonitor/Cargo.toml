@@ -36,5 +36,9 @@ sha2 = { workspace = true }
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
+[dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a new suite is a new file.
+automod = { workspace = true }
+
 [lints]
 workspace = true
