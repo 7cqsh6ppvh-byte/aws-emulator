@@ -37,11 +37,11 @@ use crate::ec2_managed_node_registration::{
 use crate::parameter_store::{call_in_region, REGION};
 
 /// The Command document Patch Manager publishes, which exists without anybody creating it.
-const PATCH_DOCUMENT: &str = "AWS-RunPatchBaseline";
+pub(crate) const PATCH_DOCUMENT: &str = "AWS-RunPatchBaseline";
 
 /// The step of that document that performs the patching operation, which is what the
 /// invocation reports as its `PluginName`.
-const PATCH_STEP: &str = "PatchBaseline";
+pub(crate) const PATCH_STEP: &str = "PatchBaseline";
 
 /// The `OperatingSystem` a node launched from the Amazon Linux 2023 image is patched
 /// against: the distribution the published NAME of that image names.
@@ -56,10 +56,15 @@ const RUNNING_STATUSES: &[&str] = &["Pending", "InProgress", "Delayed"];
 
 /// A patch group nothing is tagged into and no baseline is registered for, so the read of it
 /// is the negative half of the rule.
-const UNUSED_GROUP: &str = "never-patched-fleet";
+pub(crate) const UNUSED_GROUP: &str = "never-patched-fleet";
 
 /// One Systems Manager operation that must be served, as its parsed body.
-async fn ssm_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+pub(crate) async fn ssm_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let (status, parsed) = call_in_region(router, REGION, operation, body).await;
     assert_eq!(
         status, 200,
@@ -74,7 +79,7 @@ async fn ssm_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: 
 /// Every key and value travels in the form body as written, so a case writes none of `&`,
 /// `=`, `+` or `%` — a SPACE is percent-encoded here, because one of the two patch-group tag
 /// keys carries one.
-async fn launch_tagged(
+pub(crate) async fn launch_tagged(
     router: &MultiServiceRouter,
     case: &str,
     image: &str,
@@ -115,17 +120,22 @@ async fn launch_tagged(
         .unwrap_or_else(|| panic!("case {case:?}: RunInstances reports an instance id: {body}"))
 }
 
-/// Create a baseline of [`OPERATING_SYSTEM`] approving every patch published for it, and
-/// register it for `group` — the pairing that decides which baseline the group's nodes are
-/// patched against — as the id the create minted.
-async fn baseline_for_group(router: &MultiServiceRouter, case: &str, group: &str) -> String {
+/// Create a baseline of `operating_system` approving every patch published for it, and
+/// register it for `group` — the pairing that decides which baseline the group's nodes of that
+/// operating system are patched against — as the id the create minted.
+pub(crate) async fn baseline_for_group(
+    router: &MultiServiceRouter,
+    case: &str,
+    operating_system: &str,
+    group: &str,
+) -> String {
     let created = ssm_ok(
         router,
         case,
         "CreatePatchBaseline",
         &json!({
             "Name": format!("Group.{}", group.replace(' ', "-")),
-            "OperatingSystem": OPERATING_SYSTEM,
+            "OperatingSystem": operating_system,
             "ApprovalRules": {
                 "PatchRules": [{
                     "PatchFilterGroup": {
@@ -160,7 +170,7 @@ async fn baseline_for_group(router: &MultiServiceRouter, case: &str, group: &str
 
 /// The invocation of `command_id` on `instance_id`, looked at again until it has left the
 /// statuses of a run that has not finished.
-async fn invocation_when_finished(
+pub(crate) async fn invocation_when_finished(
     router: &MultiServiceRouter,
     case: &str,
     command_id: &str,
@@ -189,7 +199,7 @@ async fn invocation_when_finished(
 }
 
 /// An `i32` member of a reported patch-group state, which every count of that read is.
-fn count(case: &str, body: &Value, member: &str) -> i64 {
+pub(crate) fn count(case: &str, body: &Value, member: &str) -> i64 {
     body[member]
         .as_i64()
         .unwrap_or_else(|| panic!("case {case:?}: expected {member} to be a count, got {body}"))
@@ -280,7 +290,7 @@ async fn a_launched_node_is_patched_against_its_groups_baseline() {
             "case {case:?}: expected the node of {instance} to be {ONLINE}, got {reported}"
         );
 
-        let baseline_id = baseline_for_group(&router, case, row.group).await;
+        let baseline_id = baseline_for_group(&router, case, OPERATING_SYSTEM, row.group).await;
 
         // The send, in the form this row addresses the node by.
         let send = if row.by_id {
