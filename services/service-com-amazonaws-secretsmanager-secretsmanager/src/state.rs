@@ -1245,12 +1245,15 @@ fn names_a_secret(secret_id: &str) -> bool {
 /// the count either list admits.
 pub const FILTER_VALUES_PER_FILTER: usize = 10;
 
-/// The `InvalidParameterException` message a filter carrying more than
+/// The `InvalidParameterException` message a filter of the BATCHED READ carrying more than
 /// [`FILTER_VALUES_PER_FILTER`] values is refused with.
 ///
-/// Secrets Manager counts a filter's values itself and answers with its own parameter
+/// The batched read counts a filter's values itself and answers with its own parameter
 /// refusal naming that count, rather than with the shared constraint clause: the sentence
-/// states the limit and carries no value the caller sent.
+/// states the limit and carries no value the caller sent. The listing does not — the count
+/// the member's list shape declares is refused there by the request-validation boundary,
+/// which names the member and the bound (`crate::service`'s `validation` holds the table of
+/// which refusals this service states in its own words).
 #[must_use]
 pub fn too_many_filter_values_message() -> String {
     format!(

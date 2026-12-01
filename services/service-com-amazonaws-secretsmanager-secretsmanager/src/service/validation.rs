@@ -198,18 +198,18 @@ const STATED_MAXIMUMS: &[StatedMaximum] = &[
         code: PARAMETER_CODE,
         message: resource_policy_too_long_message,
     },
-    // How many values ONE filter carries (`crate::state::FILTER_VALUES_PER_FILTER`), at
-    // both operations that select with filters: the count is the `Filter` shape's, so the
-    // listing and the batched read answer it alike, and the sentence names the count
-    // instead of quoting the values back.
+    // How many values ONE filter carries (`crate::state::FILTER_VALUES_PER_FILTER`), at the
+    // batched read alone: that read states its own refusals for a filter's values — this
+    // count beside the value's own length and character set — and the sentence names the
+    // count instead of quoting the values back. The LISTING is deliberately absent, for the
+    // reason the pagination token below is: the count `FilterValuesStringList` admits is a
+    // rule the MODEL states about the member, so a filter of the listing carrying more
+    // values keeps the shared constraint clause, which names the position the request
+    // carried that filter at and the bound it broke — exactly as the listing already
+    // answers for the filter LIST's own count, for its page size, and for a filter value's
+    // length and character set.
     StatedMaximum {
         operation: "BatchGetSecretValue",
-        path: "filters.member.values",
-        code: PARAMETER_CODE,
-        message: crate::state::too_many_filter_values_message,
-    },
-    StatedMaximum {
-        operation: "ListSecrets",
         path: "filters.member.values",
         code: PARAMETER_CODE,
         message: crate::state::too_many_filter_values_message,
@@ -959,47 +959,69 @@ mod tests {
         }
     }
 
-    /// RULE: a filter carrying more values than one filter admits is answered with that
-    /// operation's OWN modelled refusal and the sentence stating the rule — at every operation
-    /// that binds the member, and whatever position the request carried it in — while a
-    /// pagination token past the length the MODEL declares for one keeps the shared constraint
-    /// clause, that bound being a rule the model states about the member.
+    /// RULE: a filter carrying more values than one filter admits is answered with the
+    /// BATCHED READ's own modelled refusal and the sentence stating the rule — whatever
+    /// position the request carried the filter at — while every bound the MODEL declares on
+    /// a paginated LISTING's own input, that count and a pagination token's length among
+    /// them, keeps the shared constraint clause.
     #[test]
-    fn a_filter_past_its_ceiling_states_the_operations_own_refusal() {
-        let rows: Vec<(&str, &str, Violation, &str, String)> = vec![
+    fn a_filter_past_its_ceiling_states_the_batched_reads_own_refusal() {
+        for (case, broken) in [
             (
                 "a filter of the batched read carrying too many values",
-                "BatchGetSecretValue",
                 violation(
                     "filters.1.member.values",
                     ViolationKind::MaxLength(10),
                     Some("[a, b]"),
                 ),
-                PARAMETER_CODE,
-                crate::state::too_many_filter_values_message(),
             ),
             (
-                "a later filter of the listing carrying too many values",
-                "ListSecrets",
+                "a later filter of the batched read carrying too many values",
                 violation(
                     "filters.3.member.values",
                     ViolationKind::MaxLength(10),
                     Some("[a, b]"),
                 ),
-                PARAMETER_CODE,
-                crate::state::too_many_filter_values_message(),
             ),
-        ];
-        for (case, operation, broken, code, message) in rows {
-            let stated = answered(operation, broken);
+        ] {
+            let stated = answered("BatchGetSecretValue", broken);
             assert_eq!(
                 (stated.code.as_str(), stated.message.as_str()),
-                (code, message.as_str()),
+                (
+                    PARAMETER_CODE,
+                    crate::state::too_many_filter_values_message().as_str()
+                ),
                 "case {case:?}: expected the operation's own refusal, got {stated:?}"
             );
         }
-        // The contrast: a pagination token past the declared length, at every operation that
-        // pages, keeps the shared clause — as a token BELOW the declared minimum does.
+        // The contrast: the LISTING keeps the shared clause for the very same count,
+        // whatever position the request carried the filter at — and so does a pagination
+        // token past the declared length, at every operation that pages, as does a token
+        // BELOW the declared minimum.
+        for (case, broken) in [
+            (
+                "a filter of the listing carrying too many values",
+                violation(
+                    "filters.1.member.values",
+                    ViolationKind::MaxLength(10),
+                    Some("[a, b]"),
+                ),
+            ),
+            (
+                "a later filter of the listing carrying too many values",
+                violation(
+                    "filters.3.member.values",
+                    ViolationKind::MaxLength(10),
+                    Some("[a, b]"),
+                ),
+            ),
+        ] {
+            let stated = answered("ListSecrets", broken);
+            assert_eq!(
+                stated.code, CONSTRAINT_CODE,
+                "case {case:?}: expected the shared clause, got {stated:?}"
+            );
+        }
         for operation in [
             "BatchGetSecretValue",
             "ListSecrets",

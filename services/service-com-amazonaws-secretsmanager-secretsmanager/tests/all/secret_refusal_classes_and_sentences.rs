@@ -927,6 +927,17 @@ fn echoed_list(held: &[&str]) -> String {
     echoed_value(&format!("[{}]", held.join(", ")))
 }
 
+/// The clause a COLLECTION member's own `@length` maximum is stated with: the member itself,
+/// the whole list the request carried there — held to what a clause of this service echoes
+/// ([`echoed_list`]) — and the count the member may hold.
+fn count_clause(member: &str, held: &[&str], maximum: usize) -> String {
+    format!(
+        "Value '{}' at '{member}' failed to satisfy constraint: Member must have length less \
+         than or equal to {maximum}",
+        echoed_list(held)
+    )
+}
+
 /// `rendered` as a clause of this service quotes a value: as sent while it is inside
 /// [`ECHO_BOUND`] characters, and that bounded prefix followed by [`ELISION`] when it is
 /// longer.
@@ -1631,11 +1642,12 @@ async fn a_collection_past_its_length_quotes_the_collection_the_request_carried(
 }
 
 /// THE RULE: a sentence this service states in its OWN words belongs to ONE operation's
-/// parameter — a filter carrying more values than one filter admits is refused with Secrets
-/// Manager's own parameter error naming that count, and a filter value outside the character
-/// set a search value may be built from, or longer than one may be, with the batched read's
-/// own parameter error naming the value and the limit, while the same member on the listing
-/// keeps the shared constraint clause at the list member.
+/// parameter — a filter carrying more values than one filter admits, a filter value outside
+/// the character set a search value may be built from, and a value longer than one may be
+/// are each refused with the BATCHED READ's own parameter error naming that count, that
+/// value or that limit, while every one of those bounds on the LISTING's own `Filters` is
+/// refused by the request-validation boundary with the shared constraint clause stated at the
+/// list member the request carried it in.
 ///
 /// The rows run over both operations that take `Filters`, over the position in the filter
 /// list, over which character outside the set the value carries, over both sides of the
@@ -1663,6 +1675,10 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
         )
         .await;
 
+        // Past that count, the batched read states its own sentence naming the count; the
+        // listing states the shared clause at the member the request carried the filter in,
+        // quoting the values it held and the count the member may hold.
+        let too_many_held: Vec<&str> = too_many.iter().map(String::as_str).collect();
         let case = format!("{operation} with {} filter values", too_many.len());
         let answered = err(
             &router,
@@ -1671,14 +1687,24 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
             &case,
         )
         .await;
-        refused(
-            &case,
-            answered,
-            PARAMETER,
-            &too_many_filter_values_message(),
-        );
+        match operation {
+            "BatchGetSecretValue" => {
+                refused(&case, answered, PARAMETER, &too_many_filter_values_message())
+            }
+            _ => refused(
+                &case,
+                answered,
+                CONSTRAINT,
+                &one_violation(&count_clause(
+                    "filters.1.member.values",
+                    &too_many_held,
+                    FILTER_VALUES_PER_FILTER,
+                )),
+            ),
+        }
 
-        // At a later position in the filter list, the same refusal.
+        // At a later position in the filter list, the same refusal — the clause the listing
+        // states naming that position.
         let case = format!("{operation} with too many values on the second filter");
         let answered = err(
             &router,
@@ -1692,12 +1718,21 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
             &case,
         )
         .await;
-        refused(
-            &case,
-            answered,
-            PARAMETER,
-            &too_many_filter_values_message(),
-        );
+        match operation {
+            "BatchGetSecretValue" => {
+                refused(&case, answered, PARAMETER, &too_many_filter_values_message())
+            }
+            _ => refused(
+                &case,
+                answered,
+                CONSTRAINT,
+                &one_violation(&count_clause(
+                    "filters.2.member.values",
+                    &too_many_held,
+                    FILTER_VALUES_PER_FILTER,
+                )),
+            ),
+        }
 
         // A value outside the grammar is refused naming that value, whichever character
         // outside the set it carries, whichever position it sits in, and however long it
@@ -1861,6 +1896,128 @@ async fn a_filters_values_are_refused_as_the_service_states_them() {
             .await;
         }
     }
+}
+
+/// `count` values one filter may carry, each a single character, so the rendered list stays
+/// inside the bound a clause of this service echoes a value under.
+fn short_filter_values(count: usize) -> Vec<String> {
+    "abcdefghijklmnopqrstuvwxyz"
+        .chars()
+        .cycle()
+        .take(count)
+        .map(String::from)
+        .collect()
+}
+
+/// `count` values one filter may carry, each long enough that the rendered list runs past
+/// that bound.
+fn long_filter_values(count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("value-{index}")).collect()
+}
+
+/// A `Filters` list holding `preceding` filters that each select on one legal value, followed
+/// by one filter carrying `values` — so the list itself stays inside `FiltersListType`'s own
+/// count while the last filter's `Values` is the member under test.
+fn filters_after(preceding: usize, values: &[String]) -> Value {
+    let mut filters: Vec<Value> = (0..preceding)
+        .map(|index| json!({"Key": "name", "Values": [format!("preceding-{index}")]}))
+        .collect();
+    filters.push(json!({"Key": "name", "Values": values}));
+    Value::Array(filters)
+}
+
+/// THE RULE: how many values ONE filter carries is a bound the MODEL declares on that member
+/// (`Filter$Values` -> `FilterValuesStringList`, `@length` 1..10,
+/// `smithy_query(query="shape",shape="FilterValuesStringList")`), distinct from the bound on
+/// the filter LIST that holds it (`FiltersListType`, `@length` 0..10), so a filter of the
+/// listing carrying more values than one filter admits is refused by the request-validation
+/// boundary stating THAT member — the position the request carried the filter at, the values
+/// it held and the count the member may hold — and not as the filter list's own count.
+///
+/// The rows run over how far past the bound the filter reached, over the position of the
+/// offending filter in a list that is itself inside its own count, over both sides of the
+/// bound a quoted value is echoed under, and over the counts the member admits (which are
+/// served).
+#[tokio::test]
+async fn a_listing_filters_value_count_is_refused_at_the_member_that_carried_them() {
+    let router = emulator();
+    create(&router, "fltcount", "setup").await;
+    // (case, the values the offending filter carries, how many legal filters precede it)
+    let rows: Vec<(&str, Vec<String>, usize)> = vec![
+        (
+            "one value past the bound, the list quoted whole",
+            short_filter_values(FILTER_VALUES_PER_FILTER + 1),
+            0,
+        ),
+        (
+            "one value past the bound, the list quoted elided",
+            long_filter_values(FILTER_VALUES_PER_FILTER + 1),
+            0,
+        ),
+        (
+            "two values past the bound, on the second filter",
+            long_filter_values(FILTER_VALUES_PER_FILTER + 2),
+            1,
+        ),
+        (
+            "one value past the bound, on the last filter the list admits",
+            short_filter_values(FILTER_VALUES_PER_FILTER + 1),
+            FILTERS_PER_REQUEST - 1,
+        ),
+        (
+            "far past the bound",
+            long_filter_values(FILTER_VALUES_PER_FILTER * 3),
+            0,
+        ),
+    ];
+    for (case, values, preceding) in &rows {
+        let answered = err(
+            &router,
+            "ListSecrets",
+            json!({"Filters": filters_after(*preceding, values)}),
+            case,
+        )
+        .await;
+        let held: Vec<&str> = values.iter().map(String::as_str).collect();
+        refused(
+            case,
+            answered,
+            CONSTRAINT,
+            &one_violation(&count_clause(
+                &format!("filters.{}.member.values", preceding + 1),
+                &held,
+                FILTER_VALUES_PER_FILTER,
+            )),
+        );
+    }
+
+    // The counts the member admits are served, at either end of its declared range and at
+    // either end of a filter list that is itself at its own count.
+    for admitted in [1, FILTER_VALUES_PER_FILTER] {
+        for preceding in [0, FILTERS_PER_REQUEST - 1] {
+            let case = format!("{admitted} values on filter {}", preceding + 1);
+            ok(
+                &router,
+                "ListSecrets",
+                json!({"Filters": filters_after(preceding, &short_filter_values(admitted))}),
+                &case,
+            )
+            .await;
+        }
+    }
+
+    // The contrast: the same count on the BATCHED READ is that operation's own parameter
+    // refusal naming the count, because a sentence of this service's own belongs to one
+    // operation's parameter.
+    let case = "the batched read with one value past the bound";
+    let answered = err(
+        &router,
+        "BatchGetSecretValue",
+        json!({"Filters": filters_after(0, &short_filter_values(FILTER_VALUES_PER_FILTER + 1))}),
+        case,
+    )
+    .await;
+    refused(case, answered, PARAMETER, &too_many_filter_values_message());
 }
 
 /// One character from each class `FilterValueStringType`'s `@pattern` leaves out, read off
