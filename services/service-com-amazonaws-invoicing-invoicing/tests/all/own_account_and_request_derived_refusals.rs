@@ -6,11 +6,11 @@
 //! body), so what these tests see is exactly what an SDK client sees.
 //!
 //! 1. `BatchGetInvoiceProfile` answers a profile for every account the requester may be
-//!    answered for — every LINKED account of its own organization, those this service's
+//!    answered for — the account the caller authenticates as, which is the MANAGEMENT
+//!    account of the organization it administers and is readable whatever this service's
+//!    state holds, and every LINKED account of that organization, those this service's
 //!    state links into it — and reserves the modelled 403 `AccessDeniedException` for any
-//!    other well-formed account id, the account the caller authenticates as included (that
-//!    is the organization's MANAGEMENT account, not a linked account of it), refusing such
-//!    a request WHOLE.
+//!    other well-formed account id, refusing such a request WHOLE.
 //! 2. A `ResourceNotFoundException` of the PROCUREMENT-PORTAL-PREFERENCE plane states a
 //!    message BUILT FROM THE REQUEST: the kind of resource asked about and the exact ARN
 //!    supplied for it, whichever operation of that plane answers. The invoice-unit and
