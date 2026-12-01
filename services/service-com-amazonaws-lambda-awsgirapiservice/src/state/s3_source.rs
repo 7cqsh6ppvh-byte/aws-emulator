@@ -43,6 +43,12 @@
 //! `400 InvalidParameterValueException` relaying Amazon S3's own `NoSuchBucket`, with no
 //! layer version minted).
 //!
+//! WHICH Amazon S3 the read reaches is settled the same way: the read is made in the Region
+//! the package is being written in, and Amazon S3 serves a bucket only through the endpoint of
+//! the Region the bucket is in — so a location naming a bucket that is in another Region names
+//! an object this read cannot be served at all, and the answer is the permanent redirect naming
+//! the Region the bucket is in ([`PERMANENT_REDIRECT_CODE`]), ahead of anything about the key.
+//!
 //! An object it DOES hand over has to be an archive: Lambda unzips what it stores, so an
 //! object that is no readable .zip directory at all is refused too
 //! ([`COULD_NOT_UNZIP_MESSAGE`]). So is an object at or past the ceiling a deployment package
@@ -122,6 +128,52 @@ pub fn s3_package_message(package: &S3Package) -> Option<String> {
     }
 }
 
+/// The Amazon S3 error code for a read of a bucket that is not in the Region the read was
+/// made in: Amazon S3 serves a bucket through the endpoint of the Region the bucket is in and
+/// redirects a read addressed to any other one, permanently, because where a bucket lives
+/// never changes.
+pub const PERMANENT_REDIRECT_CODE: &str = "PermanentRedirect";
+
+/// The sentence Amazon S3 answers [`PERMANENT_REDIRECT_CODE`] with: fixed text around the one
+/// thing it varies in — the Region the bucket IS in, which is the Region the read has to be
+/// made in instead.
+#[must_use]
+pub fn bucket_in_another_region_message(bucket_region: &str) -> String {
+    format!(
+        "The bucket is in this region: {bucket_region}. Please use this region to retry the \
+         request"
+    )
+}
+
+/// WHERE the bucket `bucket` is, as Amazon S3 answers for the bucket itself — `None` when
+/// Amazon S3 showed nothing about it (no bucket of that name, a read it would not serve, no
+/// Amazon S3 mounted to ask), which establishes no Region at all.
+///
+/// Asked of Amazon S3 rather than assumed, over the same in-process read as the object itself:
+/// "returns the Region the bucket resides in" (`GetBucketLocation`) is the bucket's own
+/// location, and the one Region it answers NO location for is the one the unspecified location
+/// constraint stands for ("buckets in Region us-east-1 have a LocationConstraint of null",
+/// `GetBucketLocationOutput$LocationConstraint` — [`super::DEFAULT_REGION`]).
+async fn located_bucket_region(
+    client: &::aws_sdk_s3::Client,
+    bucket: &str,
+) -> Option<String> {
+    let located = client
+        .get_bucket_location()
+        .bucket(bucket)
+        .send()
+        .await
+        .ok()?;
+    let answered = located
+        .location_constraint()
+        .map(|constraint| constraint.as_str().trim().to_string())
+        .unwrap_or_default();
+    Some(match answered.is_empty() {
+        true => super::DEFAULT_REGION.to_string(),
+        false => answered,
+    })
+}
+
 /// Follow the Amazon S3 location `bucket`/`key` (optionally one `version` of it) names, for
 /// a package being written in `region`.
 ///
@@ -133,7 +185,30 @@ pub async fn read_s3_package(
     key: &str,
     version: Option<&str>,
 ) -> S3Package {
-    let read = client(ctx, region)
+    // One Amazon S3 client for both reads this makes: it is one client's two calls, in the
+    // Region the package is being written in.
+    let client = client(ctx, region);
+    // WHERE the bucket is, before anything about the object is asked: Amazon S3 serves a
+    // bucket only through the endpoint of the Region the bucket is in, and the read Lambda
+    // makes of a deployment package is made in the Region the package is being written in
+    // (`client`) — so a bucket in any OTHER Region cannot be read from here at all, whatever
+    // it holds under the key, and Amazon S3 answers the permanent redirect naming the Region
+    // the bucket is in ([`PERMANENT_REDIRECT_CODE`]). Judged on what Amazon S3 answered about
+    // the bucket ([`located_bucket_region`]) and on nothing else: a bucket it showed no
+    // location for is one whose Region this emulator has not established, so the read below
+    // is made and whatever Amazon S3 answers about the object is what the write reports.
+    if let Some(held) = located_bucket_region(&client, bucket).await {
+        if held != region {
+            return S3Package::Refused {
+                // The API this read would have been made with, so the sentence names the
+                // read that was redirected exactly as the other refusals name theirs.
+                call: read_call(version),
+                code: PERMANENT_REDIRECT_CODE.to_string(),
+                message: bucket_in_another_region_message(&held),
+            };
+        }
+    }
+    let read = client
         .get_object()
         .bucket(bucket)
         .key(key)
@@ -282,8 +357,9 @@ fn client(
 #[cfg(test)]
 mod tests {
     use super::{
-        is_over_the_package_ceiling, read_call, s3_package_message, S3Package,
-        UNVERSIONED_READ_CALL, VERSIONED_READ_CALL,
+        bucket_in_another_region_message, is_over_the_package_ceiling, read_call,
+        s3_package_message, S3Package, PERMANENT_REDIRECT_CODE, UNVERSIONED_READ_CALL,
+        VERSIONED_READ_CALL,
     };
 
     /// The Amazon S3 API a read performs is settled by WHAT THE LOCATION NAMES: pinning a
@@ -438,6 +514,63 @@ mod tests {
             assert_eq!(
                 worded.as_deref(),
                 expected,
+                "case {case:?}: expected {expected:?}, got {worded:?}"
+            );
+        }
+    }
+
+    /// The permanent redirect a read of a bucket in ANOTHER Region earns: fixed text around
+    /// the Region the bucket is in, carried through the same refusal every other Amazon S3
+    /// answer is reported with — and the API the read was made with, so the pinned-version
+    /// form names its own.
+    #[test]
+    fn a_bucket_in_another_region_is_refused_with_the_region_it_is_in() {
+        // (case, the Region Amazon S3 answered for the bucket, the version the location pins,
+        // the sentence the write is refused with)
+        let rows: [(&str, &str, Option<&str>, &str); 4] = [
+            (
+                "a bucket in the Region the unspecified location constraint stands for",
+                "us-east-1",
+                None,
+                "Error occurred while GetObject. S3 Error Code: PermanentRedirect. S3 Error \
+                 Message: The bucket is in this region: us-east-1. Please use this region to \
+                 retry the request",
+            ),
+            (
+                "a bucket in another Region",
+                "us-west-2",
+                None,
+                "Error occurred while GetObject. S3 Error Code: PermanentRedirect. S3 Error \
+                 Message: The bucket is in this region: us-west-2. Please use this region to \
+                 retry the request",
+            ),
+            (
+                "a bucket in a Region of another partition-wide grouping",
+                "ap-southeast-7",
+                None,
+                "Error occurred while GetObject. S3 Error Code: PermanentRedirect. S3 Error \
+                 Message: The bucket is in this region: ap-southeast-7. Please use this region \
+                 to retry the request",
+            ),
+            (
+                "a location that pins a version, read through the versioned API",
+                "eu-west-1",
+                Some("3HL4kqtJlcpXroDTDmjVBH40Nrjfkd"),
+                "Error occurred while GetObjectVersion. S3 Error Code: PermanentRedirect. S3 \
+                 Error Message: The bucket is in this region: eu-west-1. Please use this \
+                 region to retry the request",
+            ),
+        ];
+        for (case, bucket_region, version, expected) in rows {
+            let refused = S3Package::Refused {
+                call: read_call(version),
+                code: PERMANENT_REDIRECT_CODE.to_string(),
+                message: bucket_in_another_region_message(bucket_region),
+            };
+            let worded = s3_package_message(&refused);
+            assert_eq!(
+                worded.as_deref(),
+                Some(expected),
                 "case {case:?}: expected {expected:?}, got {worded:?}"
             );
         }
