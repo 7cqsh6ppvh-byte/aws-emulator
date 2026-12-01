@@ -157,6 +157,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let store = state.lock();
+        let admins = store.managing_admin_accounts(::std::time::SystemTime::now());
+        // No administrator manages the caller: there is no resource to enumerate
+        // at all, which is the modelled not-found and NOT an empty page — a
+        // caller probing whether it is managed has to be able to tell the two
+        // apart. Decided BEFORE the pagination token is examined, the way every
+        // narrowed listing of this service decides its resource-resolution
+        // refusal: a collection this service does not have is refused
+        // identically whatever cursor the caller replayed, so a token this
+        // service never minted cannot turn that refusal into a request-shape
+        // complaint and hide whether the caller is managed.
+        if admins.is_empty() {
+            return Err(ListAdminsManagingAccountErrorModeled::ResourceNotFoundException(
+                crate::state::resource_not_found(),
+            )
+            .into());
+        }
+
         // A token this service did not mint, or one minted for ANOTHER
         // account-keyed collection of this service, names no boundary in the
         // administrators that manage the caller: those collections are
@@ -187,19 +205,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
             None => None,
         };
-
-        let store = state.lock();
-        let admins = store.managing_admin_accounts(::std::time::SystemTime::now());
-        // No administrator manages the caller: there is no resource to enumerate
-        // at all, which is the modelled not-found and NOT an empty page — a
-        // caller probing whether it is managed has to be able to tell the two
-        // apart.
-        if admins.is_empty() {
-            return Err(ListAdminsManagingAccountErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
-            )
-            .into());
-        }
 
         // `managing_admin_accounts` is ordered, so a page boundary is a key in a
         // total order: resume at the first account id at or after the token's,

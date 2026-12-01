@@ -29,6 +29,13 @@
 //! the accepted tokens, in which of the class's own keys the token names and in
 //! the page size the walk uses.
 //!
+//! Beside that decode rule, this suite pins WHEN a paginated listing reaches it:
+//! a listing refuses the request because the collection it would enumerate does
+//! not exist for the caller BEFORE it looks at the cursor, so whatever a client
+//! replays as `NextToken` it is answered that refusal and not a complaint about
+//! its request's shape — asserted over a table of every listing of this service
+//! that has such a refusal, crossed with every cursor form a client can replay.
+//!
 //! Every test drives the service the way a client does — an awsJson1_1 `POST /`
 //! through the wire harness in [`crate::policy_lifecycle`] — so the assertions
 //! are about the WIRE response.
@@ -41,6 +48,7 @@ use crate::admin_account_scopes::{full_admin_scope, put_admin_account, wait_out_
 use crate::administrator_gated_operations::associate_admin;
 use crate::compliance_status::put_policy;
 use crate::policy_lifecycle::{call, emulator, error_code};
+use crate::third_party_firewall_firewall_policies::primary_vendor;
 
 /// Administrator accounts onboarded beside the default one for the
 /// `ListAdminsManagingAccount` class, so that class has several page boundaries.
@@ -330,6 +338,262 @@ async fn the_token_a_page_class_mints_walks_its_whole_page_set() {
                 walked, whole,
                 "case {operation} / MaxResults {max_results}: walking the minted tokens must \
                  report every key exactly once in the page's order, got {walked:?}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WHEN a listing reaches the decode rule above: after it has decided whether the
+// collection it would enumerate exists for the caller, never before.
+// ---------------------------------------------------------------------------
+
+/// The account id the replayed cursors below name as their boundary. The model
+/// constrains `AWSAccountId` only to `^[0-9]+$` with length 1..1024
+/// (`smithy_query(query="shape", shape="AWSAccountId")`), so it is an ordinary
+/// twelve-digit id — nothing about the rule depends on which id it is.
+const BOUNDARY_ACCOUNT: &str = "123456789012";
+
+/// A `com.amazonaws.fms#PolicyId` as the model declares it (36 characters
+/// matching `^[a-z0-9A-Z-]{36}$`) that names no stored policy.
+const UNKNOWN_POLICY_ID: &str = "4b5f0ca1-2222-4a26-9d0e-6b4f8d2a7c31";
+
+/// A `com.amazonaws.fms#ResourceSetId`-shaped identifier that names no stored
+/// resource set.
+const UNKNOWN_RESOURCE_SET_ID: &str = "5c6d0ea2-3333-4a26-9d0e-6b4f8d2a7c31";
+
+/// The account-keyed collections of this service a boundary can be stamped with,
+/// as `(how it reads in a case name, the collection the token carries)`. One of
+/// them is the page each account-keyed row below serves, so the rows cover a
+/// cursor that listing would otherwise ACCEPT, not only foreign ones.
+const ACCOUNT_KEYED_COLLECTIONS: [(&str, &str); 3] = [
+    (
+        "the administrators managing the caller",
+        state::ADMINS_MANAGING_ACCOUNT_PAGE,
+    ),
+    ("the organisation's roster", state::MEMBER_ACCOUNTS_PAGE),
+    (
+        "the organisation's administrators",
+        state::ADMIN_ACCOUNTS_FOR_ORGANIZATION_PAGE,
+    ),
+];
+
+/// One paginated listing that refuses a request because the collection it would
+/// enumerate does not exist for the caller: the operation, the request members
+/// that select its page, whether the Firewall Manager administrator is
+/// associated before the call, and the error code that refusal carries.
+struct AbsentCollection {
+    operation: &'static str,
+    selector: fn() -> Value,
+    with_administrator: bool,
+    refusal: &'static str,
+}
+
+/// Every listing of this service whose page set can fail to exist for the
+/// caller, each in the state where it does not: the rows differ in WHY the
+/// collection is absent (no administrator manages the caller, an identifier that
+/// resolves to nothing, a vendor tenant that was never onboarded, a caller the
+/// organisation entitles to nothing) and therefore in the refusal class the
+/// listing's own model gives that answer — a resource not-found, the
+/// authorization refusal this service's model declares for no operation, and the
+/// modelled refusal of a call only the organisation's management account can
+/// make.
+fn absent_collections() -> Vec<AbsentCollection> {
+    vec![
+        // No administrator manages the caller, so there is no set of managing
+        // administrators to page at all.
+        AbsentCollection {
+            operation: "ListAdminsManagingAccount",
+            selector: || json!({}),
+            with_administrator: false,
+            refusal: "ResourceNotFoundException",
+        },
+        // The page is the accounts ONE policy applies to, and the id names no
+        // policy.
+        AbsentCollection {
+            operation: "ListComplianceStatus",
+            selector: || json!({ "PolicyId": UNKNOWN_POLICY_ID }),
+            with_administrator: true,
+            refusal: "ResourceNotFoundException",
+        },
+        // The page is the resources ONE resource set holds, and the identifier
+        // names no set.
+        AbsentCollection {
+            operation: "ListResourceSetResources",
+            selector: || json!({ "Identifier": UNKNOWN_RESOURCE_SET_ID }),
+            with_administrator: true,
+            refusal: "ResourceNotFoundException",
+        },
+        // The page is one vendor tenant's firewall policies, and no tenant of
+        // that vendor was ever onboarded.
+        AbsentCollection {
+            operation: "ListThirdPartyFirewallFirewallPolicies",
+            selector: || {
+                json!({
+                    "ThirdPartyFirewall": primary_vendor(),
+                    "MaxResults": state::MAX_PAGE_SIZE,
+                })
+            },
+            with_administrator: true,
+            refusal: "ResourceNotFoundException",
+        },
+        // The organisation-scoped listings, for a caller the organisation
+        // entitles to nothing because it has no Firewall Manager administrator.
+        AbsentCollection {
+            operation: "ListMemberAccounts",
+            selector: || json!({}),
+            with_administrator: false,
+            refusal: "AccessDeniedException",
+        },
+        AbsentCollection {
+            operation: "ListResourceSets",
+            selector: || json!({}),
+            with_administrator: false,
+            refusal: "AccessDeniedException",
+        },
+        AbsentCollection {
+            operation: "ListAdminAccountsForOrganization",
+            selector: || json!({}),
+            with_administrator: false,
+            refusal: "InvalidOperationException",
+        },
+    ]
+}
+
+/// Every cursor form a client can replay, as `(case, token)`: the forms the
+/// decode rule above refuses (not hex, hex of an odd number of digits, hex of
+/// bytes that are not UTF-8, a bare key stamped with no collection, a boundary
+/// stamped with another selection) and a well-formed boundary stamped with each
+/// account-keyed collection of this service — including, for each account-keyed
+/// row, the collection that row's own page serves.
+fn replayed_cursors() -> Vec<(String, String)> {
+    let mut cursors = vec![
+        ("not hex at all".to_string(), "zzzz".to_string()),
+        (
+            "hex of an odd number of digits".to_string(),
+            "abc".to_string(),
+        ),
+        (
+            "hex of bytes that are not UTF-8".to_string(),
+            "ff".to_string(),
+        ),
+        (
+            "the bare account id, stamped with no collection".to_string(),
+            hex::encode(BOUNDARY_ACCOUNT),
+        ),
+        (
+            "a boundary stamped with one policy's compliance page".to_string(),
+            state::encode_scoped_page_token(UNKNOWN_POLICY_ID, BOUNDARY_ACCOUNT),
+        ),
+    ];
+    for (collection, scope) in ACCOUNT_KEYED_COLLECTIONS {
+        cursors.push((
+            format!("a boundary stamped with {collection}"),
+            state::encode_account_page_token(scope, BOUNDARY_ACCOUNT),
+        ));
+    }
+    cursors
+}
+
+/// While the collection a listing would enumerate does not exist for the caller,
+/// the listing answers THAT refusal whatever the request carries as `NextToken`:
+/// the refusal is decided before the cursor is examined, so a client replaying a
+/// saved cursor is told the same thing as one that sends none, rather than being
+/// told its request's shape is wrong and learning nothing about the collection.
+#[tokio::test]
+async fn an_absent_collection_is_refused_as_such_whatever_cursor_is_replayed() {
+    for listing in absent_collections() {
+        let operation = listing.operation;
+        let router = emulator();
+        if listing.with_administrator {
+            associate_admin(&router).await;
+        }
+
+        // The answer with no cursor at all: the refusal every call in this state
+        // is expected to get.
+        let (status, body) = call(&router, operation, &(listing.selector)()).await;
+        let code = error_code(&body);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, listing.refusal),
+            "case {operation} / no NextToken: expected 400 {}, got {status} / {code:?} with {body}",
+            listing.refusal
+        );
+
+        for (case, token) in replayed_cursors() {
+            let mut request = (listing.selector)();
+            request["NextToken"] = json!(token);
+            let (status, body) = call(&router, operation, &request).await;
+            let code = error_code(&body);
+            assert_eq!(
+                (status, code.as_str()),
+                (400, listing.refusal),
+                "case {operation} / {case}: a replayed cursor must not turn the absent \
+                 collection's own refusal into a complaint about the request's shape; expected \
+                 400 {}, got {status} / {code:?} with {body}",
+                listing.refusal
+            );
+        }
+    }
+}
+
+/// The other half of the same ordering: once the collection DOES exist, the
+/// cursor is examined after all, so a token the listing did not mint is refused
+/// with the listing's own token refusal — the decode rule above is reached, not
+/// skipped.
+#[tokio::test]
+async fn a_cursor_of_an_existing_collection_is_still_judged_by_the_decode_rule() {
+    let router = emulator();
+    // The administrator this account associates manages the caller, so the
+    // managing-administrator collection exists; the policy it then stores makes
+    // the compliance page of that policy exist too.
+    associate_admin(&router).await;
+    let policy_id = put_policy(&router, "existing-collection", None, None).await;
+
+    // `(operation, the request members selecting the page, the collection its own
+    // boundaries are stamped with, the error it refuses a foreign token with)`.
+    let rows: [(&str, Value, Option<&str>, &str); 2] = [
+        (
+            "ListAdminsManagingAccount",
+            json!({}),
+            Some(state::ADMINS_MANAGING_ACCOUNT_PAGE),
+            "InvalidInputException",
+        ),
+        (
+            "ListComplianceStatus",
+            json!({ "PolicyId": policy_id }),
+            None,
+            // The model declares no client-input error for this operation, so a
+            // request it refuses is a `ValidationException`.
+            "ValidationException",
+        ),
+    ];
+
+    for (operation, selector, own_collection, refusal) in rows {
+        let (status, body) = call(&router, operation, &selector).await;
+        assert_eq!(
+            status, 200,
+            "case {operation}: this test needs the collection to exist, got {status} with {body}"
+        );
+
+        for (case, token) in replayed_cursors() {
+            // A boundary stamped with the operation's OWN collection is a token
+            // it did mint, so it is not one of this test's rows.
+            if own_collection.is_some_and(|collection| {
+                token == state::encode_account_page_token(collection, BOUNDARY_ACCOUNT)
+            }) {
+                continue;
+            }
+            let mut request = selector.clone();
+            request["NextToken"] = json!(token);
+            let (status, body) = call(&router, operation, &request).await;
+            let code = error_code(&body);
+            assert_eq!(
+                (status, code.as_str()),
+                (400, refusal),
+                "case {operation} / {case}: with the collection present, a token this listing \
+                 did not mint must be refused as the bad cursor it is; expected 400 {refusal}, \
+                 got {status} / {code:?} with {body}"
             );
         }
     }
