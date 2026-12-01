@@ -1746,17 +1746,31 @@ pub const MAINTENANCE_STATUS_SUCCESS: &str = "SUCCESS";
 /// instants are stored on the record and materialised by whichever later call reads it
 /// ([`Maintenance::settle`]) — nothing sleeps.
 ///
-/// The span is [`DOMAIN_WORK`], the span this control plane gives work on a domain:
-/// maintaining a node IS work on the domain's cluster — it stops and restarts the
-/// process running on one of its nodes — so the reasoning stated there applies here
-/// unchanged, and in particular the span is NOT shorter than the gap between two calls
-/// of a client. What a maintenance action reports while it runs are its non-terminal
-/// statuses, and the client that reads them is the one that started the action and polls
-/// for its outcome: an action already finished by that client's first poll is one whose
-/// run it never observes at all, which is the state no span of this service leaves a
-/// caller in. Both steps still fall due well inside the window such a client waits for
-/// an outcome in, so it reads the action running and then reads it finished.
-pub const MAINTENANCE_STEP: Duration = DOMAIN_WORK;
+/// The span is what a client that starts an action and then POLLS for its outcome can
+/// observe, which bounds it from both sides:
+///
+/// * it outlasts the gap between the call that starts the action and that same client's
+///   next read — the gap between two sequential calls of one client, which is the
+///   round trip of a single request — so the record is still resting in `PENDING` when
+///   the first read of the walk arrives and the transient statuses are observable at
+///   all. The span is for that reason deliberately NOT zero, the same reason
+///   [`PROVISIONING`] states;
+/// * and the WHOLE run — both steps — falls due inside the gap between two POLLS of
+///   such a client, which for work a service takes minutes over is seconds apart. A
+///   step as long as that gap costs the client one whole poll interval per status
+///   instead: it reads the action under way, waits out its interval, reads the next
+///   status, waits again, and a caller whose own deadline is in the tens of seconds
+///   gives up on a run this service has long since finished. The number of its own poll
+///   intervals a client spends on a walk is therefore not fixed by this service's clock:
+///   it reads the action under way on the read that follows the start, and reads it
+///   finished on the NEXT poll it issues, whatever interval it polls on.
+///
+/// Work the client does not poll for a per-step status — the provisioning of a domain,
+/// a configuration change, a service software deployment — keeps its own, longer window
+/// ([`DOMAIN_WORK`]), because what those windows are for is the refusals a domain with
+/// work in flight answers with, which a span this short would close before a sequential
+/// caller could reach them.
+pub const MAINTENANCE_STEP: Duration = Duration::from_millis(250);
 
 /// How many maintenance actions a domain's history keeps — the emulator's own bound
 /// on the store, like [`CHANGE_HISTORY`], so a caller starting actions forever cannot

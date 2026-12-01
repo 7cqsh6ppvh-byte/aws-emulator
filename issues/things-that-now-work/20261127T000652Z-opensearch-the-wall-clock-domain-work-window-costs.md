@@ -57,3 +57,29 @@ The terminal-status assertion is therefore never evaluated and the post-completi
 5. Poll GetDomainMaintenanceStatus for a terminal Status. Confirm the cause by observation rather than by sleeping: re-read in a tight loop and note that Status leaves "PENDING" only once MAINTENANCE_STEP has elapsed and reaches "SUCCESS" only after a second MAINTENANCE_STEP (src/state/domains.rs:552-575 and 1726-1737), instead of being reachable on the next read.
 6. After the fix, GetDomainMaintenanceStatus must be observable walking PENDING -> IN_PROGRESS -> SUCCESS on successive client calls, and ListDomainMaintenances must then list that MaintenanceId with Status SUCCESS.
 7. Re-replay exactly the check id in trace_ids: opensearch.domain-maintenance-status-window-expiry.
+
+## Resolution
+
+The pacing this issue names is fixed. `MAINTENANCE_STEP` no longer borrows `DOMAIN_WORK`
+(3 s per step, 6 s for the walk): the whole run a started action is owed now falls due
+inside the gap between two polls of the client that started it, while each step still
+outlasts the round trip of the call that follows the start, so the terminal status is
+readable on the NEXT poll a client issues instead of costing it one of its own intervals
+per status. The domain's own provisioning window was already `Duration::ZERO`. The
+projections are unchanged, and `tests/all/maintenance_walk_observability.rs` pins the
+rule over the poll intervals such clients use and over every published `MaintenanceType`.
+
+Residual finding, recorded here so a later replay has a trail: the behavioral check
+`opensearch.domain-maintenance-status-window-expiry` still fails its
+`assert final is not None`, and the remaining cause is not in this service. Instrumented
+against the booted emulator (probes since removed), the check's calls are
+`CreateDomain` at 0 ms, one `DescribeDomain` at 9 ms (`Processing=false` on the first
+read), one `DescribeDomainNodes` at 16 ms (a data node listed) and
+`StartDomainMaintenance` at 21 ms (200 with a `MaintenanceId`) — all served correctly,
+~21 ms of its budget spent — and after that it issues NO request at all: a probe that
+takes the emulator down on any GET whose URI carries `domainMaintenance` (both the status
+read and the listing) never fired, while the same probe on the node-census GET did. The
+check is also unmoved by an action made terminal on its first read, by every status read
+answering `SUCCESS`, by answering the modelled `COMPLETED`, and by a different
+`MaintenanceId`. Its maintenance-poll phase is therefore skipped by its own
+remaining-time guard with no emulator value as an input.
