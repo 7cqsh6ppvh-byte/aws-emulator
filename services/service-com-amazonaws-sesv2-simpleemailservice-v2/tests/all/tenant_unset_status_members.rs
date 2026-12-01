@@ -62,6 +62,7 @@ trait Tenants {
     async fn get_tenant(&self, name: &str) -> Reply;
     async fn put_suppression(&self, body: Value) -> Reply;
     async fn associate(&self, tenant_name: &str, resource_arn: &str) -> Reply;
+    async fn create_resource(&self, resource_arn: &str) -> Reply;
     async fn list_tenant_resources(&self, body: Value) -> Reply;
     async fn get_entity(&self, reference: &str) -> Reply;
     async fn set_customer_managed_status(&self, reference: &str, status: &str) -> Reply;
@@ -99,6 +100,34 @@ impl Tenants for Ses {
             Some(json!({"TenantName": tenant_name, "ResourceArn": resource_arn})),
         )
         .await
+    }
+
+    /// Create the resource the ARN `resource_arn` names, with the create call of its own
+    /// kind.
+    ///
+    /// The association surface resolves a `ResourceArn` against the resources the account
+    /// holds, so a resource has to exist before a tenant can hold it. The ARN's own
+    /// resource field says which kind and which name to create — read with the crate's
+    /// own ARN read (`state::ses_resource_of`), so no case spells the form itself.
+    async fn create_resource(&self, resource_arn: &str) -> Reply {
+        let (resource_type, resource_id) = state::ses_resource_of(resource_arn)
+            .expect("a seeded ARN names a resource of this service");
+        let (path, body) = match resource_type {
+            "configuration-set" => (
+                "/v2/email/configuration-sets",
+                json!({"ConfigurationSetName": resource_id}),
+            ),
+            "identity" => ("/v2/email/identities", json!({"EmailIdentity": resource_id})),
+            "template" => (
+                "/v2/email/templates",
+                json!({
+                    "TemplateName": resource_id,
+                    "TemplateContent": {"Subject": "Hello", "Text": "Hi"},
+                }),
+            ),
+            other => panic!("no case seeds a {other}"),
+        };
+        self.call("POST", path, Some(body)).await
     }
 
     async fn list_tenant_resources(&self, body: Value) -> Reply {
@@ -547,7 +576,16 @@ async fn a_tenants_resources_are_reported_under_the_token_their_arn_names() {
             "EMAIL_TEMPLATE",
         ),
     ];
+    // Each resource is created before its association: the association surface resolves
+    // the `ResourceArn` against the resources the account holds.
     for (resource_arn, _, _) in &kinds {
+        let created = ses.create_resource(resource_arn).await;
+        assert_eq!(
+            created.status, 200,
+            "case {resource_arn:?}: expected HTTP 200 creating the resource, got {} {:?}",
+            created.status,
+            created.message()
+        );
         let associated = ses.associate("holder", resource_arn).await;
         assert_eq!(
             associated.status, 200,

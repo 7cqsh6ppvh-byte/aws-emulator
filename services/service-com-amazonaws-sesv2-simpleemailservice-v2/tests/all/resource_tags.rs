@@ -68,10 +68,10 @@ const AWAY: &str = "eu-west-1";
 const MAX_TAGS_PER_RESOURCE: usize =
     service_com_amazonaws_sesv2_simpleemailservice_v2::state::MAX_TAGS_PER_RESOURCE;
 
-/// The sentence SES answers a `ResourceArn` in no SES resource ARN form, spelled out
+/// The sentence SES answers a `ResourceArn` identifying no SES resource, spelled out
 /// here rather than read from the crate, so a change to the handler's wording fails
 /// these rows.
-const NOT_AN_SES_RESOURCE_ARN: &str = "Provided ARN is not in SES resource ARN format";
+const NOT_AN_SES_RESOURCE_ARN: &str = "Provided resource identifier is not an SES resource";
 
 /// The sentence the tagging surface answers a `ResourceArn` naming no resource the
 /// account holds: the resource KIND and the NAME the ARN addresses it by, never the whole

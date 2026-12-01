@@ -1274,12 +1274,15 @@ pub fn tenant_resource_type(resource_arn: &str) -> Option<&'static str> {
 /// tagging surface for a value that is no SES resource ARN, or one whose resource
 /// field names no resource at all.
 ///
-/// The sentence is fixed text with no variable part: the refusal is about the FORM of
-/// the value — SES reads the ARN against the resource-ARN forms it addresses, and a
-/// value matching none of them (another vendor's resource, an SES resource of a kind
-/// the surface cannot address, or no ARN at all) names nothing it can act on. Stated
-/// once, so two surfaces cannot word the one condition differently.
-pub const UNSUPPORTED_RESOURCE_ARN: &str = "Provided ARN is not in SES resource ARN format";
+/// The sentence is the one SES is RECORDED answering such a value with, and it is fixed
+/// text with no variable part — it does not echo the rejected value, name the member it
+/// arrived in, or complain about ARN syntax. What it states is what the condition IS:
+/// SES reads the value against the resource-ARN forms the surface addresses, and a value
+/// matching none of them (another vendor's resource, an SES resource of a kind the
+/// surface cannot address, an ARN naming no resource, or no ARN at all) identifies no SES
+/// resource it can act on. Stated once, so two surfaces cannot word the one condition
+/// differently.
+pub const UNSUPPORTED_RESOURCE_ARN: &str = "Provided resource identifier is not an SES resource";
 
 /// How the tenant-resource association surface words `NotFoundException` for a
 /// `ResourceArn` naming a resource of a kind a tenant may hold that the account does

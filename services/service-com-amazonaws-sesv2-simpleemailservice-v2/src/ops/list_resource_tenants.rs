@@ -2,7 +2,8 @@
 
 //! @op ListResourceTenants
 //! Reports the tenants the resource the request names is associated with, read off the
-//! association records `CreateTenantResourceAssociation` stored. This is the ONLY file to
+//! association records `CreateTenantResourceAssociation` stored, after resolving the
+//! resource the request names the way that surface resolves one. This is the ONLY file to
 //! touch for this operation.
 //!
 //! ## Shape of an operation
@@ -147,9 +148,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The listing is identified by the resource ARN alone, so no request metadata is
-        // needed.
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // No store at all, which is not a modelled SES state: answer the scaffold's
             // 501 rather than a throttle an SDK would retry forever.
@@ -157,6 +155,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "ListResourceTenants without the shared emulator state",
             ));
         };
+
+        // The resource is read against the kinds a tenant can hold, exactly as the
+        // association surface reads one: a `ResourceArn` identifying no such resource is
+        // refused on the input with the `BadRequestException` the model binds, and the
+        // same read words how a resource of a kind a tenant MAY hold is reported when
+        // the account holds no such resource, which is why it is taken once, here.
+        let Some(resource_not_found) =
+            crate::state::tenant_resource_not_found(&input.resource_arn)
+        else {
+            return Err(bad_request(crate::state::UNSUPPORTED_RESOURCE_ARN));
+        };
+
+        // The resource this call can reach is one of the account the request is
+        // authenticated for, in the Region its own credential scope names.
+        let scope = crate::state::CallerScope::of(ctx.parts());
 
         // "The number of results to show in a single call": `PageSize` targets
         // `MaxItems`, on which the model puts no bound, so only a positive count
@@ -184,6 +197,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reporting only: nothing here writes, so a read leaves every later caller
         // seeing exactly what it saw.
         let store = state.lock();
+        // "The resource you attempted to access doesn't exist": the listing is about one
+        // resource, so an ARN resolving to no record the account holds is reported as the
+        // missing resource it names rather than as a resource holding no tenants — the
+        // two are what a caller has to tell apart. The resolution is the association
+        // surface's own, so a resource this listing reports on is exactly one that can be
+        // associated.
+        if !store.holds_resource(&input.resource_arn, &scope) {
+            return Err(ListResourceTenantsErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(resource_not_found),
+                },
+            )
+            .into());
+        }
         // The association table is keyed by the resource ARN and then the tenant name,
         // so one resource's associations are a contiguous, name-ordered run: a page is a
         // window over that order and the resume point is a position in it, which keeps a

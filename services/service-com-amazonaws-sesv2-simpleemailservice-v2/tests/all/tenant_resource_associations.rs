@@ -7,17 +7,18 @@
 //! all exercised.
 //!
 //! The rule these cases pin: `CreateTenantResourceAssociation` reads the request's
-//! `ResourceArn` against the resource kinds a tenant can hold and resolves its
-//! `TenantName` against the account's tenants BEFORE it writes anything — an ARN
-//! naming no such resource is refused as malformed input, a name the account does not
-//! hold is refused with the modelled terminal 404, and neither stores anything — and
-//! an accepted call records the association, so both views of the one record agree:
+//! `ResourceArn` against the resource kinds a tenant can hold and resolves BOTH names it
+//! is given — the `TenantName` against the account's tenants and the resource against the
+//! records the account holds — BEFORE it writes anything: a value identifying no SES
+//! resource is refused as malformed input, a tenant or a resource the account does not
+//! hold is refused with the modelled terminal 404, and none of them stores anything. An
+//! accepted call records the association, so both views of the one record agree:
 //! `ListResourceTenants` for that `ResourceArn` reports the tenant it was made for,
 //! with the tenant's own id and the instant it was associated, and
 //! `ListTenantResources` for that `TenantName` reports the resource, under the
 //! resource-type token its ARN names. The tables below span what the rule generalises
-//! over: the kind of resource the ARN names, the partition, region, account and
-//! separator it carries, the form of the tenant name, how many tenants share one
+//! over: the kind of resource the ARN names, the separator, partition, region and
+//! account it carries, the form of the tenant name, how many tenants share one
 //! resource and how many resources one tenant holds, the order associations are made
 //! in, the resource type a listing filters on, the page size a listing asks for, and
 //! each refusal leg.
@@ -26,7 +27,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_sesv2_simpleemailservice_v2::EmulatedService;
+use service_com_amazonaws_sesv2_simpleemailservice_v2::{state, EmulatedService};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The canonical account id every emulated ARN carries.
@@ -248,6 +249,52 @@ impl Ses {
         self.call("/v2/email/tenants/resources/list", "us-east-1", body)
             .await
     }
+
+    /// Create the resource the ARN `resource_arn` names, with the create call of its own
+    /// kind, signed for the Region the ARN carries.
+    ///
+    /// The association surface resolves a `ResourceArn` against the resources the account
+    /// holds, so a row whose association is ACCEPTED has to create its resource first.
+    /// The ARN's own resource field says which kind and which name to create — read with
+    /// the crate's own ARN read (`state::ses_resource_of`), so no row spells the form
+    /// itself.
+    async fn create_resource(&self, resource_arn: &str) -> Reply {
+        let (resource_type, resource_id) = state::ses_resource_of(resource_arn)
+            .expect("a seeded row's ARN names a resource of this service");
+        let (path, body) = match resource_type {
+            "configuration-set" => (
+                "/v2/email/configuration-sets",
+                json!({"ConfigurationSetName": resource_id}),
+            ),
+            "identity" => ("/v2/email/identities", json!({"EmailIdentity": resource_id})),
+            "template" => (
+                "/v2/email/templates",
+                json!({
+                    "TemplateName": resource_id,
+                    "TemplateContent": {"Subject": "Hello", "Text": "Hi"},
+                }),
+            ),
+            other => panic!("no case seeds a {other}"),
+        };
+        self.call(path, arn_region(resource_arn), body).await
+    }
+
+    /// Create the resource `resource_arn` names, failing loudly if the create is refused:
+    /// a case is about the association, not about the create.
+    async fn seed_resource(&self, case: &str, resource_arn: &str) {
+        let created = self.create_resource(resource_arn).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected HTTP 200 creating {resource_arn}, got {} {:?}",
+            created.status, created.body
+        );
+    }
+}
+
+/// The Region the ARN `resource_arn` carries, which is the Region a call reaching the
+/// resource it names has to be signed for: the fourth of an ARN's six fields.
+fn arn_region(resource_arn: &str) -> &str {
+    resource_arn.split(':').nth(3).unwrap_or_default()
 }
 
 /// One accepted association: the tenant to create and the resource ARN to associate it
@@ -265,9 +312,13 @@ struct AssociationCase {
 ///
 /// The resource kinds are the three `ResourceType` values the model names
 /// (`smithy_query(query="shape",shape="ResourceType")`: `EMAIL_IDENTITY`,
-/// `CONFIGURATION_SET`, `EMAIL_TEMPLATE`), each written as the ARN SES uses for it, and
-/// the tenant names span the documented form from its shortest to its 64-character
-/// bound.
+/// `CONFIGURATION_SET`, `EMAIL_TEMPLATE`), each written as the ARN SES uses for it and
+/// each resource created before its association is made, the tenant names span the
+/// documented form from its shortest to its 64-character bound, and the last row writes
+/// the resource field with the other separator AWS writes one with. Every row names a
+/// resource of the account and Region the calls are signed for — which is what a tenant
+/// can hold; the ARNs that name one somewhere else are refusal rows, in
+/// [`resource_arn_cases`].
 fn association_cases() -> Vec<AssociationCase> {
     vec![
         AssociationCase {
@@ -294,14 +345,11 @@ fn association_cases() -> Vec<AssociationCase> {
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:template/welcome"),
         },
         AssociationCase {
-            case: "a configuration set in another region",
-            tenant_name: "eu-tenant".to_string(),
-            resource_arn: format!("arn:aws:ses:eu-west-1:{ACCOUNT_ID}:configuration-set/nightly"),
-        },
-        AssociationCase {
-            case: "a resource ARN that is not one this account holds",
-            tenant_name: "foreign-resource".to_string(),
-            resource_arn: format!("arn:aws:ses:ap-southeast-2:{ACCOUNT_ID}:configuration-set/x_1"),
+            // AWS writes a resource field in either form, `<type>/<id>` and
+            // `<type>:<id>`, so both name the same kind of resource.
+            case: "a configuration set whose id follows a colon",
+            tenant_name: "colon_tenant".to_string(),
+            resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set:colon"),
         },
     ]
 }
@@ -319,6 +367,7 @@ async fn an_association_round_trips_through_the_resources_tenant_listing() {
             case.case, created.status, created.body
         );
         let tenant_id = created.text("TenantId");
+        ses.seed_resource(case.case, &case.resource_arn).await;
 
         // Before the association, the resource has no tenants at all.
         let before = ses.list_resource_tenants(&case.resource_arn).await;
@@ -431,6 +480,9 @@ async fn an_association_round_trips_through_the_resources_tenant_listing() {
 async fn a_tenant_the_account_does_not_hold_is_refused_and_nothing_is_associated() {
     let ses = Ses::new();
     let resource_arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/nightly");
+    // The resource exists, so every refusal below is about the tenant name that was
+    // asked for and nothing else.
+    ses.seed_resource("the shared resource", &resource_arn).await;
     // A tenant that does exist, so the refusals below are about the name that was asked
     // for and not about an empty account.
     let created = ses.create_tenant("Mixed_Case").await;
@@ -509,6 +561,10 @@ async fn a_tenant_the_account_does_not_hold_is_refused_and_nothing_is_associated
 async fn a_tenant_name_outside_the_documented_form_is_refused() {
     let ses = Ses::new();
     let resource_arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/nightly");
+    // The resource exists, so every refusal below is about the tenant name alone, and
+    // the listing that reads the resource afterwards is a read of a resource that is
+    // there.
+    ses.seed_resource("the shared resource", &resource_arn).await;
 
     // Each row is a name the documented form excludes: too long, or carrying a character
     // that is not a letter, a digit, a hyphen or an underscore. A name no tenant could
@@ -557,6 +613,8 @@ async fn a_tenant_name_outside_the_documented_form_is_refused() {
 async fn a_resource_is_shared_by_its_tenants_in_name_order() {
     let ses = Ses::new();
     let shared_arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/shared");
+    ses.seed_resource("the shared configuration set", &shared_arn)
+        .await;
     // Associated in an order that is not the name order, so the listing's order is the
     // table's and not the order the calls arrived in.
     let order_made = ["zeta", "alpha", "Mid_1", "beta-2"];
@@ -609,6 +667,7 @@ async fn a_resource_is_shared_by_its_tenants_in_name_order() {
         .map(|suffix| format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/{suffix}"))
         .collect();
     for arn in &own_arns {
+        ses.seed_resource("a resource of alpha's own", arn).await;
         let associated = ses.associate("alpha", arn).await;
         assert_eq!(
             associated.status, 200,
@@ -640,6 +699,8 @@ async fn a_resource_is_shared_by_its_tenants_in_name_order() {
 async fn an_association_that_already_exists_is_refused_and_leaves_one_row() {
     let ses = Ses::new();
     let resource_arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/nightly");
+    ses.seed_resource("the repeated resource", &resource_arn)
+        .await;
     let created = ses.create_tenant("marketing").await;
     assert_eq!(
         created.status, 200,
@@ -690,6 +751,7 @@ async fn an_association_that_already_exists_is_refused_and_leaves_one_row() {
 
     // Neither leg of the pair alone makes a repeat.
     let other_resource = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:identity/example.com");
+    ses.seed_resource("the other resource", &other_resource).await;
     let accepted = ses.associate("marketing", &other_resource).await;
     assert_eq!(
         accepted.status, 200,
@@ -740,6 +802,7 @@ async fn a_walk_of_a_resources_tenants_reports_each_one_exactly_once() {
         ("seven tenants, page size 0", 7, Some(0)),
     ] {
         let ses = Ses::new();
+        ses.seed_resource(case, &resource_arn).await;
         let mut expected = Vec::new();
         for index in 0..stored {
             let name = format!("tenant-{index:02}");
@@ -810,6 +873,7 @@ async fn a_walk_of_a_resources_tenants_reports_each_one_exactly_once() {
 async fn a_next_token_this_listing_never_issued_is_refused() {
     let ses = Ses::new();
     let resource_arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/nightly");
+    ses.seed_resource("the listed resource", &resource_arn).await;
     let created = ses.create_tenant("marketing").await;
     assert_eq!(
         created.status, 200,
@@ -883,27 +947,53 @@ async fn a_next_token_this_listing_never_issued_is_refused() {
 #[tokio::test]
 async fn the_association_table_stops_growing_at_its_ceiling() {
     let ses = Ses::new();
-    let created = ses.create_tenant("ceiling").await;
+
+    // The ceiling is on the PAIRS the table holds, so it is reached with a grid of
+    // tenants and resources rather than one resource per row: every tenant holds every
+    // resource, which is the whole ceiling in `TENANTS * RESOURCES` rows and leaves a
+    // tenant over to ask for one more pair with.
+    const TENANTS: usize = 100;
+    const RESOURCES: usize = MAX_TENANT_RESOURCE_ASSOCIATIONS / TENANTS;
+    let tenants: Vec<String> = (0..TENANTS).map(|index| format!("t-{index:03}")).collect();
+    let resources: Vec<String> = (0..RESOURCES)
+        .map(|index| format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/set-{index:03}"))
+        .collect();
+    for name in &tenants {
+        let created = ses.create_tenant(name).await;
+        assert_eq!(
+            created.status, 200,
+            "case {:?}: expected HTTP 200 from CreateTenant for {name}, got {} {:?}",
+            "filling the table", created.status, created.body
+        );
+    }
+    for arn in &resources {
+        ses.seed_resource("filling the table", arn).await;
+    }
+
+    // Nothing but the handler's own ceiling stops the table growing, so fill it to the
+    // brim one pair at a time.
+    for name in &tenants {
+        for arn in &resources {
+            let accepted = ses.associate(name, arn).await;
+            assert_eq!(
+                accepted.status, 200,
+                "case {:?}: the pair ({name}, {arn}) is within the ceiling, got {} {:?}",
+                "filling the table", accepted.status, accepted.body
+            );
+        }
+    }
+
+    // One past the ceiling: a tenant the table holds no row for, on a resource that is
+    // there, so the pair is new and the ceiling is the only thing left to refuse it.
+    let over_tenant = "t-over";
+    let created = ses.create_tenant(over_tenant).await;
     assert_eq!(
         created.status, 200,
         "case {:?}: expected HTTP 200 from CreateTenant, got {} {:?}",
-        "ceiling", created.status, created.body
+        "one past the ceiling", created.status, created.body
     );
-
-    // The resource ARN is caller-supplied, so the table only stops growing because the
-    // handler refuses past the ceiling: fill it to the brim one ARN at a time.
-    for index in 0..MAX_TENANT_RESOURCE_ASSOCIATIONS {
-        let arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/set-{index:05}");
-        let accepted = ses.associate("ceiling", &arn).await;
-        assert_eq!(
-            accepted.status, 200,
-            "case {:?}: association {index} is within the ceiling, got {} {:?}",
-            "filling the table", accepted.status, accepted.body
-        );
-    }
-
-    let over = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/one-too-many");
-    let refused = ses.associate("ceiling", &over).await;
+    let over = &resources[1];
+    let refused = ses.associate(over_tenant, over).await;
     assert_eq!(
         refused.status, 400,
         "case {:?}: expected HTTP 400 past the ceiling, got {} {:?}",
@@ -917,9 +1007,9 @@ async fn the_association_table_stops_growing_at_its_ceiling() {
         refused.error_code(),
         refused.body
     );
-    let listed = ses.list_resource_tenants(&over).await;
+    let listed = ses.list_tenant_resources(over_tenant).await;
     assert!(
-        listed.resource_tenants().is_empty(),
+        listed.listed_resources().is_empty(),
         "case {:?}: the refused association stored nothing, got {:?}",
         "one past the ceiling",
         listed.body
@@ -927,8 +1017,7 @@ async fn the_association_table_stops_growing_at_its_ceiling() {
 
     // A full table still tells a repeat from an overflow: the pair is already there, so
     // that is the refusal the caller gets.
-    let first_arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/set-00000");
-    let repeated = ses.associate("ceiling", &first_arn).await;
+    let repeated = ses.associate(&tenants[0], &resources[0]).await;
     assert_eq!(
         repeated.error_code(),
         "AlreadyExistsException",
@@ -939,22 +1028,48 @@ async fn the_association_table_stops_growing_at_its_ceiling() {
     );
 }
 
-/// What the association surface admits as a `ResourceArn`, and the resource-type token
-/// an admitted one is reported as.
+/// What the association surface admits as a `ResourceArn`, and how it answers one it
+/// does not.
 struct ResourceArnCase {
     /// What this row varies, named in every assertion.
     case: &'static str,
     /// The `ResourceArn` the association is asked for.
     resource_arn: String,
-    /// The resource type the resource is listed as, or `None` when the ARN names no
-    /// resource a tenant can hold and the association is refused.
-    resource_type: Option<&'static str>,
+    /// How the surface answers it.
+    outcome: Outcome,
+}
+
+/// How one `ResourceArn` is answered: associated, or refused — and the two refusals a
+/// caller has to tell apart.
+#[derive(Debug, Clone, Copy)]
+enum Outcome {
+    /// Associated, and reported under this resource-type token.
+    Associated(&'static str),
+    /// Refused `400 BadRequestException`: the value identifies no SES resource this
+    /// surface can address.
+    NotAnSesResource,
+    /// Refused `404 NotFoundException`: a well-formed ARN of a kind a tenant MAY hold,
+    /// naming a resource the account holds none of in the Region the call is signed for.
+    NoSuchResource {
+        /// How this service labels that kind in the sentence it reports it missing with.
+        label: &'static str,
+        /// The id the ARN addresses the resource by, which the sentence names.
+        resource_id: &'static str,
+    },
 }
 
 /// The fixed sentence SES refuses a `ResourceArn` naming no resource a tenant can
-/// hold with. It carries no part of the request: the refusal is about the form of the
-/// value.
-const NOT_AN_SES_RESOURCE: &str = "Provided ARN is not in SES resource ARN format";
+/// hold with. It carries no part of the request: the refusal states that the value
+/// identifies no SES resource.
+const NOT_AN_SES_RESOURCE: &str = "Provided resource identifier is not an SES resource";
+
+/// The sentence this surface reports a resource of an admitted kind the account does not
+/// hold with: the kind's label and the id its ARN addresses it by, in angle brackets,
+/// ending in a colon. Spelled out here rather than read from the crate, so a change to
+/// the handler's wording fails these rows.
+fn missing_resource(label: &str, resource_id: &str) -> String {
+    format!("{label} <{resource_id}> does not exist:")
+}
 
 /// The resource-ARN table.
 ///
@@ -964,93 +1079,109 @@ const NOT_AN_SES_RESOURCE: &str = "Provided ARN is not in SES resource ARN forma
 /// that kind with, and spanning what varies between two ARNs of one kind — the
 /// partition, the Region, the account, the separator before the resource id, and the
 /// id itself. The token each kind is REPORTED under is the resource-type token its own
-/// ARN carries, which is what SES is recorded serving. Every other row names something
-/// a tenant cannot hold: another vendor's resource, an SES resource of another kind, an
-/// ARN naming no resource at all, and a value that is no ARN.
+/// ARN carries, which is what SES is recorded serving. An ARN of an admitted kind whose
+/// Region or account is not the call's names a resource of this account no more than one
+/// that was never created, so it is reported missing. Every other row names something a
+/// tenant cannot hold at all: another vendor's resource, an SES resource of another kind,
+/// an ARN naming no resource, and a value that is no ARN.
 fn resource_arn_cases() -> Vec<ResourceArnCase> {
     vec![
         ResourceArnCase {
             case: "a configuration set",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/nightly"),
-            resource_type: Some("configuration-set"),
+            outcome: Outcome::Associated("configuration-set"),
         },
         ResourceArnCase {
             case: "an email identity that is an address",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:identity/sender@example.com"),
-            resource_type: Some("identity"),
+            outcome: Outcome::Associated("identity"),
         },
         ResourceArnCase {
             case: "an email identity that is a domain, in another Region",
             resource_arn: format!("arn:aws:ses:eu-west-1:{ACCOUNT_ID}:identity/example.com"),
-            resource_type: Some("identity"),
+            outcome: Outcome::NoSuchResource {
+                label: "Email identity",
+                resource_id: "example.com",
+            },
         },
         ResourceArnCase {
             case: "an email template",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:template/welcome"),
-            resource_type: Some("template"),
+            outcome: Outcome::Associated("template"),
         },
         ResourceArnCase {
             case: "an email template in another partition, under another account",
-            resource_arn: "arn:aws-us-gov:ses:us-gov-west-1:111122223333:template/welcome"
+            resource_arn: "arn:aws-us-gov:ses:us-gov-west-1:111122223333:template/receipt"
                 .to_string(),
-            resource_type: Some("template"),
+            outcome: Outcome::NoSuchResource {
+                label: "Email template",
+                resource_id: "receipt",
+            },
+        },
+        ResourceArnCase {
+            case: "a configuration set of an admitted kind that was never created",
+            resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/ghost"),
+            outcome: Outcome::NoSuchResource {
+                label: "Configuration set",
+                resource_id: "ghost",
+            },
         },
         ResourceArnCase {
             // AWS writes a resource field in either form, `<type>/<id>` and
             // `<type>:<id>`, so both name the same kind of resource.
             case: "a configuration set whose id follows a colon",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set:colon"),
-            resource_type: Some("configuration-set"),
+            outcome: Outcome::Associated("configuration-set"),
         },
         ResourceArnCase {
             case: "another vendor's resource",
             resource_arn: format!("arn:aws:sns:us-east-1:{ACCOUNT_ID}:alerts-topic"),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "an SES resource of a kind a tenant cannot hold",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:dedicated-ip-pool/pool-1"),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "an SES contact list",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:contact-list/news"),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "an SES tenant",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:tenant/other/t-1"),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "a kind whose name only starts like an admitted one",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:identity-pool/example.com"),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "an admitted kind naming no resource",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set"),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "an admitted kind whose id is empty",
             resource_arn: format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:template/"),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "a vendor field in another case",
             resource_arn: format!("arn:aws:SES:us-east-1:{ACCOUNT_ID}:configuration-set/nightly"),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "an ARN missing a field",
             resource_arn: "arn:aws:ses:us-east-1:configuration-set/nightly".to_string(),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
         ResourceArnCase {
             case: "the resource name alone",
             resource_arn: "nightly".to_string(),
-            resource_type: None,
+            outcome: Outcome::NotAnSesResource,
         },
     ]
 }
@@ -1066,6 +1197,11 @@ async fn only_an_arn_naming_a_resource_a_tenant_can_hold_is_associated() {
     );
 
     for case in resource_arn_cases() {
+        // Only an accepted row's resource is created: a row reported missing is missing
+        // because nothing created it, or because its ARN names another Region or account.
+        if matches!(case.outcome, Outcome::Associated(_)) {
+            ses.seed_resource(case.case, &case.resource_arn).await;
+        }
         let reply = ses.associate("holder", &case.resource_arn).await;
         let listed = ses.list_tenant_resources("holder").await;
         assert_eq!(
@@ -1073,9 +1209,13 @@ async fn only_an_arn_naming_a_resource_a_tenant_can_hold_is_associated() {
             "case {:?}: expected HTTP 200 from ListTenantResources, got {} {:?}",
             case.case, listed.status, listed.body
         );
+        // The resource's own view of the same ARN: the listing resolves it exactly as the
+        // association does, so the two agree on every row — on the tenant an accepted one
+        // holds, and on the refusal a rejected one earns.
+        let tenants = ses.list_resource_tenants(&case.resource_arn).await;
 
-        match case.resource_type {
-            Some(resource_type) => {
+        match case.outcome {
+            Outcome::Associated(resource_type) => {
                 assert_eq!(
                     reply.status, 200,
                     "case {:?}: expected HTTP 200 from CreateTenantResourceAssociation, \
@@ -1099,7 +1239,6 @@ async fn only_an_arn_naming_a_resource_a_tenant_can_hold_is_associated() {
                 );
                 // And the resource's own view reports the tenant: the two views are
                 // two readings of one record, so they agree.
-                let tenants = ses.list_resource_tenants(&case.resource_arn).await;
                 assert_eq!(
                     tenants.listed_tenants(),
                     vec!["holder".to_string()],
@@ -1108,42 +1247,64 @@ async fn only_an_arn_naming_a_resource_a_tenant_can_hold_is_associated() {
                     tenants.body
                 );
             }
-            None => {
-                assert_eq!(
-                    reply.status, 400,
-                    "case {:?}: expected HTTP 400 from CreateTenantResourceAssociation, \
-                     got {} {:?}",
-                    case.case, reply.status, reply.body
-                );
-                assert_eq!(
-                    reply.error_code(),
-                    "BadRequestException",
-                    "case {:?}: expected BadRequestException, got {:?} {:?}",
-                    case.case,
-                    reply.error_code(),
-                    reply.body
-                );
-                assert_eq!(
-                    reply.message(),
-                    NOT_AN_SES_RESOURCE,
-                    "case {:?}: expected the refusal to read {NOT_AN_SES_RESOURCE:?}, got {:?}",
-                    case.case,
-                    reply.message()
-                );
-                // The refusal stored nothing: neither view knows the resource.
+            Outcome::NotAnSesResource => {
+                for (surface, refused) in [
+                    ("CreateTenantResourceAssociation", &reply),
+                    ("ListResourceTenants", &tenants),
+                ] {
+                    assert_eq!(
+                        (refused.status, refused.error_code().as_str()),
+                        (400, "BadRequestException"),
+                        "case {:?}: expected {surface} to answer 400 BadRequestException, \
+                         got {} {:?}",
+                        case.case,
+                        refused.status,
+                        refused.body
+                    );
+                    assert_eq!(
+                        refused.message(),
+                        NOT_AN_SES_RESOURCE,
+                        "case {:?}: expected {surface} to read {NOT_AN_SES_RESOURCE:?}, got {:?}",
+                        case.case,
+                        refused.message()
+                    );
+                }
+                // The refusal stored nothing: the tenant does not hold the resource.
                 assert!(
                     !listed.listed_resources().contains(&case.resource_arn),
                     "case {:?}: a refused association must store nothing, got {:?}",
                     case.case,
                     listed.body
                 );
-                let tenants = ses.list_resource_tenants(&case.resource_arn).await;
+            }
+            Outcome::NoSuchResource { label, resource_id } => {
+                let expected = missing_resource(label, resource_id);
+                for (surface, refused) in [
+                    ("CreateTenantResourceAssociation", &reply),
+                    ("ListResourceTenants", &tenants),
+                ] {
+                    assert_eq!(
+                        (refused.status, refused.error_code().as_str()),
+                        (404, "NotFoundException"),
+                        "case {:?}: expected {surface} to answer 404 NotFoundException, \
+                         got {} {:?}",
+                        case.case,
+                        refused.status,
+                        refused.body
+                    );
+                    assert_eq!(
+                        refused.message(),
+                        expected,
+                        "case {:?}: expected {surface} to read {expected:?}, got {:?}",
+                        case.case,
+                        refused.message()
+                    );
+                }
                 assert!(
-                    tenants.resource_tenants().is_empty(),
-                    "case {:?}: a refused association leaves the resource with no tenants, \
-                     got {:?}",
+                    !listed.listed_resources().contains(&case.resource_arn),
+                    "case {:?}: a refused association must store nothing, got {:?}",
                     case.case,
-                    tenants.body
+                    listed.body
                 );
             }
         }
@@ -1180,6 +1341,7 @@ async fn a_tenants_resources_are_reported_in_arn_order_and_narrowed_by_resource_
         ),
     ];
     for (kind, arn) in &admitted {
+        ses.seed_resource(kind, arn).await;
         let associated = ses.associate("mixed", arn).await;
         assert_eq!(
             associated.status, 200,
@@ -1251,12 +1413,10 @@ async fn a_tenants_resources_are_reported_in_arn_order_and_narrowed_by_resource_
         "case {:?}: expected HTTP 200 from CreateTenant, got {} {:?}",
         "templates-only", created.status, created.body
     );
-    let associated = ses
-        .associate(
-            "templates-only",
-            &format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:template/receipt"),
-        )
+    let receipt_arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:template/receipt");
+    ses.seed_resource("the template templates-only holds", &receipt_arn)
         .await;
+    let associated = ses.associate("templates-only", &receipt_arn).await;
     assert_eq!(
         associated.status, 200,
         "case {:?}: expected HTTP 200 from CreateTenantResourceAssociation, got {} {:?}",
@@ -1278,9 +1438,7 @@ async fn a_tenants_resources_are_reported_in_arn_order_and_narrowed_by_resource_
     let listed = ses.list_tenant_resources("templates-only").await;
     assert_eq!(
         listed.listed_resources(),
-        vec![format!(
-            "arn:aws:ses:us-east-1:{ACCOUNT_ID}:template/receipt"
-        )],
+        vec![receipt_arn],
         "case {:?}: a tenant reports only the resources associated with it, got {:?}",
         "two tenants",
         listed.body
@@ -1316,6 +1474,7 @@ async fn a_walk_of_a_tenants_resources_reports_each_one_exactly_once() {
         for index in 0..stored {
             let arn =
                 format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/set-{index:02}");
+            ses.seed_resource(case, &arn).await;
             let associated = ses.associate("walker", &arn).await;
             assert_eq!(
                 associated.status, 200,
@@ -1383,6 +1542,7 @@ async fn a_tenants_resource_listing_refuses_what_it_cannot_read() {
         "reader", created.status, created.body
     );
     let resource_arn = format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:configuration-set/nightly");
+    ses.seed_resource("the held resource", &resource_arn).await;
     let associated = ses.associate("reader", &resource_arn).await;
     assert_eq!(
         associated.status, 200,
@@ -1527,7 +1687,7 @@ async fn a_repeated_association_is_refused_in_the_sentence_ses_words_it_with() {
         (
             "an email identity",
             "repeat_identity",
-            format!("arn:aws:ses:eu-west-1:{ACCOUNT_ID}:identity/sender@example.com"),
+            format!("arn:aws:ses:us-east-1:{ACCOUNT_ID}:identity/sender@example.com"),
         ),
         (
             "an email template",
@@ -1541,6 +1701,7 @@ async fn a_repeated_association_is_refused_in_the_sentence_ses_words_it_with() {
             "case {case:?}: expected HTTP 200 from CreateTenant, got {} {:?}",
             created.status, created.body
         );
+        ses.seed_resource(case, &resource_arn).await;
         let first = ses.associate(tenant_name, &resource_arn).await;
         assert_eq!(
             first.status, 200,
