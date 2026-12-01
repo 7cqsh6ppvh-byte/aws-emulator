@@ -367,7 +367,11 @@ async fn deploy(
 
 /// Move the due instant of every crawl in flight to `at`, so a case can hold the transient
 /// window open or make the owed finish due without waiting for it.
-fn move_the_crawl_due_instant(engine: &Arc<engine::InMemoryEngine>, at: SystemTime) {
+///
+/// `pub(crate)` because every suite that starts a crawl and then asserts what it did needs
+/// exactly this, and the glue store is poked in ONE place for all of them — the role
+/// [`crate::cloudformation_stack_clock`] plays for the stack's own clock.
+pub(crate) fn move_the_crawl_due_instant(engine: &Arc<engine::InMemoryEngine>, at: SystemTime) {
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
     for crawler in store.crawlers.values_mut() {
