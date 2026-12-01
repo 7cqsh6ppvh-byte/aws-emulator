@@ -709,34 +709,39 @@ pub fn require_ipam_pool_allocates_in<E>(
 /// The ONE reader of that question, for the same reason
 /// [`require_netmask_within_pool_rules`] is the one reader of a pool's netmask rules.
 ///
-/// The sentence states the rule the model's own member states, naming the required pair the
-/// resource does not carry and the pool requiring it. Only the CODE of this refusal is
-/// recorded for the emulator to reproduce (`InvalidParameterValue`), so the wording here is
-/// this crate's statement of the modelled rule rather than reproduced EC2 text; every value in
-/// it comes from the pool's stored rules and the request's own tags.
+/// The refusal is `InvalidParameterValue` carrying [`MISSING_POOL_ALLOCATION_RESOURCE_TAGS`],
+/// the sentence EC2 answers this class with: it names NEITHER the pair the resource is missing
+/// nor the pool requiring it, so a caller learns which tags it needs from the pool's own
+/// `AllocationResourceTags` rather than from the refusal.
 pub fn require_pool_allocation_resource_tags<E>(
     pool: &IpamPool,
-    pool_id: &str,
     tags: &[Tag],
 ) -> Result<(), Scaffolded<E>> {
     let required = pool.allocation_resource_tags.as_deref().unwrap_or_default();
-    let Some(missing) = required.iter().find(|required| {
-        !tags.iter().any(|tag| {
+    let satisfied = required.iter().all(|required| {
+        tags.iter().any(|tag| {
             tag.key.as_deref().unwrap_or_default()
                 == required.key.as_deref().unwrap_or_default()
                 && tag.value.as_deref().unwrap_or_default()
                     == required.value.as_deref().unwrap_or_default()
         })
-    }) else {
+    });
+    if satisfied {
         return Ok(());
-    };
-    Err(invalid_parameter_value(format!(
-        "The resource does not have the tag {key}={value}, which pool {pool_id} requires of \
-         the resources that use CIDRs from it.",
-        key = missing.key.as_deref().unwrap_or_default(),
-        value = missing.value.as_deref().unwrap_or_default(),
-    )))
+    }
+    Err(invalid_parameter_value(MISSING_POOL_ALLOCATION_RESOURCE_TAGS))
 }
+
+/// What EC2 answers a resource creation that would take space out of a pool whose
+/// `AllocationResourceTags` the resource does not carry — every required key present with the
+/// required value ("resources that do not have these tags will not be allowed to allocate space
+/// from the pool", `IpamPool$AllocationResourceTags`).
+///
+/// Entirely fixed text: no value of the request or of the pool appears in it, so the one
+/// sentence covers a resource carrying none of the required tags and one carrying a required key
+/// with another value alike.
+pub const MISSING_POOL_ALLOCATION_RESOURCE_TAGS: &str =
+    "The resource is missing one or more of the resource tags required by the IPAM pool.";
 
 /// `length` held to the netmask rules of a pool a RESOURCE takes its range out of, in the
 /// wording EC2 answers such a resource's creation with.

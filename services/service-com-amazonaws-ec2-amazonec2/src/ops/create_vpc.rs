@@ -400,7 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // from the pool" (`IpamPool$AllocationResourceTags`): the tags the VPC is being
                 // created with are the tags it will have, so they are what the pool's own
                 // requirement is asked of, before any space is taken.
-                state::require_pool_allocation_resource_tags(&pool, pool_id, &tags)?;
+                state::require_pool_allocation_resource_tags(&pool, &tags)?;
                 match named_cidr_block.clone() {
                     // A range the REQUEST named has to be one the pool actually has to hand
                     // out, on exactly the terms `AllocateIpamPoolCidr` holds one to: its size
