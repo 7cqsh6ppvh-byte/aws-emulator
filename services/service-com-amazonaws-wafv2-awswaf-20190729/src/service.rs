@@ -53,11 +53,17 @@
 //! requests each dimension acted on, which is the other half of a `VisibilityConfig`.
 //! [`logs`] is what it DELIVERS about each request to the destination the web ACL's
 //! `LoggingConfiguration` names, which is the other channel a web ACL reports on itself
-//! through.
+//! through. [`captcha_integration`] is the plane that serves the CAPTCHA and challenge
+//! JavaScript integration at the address `ApplicationIntegrationURL` publishes, which is
+//! what makes that published address one a client can load the integration from.
 
 /// What WAF's API SECURITY analysis makes of the traffic a web ACL inspected: the
 /// events and the event actors its own reports answer with.
 pub mod api_security;
+/// The ROUTE that answers at the account's published CAPTCHA application integration URL:
+/// the address `ApplicationIntegrationURL` tells a client to load the integration from is
+/// served here, so following it loads the integration.
+pub mod captcha_integration;
 /// The CloudFront distributions a web ACL is in front of, which — alone among the
 /// protected resources — are bound in the DISTRIBUTION's own configuration rather than
 /// here, so only CloudFront can report them.
@@ -261,10 +267,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
+        let routed_here = match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) => key == self.entry.identity().signing_name(),
             None => false,
+        };
+        if routed_here {
+            return true;
         }
+        // A fetch of the account's CAPTCHA application integration is this service's too:
+        // that address is the one `ApplicationIntegrationURL` told a client to load the
+        // integration from, it carries no credential and names no modelled operation, so
+        // nothing else would claim it. The path is the one this service publishes, under a
+        // segment that is the ACCOUNT's own integration id, and only a read of it is
+        // claimed. See [`captcha_integration`].
+        captcha_integration::claimed(parts)
     }
 
     fn override_operation(
@@ -314,8 +330,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
-        let _ = req;
-        None
+        //
+        // A fetch of the account's CAPTCHA application integration is exactly that case by
+        // construction — the model binds no operation to that path — so this is where the
+        // integration `ApplicationIntegrationURL` publishes is served. Anything else keeps
+        // the framework's default.
+        captcha_integration::answer(req)
     }
 
     fn override_framework_error(

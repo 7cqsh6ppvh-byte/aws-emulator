@@ -37,9 +37,11 @@ use crate::ops::types::{
     WAFUnsupportedAggregateKeyTypeException, WebACL, BLOCKCHAIN_CHAIN_VALUES,
     CURRENCY_MODE_VALUES, CURRENCY_VALUES, PLATFORM_VALUES, SETTLEMENT_STATUS_VALUES,
 };
-/// The API-key value itself — the encrypted token a key IS — and the CAPTCHA
-/// application integration URL a client loads the script from.
+/// The API-key value itself — the encrypted token a key IS.
 mod api_keys;
+/// The account's CAPTCHA application integration: the URL a client loads it from, and the
+/// documents this emulator serves there.
+mod captcha_integration;
 /// What one rule list costs to run, in web ACL capacity units.
 mod capacity;
 /// The managed rule groups this service publishes.
@@ -84,6 +86,7 @@ mod token_domains;
 mod vendor_references;
 pub use api_keys::*;
 pub use capacity::*;
+pub use captcha_integration::*;
 pub use catalog::*;
 pub use constraint_clauses::*;
 pub use description::*;

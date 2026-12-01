@@ -36,8 +36,9 @@ use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     ManagedRuleGroupDescriptor, MANAGED_RULE_GROUP_CATALOGUE,
 };
 
+use crate::captcha_integration_endpoint::{asserted_published_form, authority_of};
 use crate::managed_rule_groups::managed_statement;
-use crate::web_acl_lifecycle::{visibility, Waf};
+use crate::web_acl_lifecycle::{visibility, Waf, CLOUDFRONT_ENDPOINT_REGION, TEST_REGION};
 
 /// How many lowercase hex characters the account's integration id carries — the width the
 /// recorded `ApplicationIntegrationURL` publishes it at, spelled out here independently of
@@ -169,36 +170,24 @@ async fn get_web_acl(waf: &Waf, scope: &str, name: &str, id: &str) -> Value {
     .await
 }
 
-/// The integration id the URL `url` publishes, asserting the form: the address this
-/// emulator answers on, then the account's integration id as the single path segment, then
-/// the trailing `/`.
-fn asserted_integration_id(url: &str, base: &str, case: &str) -> String {
-    let path = url.strip_prefix(base).unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: the integration URL must be published at the address this \
-             emulator answers on ({base}), got {url:?}"
-        )
-    });
-    let id = path
-        .strip_prefix('/')
-        .and_then(|rest| rest.strip_suffix('/'))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: the path must be the integration id and a trailing slash, \
-                 got {path:?} in {url:?}"
-            )
-        });
-    assert!(
-        id.chars().all(|digit| matches!(digit, '0'..='9' | 'a'..='f')),
-        "case {case:?}: the integration id must be lowercase hex, got {id:?}"
-    );
+/// The integration id the URL `url` publishes, asserting the published form through the
+/// sibling suite's own reading of it for an emulator served at `base`: the id as the leading
+/// host label, the Region the call was signed for, the integration label, and the id again as
+/// the single path segment with its trailing slash, over the zone and port that base names.
+fn asserted_integration_id(url: &str, base: &str, scope: &str, case: &str) -> String {
+    let region = if scope == "CLOUDFRONT" {
+        CLOUDFRONT_ENDPOINT_REGION
+    } else {
+        TEST_REGION
+    };
+    let id = asserted_published_form(url, "https", authority_of(base), region, case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
         "case {case:?}: the integration id must be {INTEGRATION_ID_LENGTH} characters wide, \
          got {id:?} in {url:?}"
     );
-    id.to_string()
+    id
 }
 
 /// An injection map that names no resource type is refused, and nothing is stored.
@@ -279,7 +268,12 @@ async fn an_association_config_reads_back_as_it_was_saved() {
             let url = read["ApplicationIntegrationURL"]
                 .as_str()
                 .unwrap_or_default();
-            asserted_integration_id(url, ::smithy_server_runtime::UNSERVED_URL_BASE, case);
+            asserted_integration_id(
+                url,
+                ::smithy_server_runtime::UNSERVED_URL_BASE,
+                row.scope,
+                case,
+            );
         }
     }
 }
@@ -412,7 +406,7 @@ async fn a_web_acl_integration_url_is_published_at_this_emulators_address() {
     let url = read["ApplicationIntegrationURL"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the read must report an URL, got {read}"));
-    let id_in_url = asserted_integration_id(url, SERVED_BASE, case);
+    let id_in_url = asserted_integration_id(url, SERVED_BASE, scope, case);
 
     // The same account, so the same id: what the address changes is where the integration
     // is published, not which integration it is.
@@ -427,7 +421,7 @@ async fn a_web_acl_integration_url_is_published_at_this_emulators_address() {
         "case {case:?}: both operations report the account's one integration URL, got \
          {listed_url:?} against {url:?}"
     );
-    asserted_integration_id(listed_url, SERVED_BASE, case);
+    asserted_integration_id(listed_url, SERVED_BASE, scope, case);
     assert_eq!(
         id_in_url.chars().count(),
         INTEGRATION_ID_LENGTH,
