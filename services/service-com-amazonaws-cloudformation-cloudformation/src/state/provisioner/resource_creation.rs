@@ -1122,6 +1122,21 @@ impl Provisioner {
             Self::BedrockAgentCoreSandbox(sandbox) => {
                 create_agentcore_sandbox(ctx, region, sandbox, resource, propagated).await
             }
+            // Every type of the rest of that estate whose create takes a tag map of its own
+            // carries the tags CloudFormation gives it beside the ones its declaration asks
+            // for; the ones whose creates take none — a gateway's rate limit and rule, a
+            // policy and a resource policy — publish no `Tags` property either, so nothing is
+            // propagated to one ([`bedrock_agentcore_estate`] decides that per type).
+            Self::BedrockAgentCoreEstate(resource_kind) => {
+                create_agentcore_estate_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                )
+                .await
+            }
             // `AWS::Braket::SpendingLimit` publishes `Tags` as a MAP, which is the shape
             // `CreateSpendingLimit`'s own `tags` member takes, so a spending limit a stack
             // creates carries the tags CloudFormation gives it beside the ones the

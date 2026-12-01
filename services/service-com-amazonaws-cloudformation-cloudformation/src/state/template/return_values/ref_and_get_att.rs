@@ -5,6 +5,17 @@
 
 use super::*;
 
+/// The rest of the Amazon Bedrock AgentCore estate's rows, carried in a file of their own so
+/// that family's rows live together and this one stays inside the line bound this project
+/// holds a file to.
+mod agentcore_estate;
+/// The small readers the table's own rows share: a family's attribute rows, an ARN path and
+/// the fallback a declared value is read with. Carried in a file of their own so this one
+/// stays inside the line bound this project holds a file to.
+mod attribute_helpers;
+use attribute_helpers::*;
+
+use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live
 // beside the arms that provision that type, so this catalogue and those arms cannot name the
 // same member differently.
@@ -2477,6 +2488,37 @@ pub(crate) fn return_values(
                 attributes,
             )
         }
+        // A CUSTOMER-created browser is the same resource as the sandbox above under the name
+        // the published registry gives it: the segment its ARN pattern admits for a browser a
+        // template declares is the one the type's own name carries.
+        crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER_CUSTOM => {
+            let id = generated_service_id(
+                &agentcore_label(name, runtime_label_char, false, 'b'),
+                name,
+                AGENTCORE_ID_SUFFIX_CHARS,
+            );
+            let arn = ::emulator_server::emulator_arn(
+                AGENTCORE_ARN_SERVICE,
+                region,
+                &format!("browser-custom/{id}"),
+            );
+            attributes.insert("BrowserId".to_string(), id.clone());
+            attributes.insert("BrowserArn".to_string(), arn);
+            (id, attributes)
+        }
+        // The rest of that estate, whose rows live beside each other
+        // ([`agentcore_estate`]) rather than inline here.
+        other if agentcore_estate_resource_of(other).is_some() => match agentcore_estate_resource_of(other) {
+            Some(resource_kind) => agentcore_estate::estate_return_values(
+                resource_kind,
+                name,
+                region,
+                properties,
+                scope,
+                budget,
+            ),
+            None => (name.to_string(), attributes),
+        },
         // Amazon Lex V2's model-building plane: the bot an `AWS::Lex::Bot` declares. "Ref
         // returns the bot Id"; Fn::GetAtt: Arn, Id. That service MINTS the id — `CreateBot`
         // answers a `botId` of `^[0-9a-zA-Z]{10}$`, which is what every bot-addressed call
@@ -4898,98 +4940,4 @@ pub(crate) fn return_values(
         }
         _ => (name.to_string(), attributes),
     }
-}
-
-/// The stand-in attributes one Amazon Redshift Serverless resource publishes before the owning
-/// service has made it: every attribute the type publishes, each a value only that service can
-/// produce ([`service_assigned_document`]) except `own_name`, the one that carries the
-/// resource's own name — which IS the name the declaration asked for.
-///
-/// Written once for the three types, so no two of them stand in for the same kind of value
-/// differently; `super::provisioning` re-points each at what the owning service really
-/// answered.
-fn redshift_serverless_attributes(
-    name: &str,
-    published: &[&str],
-    own_name: &str,
-) -> BTreeMap<String, String> {
-    published
-        .iter()
-        .map(|attribute| {
-            let value = match *attribute == own_name {
-                true => name.to_string(),
-                false => service_assigned_document(name, attribute),
-            };
-            ((*attribute).to_string(), value)
-        })
-        .collect()
-}
-
-/// The RESOURCE PATH of the ARN one of the three NAMED `AWS::MediaPackageV2::*` types
-/// publishes: the hierarchy of names that service addresses the resource by, under the
-/// segments its own `@http` bindings nest them in
-/// (`channelGroup/<group>/channel/<channel>/originEndpoint/<endpoint>`).
-///
-/// The resource's OWN name is its physical name, which the naming rules already computed from
-/// the declaration or generated for it; each PARENT is the property the declaration names it
-/// by, evaluated through the template's intrinsics so `ChannelGroupName: !Ref GroupName` is
-/// the group. A declaration naming no parent falls back to the resource's own name: that
-/// declaration addresses no resource at all, and the create is what refuses it
-/// ([`crate::state::provisioner::mediapackagev2_resources`]).
-fn mediapackagev2_arn_path(
-    resource_type: &str,
-    properties: &Value,
-    name: &str,
-    scope: &Scope<'_>,
-    budget: &mut Budget,
-) -> String {
-    let group = match resource_type == MEDIAPACKAGEV2_CHANNEL_GROUP {
-        true => name.to_string(),
-        false => declared_or(
-            properties,
-            mediapackagev2::CHANNEL_GROUP_NAME_PROPERTY,
-            name,
-            scope,
-            budget,
-        ),
-    };
-    let mut path = format!("{}/{group}", mediapackagev2::CHANNEL_GROUP_SEGMENT);
-    if resource_type == MEDIAPACKAGEV2_CHANNEL_GROUP {
-        return path;
-    }
-    let channel = match resource_type == MEDIAPACKAGEV2_CHANNEL {
-        true => name.to_string(),
-        false => declared_or(
-            properties,
-            mediapackagev2::CHANNEL_NAME_PROPERTY,
-            name,
-            scope,
-            budget,
-        ),
-    };
-    path.push_str(&format!("/{}/{channel}", mediapackagev2::CHANNEL_SEGMENT));
-    if resource_type == MEDIAPACKAGEV2_CHANNEL {
-        return path;
-    }
-    path.push_str(&format!(
-        "/{}/{name}",
-        mediapackagev2::ORIGIN_ENDPOINT_SEGMENT
-    ));
-    path
-}
-
-/// One property of a declaration as the text it resolves to through the template's
-/// intrinsics, or `fallback` where the declaration states it as nothing.
-fn declared_or(
-    properties: &Value,
-    property: &str,
-    fallback: &str,
-    scope: &Scope<'_>,
-    budget: &mut Budget,
-) -> String {
-    properties
-        .get(property)
-        .and_then(|value| text(value, scope, 0, budget))
-        .filter(|declared| !declared.is_empty())
-        .unwrap_or_else(|| fallback.to_string())
 }

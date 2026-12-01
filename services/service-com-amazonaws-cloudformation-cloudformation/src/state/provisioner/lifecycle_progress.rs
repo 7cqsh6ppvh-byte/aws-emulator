@@ -446,6 +446,17 @@ impl Provisioner {
             Self::BedrockAgentCoreGatewayTarget => {
                 agentcore_gateway_target_readiness(ctx, region, physical_resource_id).await
             }
+            // Most of the rest of that estate is in the same position: a dataset, an
+            // evaluator, a consent portal, a policy engine, a policy, a gateway rate limit, a
+            // gateway rule, an online evaluation config and a runtime endpoint are each
+            // answered in the transient status their own family documents and serve nothing
+            // in it, so each is held open until that control plane reports it up. The types
+            // whose creates report no status at all answer ready without asking anything
+            // ([`bedrock_agentcore_estate`] decides that per type).
+            Self::BedrockAgentCoreEstate(resource_kind) => {
+                agentcore_estate_readiness(ctx, region, resource_kind, physical_resource_id)
+                    .await
+            }
             // `CreateDirectConnectGateway` answers the gateway `pending` — "the initial state
             // after calling CreateDirectConnectGateway", in which it passes no traffic — and
             // `CreateResiliencyGroup` answers the group `pending` the same way, so each
@@ -950,6 +961,14 @@ impl Provisioner {
             }
             Self::BedrockAgentCoreSandbox(sandbox) => {
                 agentcore_sandbox_removal(ctx, region, sandbox, physical_resource_id).await
+            }
+            // And the rest of that estate the same way: the resource is still reported while
+            // that control plane takes it away, and the deletion is finished once it no
+            // longer holds it — which is what keeps a stack from deleting the gateway a rate
+            // limit it just deleted still belongs to.
+            Self::BedrockAgentCoreEstate(resource_kind) => {
+                agentcore_estate_removal(ctx, region, resource_kind, physical_resource_id)
+                    .await
             }
             // Either AWS Direct Connect delete leaves the resource `deleting` — "the initial
             // state after calling DeleteDirectConnectGateway" — so the resource is still

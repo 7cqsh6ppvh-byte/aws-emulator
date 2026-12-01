@@ -759,8 +759,18 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
             &["AgentRuntimeArn", "AgentRuntimeId", "AgentRuntimeVersion"]
         }
         "AWS::BedrockAgentCore::CodeInterpreter" => &["CodeInterpreterArn", "CodeInterpreterId"],
-        "AWS::BedrockAgentCore::Browser" => &["BrowserArn", "BrowserId"],
+        "AWS::BedrockAgentCore::Browser"
+        | crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER_CUSTOM => {
+            &["BrowserArn", "BrowserId"]
+        }
         "AWS::BedrockAgentCore::Gateway" => &["GatewayArn", "GatewayId"],
+        // Each of the rest of that estate publishes the identifier the control plane minted
+        // for the resource and the ARN built around it, the names living beside the arms that
+        // read both off that service's own answer. (A resource POLICY publishes none, and
+        // answers the empty list the default arm below would have given it.)
+        other if agentcore_estate_attribute_names(other).is_some() => {
+            agentcore_estate_attribute_names(other).unwrap_or_default()
+        }
         // A gateway TARGET publishes the id the control plane minted for it beside the ARN of
         // the gateway it is served by, both read off that create's own answer.
         crate::state::provisioner::BEDROCK_AGENTCORE_GATEWAY_TARGET => {
@@ -2052,7 +2062,21 @@ fn agentcore_identity_is_assigned(resource_type: &str) -> bool {
             | crate::state::provisioner::BEDROCK_AGENTCORE_GATEWAY_TARGET
             | crate::state::provisioner::BEDROCK_AGENTCORE_CODE_INTERPRETER
             | crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER
-    )
+            | crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER_CUSTOM
+    ) || crate::state::provisioner::agentcore_estate_resource_of(resource_type)
+        .is_some_and(|resource_kind| resource_kind.identity_is_minted())
+}
+
+/// The names of the values one of the REST of that estate publishes as return values, where
+/// `resource_type` is one of them ([`crate::state::provisioner::bedrock_agentcore_estate`]);
+/// `None` for a type that is not.
+///
+/// The names live beside the arms that read each value off the control plane's own answer, so
+/// this catalogue and those arms cannot name the same member differently.
+fn agentcore_estate_attribute_names(resource_type: &str) -> Option<&'static [&'static str]> {
+    let resource_kind = crate::state::provisioner::agentcore_estate_resource_of(resource_type)?;
+    let names = resource_kind.attribute_names();
+    (!names.is_empty()).then_some(names)
 }
 
 /// Whether the physical identifier of a resource of `resource_type` is an ADDRESS of the

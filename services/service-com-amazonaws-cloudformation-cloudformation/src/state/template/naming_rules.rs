@@ -1117,6 +1117,15 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // The same control plane's `CreateConfigurationBundle` takes the bundle's own name as
+        // its `bundleName` member — the name every version and every read of the bundle
+        // reports it under — so `AWS::BedrockAgentCore::ConfigurationBundle` publishes
+        // `BundleName`, where the type's last segment is `ConfigurationBundle`: neither
+        // `ConfigurationBundleName` nor `Name` finds it. (`AWS::BedrockAgentCore::Dataset`'s
+        // `DatasetName`, `::Evaluator`'s `EvaluatorName` and
+        // `::OnlineEvaluationConfig`'s `OnlineEvaluationConfigName` ARE the convention, and
+        // every other type of that family states a plain `Name`.)
+        crate::state::provisioner::BEDROCK_AGENTCORE_CONFIGURATION_BUNDLE => Some("BundleName"),
         // Amazon Location Service spells each resource's name member with the resource's own
         // noun rather than with the CloudFormation type's last segment: `CreatePlaceIndex`
         // takes an `IndexName`, `CreateRouteCalculator` a `CalculatorName`,

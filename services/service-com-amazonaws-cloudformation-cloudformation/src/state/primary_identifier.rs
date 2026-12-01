@@ -78,6 +78,16 @@ pub(crate) fn recorded_identity(resource_type: &str) -> Vec<String> {
 pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static str> {
     use super::template::*;
 
+    // Each of the rest of the Amazon Bedrock AgentCore estate whose identity that control
+    // plane MINTS is identified by the attribute carrying it, which lives beside the arms
+    // that read it off the create's own answer — a resource of one whose identity is its NAME
+    // or the ARN of the resource a document is attached to falls through to the convention
+    // below, as every named type does.
+    if let Some(attribute) = crate::state::provisioner::agentcore_estate_resource_of(resource_type)
+        .and_then(|resource_kind| resource_kind.id_attribute())
+    {
+        return Some(attribute);
+    }
     let identifier = match resource_type {
         // "Ref returns the topic ARN"; the queue URL; the activity ARN.
         SNS_TOPIC => "TopicArn",
@@ -461,7 +471,8 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         "AWS::BedrockAgentCore::Memory" => "MemoryId",
         "AWS::BedrockAgentCore::Runtime" => "AgentRuntimeId",
         "AWS::BedrockAgentCore::CodeInterpreter" => "CodeInterpreterId",
-        "AWS::BedrockAgentCore::Browser" => "BrowserId",
+        "AWS::BedrockAgentCore::Browser"
+        | crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER_CUSTOM => "BrowserId",
         "AWS::BedrockAgentCore::Gateway" => "GatewayId",
         // A gateway TARGET is identified by the PAIR every call on one binds: the gateway
         // and the target id, which is the id this type publishes.

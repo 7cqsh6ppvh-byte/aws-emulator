@@ -3178,12 +3178,29 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     BEDROCK_BLUEPRINT,
     BEDROCK_DATA_AUTOMATION_LIBRARY,
     BEDROCK_DATA_AUTOMATION_PROJECT,
+    // Every Amazon Bedrock AgentCore type but the resource policy, each publishing the
+    // identifier that control plane mints for the resource and the ARN built around it. (A
+    // resource POLICY publishes none: it is a document attached to another resource, and the
+    // ARN its own declaration states is the identity its `Ref` returns.)
     "AWS::BedrockAgentCore::Browser",
+    crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER_CUSTOM,
+    crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER_PROFILE,
     "AWS::BedrockAgentCore::CodeInterpreter",
+    crate::state::provisioner::BEDROCK_AGENTCORE_CONFIGURATION_BUNDLE,
+    crate::state::provisioner::BEDROCK_AGENTCORE_CONSENT_PORTAL,
+    crate::state::provisioner::BEDROCK_AGENTCORE_DATASET,
+    crate::state::provisioner::BEDROCK_AGENTCORE_EVALUATOR,
     "AWS::BedrockAgentCore::Gateway",
+    crate::state::provisioner::BEDROCK_AGENTCORE_GATEWAY_RATE_LIMIT,
+    crate::state::provisioner::BEDROCK_AGENTCORE_GATEWAY_RULE,
     crate::state::provisioner::BEDROCK_AGENTCORE_GATEWAY_TARGET,
     "AWS::BedrockAgentCore::Memory",
+    crate::state::provisioner::BEDROCK_AGENTCORE_OAUTH2_CREDENTIAL_PROVIDER,
+    crate::state::provisioner::BEDROCK_AGENTCORE_ONLINE_EVALUATION_CONFIG,
+    crate::state::provisioner::BEDROCK_AGENTCORE_POLICY,
+    crate::state::provisioner::BEDROCK_AGENTCORE_POLICY_ENGINE,
     "AWS::BedrockAgentCore::Runtime",
+    crate::state::provisioner::BEDROCK_AGENTCORE_RUNTIME_ENDPOINT,
     "AWS::BedrockAgentCore::WorkloadIdentity",
     // The Clean Rooms ML training dataset, publishing the ARN that service mints for it.
     CLEANROOMSML_TRAINING_DATASET,

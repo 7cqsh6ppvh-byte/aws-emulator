@@ -870,6 +870,17 @@ impl Provisioner {
             Self::BedrockAgentCoreSandbox(sandbox) => {
                 describe_agentcore_sandbox(ctx, region, sandbox, physical_resource_id).await
             }
+            // The same control plane's own read of each of the rest of that estate, by the
+            // identity it was created under.
+            Self::BedrockAgentCoreEstate(resource_kind) => {
+                describe_agentcore_estate_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                )
+                .await
+            }
             // Amazon Braket publishes no read of ONE spending limit, so the limit is read
             // out of the account's own listing, by the ARN that service minted for it.
             Self::BraketSpendingLimit => {

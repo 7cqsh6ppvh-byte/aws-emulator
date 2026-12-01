@@ -424,15 +424,31 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // stack's deployment creates there through that service's own `CreateInferenceProfile`
     // (`super::provisioner`).
     BEDROCK_APPLICATION_INFERENCE_PROFILE,
-    // Amazon Bedrock AgentCore — the seven types this emulator carries the published return
-    // values of (`super::template::IMPLEMENTED_RESOURCE_TYPES`). Every one of them is really
-    // created in that control plane (`super::provisioner`).
+    // Amazon Bedrock AgentCore — every type that control plane's own CloudFormation registry
+    // publishes, each really created there by its own API (`super::provisioner`), and each
+    // carrying the published return values this emulator computes
+    // (`super::template::IMPLEMENTED_RESOURCE_TYPES`) bar the RESOURCE POLICY, which is a
+    // document attached to another resource and publishes none.
     "AWS::BedrockAgentCore::Browser",
+    crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER_CUSTOM,
+    crate::state::provisioner::BEDROCK_AGENTCORE_BROWSER_PROFILE,
     "AWS::BedrockAgentCore::CodeInterpreter",
+    crate::state::provisioner::BEDROCK_AGENTCORE_CONFIGURATION_BUNDLE,
+    crate::state::provisioner::BEDROCK_AGENTCORE_CONSENT_PORTAL,
+    crate::state::provisioner::BEDROCK_AGENTCORE_DATASET,
+    crate::state::provisioner::BEDROCK_AGENTCORE_EVALUATOR,
     "AWS::BedrockAgentCore::Gateway",
+    crate::state::provisioner::BEDROCK_AGENTCORE_GATEWAY_RATE_LIMIT,
+    crate::state::provisioner::BEDROCK_AGENTCORE_GATEWAY_RULE,
     crate::state::provisioner::BEDROCK_AGENTCORE_GATEWAY_TARGET,
     "AWS::BedrockAgentCore::Memory",
+    crate::state::provisioner::BEDROCK_AGENTCORE_OAUTH2_CREDENTIAL_PROVIDER,
+    crate::state::provisioner::BEDROCK_AGENTCORE_ONLINE_EVALUATION_CONFIG,
+    crate::state::provisioner::BEDROCK_AGENTCORE_POLICY,
+    crate::state::provisioner::BEDROCK_AGENTCORE_POLICY_ENGINE,
+    crate::state::provisioner::BEDROCK_AGENTCORE_RESOURCE_POLICY,
     "AWS::BedrockAgentCore::Runtime",
+    crate::state::provisioner::BEDROCK_AGENTCORE_RUNTIME_ENDPOINT,
     "AWS::BedrockAgentCore::WorkloadIdentity",
     // Amazon Braket. A spending limit is the cost control that service's own
     // `CreateSpendingLimit` makes for a quantum device, which `super::provisioner` creates

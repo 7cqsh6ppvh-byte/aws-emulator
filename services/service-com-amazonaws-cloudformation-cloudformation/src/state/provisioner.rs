@@ -1559,6 +1559,18 @@ pub(super) enum Provisioner {
     /// and builds the ARN that carries it, so both are read off the create's own answer. Each
     /// value names which of the two it is, so the one set of arms serves both.
     BedrockAgentCoreSandbox(bedrock_agentcore_gateways::Sandbox),
+    /// The rest of the Amazon Bedrock AgentCore ESTATE a template declares — the browser
+    /// profile, the configuration bundle, the consent portal, the dataset, the evaluator, a
+    /// gateway's rate limit and rule, the OAuth2 credential provider, the online evaluation
+    /// config, the policy engine and its policies, the resource policy on an AgentCore
+    /// resource and a runtime's endpoint — each created in that control plane by its own
+    /// `Create…`/`Put…` and removed by its own `Delete…`. Every one of them is addressed by
+    /// the identifier that service MINTED, by the NAME it was created under or by the ARN of
+    /// the resource the document is attached to, and the ones whose calls bind a parent
+    /// resource BESIDE their own identifier are identified by the pair. Each value names
+    /// which of the thirteen the declaration is, so the one set of arms serves them all
+    /// ([`bedrock_agentcore_estate`]).
+    BedrockAgentCoreEstate(bedrock_agentcore_estate::Resource),
     /// `AWS::Braket::SpendingLimit`: a spending limit of Amazon Braket's own control plane,
     /// which `CreateSpendingLimit` makes for the quantum device the template names,
     /// `UpdateSpendingLimit` changes and `DeleteSpendingLimit` removes. That service MINTS
@@ -3363,6 +3375,19 @@ impl Provisioner {
             Self::BedrockAgentCoreSandbox(sandbox) => {
                 delete_agentcore_sandbox(ctx, region, sandbox, physical_resource_id).await
             }
+            // Each of the rest of that estate is removed by the identity it was created
+            // under: the identifier that control plane minted, the name it was created under,
+            // the ARN the document is attached to, or the pair of a parent resource and the
+            // resource's own identifier — all of which this resource's physical id carries.
+            Self::BedrockAgentCoreEstate(resource_kind) => {
+                delete_agentcore_estate_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                )
+                .await
+            }
             // The delete addresses the alarm by the name it was created under, which is this
             // resource's physical id.
             Self::CloudWatchAlarm => {
@@ -4146,7 +4171,13 @@ pub(in crate::state) use type_registry::*;
 pub(in crate::state) mod bedrock_agentcore;
 /// The same family's gateway, gateway-target and sandbox arms.
 pub(in crate::state) mod bedrock_agentcore_gateways;
+/// The rest of that family's estate: the arms of the thirteen types the two files above do
+/// not carry. Visible to the rest of this service's state because the return-value
+/// catalogue, the primary-identifier table and the naming rules each key an entry by one of
+/// those types' own properties and attributes, which live beside these arms.
+pub(in crate::state) mod bedrock_agentcore_estate;
 use bedrock_agentcore::*;
+use bedrock_agentcore_estate::*;
 use bedrock_agentcore_gateways::*;
 use codepipeline_webhooks::*;
 use memorydb_groups::*;

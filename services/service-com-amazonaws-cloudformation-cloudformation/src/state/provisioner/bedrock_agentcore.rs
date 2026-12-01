@@ -84,7 +84,7 @@ pub(super) const STATUS_MEMBER: &str = "status";
 
 /// The member the runtime, memory and sandbox answers carry the diagnosis of a FAILED
 /// resource in (`failureReason`).
-const FAILURE_REASON_MEMBER: &str = "failureReason";
+pub(super) const FAILURE_REASON_MEMBER: &str = "failureReason";
 
 /// The member a gateway's and a target's answers carry that diagnosis in instead: a LIST of
 /// reasons (`statusReasons`).
