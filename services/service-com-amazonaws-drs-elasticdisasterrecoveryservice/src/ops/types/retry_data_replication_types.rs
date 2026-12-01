@@ -34,5 +34,6 @@ pub struct RetryDataReplicationOutput {
     pub reversed_direction_source_server_arn: Option<String>,
     pub source_network_id: Option<String>,
     pub agent_version: Option<String>,
+    pub multi_az_enabled_type: Option<String>,
 }
 

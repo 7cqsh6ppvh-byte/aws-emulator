@@ -112,6 +112,7 @@ pub struct DisconnectSourceServerOutput {
     pub reversed_direction_source_server_arn: Option<String>,
     pub source_network_id: Option<String>,
     pub agent_version: Option<String>,
+    pub multi_az_enabled_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.drs#DataReplicationInfo")]
@@ -653,6 +654,10 @@ pub const LAUNCH_DISPOSITION_VALUES: &[&str] = &["STARTED", "STOPPED"];
 pub const LAUNCH_STATUS_VALUES: &[&str] = &["FAILED", "IN_PROGRESS", "LAUNCHED", "PENDING", "TERMINATED"];
 
 
+/// The values `MultiAzEnabledType` accepts on the wire.
+pub const MULTI_AZ_ENABLED_TYPE_VALUES: &[&str] = &["MULTI_AZ_ENABLED_VOLUME"];
+
+
 /// The values `OriginEnvironment` accepts on the wire.
 pub const ORIGIN_ENVIRONMENT_VALUES: &[&str] = &["AWS", "ON_PREMISES"];
 
@@ -722,7 +727,7 @@ pub const REPLICATION_CONFIGURATION_EBS_ENCRYPTION_VALUES: &[&str] = &["CUSTOM",
 
 
 /// The values `ReplicationConfigurationReplicatedDiskStagingDiskType` accepts on the wire.
-pub const REPLICATION_CONFIGURATION_REPLICATED_DISK_STAGING_DISK_TYPE_VALUES: &[&str] = &["AUTO", "GP2", "GP3", "IO1", "SC1", "ST1", "STANDARD"];
+pub const REPLICATION_CONFIGURATION_REPLICATED_DISK_STAGING_DISK_TYPE_VALUES: &[&str] = &["AUTO", "GP2", "GP3", "IO1", "IO2", "SC1", "ST1", "STANDARD"];
 
 
 /// The values `ReplicationDirection` accepts on the wire.

@@ -113,6 +113,11 @@ pub struct SourceServerRecord {
     pub network_interfaces: Vec<NetworkInterface>,
     /// What the `stagingAccountIDs` filter matches on.
     pub staging_account_id: Option<String>,
+    /// Whether Multi-AZ is enabled for this server, as the modelled
+    /// `SourceServer$multiAzEnabledType` member reports it (one of
+    /// `crate::ops::types::MULTI_AZ_ENABLED_TYPE_VALUES`). A server the store holds
+    /// no setting for reports none, so the member is omitted rather than guessed.
+    pub multi_az_enabled_type: Option<String>,
 }
 
 impl ReplicationConfigurationTemplateRecord {
@@ -201,6 +206,7 @@ impl SourceServerRecord {
                 staging_account_id: Some(id),
                 ..StagingArea::default()
             }),
+            multi_az_enabled_type: self.multi_az_enabled_type.clone(),
             ..DisconnectSourceServerOutput::default()
         }
     }
