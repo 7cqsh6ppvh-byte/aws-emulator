@@ -53,10 +53,18 @@ pub const AGENT_CLUSTER_VARIABLE: &str = "ECS_CLUSTER";
 
 /// How long after a launch the agent on the instance has registered it.
 ///
-/// EMULATOR-CHOSEN — AWS publishes no duration for it — and deliberately non-zero so a
+/// The agent runs ON the machine and registers it once the machine is up, so the delay a
+/// caller observes between the launch and the capacity is the machine's own START: this is
+/// the span Amazon EC2 takes an instance's `pending` -> `running` move in
+/// ([`ec2::TRANSITION_DELAY`], that service's own chosen span), which is also the move this
+/// pass waits for before it reports any capacity ([`reached_state`]). So the registration
+/// falls due at the instant the machine is up, and nothing of this emulator's bring-up is
+/// slower than the bring-up itself.
+///
+/// EMULATOR-CHOSEN — AWS publishes no duration for it — and deliberately non-zero, so a
 /// caller that reads the cluster straight after the launch still sees a cluster with no
 /// capacity yet, which is what the real one reports while the instance is still coming up.
-pub const AGENT_REGISTRATION_SPAN: Duration = Duration::from_secs(3);
+pub const AGENT_REGISTRATION_SPAN: Duration = ec2::TRANSITION_DELAY;
 
 /// How long after the machine under a container instance stops running the agent's
 /// CONNECTION to Amazon ECS times out, which is when the registration stops reporting the
@@ -68,18 +76,19 @@ pub const AGENT_REGISTRATION_SPAN: Duration = Duration::from_secs(3);
 /// as the real service reports it until the connection it holds times out.
 pub const AGENT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The ports the agent reports as already in use on the instance it registers: the agent's
-/// own `ECS_RESERVED_PORTS` default, `[22, 2375, 2376, 51678, 51679]`.
-const AGENT_RESERVED_PORTS: [&str; 5] = ["22", "2375", "2376", "51678", "51679"];
+/// The ports the agent reports as already in use on the instance it registers.
+///
+/// `PortMapping$hostPort` names them: "the default reserved ports are 22 for SSH, the Docker
+/// ports 2375 and 2376, and the Amazon ECS container agent ports 51678-51680" — the agent's
+/// own `ECS_RESERVED_PORTS` default, which is why a mapping may not name one of them (such a
+/// port is not free on any host the agent registered).
+const AGENT_RESERVED_PORTS: [&str; 6] = ["22", "2375", "2376", "51678", "51679", "51680"];
 
 /// The `Resource$name` of the CPU an instance offers, as the agent reports it.
 const RESOURCE_CPU: &str = "CPU";
 
 /// The `Resource$name` of the memory an instance offers.
 const RESOURCE_MEMORY: &str = "MEMORY";
-
-/// The `Resource$name` of the TCP ports already in use on the instance.
-const RESOURCE_PORTS: &str = "PORTS";
 
 /// `Resource$type` for a resource measured as a whole number ("Valid values: INTEGER,
 /// DOUBLE, LONG, or STRINGSET").

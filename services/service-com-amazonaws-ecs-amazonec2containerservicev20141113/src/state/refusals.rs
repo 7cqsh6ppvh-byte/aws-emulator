@@ -1409,16 +1409,19 @@ pub fn unqualified_container_instance_arn(region: &str, instance_id: &str) -> St
     )
 }
 
-/// The `Failure` a container-instance STATE CHANGE reports for an entry it could not act
-/// on: the id the entry named ([`container_instance_id_from_reference`], whichever of the
-/// member's two forms the entry took) under [`unqualified_container_instance_arn`], with
+/// The `Failure` an operation that NAMES container instances reports for an entry it could
+/// not act on: the id the entry named ([`container_instance_id_from_reference`], whichever of
+/// the member's two forms the entry took) under [`unqualified_container_instance_arn`], with
 /// the reason that says WHY the entry was not acted on.
 ///
-/// A state change answers about an instance it did not move, so the entry names that
+/// Such an answer is about an instance the call did not act on, so the entry names that
 /// instance alone and never the cluster the request looked for it in — which is also what
-/// lets a caller draining instances in batches correlate the entry back to the id it
-/// submitted however it spelled it. Distinct from [`unresolved_failure`], which is what a
-/// batch READ echoes: there the identifier is reported exactly as the caller sent it.
+/// lets a caller submitting instances in batches correlate the entry back to the id it
+/// submitted however it spelled it. Read by the state change that could not move an instance
+/// and by a placement that could not be directed at one
+/// ([`container_instance_placement_reason`]), so the two surfaces name a refused host the same
+/// way. Distinct from [`unresolved_failure`], which is what a batch READ echoes: there the
+/// identifier is reported exactly as the caller sent it.
 ///
 /// [`FAILURE_MISSING`] is for an id this service knows nothing about; an instance it HOLDS
 /// but whose status takes it out of the action's reach is reported with that status (a
@@ -1432,6 +1435,35 @@ pub fn container_instance_state_failure(region: &str, reference: &str, reason: &
         )),
         reason: Some(reason.to_string()),
         detail: None,
+    }
+}
+
+/// `Failure$reason` for a container instance whose AGENT is not connected. The ECS "API
+/// failure reasons" list: `AGENT` — the agent on the instance is disconnected, and "only
+/// instances connected to an agent can accept task placement requests"
+/// ([`ContainerInstanceRecord::accepts_task_placement`]).
+pub const FAILURE_AGENT: &str = "AGENT";
+
+/// WHY a placement DIRECTED at one container instance could not be made there, as the
+/// `Failure$reason` the entry naming it earns: `resolved` is the instance the cluster holds
+/// for that entry, and `None` where it holds none.
+///
+/// Three readings, each the code the "API failure reasons" list gives it: an entry naming no
+/// instance of this cluster at all is [`FAILURE_MISSING`] ("the described resource could not
+/// be found"), an instance a STATUS takes out of reach is reported with that status — a
+/// deregistered host with the [`CONTAINER_INSTANCE_INACTIVE`] a deregistration leaves, a
+/// draining one with the status that "prevents new tasks from being scheduled for placement
+/// on the container instance" — and one that is `ACTIVE` with no agent reporting in is
+/// [`FAILURE_AGENT`]. The status reading is the same one the container-instance state change
+/// reports an entry it could not act on with, so the two surfaces cannot drift apart.
+///
+/// Answers a reason for every instance that cannot take a placement; a caller asks it only
+/// for one ([`ContainerInstanceRecord::accepts_task_placement`] having said so).
+pub fn container_instance_placement_reason(resolved: Option<&ContainerInstanceRecord>) -> String {
+    match resolved {
+        None => FAILURE_MISSING.to_string(),
+        Some(instance) if instance.status != CONTAINER_INSTANCE_ACTIVE => instance.status.clone(),
+        Some(_) => FAILURE_AGENT.to_string(),
     }
 }
 

@@ -2038,9 +2038,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             let host = self.select_task_host(
                 cluster_name,
                 placement_launch_type.as_deref(),
-                // What this task reserves is read off the task itself: it was created with
-                // the size its revision gave it ([`TaskReservation::of_task`]).
-                TaskReservation::of_task(task),
+                // What this task needs of a host is read off the task and the revision it
+                // runs: it was created with the size its revision gave it and names the
+                // same host ports ([`Self::task_placement_needs`]).
+                &self.task_placement_needs(task),
             );
             // A task that runs on the cluster's own registered capacity and that none of
             // that capacity has room for is not placed at all: it keeps waiting where it
@@ -2151,10 +2152,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     }
 
     /// The container instance of `cluster_name` the scheduler places a task of `launch_type`
-    /// reserving `needs` on, or `None` when that launch type is not hosted on the cluster's
+    /// needing `needs` on, or `None` when that launch type is not hosted on the cluster's
     /// own capacity (a Fargate task runs on capacity AWS owns, so it has no container
     /// instance at all), when the cluster has no instance that accepts a placement right
-    /// now, or when no instance of it has the resources the task reserves left
+    /// now, or when no instance of it has what the task needs of a host left
     /// ([`Self::instance_admits_task`]).
     ///
     /// "The EC2 launch type runs your tasks on Amazon EC2 instances registered to your
@@ -2176,7 +2177,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         &self,
         cluster_name: &str,
         launch_type: Option<&str>,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
     ) -> Option<String> {
         self.select_task_host_under(
             cluster_name,
@@ -3850,7 +3851,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             &group,
             placement.launch_type.as_deref(),
             &policy,
-            TaskReservation::of_revision(definition),
+            &PlacementNeeds::of_revision(definition),
             placements,
         );
         // Nothing is changed when the placement would not fit: the cap is checked before
@@ -3985,7 +3986,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             &group,
             placement.launch_type.as_deref(),
             &policy,
-            TaskReservation::of_revision(definition),
+            &PlacementNeeds::of_revision(definition),
             to_place,
         );
         if self.tasks.len() + to_place > MAX_TASKS {
@@ -4147,9 +4148,9 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             placement.launch_type.as_deref(),
             placement.capacity_provider_name.as_deref(),
         );
-        // What the task reserves on the host it is given, which is what the choice is held
-        // to ([`TaskReservation::of_revision`]).
-        let needs = TaskReservation::of_revision(definition);
+        // What the task needs of the host it is given, which is what the choice is held
+        // to ([`PlacementNeeds::of_revision`]).
+        let needs = PlacementNeeds::of_revision(definition);
         // The host this task takes: a service whose placement constraints cap it at one task
         // per container instance gets one that runs no task of the group yet, and any other
         // service the scheduler's ordinary choice ([`super::caps_distinct_instances`], which
@@ -4167,14 +4168,14 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     &service.cluster_name,
                     &group,
                     placement_launch_type.as_deref(),
-                    needs,
+                    &needs,
                     policy,
                 )
             } else {
                 self.select_task_host_under(
                     &service.cluster_name,
                     placement_launch_type.as_deref(),
-                    needs,
+                    &needs,
                     policy,
                 )
             };

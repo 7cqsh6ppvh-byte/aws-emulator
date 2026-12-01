@@ -7,8 +7,9 @@
 //!
 //! A placement onto a cluster's own capacity chooses among the container instances that may
 //! take the task at all — one that accepts a placement
-//! ([`ContainerInstanceRecord::accepts_task_placement`]) and has the resources the task
-//! reserves left ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::instance_admits_task`])
+//! ([`ContainerInstanceRecord::accepts_task_placement`]) and that has what the task needs of a
+//! host left ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::instance_admits_task`]:
+//! the resources it reserves and the host ports it names)
 //! — and the request says two things about that choice:
 //!
 //! * its `placementConstraints` narrow WHICH of them are candidates at all. `memberOf`
@@ -490,7 +491,7 @@ impl<'a> CandidateRanking<'a> {
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
-    /// The container instances of `cluster_name` a placement of `launch_type` reserving
+    /// The container instances of `cluster_name` a placement of `launch_type` needing
     /// `needs` may use under `policy`, in the order the scheduler chooses them.
     ///
     /// The ONE reading of a cluster's candidates: the capacity that can take the task at all,
@@ -504,7 +505,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         &self,
         cluster_name: &str,
         launch_type: Option<&str>,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
         policy: &PlacementPolicy<'_>,
     ) -> Vec<String> {
         if !needs_registered_capacity(launch_type) {
@@ -523,7 +524,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         CandidateRanking::of(self, candidates, policy.group).ordered(policy.strategies)
     }
 
-    /// The container instance a placement of `launch_type` reserving `needs` into
+    /// The container instance a placement of `launch_type` needing `needs` into
     /// `cluster_name` takes under `policy`, and `None` when the cluster offers it none.
     ///
     /// What a placement refused by every host of the cluster reports instead is the same
@@ -532,7 +533,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         &self,
         cluster_name: &str,
         launch_type: Option<&str>,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
         policy: &PlacementPolicy<'_>,
     ) -> Option<String> {
         self.policy_placement_candidates(cluster_name, launch_type, needs, policy)

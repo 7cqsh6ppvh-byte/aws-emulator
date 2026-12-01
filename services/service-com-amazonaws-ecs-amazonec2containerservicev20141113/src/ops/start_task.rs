@@ -565,6 +565,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut started = Vec::with_capacity(input.container_instances.len());
         let mut failures = Vec::new();
+        // WHAT each task of this call needs of the instance it is started on: the size its
+        // revision states and the host ports its containers name, read ONCE for the whole
+        // call ([`crate::state::PlacementNeeds::of_revision`]).
+        let needs = crate::state::PlacementNeeds::of_revision(&definition);
         // The same instance named twice names ONE instance, and one instance takes one
         // task of this call, so a repeated entry places nothing further and is not
         // reported twice.
@@ -580,33 +584,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             // An entry that names no instance this cluster can place a task on — nothing
             // stored, an instance of another cluster, or one that is no longer placeable
-            // capacity — is reported as the identifier the request sent, beside the tasks
-            // the instances that could take one got.
-            let host = guard
-                .resolve_container_instance(&region, &cluster_name, reference)
-                .filter(|instance| instance.accepts_task_placement())
-                .map(|instance| instance.arn.clone());
-            let Some(container_instance_arn) = host else {
-                failures.push(crate::state::unresolved_failure(
-                    &region,
-                    crate::state::CONTAINER_INSTANCE_RESOURCE_TYPE,
-                    reference,
-                ));
-                continue;
+            // capacity — gets no task, and WHY is what its failure carries: the code the
+            // "API failure reasons" list gives that condition
+            // ([`crate::state::container_instance_placement_reason`]), over the instance's
+            // own id ([`crate::state::container_instance_state_failure`]), so a caller tells
+            // a retired or draining host from a mistyped identifier and matches the entry
+            // back to the id it sent whichever of the two forms it spelled.
+            let resolved = match guard.resolve_container_instance(&region, &cluster_name, reference)
+            {
+                Some(instance) if instance.accepts_task_placement() => Ok(instance.arn.clone()),
+                other => Err(crate::state::container_instance_placement_reason(other)),
             };
-            // An instance that HAS the task's resources left is one the task can be started
-            // on; one that does not takes no task and is reported as the resource it ran out
-            // of, beside the tasks the instances that could take one got
+            let container_instance_arn = match resolved {
+                Ok(arn) => arn,
+                Err(reason) => {
+                    failures.push(crate::state::container_instance_state_failure(
+                        &region, reference, &reason,
+                    ));
+                    continue;
+                }
+            };
+            // An instance that HAS what the task needs of a host left is one the task can be
+            // started on; one that does not takes no task and is reported as the resource it
+            // ran out of — the ports it has no room for among them — beside the tasks the
+            // instances that could take one got
             // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::instance_resource_shortfall`]).
             let shortfall = guard
                 .container_instances
                 .get(&container_instance_arn)
-                .and_then(|instance| {
-                    guard.instance_resource_shortfall(
-                        instance,
-                        crate::state::TaskReservation::of_revision(&definition),
-                    )
-                });
+                .and_then(|instance| guard.instance_resource_shortfall(instance, &needs));
             if let Some(resource) = shortfall {
                 failures.push(Failure {
                     arn: Some(crate::state::unqualified_container_instance_arn(

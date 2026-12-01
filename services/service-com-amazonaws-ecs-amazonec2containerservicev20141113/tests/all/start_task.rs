@@ -29,6 +29,11 @@ const POLL_BUDGET: Duration = Duration::from_secs(10);
 /// resource — the one this API documents for a resource that is not there.
 const MISSING: &str = "MISSING";
 
+/// The `Failure$reason` an entry naming a DEREGISTERED container instance earns: the status
+/// the deregistration left it in ("the instance then transitions to an INACTIVE status"), the
+/// one signal that tells a retired host from an identifier that names nothing.
+const INACTIVE: &str = "INACTIVE";
+
 /// How one row of the placement table names a container instance.
 #[derive(Debug, Clone, Copy)]
 enum Named {
@@ -57,6 +62,8 @@ struct Row {
     named: &'static [Named],
     placed: usize,
     failed: usize,
+    /// The `Failure$reason` every failure of the row must carry.
+    reason: &'static str,
 }
 
 /// Every `lastStatus` one task is observed in, until it reaches `RUNNING` or the poll
@@ -150,6 +157,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::Id(0)],
             placed: 1,
             failed: 0,
+            reason: MISSING,
         },
         Row {
             case: "one instance, by full ARN",
@@ -157,6 +165,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::Arn(0)],
             placed: 1,
             failed: 0,
+            reason: MISSING,
         },
         Row {
             case: "three instances, one task each",
@@ -164,6 +173,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::Id(0), Named::Arn(1), Named::Id(2)],
             placed: 3,
             failed: 0,
+            reason: MISSING,
         },
         Row {
             case: "the same instance named twice is one instance",
@@ -171,6 +181,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::Id(0), Named::Arn(0)],
             placed: 1,
             failed: 0,
+            reason: MISSING,
         },
         Row {
             case: "ten instances, the most one call may name",
@@ -189,6 +200,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             ],
             placed: 10,
             failed: 0,
+            reason: MISSING,
         },
         Row {
             case: "an unknown id beside a registered instance",
@@ -196,6 +208,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::Id(0), Named::Unknown],
             placed: 1,
             failed: 1,
+            reason: MISSING,
         },
         Row {
             case: "unknown ids only",
@@ -203,6 +216,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::Unknown, Named::Unknown],
             placed: 0,
             failed: 1,
+            reason: MISSING,
         },
         Row {
             case: "a deregistered instance is no capacity of the cluster",
@@ -210,6 +224,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::Deregistered],
             placed: 0,
             failed: 1,
+            reason: INACTIVE,
         },
         Row {
             case: "a deregistered instance beside a registered one",
@@ -217,6 +232,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::Deregistered, Named::Id(0)],
             placed: 1,
             failed: 1,
+            reason: INACTIVE,
         },
         Row {
             case: "an instance of another cluster is not this cluster's",
@@ -224,6 +240,7 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
             named: &[Named::OtherCluster],
             placed: 0,
             failed: 1,
+            reason: MISSING,
         },
     ];
 
@@ -303,9 +320,10 @@ async fn start_task_places_one_task_on_each_container_instance_the_call_names() 
         for failure in &failures {
             assert_eq!(
                 string(failure, "reason", case),
-                MISSING,
-                "case {case:?}: an entry that names no placeable instance is MISSING, got \
-                 {failure}"
+                row.reason,
+                "case {case:?}: expected the reason {:?} for an entry that names no placeable \
+                 instance, got {failure}",
+                row.reason
             );
             assert!(
                 !string(failure, "arn", case).is_empty(),

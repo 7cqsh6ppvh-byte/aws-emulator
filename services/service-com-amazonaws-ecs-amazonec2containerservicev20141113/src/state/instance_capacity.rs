@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The CPU and memory a container instance has LEFT once the tasks placed on it are
-//! accounted for, and the placement that is held to it.
+//! The CPU, memory and host PORTS a container instance has LEFT once the tasks placed on it
+//! are accounted for, and the placement that is held to them.
 //!
 //! # The rule this module implements
 //!
@@ -29,6 +29,18 @@
 //! available on the container instance when the container agent registered it" — so a
 //! registration that reported none leaves that resource unknown rather than zero, and a
 //! placement is not refused for capacity nobody reported.
+//!
+//! A host PORT is reserved rather than spent, and is capacity in exactly the same sense:
+//! `PortMapping$hostPort` is "the port number on the container instance to reserve for your
+//! container", "the default reserved ports are 22 for SSH, the Docker ports 2375 and 2376,
+//! and the Amazon ECS container agent ports 51678-51680", and "any host port that was
+//! previously specified in a running task is also reserved while the task is running. That is,
+//! after a task stops, the host port is released." So a task whose mapping names a FIXED host
+//! port ([`super::required_host_ports`]) can only be placed where that port is free, a host
+//! that holds it is reported with the ports' own resource name
+//! ([`resource_failure_reason`]), and the ports a host holds are published where that member's
+//! doc says they are — the `remainingResources` of `DescribeContainerInstances`
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::remaining_instance_resources`]).
 
 use super::*;
 
@@ -38,6 +50,15 @@ pub const RESOURCE_CPU: &str = "CPU";
 
 /// `Resource$name` of the memory it offers, in MiB.
 pub const RESOURCE_MEMORY: &str = "MEMORY";
+
+/// `Resource$name` of the ports a container instance has in use, which the agent registers as
+/// a string set rather than an amount ("the name of the resource, such as `CPU`, `MEMORY`,
+/// `PORTS`, `PORTS_UDP`, or a user-defined resource").
+///
+/// A port is capacity all the same: a mapping that names a fixed host port reserves it, so a
+/// host already holding that port is no candidate for such a task and is reported short of
+/// this resource ([`super::host_port_bindings`], which reads what a host holds).
+pub const RESOURCE_PORTS: &str = "PORTS";
 
 /// The prefix the structured `Failure$reason` of a placement short of a resource carries,
 /// which the resource's own name completes ([`resource_failure_reason`]).
@@ -127,6 +148,37 @@ impl TaskReservation {
     }
 }
 
+/// What ONE task needs of the container instance that is to host it: the CPU and the memory
+/// it reserves, and the host PORTS its revision names.
+///
+/// Both halves are capacity of the host and neither is an amount of the other, which is why
+/// they are carried together rather than folded into one figure: a placement is made on a host
+/// with the resources left AND with every port the task names free, and a host short of either
+/// reports the resource that was short ([`resource_failure_reason`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlacementNeeds {
+    /// The CPU and memory the task reserves.
+    pub reservation: TaskReservation,
+    /// The host ports it names, which the host must have free
+    /// ([`super::required_host_ports`]). Empty for a task whose mappings all ask for an
+    /// ephemeral assignment, and for one reached at its own interface.
+    pub host_ports: Vec<i32>,
+}
+
+impl PlacementNeeds {
+    /// What a task of `definition` needs: what it reserves ([`TaskReservation::of_revision`])
+    /// and the host ports its container definitions name under the network mode it runs in.
+    pub fn of_revision(definition: &TaskDefinitionRecord) -> Self {
+        Self {
+            reservation: TaskReservation::of_revision(definition),
+            host_ports: required_host_ports(
+                &definition.network_mode,
+                &definition.container_definitions,
+            ),
+        }
+    }
+}
+
 /// The units a TASK-LEVEL `cpu` or `memory` value states, and `None` for a revision that
 /// states none at all — which is the case the containers' own reservations are summed for.
 ///
@@ -200,46 +252,93 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .fold(TaskReservation::default(), TaskReservation::and)
     }
 
-    /// Which resource of `instance` a task reserving `needs` would exhaust, or `None` when
-    /// the instance can take that task.
+    /// What a task THIS STORE ALREADY HOLDS needs of a host, for the placement of one that was
+    /// minted before it had somewhere to run.
+    ///
+    /// What it reserves is read off the task itself ([`TaskReservation::of_task`]): it was
+    /// created with the size its revision gave it. The ports are the revision's, read the same
+    /// way a placement of a new task reads them ([`PlacementNeeds::of_revision`]) — and none
+    /// for a task whose revision this store no longer holds, a revision that is gone saying
+    /// nothing about the ports its containers publish.
+    pub fn task_placement_needs(&self, task: &TaskRecord) -> PlacementNeeds {
+        PlacementNeeds {
+            reservation: TaskReservation::of_task(task),
+            host_ports: self
+                .revision_of_arn(&task.task_definition_arn)
+                .map(|definition| {
+                    required_host_ports(
+                        &definition.network_mode,
+                        &definition.container_definitions,
+                    )
+                })
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Which resource of `instance` a task needing `needs` would exhaust, or `None` when the
+    /// instance can take that task.
     ///
     /// The MEMORY is answered first, so a placement short of both names the resource a
-    /// client sizes a cluster by. A resource the registration reported no figure for holds
-    /// nothing back ([`registered_resource_amount`]).
+    /// client sizes a cluster by, and the PORTS last: a host short of a resource is short of
+    /// it whatever ports it has free. A resource the registration reported no figure for
+    /// holds nothing back ([`registered_resource_amount`]), while a port is held by what the
+    /// host HOLDS rather than by an amount
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::instance_held_host_ports`]):
+    /// a task naming a port one of the tasks there is bound to, or one the agent reserved,
+    /// cannot run on that host.
     pub fn instance_resource_shortfall(
         &self,
         instance: &ContainerInstanceRecord,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
     ) -> Option<&'static str> {
         let reserved = self.reserved_instance_resources(&instance.arn);
-        [
-            (RESOURCE_MEMORY, reserved.memory, needs.memory),
-            (RESOURCE_CPU, reserved.cpu, needs.cpu),
+        let needed = needs.reservation;
+        let short = [
+            (RESOURCE_MEMORY, reserved.memory, needed.memory),
+            (RESOURCE_CPU, reserved.cpu, needed.cpu),
         ]
         .into_iter()
         .find(|(name, held, wanted)| {
             registered_resource_amount(instance, name)
                 .is_some_and(|registered| *wanted > registered.saturating_sub(*held))
         })
-        .map(|(name, _, _)| name)
+        .map(|(name, _, _)| name);
+        if short.is_some() {
+            return short;
+        }
+        if needs.host_ports.is_empty() {
+            return None;
+        }
+        let held = self.instance_held_host_ports(instance);
+        needs
+            .host_ports
+            .iter()
+            .any(|port| held.contains(port))
+            .then_some(RESOURCE_PORTS)
     }
 
-    /// Whether `instance` can take a task reserving `needs`.
+    /// Whether `instance` can take a task needing `needs`.
     pub fn instance_admits_task(
         &self,
         instance: &ContainerInstanceRecord,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
     ) -> bool {
         self.instance_resource_shortfall(instance, needs).is_none()
     }
 
     /// The `remainingResources` of `instance`: "the remaining CPU and memory that wasn't
     /// already allocated to tasks", which is its registered set with what the tasks on it
-    /// reserve taken off.
+    /// reserve taken off, and the PORTS the host currently holds.
     ///
-    /// Every other resource the registration reported is carried through as it stands: the
-    /// member is documented over the CPU and the memory, and the ports an agent reports in
-    /// use are not an amount a task spends.
+    /// The ports are not an amount a task spends but they are reserved all the same, and this
+    /// is where they are published: "any host port that was previously specified in a running
+    /// task is also reserved while the task is running. That is, after a task stops, the host
+    /// port is released. The current reserved ports are displayed in the `remainingResources`
+    /// of `DescribeContainerInstances`" (`PortMapping$hostPort`) — so the set reported here is
+    /// the one a placement is held to ([`Self::instance_held_host_ports`]): the agent's own
+    /// reserved ports and the ports the tasks on the host are bound to.
+    ///
+    /// Every other resource the registration reported is carried through as it stands.
     pub fn remaining_instance_resources(&self, instance: &ContainerInstanceRecord) -> Vec<Resource> {
         let reserved = self.reserved_instance_resources(&instance.arn);
         instance
@@ -249,6 +348,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 let held = match resource.name.as_deref() {
                     Some(RESOURCE_CPU) => reserved.cpu,
                     Some(RESOURCE_MEMORY) => reserved.memory,
+                    Some(RESOURCE_PORTS) => {
+                        let mut ports: Vec<i32> =
+                            self.instance_held_host_ports(instance).into_iter().collect();
+                        ports.sort_unstable();
+                        return Resource {
+                            string_set_value: Some(
+                                ports.iter().map(i32::to_string).collect(),
+                            ),
+                            ..resource.clone()
+                        };
+                    }
                     _ => return resource.clone(),
                 };
                 Resource {
@@ -263,7 +373,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .collect()
     }
 
-    /// The `Failures` a placement of a task reserving `needs` into `cluster_name` under
+    /// The `Failures` a placement of a task needing `needs` into `cluster_name` under
     /// `policy` earns when no container instance of that cluster can take it: one per instance
     /// the placement could otherwise have been made on, each naming WHY that host was no
     /// candidate — the resource that ran out there ([`resource_failure_reason`]) or the
@@ -283,7 +393,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         region: &str,
         cluster_name: &str,
         launch_type: Option<&str>,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
         policy: &PlacementPolicy<'_>,
     ) -> Vec<Failure> {
         if !needs_registered_capacity(launch_type) {
@@ -317,6 +427,26 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             });
         }
         failures
+    }
+}
+
+/// Add to `failures` the entries of `earned` that it does not already carry.
+///
+/// A call reports each host it was refused on ONCE, however many tasks of that call that host
+/// could not take: `RunTaskResponse$failures` is "any failures associated with the call" and
+/// each entry is about one RESOURCE — `Failure$arn` is "the ARN of the failed resource" and
+/// `Failure$reason` why that resource failed — so a second task refused by the same host for
+/// the same reason is the same failure, not another one. A run of several tasks against a
+/// cluster that can take none therefore answers one entry per candidate host, exactly as a run
+/// of one does.
+pub fn record_placement_failures(failures: &mut Vec<Failure>, earned: Vec<Failure>) {
+    for failure in earned {
+        if !failures
+            .iter()
+            .any(|carried| carried.arn == failure.arn && carried.reason == failure.reason)
+        {
+            failures.push(failure);
+        }
     }
 }
 

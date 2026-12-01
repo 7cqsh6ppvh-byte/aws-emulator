@@ -35,6 +35,15 @@
 //! host port — `PortMapping$hostPort` says to "leave this field empty" for one — so no binding
 //! is recorded for it rather than one being invented.
 //!
+//! A port the host already holds therefore DECIDES where such a task may go: a mapping that
+//! names a FIXED host port ([`fixed_host_port`]) can only run where that port is free, so the
+//! ports a host holds are capacity a placement is held to exactly as its CPU and memory are
+//! ([`super::instance_capacity`], which is where a host holding one of them earns the
+//! `RESOURCE:PORTS` refusal). What a host holds is what the tasks on it are bound to, together
+//! with the ports its own registration reported in use — the `PORTS` resource, where the agent
+//! reports the ports it keeps for itself
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::instance_held_host_ports`]).
+//!
 //! # Bounds
 //!
 //! Both are this emulator's and neither is sized by a request: how many mappings of one
@@ -137,6 +146,21 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         }
     }
 
+    /// Every host port the container instance `instance` HOLDS: the ones the tasks on it are
+    /// bound to, and the ones its own registration reported in use — the `PORTS` resource,
+    /// "the amount of each resource that was available on the container instance when the
+    /// container agent registered it", which is where the agent reports the ports it keeps for
+    /// itself ([`registered_host_ports`]).
+    ///
+    /// The ONE reading of what a host has no port left for: it is what a dynamic assignment
+    /// skips and what the choice of a host for a task naming a fixed port is held to
+    /// ([`super::instance_capacity`]).
+    pub fn instance_held_host_ports(&self, instance: &ContainerInstanceRecord) -> HashSet<i32> {
+        let mut held = self.host_ports_in_use(&instance.arn);
+        held.extend(registered_host_ports(instance));
+        held
+    }
+
     /// The host ports the tasks ALREADY on `instance_arn` hold: a port carries at most one
     /// container of the host at a time, so an assignment skips every one of these.
     ///
@@ -212,18 +236,78 @@ fn assigned_host_port(
     taken: &HashSet<i32>,
     cursor: &mut i32,
 ) -> Option<i32> {
+    // A mapping that names a port of the host takes THAT port, whatever the host holds; every
+    // other one asks for an assignment out of the ephemeral range.
+    if let Some(fixed) = fixed_host_port(declared, container_port, network_mode) {
+        return Some(fixed);
+    }
     let last = EPHEMERAL_HOST_PORT_RANGE.1;
-    // "you can omit the hostPort (or set it to 0)" is what asks for an assignment, so every
-    // other value is a port the mapping declares.
+    let assigned = (*cursor..=last).find(|port| !taken.contains(port))?;
+    *cursor = assigned.saturating_add(1);
+    Some(assigned)
+}
+
+/// The host port one mapping names, and `None` for one that asks for an assignment out of the
+/// ephemeral range instead.
+///
+/// "You can specify a non-reserved host port for your container port mapping", and under a
+/// static mapping the host port "can either be left blank or set to the same value as the
+/// `containerPort`" ([`super::is_static_port_mapping`]) — either way the mapping names ONE
+/// port of the host and no other will do. "You can omit the `hostPort` (or set it to `0`)" is
+/// what asks for an assignment, which is the one case naming no port.
+///
+/// The ONE reading of that: the binding a placement records takes this port
+/// ([`assigned_host_port`]), and the hosts a placement may be made on at all are the ones that
+/// have every such port free ([`required_host_ports`]).
+fn fixed_host_port(declared: Option<i32>, container_port: i32, network_mode: &str) -> Option<i32> {
     match declared {
         Some(port) if port != DYNAMIC_HOST_PORT => Some(port),
         _ if super::is_static_port_mapping(network_mode) => Some(container_port),
-        _ => {
-            let assigned = (*cursor..=last).find(|port| !taken.contains(port))?;
-            *cursor = assigned.saturating_add(1);
-            Some(assigned)
-        }
+        _ => None,
     }
+}
+
+/// The host ports a task of `definitions` MUST have free on the container instance that is to
+/// run it under `network_mode`: the port of every mapping that names a fixed one
+/// ([`fixed_host_port`]).
+///
+/// Empty for a task that names none — every mapping of it asks for an ephemeral assignment,
+/// which any host with a free port in the range can serve — and empty under the `awsvpc`
+/// network mode, where the task is reached at its OWN interface and binds no port of the host
+/// at all (the reason such a task records no network binding either,
+/// [`ComAmazonawsEcsAmazonec2containerservicev20141113State::bind_task_host_ports`]).
+///
+/// BOUNDED by [`MAX_BOUND_PORT_MAPPINGS`], the figure the bindings a placement records are
+/// held to: what one placement weighs is sized by this service and not by the length of a list
+/// a caller sent.
+pub fn required_host_ports(network_mode: &str, definitions: &[ContainerDefinition]) -> Vec<i32> {
+    if network_mode == NETWORK_MODE_AWSVPC {
+        return Vec::new();
+    }
+    definitions
+        .iter()
+        .flat_map(|definition| definition.port_mappings.iter().flatten())
+        .take(MAX_BOUND_PORT_MAPPINGS)
+        .filter_map(|mapping| {
+            fixed_host_port(mapping.host_port, mapping.container_port?, network_mode)
+        })
+        .collect()
+}
+
+/// The ports the REGISTRATION of `instance` reported in use on it: the values of its `PORTS`
+/// resource, the string set the agent reports the ports it holds for itself in.
+///
+/// A value that spells no port number is no port the host holds: the resource carries the
+/// agent's own word about its machine, so only what reads as a port is read as one.
+fn registered_host_ports(instance: &ContainerInstanceRecord) -> Vec<i32> {
+    instance
+        .registered_resources
+        .iter()
+        .filter(|resource| resource.name.as_deref() == Some(RESOURCE_PORTS))
+        .filter_map(|resource| resource.string_set_value.as_ref())
+        .flatten()
+        .filter_map(|port| port.trim().parse::<i32>().ok())
+        .collect()
 }
 
 #[cfg(test)]
@@ -348,5 +432,94 @@ mod tests {
             "case \"four dynamic mappings of one placement\": expected {expected:?}, got \
              {assigned:?}"
         );
+    }
+
+    /// One container definition declaring `mappings` as `(containerPort, hostPort)` pairs.
+    fn definition(mappings: &[(Option<i32>, Option<i32>)]) -> ContainerDefinition {
+        ContainerDefinition {
+            name: Some("app".to_string()),
+            port_mappings: Some(
+                mappings
+                    .iter()
+                    .map(|(container_port, host_port)| PortMapping {
+                        container_port: *container_port,
+                        host_port: *host_port,
+                        ..PortMapping::default()
+                    })
+                    .collect(),
+            ),
+            ..ContainerDefinition::default()
+        }
+    }
+
+    /// RULE: a task needs the host port every mapping of it that NAMES one — a declared port
+    /// under any mode, the container port under a static one — and needs none for a mapping
+    /// that asks for an ephemeral assignment or for a task reached at its own interface.
+    ///
+    /// The rows span the three network modes that carry a mapping, a declared port, the two
+    /// spellings that ask for an assignment, a mapping with no container port, several
+    /// containers of one revision, and a revision declaring no mapping at all.
+    #[test]
+    fn a_task_needs_the_host_port_every_mapping_of_it_names() {
+        let rows: [(&str, &str, Vec<ContainerDefinition>, Vec<i32>); 8] = [
+            (
+                "bridge, a declared host port",
+                NETWORK_MODE_BRIDGE,
+                vec![definition(&[(Some(80), Some(8080))])],
+                vec![8080],
+            ),
+            (
+                "bridge, no host port: an ephemeral assignment",
+                NETWORK_MODE_BRIDGE,
+                vec![definition(&[(Some(80), None)])],
+                Vec::new(),
+            ),
+            (
+                "bridge, a zero host port: an assignment too",
+                NETWORK_MODE_BRIDGE,
+                vec![definition(&[(Some(80), Some(DYNAMIC_HOST_PORT))])],
+                Vec::new(),
+            ),
+            (
+                "host, no host port: the container port",
+                NETWORK_MODE_HOST,
+                vec![definition(&[(Some(8080), None)])],
+                vec![8080],
+            ),
+            (
+                "awsvpc, reached at its own interface",
+                NETWORK_MODE_AWSVPC,
+                vec![definition(&[(Some(8080), Some(8080))])],
+                Vec::new(),
+            ),
+            (
+                "a mapping naming no container port",
+                NETWORK_MODE_BRIDGE,
+                vec![definition(&[(None, None)])],
+                Vec::new(),
+            ),
+            (
+                "two containers, each with a declared port",
+                NETWORK_MODE_BRIDGE,
+                vec![
+                    definition(&[(Some(80), Some(8080))]),
+                    definition(&[(Some(443), Some(8443)), (Some(81), None)]),
+                ],
+                vec![8080, 8443],
+            ),
+            (
+                "a revision declaring no mapping",
+                NETWORK_MODE_BRIDGE,
+                vec![definition(&[])],
+                Vec::new(),
+            ),
+        ];
+        for (case, network_mode, definitions, expected) in rows {
+            let required = required_host_ports(network_mode, &definitions);
+            assert_eq!(
+                required, expected,
+                "case {case:?}: expected {expected:?}, got {required:?}"
+            );
+        }
     }
 }

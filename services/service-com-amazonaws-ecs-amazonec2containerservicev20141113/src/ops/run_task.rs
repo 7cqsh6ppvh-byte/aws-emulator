@@ -939,12 +939,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // WHAT this run reserves on the capacity it is placed on: the task size its
-        // revision states, else what its containers reserve between them
-        // ([`crate::state::TaskReservation::of_revision`]). Each task of the run reserves
-        // it, so where this run places several they are weighed against the capacity one by
-        // one — the placement loop below is what carries that.
-        let needs = crate::state::TaskReservation::of_revision(&definition);
+        // WHAT this run needs of the capacity it is placed on: the task size its revision
+        // states, else what its containers reserve between them, and the host ports its
+        // containers name ([`crate::state::PlacementNeeds::of_revision`]). Each task of the
+        // run needs it, so where this run places several they are weighed against the
+        // capacity one by one — the placement loop below is what carries that.
+        let needs = crate::state::PlacementNeeds::of_revision(&definition);
 
         // "The default value is the family name of the task definition (for example,
         // family:my-family-name)."
@@ -1000,7 +1000,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &cluster_name,
                         &group,
                         launch_type.as_deref(),
-                        needs,
+                        &needs,
                         requested,
                         &policy,
                     )
@@ -1097,7 +1097,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => guard.select_task_host_under(
                     &cluster_name,
                     reported_launch_type.as_deref(),
-                    needs,
+                    &needs,
                     &policy,
                 ),
             };
@@ -1111,20 +1111,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::placement_failures`]).
             // Decided per TASK, because each task this run places reserves the capacity for
             // itself: a run of several against a host with room for fewer places the ones
-            // that fit and reports the rest. A task PARKED on a capacity provider that still
-            // has to acquire its capacity has no host for another reason and is placed when
-            // that capacity arrives.
+            // that fit and reports the rest. What the call ANSWERS is still one entry per
+            // host it was refused on — the entry is about that host and not about the copy
+            // that wanted it ([`crate::state::record_placement_failures`]). A task PARKED on a
+            // capacity provider that still has to acquire its capacity has no host for
+            // another reason and is placed when that capacity arrives.
             if container_instance_arn.is_none()
                 && !awaiting_capacity
                 && crate::state::needs_registered_capacity(reported_launch_type.as_deref())
             {
-                failures.extend(guard.placement_failures(
-                    &region,
-                    &cluster_name,
-                    reported_launch_type.as_deref(),
-                    needs,
-                    &policy,
-                ));
+                crate::state::record_placement_failures(
+                    &mut failures,
+                    guard.placement_failures(
+                        &region,
+                        &cluster_name,
+                        reported_launch_type.as_deref(),
+                        &needs,
+                        &policy,
+                    ),
+                );
                 continue;
             }
             let task_id = guard.next_task_id();

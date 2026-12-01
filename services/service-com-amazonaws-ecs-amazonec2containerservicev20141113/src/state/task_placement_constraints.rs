@@ -115,7 +115,7 @@ impl DistinctInstancePlacement {
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
-    /// The container instances of `cluster_name` a placement of `launch_type` reserving
+    /// The container instances of `cluster_name` a placement of `launch_type` needing
     /// `needs` could use at all, in the order the scheduler chooses them.
     ///
     /// The same capacity and the same order [`Self::select_task_host`] picks from, under the
@@ -126,7 +126,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         &self,
         cluster_name: &str,
         launch_type: Option<&str>,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
         policy: &PlacementPolicy<'_>,
     ) -> Vec<String> {
         self.policy_placement_candidates(cluster_name, launch_type, needs, policy)
@@ -160,7 +160,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         cluster_name: &str,
         group: &str,
         launch_type: Option<&str>,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
         count: usize,
         policy: &PlacementPolicy<'_>,
     ) -> DistinctInstancePlacement {
@@ -186,7 +186,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         cluster_name: &str,
         group: &str,
         launch_type: Option<&str>,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
         policy: &PlacementPolicy<'_>,
     ) -> Option<String> {
         self.distinct_instance_placement(cluster_name, group, launch_type, needs, 1, policy)
@@ -206,7 +206,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         group: &str,
         launch_type: Option<&str>,
         policy: &PlacementPolicy<'_>,
-        needs: TaskReservation,
+        needs: &PlacementNeeds,
         wanted: usize,
     ) -> usize {
         if !caps_distinct_instances(policy.constraints, launch_type) {
