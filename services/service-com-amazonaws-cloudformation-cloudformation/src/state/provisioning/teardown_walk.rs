@@ -507,6 +507,37 @@ pub async fn unwind(
     .await
 }
 
+/// Give each record a deployment stopped recording the `UpdateReplacePolicy` the template
+/// being DEPLOYED declares for it.
+///
+/// A resource attribute takes effect with the template that CARRIES it, and what becomes of the
+/// old physical instance of a replacement is the `UpdateReplacePolicy` of the declaration the
+/// deployment is applying ([`Policies::Replaced`] reads it off the record this hands on): the
+/// value the record in force carries is the attribute of the revision BEFORE this one, which
+/// says what that earlier deployment would have done with its own old instance and governs
+/// nothing here. So a revision that adds the attribute to the resource it is about to replace
+/// keeps that resource, and one that drops it no longer keeps it.
+///
+/// `declared` is what the stack records after this deployment's own changes, so a record whose
+/// logical id is among them is the OLD HALF of a replacement — the same reading that splits the
+/// replacements from the removals ([`super::delete`]'s caller). One whose logical id is NOT
+/// there is a resource the deployed template no longer declares at all: it carries no
+/// declaration in that template, so the `DeletionPolicy` of the last template that declared it
+/// — the record's own, which this leaves exactly as it is — is what governs it.
+pub(super) fn replacement_policies_as_declared(
+    replaced: &mut [StoredResource],
+    declared: &[StoredResource],
+) {
+    for existing in replaced {
+        if let Some(deployed) = declared
+            .iter()
+            .find(|recorded| recorded.logical_id == existing.logical_id)
+        {
+            existing.update_replace_policy = deployed.update_replace_policy.clone();
+        }
+    }
+}
+
 /// When a teardown's re-ask is made at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reask {

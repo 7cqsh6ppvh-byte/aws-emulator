@@ -4085,7 +4085,7 @@ pub async fn reconcile(
     // id the stack still records, under a new identity, is the OLD half of a REPLACEMENT,
     // whose fate is the separate `UpdateReplacePolicy` attribute's — so the two are taken
     // down as two walks, each reading the attribute that governs it ([`Policies`]).
-    let (replacements, removals): (Vec<StoredResource>, Vec<StoredResource>) = replaced
+    let (mut replacements, removals): (Vec<StoredResource>, Vec<StoredResource>) = replaced
         .into_iter()
         .partition(|existing| {
             outcome
@@ -4093,6 +4093,14 @@ pub async fn reconcile(
                 .iter()
                 .any(|recorded| recorded.logical_id == existing.logical_id)
         });
+    // ...and the `UpdateReplacePolicy` the first walk reads is the one the template being
+    // DEPLOYED carries, not the one the record in force was created under
+    // ([`replacement_policies_as_declared`]). Applied to the set that walk CONSUMES, where the
+    // removals are already apart from it: a record this deployment keeps — the superseded half
+    // the stack holds against both ways the deployment can end, and every record a failure puts
+    // back above — goes on carrying the attribute of the template that is still in force for
+    // it.
+    replacement_policies_as_declared(&mut replacements, &outcome.resources);
     // The deletions already opened, carried across the two walks: a logical id cannot be in
     // both, and sharing the set is what keeps that true of the records as well.
     let mut opened = BTreeSet::new();
@@ -4959,5 +4967,5 @@ mod handler_error_class_tests;
 /// Its own file so this one stays inside the length the build holds every file to; what the
 /// walk is judged by, what it reports back and the entry points that drive it are here.
 mod teardown_walk;
-use teardown_walk::{DELETE_ATTEMPTS, delete_pass};
+use teardown_walk::{DELETE_ATTEMPTS, delete_pass, replacement_policies_as_declared};
 pub use teardown_walk::unwind;

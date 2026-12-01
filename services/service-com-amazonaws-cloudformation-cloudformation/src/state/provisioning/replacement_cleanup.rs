@@ -122,7 +122,17 @@ fn claimed_cleanup(stack: &mut super::super::StoredStack) -> Option<Owed> {
     if !stack.owes_a_replacement_cleanup() {
         return None;
     }
-    let superseded = stack.take_superseded_resources();
+    let mut superseded = stack.take_superseded_resources();
+    // What becomes of each of them is the `UpdateReplacePolicy` the declaration the deployment
+    // in flight is applying states, which is the one that replaced the resource
+    // ([`replacement_policies_as_declared`]); the attribute each record carries is the one of
+    // the template it was created under. Read off the deployment's own records — the set that
+    // becomes the stack's when it completes — and written onto the copy THIS walk takes down,
+    // never onto the record the stack holds, so a deployment the signals reject still rolls back
+    // onto a record carrying the attribute of the template still in force for it.
+    if let Some(deployment) = &stack.pending_deployment {
+        replacement_policies_as_declared(&mut superseded, &deployment.resources);
+    }
     Some(Owed {
         stack_id: stack.stack_id.clone(),
         held: superseded
