@@ -88,7 +88,10 @@ const MAX_IAM_PAGES: usize = 20;
 /// when IAM could not be read at all — which is not the same as an account with no roles.
 ///
 /// Every member of the recorded configuration document comes from an IAM read named on
-/// it; nothing else is recorded, because nothing else is observed. A role is identified by
+/// it; nothing else is recorded, because nothing else is observed — so a read of ONE role's
+/// members that IAM could not answer leaves the whole observation an unread one (`None`),
+/// as a listing that could not be read in full is, rather than one recording the unread
+/// members as absent. A role is identified by
 /// the `RoleId` IAM minted for it — the id that does not change when the role is renamed —
 /// and its custom name is the role name, which is how Config identifies a role in its
 /// inventory.
@@ -139,21 +142,28 @@ pub async fn observed_iam_roles(
         }
         // `ListRoleTags`' `Tags`: the tags a rule's scope can narrow by, which the
         // listing above withholds ("This operation does not return the following
-        // attributes ... Tags").
-        let tags: BTreeMap<String, String> = client
+        // attributes ... Tags"). IAM answers an untagged role with an answer holding no
+        // tag, so a read that FAILED says nothing about the role's tags: the role goes
+        // unobserved rather than recorded as carrying none.
+        let tags: BTreeMap<String, String> = match client
             .list_role_tags()
             .role_name(&role.role_name)
             .send()
             .await
-            .ok()
-            .map(|answer| {
-                answer
-                    .tags
-                    .into_iter()
-                    .map(|tag| (tag.key, tag.value))
-                    .collect()
-            })
-            .unwrap_or_default();
+        {
+            Ok(answer) => answer
+                .tags
+                .into_iter()
+                .map(|tag| (tag.key, tag.value))
+                .collect(),
+            Err(error) => {
+                ::tracing::warn!(
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the configuration recorder could not read an IAM role's tags"
+                );
+                return None;
+            }
+        };
 
         // The configuration item Config records for a role: the members IAM's own read
         // reports for it. IAM reports a role's whole configuration through one call, so

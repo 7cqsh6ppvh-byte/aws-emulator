@@ -1395,7 +1395,13 @@ pub fn drive_recorder_clock<Eng: Send + Sync + 'static>(
 /// with no buckets.
 ///
 /// Every member of the recorded configuration document comes from an S3 read named on
-/// it; nothing else is recorded, because nothing else is observed.
+/// it; nothing else is recorded, because nothing else is observed. A read of ONE bucket's
+/// feature that Amazon S3 could not answer is treated the same way as a listing that could
+/// not be read to its end: it says nothing about that bucket — the feature is neither as it
+/// was nor unset — so the whole observation is an unread one rather than one recording the
+/// unread feature as absent, which would record a state the bucket was never in. The ONE
+/// failure that is an ANSWER about the bucket is the documented refusal that says the
+/// feature is not configured ([`names_no_tag_set`]).
 async fn observed_s3_buckets(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -1460,50 +1466,71 @@ async fn observed_s3_buckets(
             continue;
         }
         // `GetBucketVersioning`'s `Status`, absent for a bucket whose versioning has
-        // never been set.
-        let versioning = client
-            .get_bucket_versioning()
-            .bucket(name)
-            .send()
-            .await
-            .ok()
-            .and_then(|answer| answer.status().map(|status| status.as_str().to_string()));
+        // never been set — which Amazon S3 reports by answering without one.
+        let versioning = match client.get_bucket_versioning().bucket(name).send().await {
+            Ok(answer) => answer.status().map(|status| status.as_str().to_string()),
+            Err(error) => {
+                ::tracing::warn!(
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the configuration recorder could not read an S3 bucket's versioning"
+                );
+                return None;
+            }
+        };
         // `GetBucketEncryption`'s `ServerSideEncryptionConfiguration`, as the default
         // algorithm each of its rules applies.
-        let encryption_algorithms: Vec<String> = client
+        let encryption_algorithms: Vec<String> = match client
             .get_bucket_encryption()
             .bucket(name)
             .send()
             .await
-            .ok()
-            .and_then(|answer| answer.server_side_encryption_configuration)
-            .map(|configuration| {
-                configuration
-                    .rules
-                    .iter()
-                    .filter_map(|rule| {
-                        rule.apply_server_side_encryption_by_default
-                            .as_ref()
-                            .map(|default| default.sse_algorithm.as_str().to_string())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        // `GetBucketTagging`'s `TagSet`: the tags a rule's scope can narrow by.
-        let tags: BTreeMap<String, String> = client
+        {
+            Ok(answer) => answer
+                .server_side_encryption_configuration
+                .map(|configuration| {
+                    configuration
+                        .rules
+                        .iter()
+                        .filter_map(|rule| {
+                            rule.apply_server_side_encryption_by_default
+                                .as_ref()
+                                .map(|default| default.sse_algorithm.as_str().to_string())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Err(error) => {
+                ::tracing::warn!(
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the configuration recorder could not read an S3 bucket's default \
+                     encryption"
+                );
+                return None;
+            }
+        };
+        // `GetBucketTagging`'s `TagSet`: the tags a rule's scope can narrow by. A bucket
+        // carrying no tag set at all is reported by a refusal of Amazon S3's own
+        // ([`names_no_tag_set`]), which is an ANSWER about the bucket: it carries no tag.
+        let tags: BTreeMap<String, String> = match client
             .get_bucket_tagging()
             .bucket(name)
             .send()
             .await
-            .ok()
-            .map(|answer| {
-                answer
-                    .tag_set
-                    .into_iter()
-                    .map(|tag| (tag.key, tag.value))
-                    .collect()
-            })
-            .unwrap_or_default();
+        {
+            Ok(answer) => answer
+                .tag_set
+                .into_iter()
+                .map(|tag| (tag.key, tag.value))
+                .collect(),
+            Err(error) if names_no_tag_set(&error) => BTreeMap::new(),
+            Err(error) => {
+                ::tracing::warn!(
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the configuration recorder could not read an S3 bucket's tags"
+                );
+                return None;
+            }
+        };
 
         // The configuration item Config records for a bucket: the bucket's own
         // identity in `configuration`, and each feature's configuration as a
@@ -1570,11 +1597,11 @@ async fn observed_s3_buckets(
 /// with no queues.
 ///
 /// Every member of the recorded configuration document comes from an Amazon SQS read named
-/// on it; nothing else is recorded, because nothing else is observed. A queue whose
-/// attributes could not be read contributes no item rather than one recording an empty
-/// configuration — and where the observation is NARROWED to named queues, one of them going
-/// unread makes the whole observation an unread one (`None`), because a write that did not
-/// see a queue the observation was about would record it as gone.
+/// on it; nothing else is recorded, because nothing else is observed. A queue one of those
+/// reads could not answer for goes unread, and an observation that did not read a queue it
+/// spoke about makes the whole observation an unread one (`None`): the write it feeds
+/// records a queue it did not see as GONE, and an item assembled from an unread read would
+/// record a state the queue was never in.
 async fn observed_sqs_queues(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
@@ -1672,15 +1699,12 @@ async fn observed_sqs_queues(
                 );
                 // A queue the LISTING reported and this read could not answer for says
                 // nothing about that queue: it is neither in the state an item would record
-                // nor gone. In a WHOLE-type observation the other queues' items are still
-                // owed, so this one contributes none and the rest are observed; in an
-                // observation NARROWED to named queues this queue is one of the few the
-                // observation is about, and a write that did not see it would record it as
-                // deleted — so such an observation answers as an unread one instead.
-                if only.is_some() {
-                    return None;
-                }
-                continue;
+                // nor gone. Every observation this feeds reports the queues it did not see
+                // as GONE — a whole-type one over every queue the inventory holds, a
+                // narrowed one over the queues it was about — so leaving this queue out
+                // would record a deletion nothing observed. The observation is therefore an
+                // unread one, exactly as a listing that could not be read to its end is.
+                return None;
             }
         };
         // The document's members are written in the catalogue's own order, so observing
@@ -1699,17 +1723,24 @@ async fn observed_sqs_queues(
         // ARN its configuration item carries: an ARN the owning service stated is the one
         // the resource has.
         let queue_arn = attributes.get(QUEUE_ARN_ATTRIBUTE).cloned();
-        // `ListQueueTags`' `Tags`: the tags a rule's scope can narrow by.
-        let tags: BTreeMap<String, String> = client
+        // `ListQueueTags`' `Tags`: the tags a rule's scope can narrow by. Amazon SQS
+        // answers a queue carrying no tag with an answer holding none, so a read that
+        // FAILED says nothing about the queue's tags and leaves it unread.
+        let tags: BTreeMap<String, String> = match client
             .list_queue_tags()
             .queue_url(queue_url)
             .send()
             .await
-            .ok()
-            .and_then(|answer| answer.tags)
-            .unwrap_or_default()
-            .into_iter()
-            .collect();
+        {
+            Ok(answer) => answer.tags.unwrap_or_default().into_iter().collect(),
+            Err(error) => {
+                ::tracing::warn!(
+                    error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
+                    "the configuration recorder could not read an Amazon SQS queue's tags"
+                );
+                return None;
+            }
+        };
 
         observed.push(DiscoveredResourceEntry {
             resource_type: SQS_QUEUE_RESOURCE_TYPE.to_string(),
@@ -1761,6 +1792,23 @@ fn sqs_client(
         )
         .build();
     ::aws_sdk_sqs::Client::from_conf(config)
+}
+
+/// The error code Amazon S3 answers a read of a bucket's tag set with when the bucket
+/// carries none at all: "GetBucketTagging has the following special error: Error code:
+/// NoSuchTagSet" (that operation's own documentation). It is the one failure of a bucket
+/// feature read that STATES the feature is not configured, rather than leaving it unread.
+const NO_TAG_SET_ERROR_CODE: &str = "NoSuchTagSet";
+
+/// Whether `error` is Amazon S3 ANSWERING that the bucket carries no tag set
+/// ([`NO_TAG_SET_ERROR_CODE`]) — an observation of the bucket's tags, namely that it has
+/// none — as opposed to a read that failed and so says nothing about the bucket.
+///
+/// Every other failure, a refusal of the read and a transport fault alike, leaves the
+/// bucket unobserved: a configuration item assembled from it would record a state the
+/// bucket was never in (its tags dropped, its versioning unset).
+fn names_no_tag_set<E: ::aws_sdk_s3::error::ProvideErrorMetadata>(error: &E) -> bool {
+    error.code() == Some(NO_TAG_SET_ERROR_CODE)
 }
 
 /// An S3 client over the in-process callback.
