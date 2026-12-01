@@ -92,10 +92,14 @@ const MAX_IAM_PAGES: usize = 20;
 /// the `RoleId` IAM minted for it — the id that does not change when the role is renamed —
 /// and its custom name is the role name, which is how Config identifies a role in its
 /// inventory.
+/// `only` NARROWS the observation to the role ids it carries, as it does for every other
+/// type a recorder observes (`super::recording`): a request about one role reads that
+/// role's own members and no other's.
 pub async fn observed_iam_roles(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     now: SystemTime,
+    only: Option<&::std::collections::BTreeSet<String>>,
 ) -> Option<Vec<DiscoveredResourceEntry>> {
     let client = ::service_common::iam_client::iam_client_through(callback, region);
 
@@ -129,6 +133,10 @@ pub async fn observed_iam_roles(
 
     let mut observed = Vec::new();
     for role in listed {
+        // An observation narrowed to named resources speaks about those alone.
+        if only.is_some_and(|wanted| !wanted.contains(&role.role_id)) {
+            continue;
+        }
         // `ListRoleTags`' `Tags`: the tags a rule's scope can narrow by, which the
         // listing above withholds ("This operation does not return the following
         // attributes ... Tags").
@@ -255,10 +263,13 @@ const ATTACHED_TO_GROUP: AttachedIdentityKind = AttachedIdentityKind {
 /// A read that FAILED says nothing about the policy it was about: since an item recording
 /// part of a policy would record a state the policy was never in, such a pass observes
 /// nothing at all rather than a policy with members missing.
+/// `only` NARROWS the observation to the policy ids it carries, as it does for every other
+/// type a recorder observes (`super::recording`).
 pub async fn observed_iam_policies(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     now: SystemTime,
+    only: Option<&::std::collections::BTreeSet<String>>,
 ) -> Option<Vec<DiscoveredResourceEntry>> {
     let client = ::service_common::iam_client::iam_client_through(callback, region);
 
@@ -297,6 +308,10 @@ pub async fn observed_iam_policies(
         let (Some(policy_id), Some(arn)) = (policy.policy_id.clone(), policy.arn.clone()) else {
             continue;
         };
+        // An observation narrowed to named resources speaks about those alone.
+        if only.is_some_and(|wanted| !wanted.contains(&policy_id)) {
+            continue;
+        }
 
         // `GetPolicy` reports the members a listing withholds — "IAM resource-listing
         // operations return a subset of the available attributes" — which for a policy are

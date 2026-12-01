@@ -564,11 +564,29 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// state twice and writes a configuration item once: an observation of a resource that
     /// is still in the state its held item records writes nothing
     /// ([`Self::record_discovered_resource`]).
+    /// ONE of them is observed per pass, taken in TURN: a pass does a BOUNDED piece of the
+    /// recording this account owes, the way it records a bounded number of verdict changes
+    /// ([`MAX_CHANGES_PER_PASS`]), and the next pass continues with the next type. What one
+    /// pass has to finish inside its budget ([`PASS_ANSWERS_WITHIN`]) is then one type's
+    /// resources rather than every resource of every type the recorder records — so an
+    /// account whose whole observation is slower than that budget still records each of its
+    /// types, instead of every pass being given up on before any of them is written. The
+    /// types come round again a pass apart ([`RECORDING_PASS_DUE_AFTER`]), and the turn
+    /// MOVES ON here, under the guard that took the pass, so a pass nothing finished does
+    /// not leave the same type taken for ever.
     pub fn take_due_recording_pass(&mut self, now: SystemTime) -> Option<Vec<&'static str>> {
         if self.recording_pass_due.is_none_or(|due| now < due) {
             return None;
         }
-        Some(self.recorded_resource_types())
+        let recorded = self.recorded_resource_types();
+        if recorded.is_empty() {
+            // Nothing is observed while no recorder is recording; the pass is still the one
+            // that evaluates the rules the account owes a verdict for.
+            return Some(Vec::new());
+        }
+        let turn = self.recording_pass_turn % recorded.len();
+        self.recording_pass_turn = self.recording_pass_turn.wrapping_add(1);
+        Some(vec![recorded[turn]])
     }
 
     /// The resource types one pass OBSERVES: the ones this emulator can read and the
@@ -680,25 +698,77 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
         observed: Vec<DiscoveredResourceEntry>,
         now: SystemTime,
     ) -> Vec<RecordedItemChange> {
+        self.record_observed_within(resource_type, None, observed, now)
+    }
+
+    /// Record what an observation NARROWED to `resource_ids` found for one resource type,
+    /// for a request about those NAMED resources ([`materialise_recorded_resources`]).
+    ///
+    /// The same write as [`Self::record_observed`]; the one difference is the SCOPE the
+    /// deletion sweep spans, because only a resource the observation spoke about can be
+    /// reported gone by it — nothing it read says anything about the resources it did not
+    /// ask the owning service about.
+    pub fn record_observed_keys(
+        &mut self,
+        resource_type: &str,
+        resource_ids: &BTreeSet<String>,
+        observed: Vec<DiscoveredResourceEntry>,
+        now: SystemTime,
+    ) -> Vec<RecordedItemChange> {
+        self.record_observed_within(resource_type, Some(resource_ids), observed, now)
+    }
+
+    /// The ONE write behind both readings of an observation, so the two cannot drift:
+    /// `only` is the ids the observation was narrowed to, or `None` for an observation of
+    /// every resource of the type.
+    ///
+    /// What `only` decides is WHICH resources this write speaks about: the items it records
+    /// are those resources', and the resources it can report GONE — ones the inventory holds
+    /// that the observation did not see — are those it spoke about and no others.
+    fn record_observed_within(
+        &mut self,
+        resource_type: &str,
+        only: Option<&BTreeSet<String>>,
+        observed: Vec<DiscoveredResourceEntry>,
+        now: SystemTime,
+    ) -> Vec<RecordedItemChange> {
         if !self.records_resource_type(resource_type) {
             return Vec::new();
         }
         let mut recorded = Vec::new();
-        let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         for entry in observed {
-            seen.insert((entry.resource_type.clone(), entry.resource_id.clone()));
+            if entry.resource_type != resource_type
+                || only.is_some_and(|wanted| !wanted.contains(&entry.resource_id))
+            {
+                continue;
+            }
+            seen.insert(entry.resource_id.clone());
             recorded.extend(self.record_discovered_resource(entry));
         }
-        let gone: Vec<DiscoveredResourceEntry> = self
-            .discovered_resources
-            .iter()
-            .filter(|(key, entry)| {
-                key.0 == resource_type && !seen.contains(*key) && entry.deleted_at.is_none()
-            })
-            .map(|(_, entry)| DiscoveredResourceEntry {
-                deleted_at: Some(now),
-                last_recorded_at: Some(now),
-                ..entry.clone()
+        // What the observation spoke about and did not see is GONE: its item is the state
+        // the resource was last recorded in, carrying the instant it went away.
+        let spoken_for: Vec<String> = match only {
+            Some(wanted) => wanted.iter().cloned().collect(),
+            None => self
+                .discovered_resources
+                .keys()
+                .filter(|(held_type, _)| held_type == resource_type)
+                .map(|(_, resource_id)| resource_id.clone())
+                .collect(),
+        };
+        let gone: Vec<DiscoveredResourceEntry> = spoken_for
+            .into_iter()
+            .filter(|resource_id| !seen.contains(resource_id))
+            .filter_map(|resource_id| {
+                let held = self
+                    .discovered_resources
+                    .get(&(resource_type.to_string(), resource_id))?;
+                held.deleted_at.is_none().then(|| DiscoveredResourceEntry {
+                    deleted_at: Some(now),
+                    last_recorded_at: Some(now),
+                    ..held.clone()
+                })
             })
             .collect();
         for entry in gone {
@@ -849,7 +919,27 @@ async fn run_recording_pass<Eng: Send + Sync + 'static>(
     let Some(state) = service_state(engine) else {
         return;
     };
-    let observed = observed_resources(callback, region, now, resource_types).await;
+    // ONE type at a time, each one's observation recorded as soon as it is READ: a pass the
+    // pump gives up on part-way through ([`PASS_ANSWERS_WITHIN`]) then keeps what it
+    // observed before that rather than dropping all of it, so recording goes on making
+    // progress in an account whose whole observation is slower than one pass's budget. The
+    // guard is taken to write and released before the next type is read, so no lock is held
+    // across an await.
+    let mut recorded = Vec::new();
+    for resource_type in resource_types {
+        let observed = observed_resources(callback, region, now, vec![resource_type], None).await;
+        let mut store = state.lock();
+        for (observed_type, entries) in observed {
+            recorded.extend(store.record_observed(observed_type, entries, now));
+            // The recorders that are recording have now PROCESSED a recording event, which
+            // is what their reported status is about: this pass observed the resources of a
+            // type they record and recorded what it found. Noted per type, under the guard
+            // that wrote it, so a pass given up on later still reports the event it did
+            // process. A type the pass could not READ is not among these, so a pass that
+            // observed nothing processes no event.
+            store.note_recording_event_processed(now);
+        }
+    }
     // The ACCOUNT's own configuration, read only while this account holds a rule whose
     // subject is the account: a rule nothing asks about costs no read, and the part of that
     // configuration whose own service could not be read leaves the rules about it
@@ -860,26 +950,19 @@ async fn run_recording_pass<Eng: Send + Sync + 'static>(
         None
     };
 
-    let (recorded, changes) = {
+    let changes = {
         let mut store = state.lock();
-        let mut recorded = Vec::new();
-        for (resource_type, entries) in observed {
-            recorded.extend(store.record_observed(resource_type, entries, now));
-        }
         // A configuration item this pass RECORDED triggers the rules whose scope covers
         // the resource it is about, which is what owes their evaluators an invocation
         // (`super::custom_lambda_rule`).
         store.owe_change_triggered_invocations(&recorded, now);
         let changes = store.evaluate_rules(account.as_ref(), now);
-        // The recorders that are recording have now PROCESSED this recording event, which
-        // is what their reported status is about.
-        store.note_recording_event_processed(now);
         // The recorded state is now what the account held: the pass this one was owed has
         // been performed, and the next one falls due from here. Noted under the guard that
         // wrote it, so an account whose recording nothing else resumes cannot be left owing
         // a pass that was taken and never performed.
         store.note_recording_pass_performed(SystemTime::now());
-        (recorded, changes)
+        changes
     };
 
     // The evaluators Config has to INVOKE for the rules it does not evaluate itself: a
@@ -927,40 +1010,48 @@ async fn run_recording_pass<Eng: Send + Sync + 'static>(
 /// says nothing about what the account holds, and recording it as empty would record every
 /// resource of that type as deleted. A type this emulator cannot observe is answered for
 /// by nobody and so is not recorded at all.
+/// `only` NARROWS the observation to the resources whose ids it carries: the listing of
+/// each type is read as it always is — a listing read short says nothing about what the
+/// account holds — and the per-resource reads behind it are made for the named resources
+/// alone. What a request about one resource costs, and whether it finishes, is then the
+/// same whatever else the account holds; `None` observes every resource of the type, which
+/// is what a recording pass does.
 async fn observed_resources(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     now: SystemTime,
     resource_types: Vec<&'static str>,
+    only: Option<&BTreeSet<String>>,
 ) -> Vec<(&'static str, Vec<DiscoveredResourceEntry>)> {
     let mut observed: Vec<(&'static str, Vec<DiscoveredResourceEntry>)> = Vec::new();
     for resource_type in resource_types {
         if resource_type == S3_BUCKET_RESOURCE_TYPE {
-            if let Some(buckets) = observed_s3_buckets(callback, region, now).await {
+            if let Some(buckets) = observed_s3_buckets(callback, region, now, only).await {
                 observed.push((resource_type, buckets));
             }
         }
         if resource_type == SQS_QUEUE_RESOURCE_TYPE {
-            if let Some(queues) = observed_sqs_queues(callback, region, now).await {
+            if let Some(queues) = observed_sqs_queues(callback, region, now, only).await {
                 observed.push((resource_type, queues));
             }
         }
         if resource_type == super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE {
             if let Some(instances) =
-                super::observed_ec2::observed_ec2_instances(callback, region, now).await
+                super::observed_ec2::observed_ec2_instances(callback, region, now, only).await
             {
                 observed.push((resource_type, instances));
             }
         }
         if resource_type == super::observed_iam::IAM_ROLE_RESOURCE_TYPE {
-            if let Some(roles) = super::observed_iam::observed_iam_roles(callback, region, now).await
+            if let Some(roles) =
+                super::observed_iam::observed_iam_roles(callback, region, now, only).await
             {
                 observed.push((resource_type, roles));
             }
         }
         if resource_type == super::observed_iam::IAM_POLICY_RESOURCE_TYPE {
             if let Some(policies) =
-                super::observed_iam::observed_iam_policies(callback, region, now).await
+                super::observed_iam::observed_iam_policies(callback, region, now, only).await
             {
                 observed.push((resource_type, policies));
             }
@@ -1001,6 +1092,84 @@ pub async fn materialise_recorded_types<Eng: Send + Sync + 'static>(
         resource_types,
         WhatWasObserved::Recorded,
     )
+    .await;
+}
+
+/// Observe the resources `keys` NAMES — a `(resourceType, resourceId)` pair each — and
+/// record the configuration item each one owes, for a request whose answer is about THOSE
+/// resources.
+///
+/// What a recorder that is recording owes for a resource of a type it records is the
+/// configuration item of the state that resource is in, so a read about a NAMED resource
+/// observes that resource before it answers — including the first item of a resource that
+/// changed after a stopped recorder was started again, which is the item a client polling
+/// such a read is waiting for.
+///
+/// The observation is NARROWED to those resources ([`observed_resources`]), so what the
+/// read costs and whether it finishes inside its bound do not depend on how many other
+/// resources of the type the account holds: a read about one queue reads one queue's
+/// attributes, not every queue's. Only the types the account RECORDS are observed, so a
+/// stopped recorder records nothing here either, and only this emulator's observable types
+/// ([`OBSERVABLE_RESOURCE_TYPES`]) — the rest cost no read.
+///
+/// Bounded like the whole-type observation beside it ([`INLINE_PASS_ANSWERS_WITHIN`]). It
+/// takes no pump claim: the reads it makes are the named resources' own, so two of them
+/// cost what they read rather than the account, and an observation of a resource that is
+/// still in the state its held item records writes nothing
+/// ([`super::ComAmazonawsConfigserviceStarlingdoveserviceState::record_discovered_resource`]).
+pub async fn materialise_recorded_resources<Eng: Send + Sync + 'static>(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    engine: &Eng,
+    region: &str,
+    keys: &[(String, String)],
+) {
+    let Some(state) = service_state(engine) else {
+        return;
+    };
+    let now = SystemTime::now();
+    // What this observation reads: the ids asked about, per observable type the account
+    // records. A type the account does not record is not observed at all.
+    let observing: Vec<(&'static str, BTreeSet<String>)> = {
+        let store = state.lock();
+        OBSERVABLE_RESOURCE_TYPES
+            .into_iter()
+            .filter(|observable| store.records_resource_type(observable))
+            .filter_map(|observable| {
+                let ids: BTreeSet<String> = keys
+                    .iter()
+                    .filter(|(resource_type, _)| resource_type == observable)
+                    .map(|(_, resource_id)| resource_id.clone())
+                    .collect();
+                (!ids.is_empty()).then_some((observable, ids))
+            })
+            .collect()
+    };
+    if observing.is_empty() {
+        return;
+    }
+    let _ = ::tokio::time::timeout(INLINE_PASS_ANSWERS_WITHIN, async {
+        let mut recorded = Vec::new();
+        for (resource_type, ids) in &observing {
+            let observed =
+                observed_resources(callback, region, now, vec![*resource_type], Some(ids)).await;
+            // The guard is taken to WRITE what this type's observation found and released
+            // before the next type is read, so no lock is held across an await.
+            let mut store = state.lock();
+            for (observed_type, entries) in observed {
+                recorded.extend(store.record_observed_keys(observed_type, ids, entries, now));
+            }
+        }
+        {
+            // A configuration item this RECORDED triggers the rules whose scope covers the
+            // resource it is about, which is what owes their evaluators an invocation
+            // (`super::custom_lambda_rule`).
+            let mut store = state.lock();
+            store.owe_change_triggered_invocations(&recorded, now);
+        }
+        // Each configuration item recorded is streamed to the delivery channel's Amazon SNS
+        // topic, as one a pass recorded is.
+        stream_recorded_item_changes(callback, engine, region, &recorded, now).await;
+    })
     .await;
 }
 
@@ -1079,25 +1248,34 @@ async fn observe_inline<Eng: Send + Sync + 'static>(
         return;
     };
     let _ = ::tokio::time::timeout(INLINE_PASS_ANSWERS_WITHIN, async {
-        let observed = observed_resources(callback, region, now, observing).await;
-        let recorded = {
+        let mut recorded = Vec::new();
+        // ONE type at a time, each one's observation written as soon as it is READ: a bound
+        // reached part-way through then keeps what was observed before it rather than
+        // dropping all of it, so the state a resumption noted for the types it read stands
+        // and the items the types it read owe are recorded. The guard is taken to write and
+        // released before the next type is read, so no lock is held across an await.
+        for resource_type in observing {
+            let observed =
+                observed_resources(callback, region, now, vec![resource_type], None).await;
             let mut store = state.lock();
-            if what_was_observed == WhatWasObserved::NotRecorded {
-                for (resource_type, entries) in observed {
-                    store.note_state_at_resumption(resource_type, entries);
+            for (observed_type, entries) in observed {
+                match what_was_observed {
+                    WhatWasObserved::NotRecorded => {
+                        store.note_state_at_resumption(observed_type, entries);
+                    }
+                    WhatWasObserved::Recorded => {
+                        recorded.extend(store.record_observed(observed_type, entries, now));
+                    }
                 }
-                return;
             }
-            let mut recorded = Vec::new();
-            for (resource_type, entries) in observed {
-                recorded.extend(store.record_observed(resource_type, entries, now));
-            }
+        }
+        {
             // A configuration item this RECORDED triggers the rules whose scope covers the
             // resource it is about, which is what owes their evaluators an invocation
             // (`super::custom_lambda_rule`).
+            let mut store = state.lock();
             store.owe_change_triggered_invocations(&recorded, now);
-            recorded
-        };
+        }
         // Each configuration item recorded is streamed to the delivery channel's Amazon SNS
         // topic, as one a pass recorded is.
         stream_recorded_item_changes(callback, engine, region, &recorded, now).await;
@@ -1222,6 +1400,7 @@ async fn observed_s3_buckets(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     now: SystemTime,
+    only: Option<&BTreeSet<String>>,
 ) -> Option<Vec<DiscoveredResourceEntry>> {
     let client = s3_client(callback, region);
     // "Limits the response to buckets that are located in the specified Amazon Web
@@ -1275,6 +1454,11 @@ async fn observed_s3_buckets(
         let Some(name) = bucket.name() else {
             continue;
         };
+        // An observation narrowed to named resources reads those alone
+        // ([`observed_resources`]).
+        if only.is_some_and(|wanted| !wanted.contains(name)) {
+            continue;
+        }
         // `GetBucketVersioning`'s `Status`, absent for a bucket whose versioning has
         // never been set.
         let versioning = client
@@ -1388,11 +1572,14 @@ async fn observed_s3_buckets(
 /// Every member of the recorded configuration document comes from an Amazon SQS read named
 /// on it; nothing else is recorded, because nothing else is observed. A queue whose
 /// attributes could not be read contributes no item rather than one recording an empty
-/// configuration.
+/// configuration — and where the observation is NARROWED to named queues, one of them going
+/// unread makes the whole observation an unread one (`None`), because a write that did not
+/// see a queue the observation was about would record it as gone.
 async fn observed_sqs_queues(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     now: SystemTime,
+    only: Option<&BTreeSet<String>>,
 ) -> Option<Vec<DiscoveredResourceEntry>> {
     let client = sqs_client(callback, region);
     // "Returns a list of your queues in the current region" (`ListQueues`): a
@@ -1443,6 +1630,13 @@ async fn observed_sqs_queues(
     let mut observed = Vec::new();
     for queue_url in &queue_urls {
         let queue_url = queue_url.as_str();
+        // An observation NARROWED to named resources reads THOSE resources and no others:
+        // what another queue's attributes are says nothing about the ones asked about, and
+        // reading them all would make what one resource's configuration item costs depend
+        // on how many queues the account holds (`observed_resources`).
+        if only.is_some_and(|wanted| !wanted.contains(queue_url)) {
+            continue;
+        }
         // "The queue name" is the last segment of a queue's url
         // (`https://sqs.<region>.amazonaws.com/<account>/<name>`), and it is the queue's
         // custom name; the url itself is how Amazon SQS addresses the queue and is what
@@ -1476,6 +1670,16 @@ async fn observed_sqs_queues(
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     "the configuration recorder could not read an Amazon SQS queue's attributes"
                 );
+                // A queue the LISTING reported and this read could not answer for says
+                // nothing about that queue: it is neither in the state an item would record
+                // nor gone. In a WHOLE-type observation the other queues' items are still
+                // owed, so this one contributes none and the rest are observed; in an
+                // observation NARROWED to named queues this queue is one of the few the
+                // observation is about, and a write that did not see it would record it as
+                // deleted — so such an observation answers as an unread one instead.
+                if only.is_some() {
+                    return None;
+                }
                 continue;
             }
         };

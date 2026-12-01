@@ -243,14 +243,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             turned_on = !status.recording;
             resumed = turned_on && status.last_start_time.is_some();
             if turned_on {
-                status.recording = true;
-                status.last_start_time = Some(now);
-                status.last_status = Some(crate::state::RECORDER_STATUS_PENDING.to_string());
-                status.last_status_change_time = Some(now);
-                // The recording event is `Pending` until it has been processed; the clock
-                // owes the move to `Success` at this instant, which the status describe
-                // materialises.
-                status.status_settles_at = Some(now + crate::state::RECORDER_STATUS_SETTLE_AFTER);
+                // The status this recorder reports is about the latest recording event it
+                // PROCESSED, which starting it does not process: a recorder that has
+                // processed one keeps it, and one that has processed none is awaiting its
+                // first — the recording event the clock makes due and the status describe
+                // materialises (`crate::state::RecorderStatusEntry::note_started`).
+                status.note_started(now);
             }
             if resumed {
                 // What a PREVIOUS resumption found is not what this one finds, and the

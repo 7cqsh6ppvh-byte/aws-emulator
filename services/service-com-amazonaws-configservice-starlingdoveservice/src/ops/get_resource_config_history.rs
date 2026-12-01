@@ -219,21 +219,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.limit
         } as usize;
 
-        // What a recorder that is recording owes for a resource of this TYPE is the
-        // configuration item of the state it is in, so the type this read is about is
-        // observed before the window below is opened: the item reported is the one the
+        // What a recorder that is recording owes for a resource of a type it records is the
+        // configuration item of the state it is in, so the RESOURCE this read is about is
+        // observed before the window below is opened: the item reported is the one that
         // resource's configuration owed at the instant it was asked for, which is what a
-        // client polling this read after a change is waiting for. It happens before that
-        // window because "If not specified, current time is taken" for its later end — a
-        // window opened first would end before the item the observation records, and this
-        // read would report no item at all. It happens after the refusals above, so a
-        // request this operation does not serve costs the account's services nothing.
-        // Nothing is observed for a type the account does not record.
-        crate::state::materialise_recorded_types(
+        // client polling this read after a change is waiting for. The observation is of
+        // that resource alone, so what this read costs does not depend on how many other
+        // resources of the type the account holds. It happens before that window because
+        // "If not specified, current time is taken" for its later end — a window opened
+        // first would end before the item the observation records, and this read would
+        // report no item at all. It happens after the refusals above, so a request this
+        // operation does not serve costs the account's services nothing. Nothing is observed
+        // for a type the account does not record.
+        crate::state::materialise_recorded_resources(
             ctx.callback(),
             &*self.engine,
             &region,
-            &[input.resource_type.as_str()],
+            &[(input.resource_type.clone(), input.resource_id.clone())],
         )
         .await;
         // A configuration item that observation recorded owes the rules whose scope covers

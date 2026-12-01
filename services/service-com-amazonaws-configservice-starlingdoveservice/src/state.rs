@@ -1370,6 +1370,30 @@ impl RecorderStatusEntry {
         }
     }
 
+    /// Note that this recorder is RECORDING as of `at`, because a start turned it on.
+    ///
+    /// `lastStatus` is "the status of the latest recording event processed by the recorder"
+    /// (`ConfigurationRecorderStatus$lastStatus`), so turning recording on does NOT move
+    /// it: no recording event is processed by starting a recorder. A recorder that has
+    /// already processed one therefore keeps the status it processed it at — a caller
+    /// gating on `RECORDER_STATUS_SUCCESS` to know the recorder is up is not told its
+    /// processed event has become pending again — while one that has processed none is
+    /// awaiting its first, which is the recording event the clock makes due at
+    /// [`RECORDER_STATUS_SETTLE_AFTER`] and [`Self::settle`] materialises.
+    ///
+    /// `lastStartTime` is this start's, whichever of the two it is: it is when recording
+    /// was turned on, not when an event was processed.
+    pub fn note_started(&mut self, at: SystemTime) {
+        self.recording = true;
+        self.last_start_time = Some(at);
+        if self.last_status.as_deref() == Some(RECORDER_STATUS_SUCCESS) {
+            return;
+        }
+        self.last_status = Some(RECORDER_STATUS_PENDING.to_string());
+        self.last_status_change_time = Some(at);
+        self.status_settles_at = Some(at + RECORDER_STATUS_SETTLE_AFTER);
+    }
+
     /// The recording event this recorder was processing HAS been processed, as of `at`.
     ///
     /// `lastStatus` is "the status of the latest recording event processed by the
@@ -2118,6 +2142,12 @@ pub struct ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// [`Self::owe_recording_pass`] and taken by
     /// [`Self::take_due_recording_pass`]; see `state::recording` for what a pass does.
     pub recording_pass_due: Option<SystemTime>,
+    /// WHICH of the resource types the recorder records the next pass observes: one pass
+    /// observes one type and the next continues with the next, so each pass's work is
+    /// bounded by one type's resources ([`Self::take_due_recording_pass`]). It only ever
+    /// counts up, and the turn is read modulo the types recorded now, so a recording group
+    /// that changes shape does not leave a type permanently skipped.
+    pub recording_pass_turn: usize,
     /// The lease on the in-process pump that runs the passes this store owes, so one
     /// store has at most one and a pump that is no longer running them holds it no longer
     /// ([`PumpLease`], taken through [`PumpClaim`]).

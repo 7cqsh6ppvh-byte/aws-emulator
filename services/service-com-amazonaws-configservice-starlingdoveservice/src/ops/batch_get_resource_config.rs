@@ -202,19 +202,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
 
         // What a recorder that is recording owes for a resource of a type it records is
-        // the configuration item of the state it is in, so the types this batch is about
-        // are observed before it answers: the items it reports are the ones those
-        // resources' configurations owed at the instant they were asked for. Nothing is
+        // the configuration item of the state it is in, so the RESOURCES this batch is
+        // about are observed before it answers: the items it reports are the ones those
+        // resources' configurations owed at the instant they were asked for. The
+        // observation is of those resources alone, so what this read costs does not
+        // depend on how many other resources of their types the account holds. Nothing is
         // observed for a type the account does not record.
-        let asked_types: Vec<&str> = requested
+        let asked: Vec<(String, String)> = requested
             .iter()
-            .map(|key| key.resource_type.as_str())
+            .map(|key| (key.resource_type.clone(), key.resource_id.clone()))
             .collect();
-        crate::state::materialise_recorded_types(
+        crate::state::materialise_recorded_resources(
             ctx.callback(),
             &*self.engine,
             &region,
-            &asked_types,
+            &asked,
         )
         .await;
         // A configuration item that observation recorded owes the rules whose scope covers

@@ -40,10 +40,14 @@ const MAX_INSTANCE_PAGES: usize = 20;
 /// identified by the instance id Amazon EC2 minted for it, and it carries no custom name:
 /// `Instance` has no name member, so the item records none rather than one derived from a
 /// tag.
+/// `only` NARROWS the observation to the instance ids it carries, as it does for every
+/// other type a recorder observes (`super::recording`): a request about one instance reads
+/// that instance and no other.
 pub async fn observed_ec2_instances(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     now: SystemTime,
+    only: Option<&::std::collections::BTreeSet<String>>,
 ) -> Option<Vec<DiscoveredResourceEntry>> {
     let client = ec2_client(callback, region);
 
@@ -104,6 +108,10 @@ pub async fn observed_ec2_instances(
             else {
                 continue;
             };
+            // An observation narrowed to named resources speaks about those alone.
+            if only.is_some_and(|wanted| !wanted.contains(&instance_id)) {
+                continue;
+            }
             // A TERMINATED instance no longer exists ("the instance has been terminated",
             // `InstanceStateName`), so it is not among the resources this pass observed;
             // the inventory records the deletion of a resource a pass no longer sees.
