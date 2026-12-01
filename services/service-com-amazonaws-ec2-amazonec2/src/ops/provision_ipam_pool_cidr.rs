@@ -299,30 +299,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             // changing a thing. So the provision is ACCEPTED and the range it
                             // would have created settles as a failure the caller reads off the
                             // pool's CIDRs, carrying the catalog's own code for a range that
-                            // could not be had. The MESSAGE beside that code states what was
-                            // missing in this crate's own words — only the failed state and
-                            // the catalog code are recorded for this class, so the sentence is
-                            // not reproduced EC2 text — with the pool and the size taken from
-                            // the request and the store.
+                            // could not be had and the fixed sentence AWS words that class
+                            // with — both out of the one place the pair is built
+                            // ([`crate::state::ipam_pool_cidr_not_available`]), so this
+                            // handler authors no reason text of its own.
                             None => {
                                 return store
                                     .provision_failing_ipam_pool_cidr(
                                         pool_id,
                                         Some(requested_length),
-                                        IpamPoolCidrFailureReason {
-                                            code: Some(
-                                                state::IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE
-                                                    .to_string(),
-                                            ),
-                                            // The size the record itself reports, so the
-                                            // sentence and the `NetmaskLength` beside it cannot
-                                            // say two different things.
-                                            message: Some(format!(
-                                                "The source IPAM pool '{source_pool_id}' has \
-                                                 no free CIDR of netmask length \
-                                                 /{requested_length}"
-                                            )),
-                                        },
+                                        state::ipam_pool_cidr_not_available(),
                                     )
                                     .map(|ipam_pool_cidr| ProvisionIpamPoolCidrOutput {
                                         ipam_pool_cidr: Some(ipam_pool_cidr),

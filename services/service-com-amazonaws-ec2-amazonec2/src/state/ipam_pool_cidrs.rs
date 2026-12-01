@@ -68,6 +68,20 @@ pub const IPAM_POOL_CIDR_STATE_FAILED_PROVISION: &str = "failed-provision";
 /// for "the range this pool was to be given could not be had".
 pub const IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE: &str = "cidr-not-available";
 
+/// The `IpamPoolCidrFailureReason$Message` AWS reports beside
+/// [`IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE`].
+///
+/// "A message related to why an IPAM pool CIDR failed to be provisioned"
+/// (`smithy_query(query="doc",shape="IpamPoolCidrFailureReason",member="Message")`) is wording
+/// the SERVICE owns — the model documents the member and not its text, so the sentence below is
+/// the one the recorded response for this failure class carries, rather than prose of this
+/// crate's: one FIXED sentence with no variable parts at all — it names neither the pool whose
+/// space ran out nor the size that was asked for, so nothing of the request or of the store is
+/// interpolated into it. A client that tells "no space in the parent pool" apart from the other
+/// failures of the catalog by this text reads the same sentence here as from AWS.
+pub const IPAM_POOL_CIDR_FAILURE_MESSAGE_NOT_AVAILABLE: &str =
+    "A CIDR with this netmask length is not available in the parent pool.";
+
 /// A CIDR whose deprovisioning has been asked for and has not settled yet: the
 /// `IpamPoolCidrState` enum's `pending-deprovision` member, which
 /// `DeprovisionIpamPoolCidr` answers with.
@@ -104,6 +118,19 @@ pub struct IpamPoolCidrRecord {
     /// reason is applied at the instant the state becomes the failed one
     /// ([`ComAmazonawsEc2Amazonec2State::materialize_due_ipam_pool_cidr_moves`]).
     pub failure_reason_when_due: Option<IpamPoolCidrFailureReason>,
+}
+
+/// The failure a provision the pool could not be given a range for settles as: the
+/// `IpamPoolCidrFailureCode` member for a range that could not be had, paired with the fixed
+/// sentence AWS words that class with.
+///
+/// The ONE place the pair is built, so the code and the message of this failure class cannot
+/// be reported out of step with each other.
+pub fn ipam_pool_cidr_not_available() -> IpamPoolCidrFailureReason {
+    IpamPoolCidrFailureReason {
+        code: Some(IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE.to_string()),
+        message: Some(IPAM_POOL_CIDR_FAILURE_MESSAGE_NOT_AVAILABLE.to_string()),
+    }
 }
 
 /// Whether a CIDR in `state` still holds space in its pool — whether it is one of the

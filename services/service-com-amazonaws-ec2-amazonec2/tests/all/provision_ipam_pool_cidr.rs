@@ -55,6 +55,13 @@ const PROVISION: &str = "ProvisionIpamPoolCidr";
 /// the service mints fails this suite instead of being re-asserted by it.
 const POOL_CIDR_ID_DIGITS: usize = 32;
 
+/// The sentence the service reports beside [`IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE`]:
+/// written out here, like the width above, rather than read off the service's own constant, so a
+/// change to the wording fails this suite instead of being re-asserted by it. Fixed text with no
+/// variable part — nothing of the request or of the store belongs in it.
+const FAILURE_MESSAGE_NOT_AVAILABLE: &str =
+    "A CIDR with this netmask length is not available in the parent pool.";
+
 /// The read every provision of this suite is proved through.
 const GET_CIDRS: &str = "GetIpamPoolCidrs";
 
@@ -1211,13 +1218,11 @@ async fn a_size_the_source_pool_has_no_free_block_for_is_accepted_and_settles_as
             "case {case:?}: expected the failure to carry \
              {IPAM_POOL_CIDR_FAILURE_CODE_NOT_AVAILABLE:?}, got {settled:?}"
         );
-        assert!(
-            settled
-                .failure_message
-                .as_deref()
-                .is_some_and(|message| message.contains(&source)),
-            "case {case:?}: expected the failure to say which pool had no space, got \
-             {settled:?}"
+        assert_eq!(
+            settled.failure_message.as_deref(),
+            Some(FAILURE_MESSAGE_NOT_AVAILABLE),
+            "case {case:?}: expected the failure to read \
+             {FAILURE_MESSAGE_NOT_AVAILABLE:?}, got {settled:?}"
         );
 
         // The failed provision gave the pool no space: a range it holds is one a later
