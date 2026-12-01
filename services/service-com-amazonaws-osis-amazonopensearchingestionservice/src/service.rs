@@ -50,9 +50,9 @@
 //! the address records are sent to (`Pipeline$IngestEndpointUrls`, "the ingestion endpoints
 //! for the pipeline, which you can send data to"), and what is spoken there is the pipeline's
 //! own Data Prepper `http` source — which this model does not describe, so a POST to that
-//! address named no modelled operation of this service. The address a pipeline publishes is
-//! now one this emulator answers on ([`crate::state::ingest_plane_base`]), and
-//! [`ingest_plane`] is what claims and serves it.
+//! address named no modelled operation of this service. The address a pipeline publishes is a
+//! bare host naming the pipeline that this emulator answers on
+//! ([`crate::state::ingest_endpoint_host`]), and [`ingest_plane`] is what claims and serves it.
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -183,9 +183,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
         //
-        // A path-style INGEST address naming a pipeline this service does not hold is
-        // exactly that case by construction — the plane's claim is narrowed to a pipeline
-        // the store holds — so this is where it is answered: nothing is served there.
+        // A path-style or host-style INGEST address naming a pipeline this service does not
+        // hold is exactly that case by construction — the plane's claim is narrowed to a
+        // pipeline the store holds — so this is where it is answered: nothing is served there.
         ingest_plane::serve_unclaimed(req)
     }
 

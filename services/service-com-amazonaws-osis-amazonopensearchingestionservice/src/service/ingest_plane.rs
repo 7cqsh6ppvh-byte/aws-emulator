@@ -5,12 +5,19 @@
 //!
 //! A pipeline publishes the address its records go to — `Pipeline$IngestEndpointUrls`, "the
 //! ingestion endpoints for the pipeline, which you can send data to" — and a client READS
-//! that address and POSTs to it. That address is the emulator's own endpoint with the
-//! pipeline named in the path ([`crate::state::ingest_plane_base`]), which names no modelled
-//! operation of this service: the front door could resolve no operation for such a request
-//! and answered a routing failure, for the one address this service told the caller to send
-//! data to. So this plane claims it ([`claims_parts`], read by `Service::can_handle`) and
-//! serves it ([`IngestPlane`], returned by `Service::override_operation`).
+//! that address and POSTs to it. That address is a bare HOST naming the pipeline
+//! ([`crate::state::ingest_endpoint_host`]), in the zone this emulator may announce a name of
+//! its own in and on the port it is served at, and the path a client POSTs to under it is the
+//! pipeline's own Data Prepper source path. Neither the host nor that path names any modelled
+//! operation of this service: the front door could resolve no operation for such a request and
+//! answered a routing failure, for the one address this service told the caller to send data
+//! to. So this plane claims it ([`claims_parts`], read by `Service::can_handle`) and serves it
+//! ([`IngestPlane`], returned by `Service::override_operation`).
+//!
+//! Both addressings of the plane ([`crate::state::ingest_endpoint`]) resolve here through the
+//! one [`resolve`] — the published host with the source path at its root, and the unpublished
+//! path-style address on the emulator's own endpoint — so the two cannot disagree about which
+//! pipeline a request reached or which path within its endpoint it asked for.
 //!
 //! What it serves is what the pipeline's own CONFIGURATION says
 //! ([`crate::state::ingest_routes`]): the paths its `http` sources accept records at, and
@@ -33,11 +40,12 @@
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use ::aws_smithy_types::body::SdkBody;
 use ::serde_json::Value;
+use ::service_common::data_plane_addressing::{first_segment, EMULATOR_PATH_NAMESPACE};
 use ::smithy_server_runtime::{http, BoxFuture, ErasedOperation, OperationContext, Service};
 
 use crate::state::{
-    addressed_pipeline, delivered, ingest_routes, route_at, service_state, IngestRoute,
-    PipelineSink, S3Sink, STATUS_ACTIVE,
+    addressed_pipeline, addresses_endpoint, delivered, ingest_address_shaped, ingest_routes,
+    route_at, service_state, IngestRoute, PipelineSink, S3Sink, StoredPipeline, STATUS_ACTIVE,
 };
 
 /// The method an `http` source takes records by, which is the only method a source path
@@ -104,47 +112,146 @@ const PLAIN_TEXT: &str = "text/plain; charset=utf-8";
 /// unsigned call.
 const INGEST_AUTH_SCHEMES: &[&str] = &[::emulator_server::aws_credentials::SIGV4_SCHEME];
 
-/// Whether this plane serves the request `parts` addresses: a path-style ingest address
-/// naming a pipeline this service HOLDS.
+/// What a request ADDRESSES, as the wire carries it: the host it was sent to — absent on a
+/// request that names neither a `Host` header nor an absolute URI — and its path.
 ///
-/// Read from the one shared store rather than from a path shape alone, so one request keeps
-/// one claimant.
+/// Built from BOTH shapes the router hands this module, the buffered parts the claim reads and
+/// the runtime-API request the serving seam reads, so one rule resolves both and the claim
+/// cannot resolve a different pipeline than the answer does.
+#[derive(Debug)]
+struct Addressing<'a> {
+    host: Option<&'a str>,
+    path: &'a str,
+}
+
+impl<'a> Addressing<'a> {
+    /// The addressing of the buffered request these parts came from.
+    ///
+    /// The host is this tree's one reading of which host a request addressed
+    /// (`service_common::data_plane_addressing::addressed_authority`): the authority of an
+    /// absolute-form request target when the request carries one, and the `Host` header
+    /// otherwise.
+    fn of_parts(parts: &'a http::request::Parts) -> Self {
+        Self {
+            host: ::service_common::data_plane_addressing::addressed_authority_of(
+                parts.uri.authority().map(http::uri::Authority::as_str),
+                parts
+                    .headers
+                    .get(::http::header::HOST)
+                    .and_then(|host| host.to_str().ok()),
+            ),
+            path: parts.uri.path(),
+        }
+    }
+
+    /// The addressing of a runtime-API request, whose URI arrives as a string.
+    fn of_request(req: &'a RtRequest) -> Self {
+        Self {
+            host: ::service_common::data_plane_addressing::addressed_authority(
+                req.uri(),
+                req.headers().get(::http::header::HOST.as_str()),
+            ),
+            path: ::service_common::request_path(req.uri()),
+        }
+    }
+}
+
+/// What a request resolved to: the pipeline it addresses, and the path WITHIN that pipeline's
+/// ingestion endpoint — the path the pipeline's own Data Prepper source is read against.
+#[derive(Debug)]
+struct Resolved {
+    pipeline_name: String,
+    source_path: String,
+}
+
+/// The pipeline `addressed` addresses and the source path it asked for, or `None` when this
+/// plane serves the request not at all.
+///
+/// Which pipeline it is, is read from the one shared store rather than from a path or host
+/// shape alone, so one request keeps one claimant: an address naming a pipeline this service
+/// does not hold is claimed by nothing here. The store is taken only for a request whose
+/// ADDRESS could name a pipeline at all, so every other request of this emulator — another
+/// service's, and this service's own control plane — is answered by the addressing alone.
+fn resolve<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    addressed: &Addressing<'_>,
+) -> Option<Resolved> {
+    // PATH-STYLE, the addressing that is explicit about naming this plane, and so the one
+    // read whatever host the request reached.
+    if let Some((named, path)) = addressed_pipeline(addressed.path) {
+        let state = service_state(engine)?;
+        let store = state.lock();
+        return store.pipelines.get(named).map(|pipeline| Resolved {
+            pipeline_name: pipeline.pipeline_name.clone(),
+            source_path: path.to_string(),
+        });
+    }
+    // A path under the reserved namespace that did NOT name this plane names another one,
+    // which serves its own requests.
+    if first_segment(addressed.path).is_some_and(|(first, _)| first == EMULATOR_PATH_NAMESPACE) {
+        return None;
+    }
+    // A path this model's own routing table serves is a CONTROL-plane request, claimed by the
+    // service's modelled path space rather than by this plane, whatever host it reached.
+    if first_segment(addressed.path)
+        .is_some_and(|(first, _)| crate::ROUTE_PATH_SEGMENTS.contains(&first))
+    {
+        return None;
+    }
+    // HOST-STYLE, which is the addressing a pipeline PUBLISHES: the host is one some pipeline
+    // of this store published, and the whole path is the source path within its endpoint.
+    let authority = addressed.host?;
+    if !ingest_address_shaped(authority) {
+        return None;
+    }
+    let state = service_state(engine)?;
+    let store = state.lock();
+    let pipeline = store
+        .pipelines
+        .values()
+        .find(|pipeline| publishes_host(pipeline, authority))?;
+    Some(Resolved {
+        pipeline_name: pipeline.pipeline_name.clone(),
+        source_path: addressed.path.to_string(),
+    })
+}
+
+/// Whether `pipeline` published an ingestion endpoint `authority` addresses.
+fn publishes_host(pipeline: &StoredPipeline, authority: &str) -> bool {
+    pipeline
+        .ingest_endpoint_urls
+        .iter()
+        .any(|published| addresses_endpoint(published, authority))
+}
+
+/// Whether this plane serves the request `parts` addresses: an ingest address naming a
+/// pipeline this service HOLDS.
 pub fn claims_parts<Eng: Send + Sync + 'static>(
     engine: &Eng,
     parts: &http::request::Parts,
 ) -> bool {
-    claims_path(engine, parts.uri.path())
+    resolve(engine, &Addressing::of_parts(parts)).is_some()
 }
 
 /// [`claims_parts`] for the runtime-API request the serving seam is handed, read by the same
 /// rule, so the claim and the serving cannot disagree about which requests belong here.
 pub fn claims_request<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> bool {
-    claims_path(engine, ::service_common::request_path(req.uri()))
+    resolve(engine, &Addressing::of_request(req)).is_some()
 }
 
-/// The one rule both of those read.
-fn claims_path<Eng: Send + Sync + 'static>(engine: &Eng, path: &str) -> bool {
-    let Some((pipeline_name, _)) = addressed_pipeline(path) else {
-        return false;
-    };
-    let Some(state) = service_state(engine) else {
-        return false;
-    };
-    let store = state.lock();
-    store.pipelines.contains_key(pipeline_name)
-}
-
-/// What this plane answers for a path-style ingest address naming a pipeline this service
-/// does NOT hold: nothing is served there.
+/// What this plane answers for an ingest address naming a pipeline this service does NOT
+/// hold: nothing is served there.
 ///
 /// Read from `Service::override_routing_error`, which the router reaches for a request no
 /// operation claimed — which is what such an address is, since the claim above is narrowed to
 /// a pipeline the store holds. The alternative is this protocol's own routing failure, which
-/// says the operation the path named is not implemented; the path named no operation, it
-/// named an address, and the honest answer is that nothing answers at it.
+/// says the operation the path named is not implemented; the path named no operation, it named
+/// an address, and the honest answer is that nothing answers at it.
 pub fn serve_unclaimed(req: &RtRequest) -> Option<RtResponse> {
-    addressed_pipeline(::service_common::request_path(req.uri()))
-        .map(|_| worded(NOT_FOUND_STATUS, "No pipeline is served at this address."))
+    let addressed = Addressing::of_request(req);
+    let addresses_an_endpoint = addressed_pipeline(addressed.path).is_some()
+        || addressed.host.is_some_and(ingest_address_shaped);
+    addresses_an_endpoint.then(|| worded(NOT_FOUND_STATUS, "No pipeline is served at this address."))
 }
 
 /// The ingest plane as the ROUTER serves it: the operation `Service::override_operation`
@@ -185,9 +292,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for IngestPlane<Eng> {
     }
 }
 
-/// What this plane resolved a request to: where the pipeline's sink is addressed, and the
-/// route the request's path reached.
-struct Addressed {
+/// What this plane resolved a request's DELIVERY to: where the pipeline's sink is addressed,
+/// and the route the request's path reached.
+struct Delivery {
     region: String,
     route: IngestRoute,
 }
@@ -199,8 +306,13 @@ async fn serve<Eng: Send + Sync + 'static>(
     ctx: &OperationContext<'_>,
 ) -> RtResponse {
     let now = ::std::time::SystemTime::now();
-    let path = ::service_common::request_path(req.uri());
-    let Some((pipeline_name, source_path)) = addressed_pipeline(path) else {
+    // Which pipeline this request addressed and the path within its endpoint, by the one
+    // reading the claim used.
+    let Some(Resolved {
+        pipeline_name,
+        source_path,
+    }) = resolve(engine, &Addressing::of_request(req))
+    else {
         return worded(NOT_FOUND_STATUS, "No pipeline is served at this address.");
     };
 
@@ -232,7 +344,7 @@ async fn serve<Eng: Send + Sync + 'static>(
             );
         };
         let mut store = state.lock();
-        let Some(pipeline) = store.pipelines.get_mut(pipeline_name) else {
+        let Some(pipeline) = store.pipelines.get_mut(&pipeline_name) else {
             return worded(NOT_FOUND_STATUS, "No pipeline is served at this address.");
         };
         // The one write a serving request makes, and only to the pipeline it is addressed
@@ -249,13 +361,13 @@ async fn serve<Eng: Send + Sync + 'static>(
             );
         }
         let routes = ingest_routes(&pipeline.pipeline_configuration_body);
-        let Some(route) = route_at(&routes, source_path) else {
+        let Some(route) = route_at(&routes, &source_path) else {
             return worded(
                 NOT_FOUND_STATUS,
                 "The pipeline's configuration declares no http source at this path.",
             );
         };
-        Addressed {
+        Delivery {
             // Where the sink is addressed when it names no Region of its own: the Region
             // the pipeline itself lives in, read off its own ARN.
             region: ::service_common::arn::region_of(&pipeline.pipeline_arn, crate::state::ARN_SERVICE)
@@ -304,7 +416,7 @@ fn records_of(body: &[u8]) -> Option<Vec<Value>> {
 /// never told a partly delivered batch was accepted, and is told how far it got.
 async fn deliver(
     ctx: &OperationContext<'_>,
-    resolved: &Addressed,
+    resolved: &Delivery,
     records: &[Value],
     at: ::std::time::SystemTime,
 ) -> RtResponse {

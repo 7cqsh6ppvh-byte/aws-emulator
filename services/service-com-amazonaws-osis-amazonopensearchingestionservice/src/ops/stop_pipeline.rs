@@ -2,8 +2,9 @@
 
 //! @op StopPipeline
 //!
-//! A MUTATION: the spec says this call stops the pipeline, so it moves a running
-//! pipeline into `STOPPING` and the clock owes it `STOPPED`. The new status is persisted,
+//! A MUTATION: the spec says this call stops the pipeline, so it moves a pipeline in a
+//! status a stop is eligible from ([`crate::state::STOP_ELIGIBLE_STATUSES`]) into `STOPPING`
+//! and the clock owes it `STOPPED`. The new status is persisted,
 //! so a later `GetPipeline` / `ListPipelines` reports it.
 //!
 //! ## Shape of an operation
@@ -170,13 +171,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this change is judged against is the settled one.
         stored.settle(now);
 
-        // Only a running pipeline can be stopped: one still settling into a status, or
-        // already stopped, is not in a stoppable state, which is what this operation's
-        // ConflictException reports.
-        if stored.status != crate::state::STATUS_ACTIVE {
+        // The pipeline must be in one of the statuses a stop is eligible from: one already
+        // stopped, or still settling into a status, is not, which is what this operation's
+        // ConflictException reports — stating the eligible set the caller has to get the
+        // pipeline into and the status it is in instead.
+        if !crate::state::STOP_ELIGIBLE_STATUSES.contains(&stored.status.as_str()) {
             return Err(StopPipelineErrorModeled::ConflictException(ConflictException {
                 message: Some(format!(
-                    "Pipeline {pipeline_name} cannot be stopped while its status is {}",
+                    "Only pipelines with one of the following statuses are eligible for \
+                     stopping: {}. The current status is {}.",
+                    crate::state::STOP_ELIGIBLE_STATUSES.join(", "),
                     stored.status
                 )),
             })

@@ -41,8 +41,8 @@ pub use ingest_delivery::{
     delivered, object_bytes, object_key, DeliveredObject, UndeliveredRecords,
 };
 pub use ingest_endpoint::{
-    addressed_pipeline, aws_ingest_endpoint_host, emulator_authority, ingest_endpoint_urls,
-    ingest_plane_base, DATA_PLANE_SEGMENT,
+    addressed_pipeline, addresses_endpoint, emulator_authority, ingest_address_shaped,
+    ingest_endpoint_host, ingest_endpoint_urls, DATA_PLANE_SEGMENT,
 };
 pub use pipeline_configuration::{
     ingest_routes, normalized_path, route_at, IngestRoute, PipelineSink, S3Sink, SinkCodec,
@@ -74,6 +74,8 @@ pub const STATUS_STOPPED: &str = "STOPPED";
 pub const STATUS_STARTING: &str = "STARTING";
 /// Terminal state a start that did not come up leaves a pipeline in.
 pub const STATUS_START_FAILED: &str = "START_FAILED";
+/// Terminal state an update that did not come up leaves a pipeline in.
+pub const STATUS_UPDATE_FAILED: &str = "UPDATE_FAILED";
 /// Terminal state a create that did not come up leaves a pipeline in.
 pub const STATUS_CREATE_FAILED: &str = "CREATE_FAILED";
 
@@ -85,6 +87,15 @@ pub const STATUS_CREATE_FAILED: &str = "CREATE_FAILED";
 /// list is the one the refusal enumerates, so the check and the message cannot disagree.
 pub const START_ELIGIBLE_STATUSES: &[&str] =
     &[STATUS_STOPPED, STATUS_START_FAILED, STATUS_CREATE_FAILED];
+
+/// The `PipelineStatus` values a pipeline can be STOPPED from.
+///
+/// A pipeline is stoppable only where there is something running to stop: it is running, or
+/// an update left it failed with the previous configuration still running. Every other status
+/// — already stopped, mid-change, or left failed by a create or a start that never came up —
+/// is ineligible, which is what `StopPipeline`'s `ConflictException` reports, and this list is
+/// the one that refusal enumerates, so the check and the message cannot disagree.
+pub const STOP_ELIGIBLE_STATUSES: &[&str] = &[STATUS_ACTIVE, STATUS_UPDATE_FAILED];
 
 /// How long after the lifecycle call that armed it a pipeline's owed status transition
 /// comes due: the span a pipeline spends in a transient status (`CREATING`, `UPDATING`,

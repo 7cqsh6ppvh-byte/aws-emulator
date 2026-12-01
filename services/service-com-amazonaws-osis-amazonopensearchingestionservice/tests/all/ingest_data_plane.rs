@@ -3,29 +3,32 @@
 //! End-to-end cover for the ADDRESS a pipeline publishes as its `IngestEndpointUrls`, and
 //! for what the ingest surface served at that address does with the records posted to it.
 //!
-//! The rule, one level above the recorded case that filed the issue (a client pointed at the
-//! emulator's loopback endpoint reading the endpoint back and posting to it):
+//! The rule, one level above the recorded case that filed the issue (a client reading the
+//! endpoint back and posting to it):
 //!
-//! > The ingestion endpoint this service publishes for a pipeline is an address THIS emulator
-//! > answers on, so a client that follows `IngestEndpointUrls` verbatim — "the ingestion
-//! > endpoints for the pipeline, which you can send data to" — reaches the pipeline that
-//! > published it. A client configured with the emulator's own endpoint is published that
-//! > endpoint with the pipeline named behind the reserved data-plane path; a client that
-//! > resolves AWS's own hosts on an emulator served on no port at all is published the
-//! > `<pipeline>-<id>.<region>.osis.amazonaws.com` host AWS publishes, because there is no own
-//! > address to put in its place. Whichever form it is, the value is resolved once at creation,
-//! > so `CreatePipeline` and `GetPipeline` report the one address — and a POST of records to
-//! > the path the pipeline's own Data Prepper `http` source declares is written into the sink
-//! > that configuration names, where a reader of that sink finds it.
+//! > The ingestion endpoint this service publishes for a pipeline is a BARE HOST naming that
+//! > pipeline — `<pipeline>-<id>.<region>.osis.<zone>`, with no scheme and no path, and the
+//! > port this emulator is served on when it is served on one — in the zone this emulator may
+//! > announce a name of its own in, never a zone AWS serves. A client that follows
+//! > `IngestEndpointUrls` verbatim — "the ingestion endpoints for the pipeline, which you can
+//! > send data to" — prepends the scheme itself and appends the path the pipeline's own Data
+//! > Prepper `http` source declares, so this emulator answers that source path at the ROOT of
+//! > the published host. The value is resolved once at creation, so `CreatePipeline` and
+//! > `GetPipeline` report the one address — and a POST of records to it is written into the
+//! > sink that configuration names, where a reader of that sink finds it.
 //!
 //! Every case drives the service the way a client does — one HTTP request per call, through
 //! the same `MultiServiceRouter` the emulator boots, with this emulator's own Amazon S3
 //! mounted on the SAME engine — so the object a delivery writes is a real object of the
 //! object store, read back through its own API. The rows differ along what the rule
-//! generalises over: the endpoint the control-plane call was addressed at, the path the
-//! source declares (one named, the documented default, and a deeper one), the sink's key
-//! prefix, the Region the sink is addressed in, the codec the object is written under, and
-//! how many records one POST carries.
+//! generalises over: the endpoint the control-plane call was addressed at (and so the zone and
+//! port the published host carries), the path the source declares (one named, the documented
+//! default, and a deeper one), the sink's key prefix, the Region the sink is addressed in, the
+//! codec the object is written under, and how many records one POST carries.
+//!
+//! The unpublished PATH-style addressing of the same plane (the pipeline named behind the
+//! reserved data-plane path, which a client that resolves no name at all reaches the emulator's
+//! own endpoint with) is what the refusal cases below drive.
 
 use std::sync::Arc;
 
@@ -38,8 +41,13 @@ const REGION: &str = "eu-west-2";
 
 /// The reserved data-plane path segment the emulator's own endpoint carries a plane behind
 /// (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`), and the segment that
-/// names THIS plane behind it (this service's own signing name).
+/// names THIS plane behind it (this service's own signing name). The unpublished addressing.
 const LOCAL_MARKER: &str = "/_aws/osis";
+
+/// The DNS zone a resolver answers with the loopback interface, which is the zone this
+/// emulator announces a name of its own in for a client that reached it at an address
+/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`).
+const LOOPBACK_ZONE: &str = "localhost";
 
 /// The path an `http` source that names none accepts records at, from the service crate's own
 /// reading of the Data Prepper default.
@@ -239,15 +247,6 @@ impl Aws {
     }
 }
 
-/// Which address a row's pipeline must publish.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Published {
-    /// The emulator's own endpoint, with the pipeline behind the reserved data-plane path.
-    EmulatorEndpoint,
-    /// The `<pipeline>-<id>.<region>.osis.amazonaws.com` host AWS publishes.
-    AwsHost,
-}
-
 /// The format a row's sink writes its object in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Codec {
@@ -298,7 +297,10 @@ struct Row {
     case: &'static str,
     /// The `Host` the control-plane call carries — the endpoint the client is configured with.
     host: &'static str,
-    published: Published,
+    /// The DNS zone the published host must name, read off that endpoint.
+    zone: &'static str,
+    /// The port the published host must carry, or `None` when the endpoint names none.
+    port: Option<u16>,
     /// The path the `http` source declares, or `None` to leave it at the documented default.
     source_path: Option<&'static str>,
     /// The sink's `object_key.path_prefix`, or `None` for the root of the bucket.
@@ -316,7 +318,8 @@ fn rows() -> Vec<Row> {
             case: "the recorded case: a client on the emulator's loopback endpoint, an http \
                    source at /ingest and an s3 sink",
             host: "127.0.0.1:41657",
-            published: Published::EmulatorEndpoint,
+            zone: LOOPBACK_ZONE,
+            port: Some(41657),
             source_path: Some("/ingest"),
             path_prefix: None,
             sink_region: None,
@@ -327,7 +330,8 @@ fn rows() -> Vec<Row> {
             case: "the same endpoint named by a loopback NAME, a source naming no path, a \
                    sink naming no codec, and three records in one POST",
             host: "localhost:9297",
-            published: Published::EmulatorEndpoint,
+            zone: LOOPBACK_ZONE,
+            port: Some(9297),
             source_path: None,
             path_prefix: None,
             sink_region: None,
@@ -338,7 +342,8 @@ fn rows() -> Vec<Row> {
             case: "a bracketed IPv6 endpoint, a deeper source path, a sink naming a key \
                    prefix and its own Region, written as one JSON document",
             host: "[::1]:9297",
-            published: Published::EmulatorEndpoint,
+            zone: LOOPBACK_ZONE,
+            port: Some(9297),
             source_path: Some("/log/orders/ingest"),
             path_prefix: Some("records/orders/"),
             sink_region: Some("us-east-1"),
@@ -348,7 +353,8 @@ fn rows() -> Vec<Row> {
         Row {
             case: "an endpoint named by a bare IPv4 literal with no port",
             host: "127.0.0.1",
-            published: Published::EmulatorEndpoint,
+            zone: LOOPBACK_ZONE,
+            port: None,
             source_path: Some("/ingest"),
             path_prefix: Some("flat"),
             sink_region: None,
@@ -357,9 +363,10 @@ fn rows() -> Vec<Row> {
         },
         Row {
             case: "a client that resolves AWS's own hosts, this emulator served on no port: \
-                   the documented ingestion endpoint host",
+                   the published host is still this emulator's own to announce",
             host: "osis.eu-west-2.amazonaws.com",
-            published: Published::AwsHost,
+            zone: LOOPBACK_ZONE,
+            port: None,
             source_path: Some("/ingest"),
             path_prefix: None,
             sink_region: None,
@@ -452,57 +459,63 @@ fn published_parts(published: &str) -> (String, String) {
     }
 }
 
-/// Assert `published` is the address this row's client must be given, and answer the
-/// authority and base path a client posts to it at.
-fn assert_published(row: &Row, pipeline: &str, reporter: &str, published: &str) -> (String, String) {
+/// Assert `published` is the bare, pipeline-named host this row's client must be given, and
+/// answer the authority a client posts records to it at.
+fn assert_published(row: &Row, pipeline: &str, reporter: &str, published: &str) -> String {
     let case = row.case;
     let (authority, base_path) = published_parts(published);
-    match row.published {
-        Published::EmulatorEndpoint => {
-            assert_eq!(
-                authority, row.host,
-                "case {case:?}: {reporter} must publish the endpoint the request reached, got \
-                 {published:?}"
-            );
-            assert!(
-                !authority.ends_with("amazonaws.com"),
-                "case {case:?}: {reporter} must not publish an AWS host no client of this \
-                 emulator resolves, got {published:?}"
-            );
-            assert_eq!(
-                base_path,
-                format!("{LOCAL_MARKER}/{pipeline}"),
-                "case {case:?}: {reporter} must name the pipeline behind the reserved \
-                 data-plane path {LOCAL_MARKER}, got {published:?}"
-            );
-        }
-        Published::AwsHost => {
-            let suffix = format!(".{REGION}.osis.amazonaws.com");
-            let label = authority.strip_suffix(&suffix).unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: {reporter} must publish the documented \
-                     <pipeline>-<id>{suffix} host, got {published:?}"
-                )
-            });
-            let id = label.strip_prefix(&format!("{pipeline}-")).unwrap_or_else(|| {
-                panic!(
-                    "case {case:?}: {reporter} must name the pipeline in the published host, \
-                     got {published:?}"
-                )
-            });
-            assert!(
-                !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_hexdigit()),
-                "case {case:?}: the published host's id segment must be the content-derived \
-                 label, got {id:?}"
-            );
-            assert_eq!(
-                base_path, "",
-                "case {case:?}: the documented endpoint carries no path of its own, got \
-                 {published:?}"
-            );
-        }
-    }
-    (authority, base_path)
+    assert_eq!(
+        base_path, "",
+        "case {case:?}: {reporter} must publish a BARE host, with no path a client would \
+         have to be told about, got {published:?}"
+    );
+    assert!(
+        !published.contains("://"),
+        "case {case:?}: {reporter} must publish no scheme either, got {published:?}"
+    );
+    // The port the client reaches this emulator at follows the host, so the published value
+    // is dialable as given; an endpoint naming no port publishes none.
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) => (
+            host.to_string(),
+            Some(port.parse::<u16>().unwrap_or_else(|error| {
+                panic!("case {case:?}: {reporter} published {published:?}: {error}")
+            })),
+        ),
+        None => (authority.clone(), None),
+    };
+    assert_eq!(
+        port, row.port,
+        "case {case:?}: {reporter} must publish the port this emulator is reached at, got \
+         {published:?}"
+    );
+    assert!(
+        !host.ends_with("amazonaws.com"),
+        "case {case:?}: {reporter} must not publish a host in a zone AWS serves, got \
+         {published:?}"
+    );
+    let suffix = format!(".{REGION}.osis.{}", row.zone);
+    let label = host.strip_suffix(&suffix).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: {reporter} must publish a <pipeline>-<id>{suffix} host, got \
+             {published:?}"
+        )
+    });
+    let id = label.strip_prefix(&format!("{pipeline}-")).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: {reporter} must name the pipeline in the published host, got \
+             {published:?}"
+        )
+    });
+    assert!(
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit()),
+        "case {case:?}: the published host's id segment must be the content-derived label, \
+         got {id:?}"
+    );
+    authority
 }
 
 /// RULE: every reporter of a pipeline publishes one ingestion endpoint, and a POST of records
@@ -537,7 +550,7 @@ async fn the_published_ingestion_endpoint_is_an_address_this_emulator_serves() {
             created.summary()
         );
         let published = published_endpoint(case, "CreatePipeline", &created);
-        let (authority, base_path) = assert_published(&row, &pipeline, "CreatePipeline", &published);
+        let authority = assert_published(&row, &pipeline, "CreatePipeline", &published);
 
         // The implemented reader of the same pipeline reports the one published address.
         let fetched = aws
@@ -561,20 +574,15 @@ async fn the_published_ingestion_endpoint_is_an_address_this_emulator_serves() {
             fetched.summary()
         );
 
-        // A client that resolves AWS's own hosts is told AWS's host, which this emulator
-        // does not serve: there is nothing to post to, and the rest of the row is about the
-        // address that is served.
-        if row.published == Published::AwsHost {
-            continue;
-        }
-
         let posted = records(index, row.records);
         let source_path = row.source_path.unwrap_or(DEFAULT_SOURCE_PATH);
+        // The published host is dialled as given and the source path sits at the ROOT of it,
+        // which is what a client that read the endpoint back composes.
         let answer = aws
             .send(
                 "POST",
                 &authority,
-                &format!("{base_path}{source_path}"),
+                source_path,
                 serde_json::to_vec(&Value::Array(posted.clone())).expect("records serialize"),
                 "application/json",
             )
@@ -582,7 +590,7 @@ async fn the_published_ingestion_endpoint_is_an_address_this_emulator_serves() {
         assert_ne!(
             answer.error_type, UNKNOWN_SERVICE,
             "case {case:?}: the published address must be one this emulator serves, but \
-             {authority}{base_path}{source_path} is claimed by no service: {}",
+             {authority}{source_path} is claimed by no service: {}",
             answer.summary()
         );
         assert_eq!(
@@ -649,7 +657,8 @@ async fn an_ingest_request_the_configuration_does_not_declare_is_answered_for_wh
     let row = Row {
         case: "the suite's pipeline",
         host,
-        published: Published::EmulatorEndpoint,
+        zone: LOOPBACK_ZONE,
+        port: Some(9297),
         source_path: Some("/ingest"),
         path_prefix: None,
         sink_region: None,
@@ -986,14 +995,16 @@ async fn an_ingest_request_is_authenticated_like_every_other_call() {
         "case \"a signed CreatePipeline\": expected 200, got {}",
         created.summary()
     );
-    let base_path = format!("{LOCAL_MARKER}/{pipeline}");
+    // The ADDRESS the pipeline published, which is what a client POSTs records to.
+    let published = published_endpoint("an authenticated ingest flow", "CreatePipeline", &created);
+    let (authority, _) = published_parts(&published);
 
     // UNSIGNED: the address is this emulator's and the plane claims it, so the request is
     // refused for its credential rather than answered — and nothing reaches the sink.
     let unsigned_request = http::Request::builder()
         .method("POST")
-        .uri(format!("https://{host}{base_path}/ingest"))
-        .header("host", host)
+        .uri(format!("https://{authority}/ingest"))
+        .header("host", &authority)
         .header("content-type", "application/json")
         .body(bytes::Bytes::from_static(b"[{\"marker\":\"unsigned\"}]"))
         .expect("a well-formed request");
@@ -1009,8 +1020,8 @@ async fn an_ingest_request_is_authenticated_like_every_other_call() {
         &router,
         &callback,
         "POST",
-        host,
-        &format!("{base_path}/ingest"),
+        &authority,
+        "/ingest",
         b"[{\"marker\":\"signed\"}]".to_vec(),
     )
     .await;
@@ -1071,7 +1082,8 @@ async fn a_pipeline_that_is_not_running_accepts_no_records() {
     let row = Row {
         case: "a stopped pipeline",
         host,
-        published: Published::EmulatorEndpoint,
+        zone: LOOPBACK_ZONE,
+        port: Some(9297),
         source_path: Some("/ingest"),
         path_prefix: None,
         sink_region: None,

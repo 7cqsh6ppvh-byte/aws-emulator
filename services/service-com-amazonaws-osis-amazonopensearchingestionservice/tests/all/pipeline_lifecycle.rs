@@ -311,9 +311,12 @@ async fn created_pipelines_read_back_exactly_as_created() {
         );
         let url = urls[0].as_str().unwrap_or_default().to_string();
         assert!(
-            url.starts_with(&format!("{name}-")) && url.ends_with(&format!(".{REGION}.osis.amazonaws.com")),
-            "case {case:?}: the ingestion endpoint must be derived from the pipeline name \
-             and region, got {url:?}"
+            url.starts_with(&format!("{name}-"))
+                && url.contains(&format!(".{REGION}.osis."))
+                && !url.contains('/')
+                && !url.ends_with("amazonaws.com"),
+            "case {case:?}: the ingestion endpoint must be a bare host derived from the \
+             pipeline name and region, in a zone this emulator serves, got {url:?}"
         );
 
         // A VPC interface endpoint exists exactly when the create asked for VPC access.
