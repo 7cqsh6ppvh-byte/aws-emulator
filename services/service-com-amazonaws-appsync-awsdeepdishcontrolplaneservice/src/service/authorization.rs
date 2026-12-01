@@ -97,7 +97,7 @@ use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_s
 use ::service_common::iam_authorization::{self as iam, Decision};
 use ::service_common::validation::SubmittedEcho;
 use ::smithy_server_runtime::{
-    BoxFuture, ErasedOperation, Operation, OperationContext, ServerHttpProtocol, Service,
+    BoxFuture, ErasedOperation, Operation, OperationContext, Refused, ServerHttpProtocol, Service,
     Violation,
 };
 
@@ -619,6 +619,25 @@ impl<Op: Operation, Eng: Send + Sync + 'static> ErasedOperation for Gated<Op, En
                 // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the
                 // await below would make this future non-`Send`.
                 return refusal_response(svc.definition().protocol(), &denial);
+            }
+            // A value bound to the QUERY STRING that cannot become the modelled type of its
+            // member leaves the request unreadable: it never becomes this operation's
+            // input, so nothing of it is weighed and no handler runs. It is answered as the
+            // service's own `BadRequestException` stating that the request could not be
+            // parsed (`crate::service::query_value_reading`), ahead of the constraint
+            // refusals below for that reason, and after IAM's decision above because AWS
+            // authorizes the caller before it reads the request.
+            if crate::service::query_value_reading::unreadable_query_value(Op::INPUT_SCHEMA, req) {
+                return svc.definition().refusal_response(
+                    ProtocolError::Invalid(Vec::new()),
+                    Some(Refused {
+                        code: super::BAD_REQUEST_CODE.to_string(),
+                        message:
+                            crate::service::query_value_reading::REQUEST_UNREADABLE_MESSAGE
+                                .to_string(),
+                    }),
+                    req,
+                );
             }
             // The modelled input constraints, worded by this service's own wording
             // (`crate::service::stated_refusal`, the one place its refusals are worded —

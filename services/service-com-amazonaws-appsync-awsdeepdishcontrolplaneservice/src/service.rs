@@ -74,6 +74,11 @@ pub mod gauge_sampling;
 /// labels.
 pub mod schema_media_type;
 
+/// How a value bound to the QUERY STRING that cannot become its member's modelled type is
+/// refused: the request never becomes an operation's input, so it is answered as a request
+/// this service could not parse rather than as a value that broke a modelled constraint.
+pub mod query_value_reading;
+
 /// A GraphQL API's REAL-TIME plane: the socket each `GraphqlApi`'s `REALTIME` endpoint is
 /// served on — the address `GraphqlApi$uris` publishes for a subscriber to dial — which is
 /// a SOCKET rather than a route of this service for the same reason an Event API's
@@ -162,7 +167,9 @@ fn range_message(label: &str, min: i64, max: i64, sentence: RangeSentence) -> St
             format!("Invalid value for {label}. Must be between {min} and {max} (inclusive)")
         }
         RangeSentence::GreaterThanAndAtMost => {
-            format!("{label} must be greater than {min} and less than or equal to {max}.")
+            // One copy of this sentence, shared with the operations that weigh a page size
+            // themselves because they resolve something else first.
+            crate::state::page_size_range_message(label, min, max)
         }
         RangeSentence::WithinRange => format!(
             "Invalid {label} given. Must fall within range {} to {}",

@@ -165,6 +165,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut guard = state.lock();
 
+        // The only write this call makes before it reads: a schema creation the CLOCK
+        // already made due installed the types its document declares, and it was owed at
+        // this instant whether or not anybody called, so the API's type system is
+        // materialised before the type the request names is resolved against it (every
+        // operation that resolves a type reads it the same way).
+        guard.settle_schema_creations(std::time::SystemTime::now());
+
         // A resolver is attached to a field of a type OF a GraphQL API, so one cannot be
         // detached under an API this account does not hold.
         let Some(api) = guard.graphql_apis.get_mut(&input.api_id) else {
@@ -177,18 +184,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A resolver is addressed by the type and field it is attached to, within its
         // API, so a pair the API carries no resolver on names no resource to delete —
         // including one attached under a DIFFERENT API, and one an earlier delete
-        // already detached. Removing the record is what makes the resolver gone:
-        // `GetResolver` answers not-found for that field afterwards, `ListResolvers`
-        // reports it no longer, a create may attach a new resolver to the field, the
-        // functions it invoked are no longer in use by it, and the room it took in the
-        // per-API quota is free again.
+        // already detached. WHICH absence is reported is the API's own
+        // (`crate::state::GraphqlApiRecord::absent_resolver_message`): the type is the
+        // outer lookup of this route, so a type its type system does not hold is stated as
+        // the missing type rather than as a missing resolver. Removing the record is what
+        // makes the resolver gone: `GetResolver` answers not-found for that field
+        // afterwards, `ListResolvers` reports it no longer, a create may attach a new
+        // resolver to the field, the functions it invoked are no longer in use by it, and
+        // the room it took in the per-API quota is free again.
+        let absent = api.absent_resolver_message(&input.type_name);
         if api
             .resolvers
             .remove(&(input.type_name, input.field_name))
             .is_none()
         {
             return Err(DeleteResolverErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::RESOLVER_NOT_FOUND_MESSAGE.to_string()),
+                message: Some(absent.to_string()),
             })
             .into());
         }

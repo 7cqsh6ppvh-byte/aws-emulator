@@ -215,6 +215,29 @@ pub fn page_size_refusal(max_results: i64) -> Option<String> {
     }])
 }
 
+/// The sentence AppSync's v1 control plane states a page size outside `MaxResults`'s
+/// modelled `@range` in, naming the member by `label` and both bounds.
+///
+/// The service's own vocabulary for THIS limit (it words a batch size and an API-level
+/// limit differently, see `crate::service`), kept here so the one wording serves both the
+/// boundary refusal that wording states and the operations that weigh the member
+/// themselves.
+pub fn page_size_range_message(label: &str, min: i64, max: i64) -> String {
+    format!("{label} must be greater than {min} and less than or equal to {max}.")
+}
+
+/// The v1 control plane's refusal text for a `max_results` outside `MaxResults`'s modelled
+/// `@range`, or `None` for one inside it — both published bounds included.
+///
+/// Carried by the operation's own modelled `BadRequestException` (400). It is the sentence
+/// [`page_size_range_message`] states, for an operation that weighs the member ITSELF
+/// because something else is resolved first: `GetDataSourceIntrospection` answers the
+/// absent introspection its label addresses before it reads the page size at all.
+pub fn page_size_range_refusal(max_results: i64) -> Option<String> {
+    (!(MAX_RESULTS_MIN..=MAX_RESULTS_MAX).contains(&max_results))
+        .then(|| page_size_range_message(MAX_RESULTS_MEMBER, MAX_RESULTS_MIN, MAX_RESULTS_MAX))
+}
+
 /// Every constraint of `Namespace` that `name` breaks, in the order the framework's own
 /// constraint walk checks them: the `@length` bound first — the one bound that was crossed,
 /// as that walk reports it — and then the `@pattern`.

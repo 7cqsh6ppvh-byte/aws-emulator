@@ -175,7 +175,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         guard.settle_data_source_introspections(now);
 
         // "Retrieves the record of an existing introspection": an `introspectionId` this
-        // account holds no record for retrieves nothing.
+        // account holds no record for retrieves nothing. The label is resolved BEFORE the
+        // page size is weighed, so a caller polling an introspection that is gone is told
+        // the introspection is gone rather than told its pagination argument is bad.
         let Some(record) = guard.data_source_introspections.get(&input.introspection_id) else {
             return Err(GetDataSourceIntrospectionErrorModeled::NotFoundException(
                 NotFoundException {
@@ -184,6 +186,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The page size, weighed once the record is in hand: a value outside `MaxResults`'s
+        // modelled `@range` is this operation's own `BadRequestException` in the sentence
+        // this service states that limit in (`crate::state::page_size_range_refusal`, the
+        // member carries `skip_validation` for that ordering).
+        if let Some(message) = crate::state::page_size_range_refusal(i64::from(input.max_results)) {
+            return Err(GetDataSourceIntrospectionErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(message),
+                    ..Default::default()
+                },
+            )
+            .into());
+        }
 
         // "If the retrieval is successful, the result of the instrospection will also be
         // returned": an introspection that has not been performed yet, and one that

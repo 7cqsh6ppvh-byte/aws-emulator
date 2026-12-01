@@ -604,9 +604,10 @@ async fn a_served_tag_write_reports_no_content() {
 ///
 /// The absent rows differ along why the ARN names nothing (an id never minted, a deleted
 /// resource, another Region, another account, a Region long enough to put the ARN on the
-/// modelled maximum length). The malformed rows differ along what makes the value no ARN
-/// at all: each published length bound crossed by one character, and the pattern broken
-/// in the partition, the service, the account, the resource type and the id.
+/// modelled maximum length, and an ARN of the same form one character off each end of that
+/// length window — the widths the surface does not read, so such a value is resolved as the
+/// address it is). The malformed rows differ along what makes the value no ARN at all: the
+/// pattern broken in the partition, the service, the account, the resource type and the id.
 #[tokio::test]
 async fn the_tagging_surface_refuses_by_resource() {
     let router = router();
@@ -638,6 +639,18 @@ async fn the_tagging_surface_refuses_by_resource() {
         "case the longest well-formed ARN: expected it on the modelled maximum, got {longest_arn:?}"
     );
 
+    // One character under the member's modelled minimum length and one over its maximum:
+    // the surface does not read those widths (the recorded answer to an ARN of this form
+    // off that window is the absent resource), so both are resolved as the addresses they
+    // are and name nothing.
+    let under_the_window = format!(
+        "arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}",
+        &ABSENT_API_ID[..25]
+    );
+    let over_the_window = format!(
+        "arn:aws:appsync:{longest_region}x:{ACCOUNT}:apis/{ABSENT_API_ID}"
+    );
+
     let absent: &[(&str, String)] = &[
         ("an id no create minted", api_arn(ABSENT_API_ID)),
         ("a deleted resource", doomed_arn),
@@ -650,6 +663,8 @@ async fn the_tagging_surface_refuses_by_resource() {
             format!("arn:aws:appsync:{REGION}:123456789012:apis/{api_id}"),
         ),
         ("the longest well-formed ARN", longest_arn),
+        ("one character under the modelled minimum length", under_the_window),
+        ("one character over the modelled maximum length", over_the_window),
     ];
 
     for (case, candidate) in absent {
@@ -667,28 +682,11 @@ async fn the_tagging_surface_refuses_by_resource() {
         }
     }
 
-    // One character under the minimum length and one over the maximum, then the pattern
-    // broken in each segment at a length the bounds admit.
-    let too_short = format!(
-        "arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}",
-        &ABSENT_API_ID[..25]
-    );
-    let too_long = format!(
-        "arn:aws:appsync:{longest_region}x:{ACCOUNT}:apis/{ABSENT_API_ID}"
-    );
+    // The pattern broken in each segment, at a length the member's bounds admit.
+    //
     // Each row carries the sentence its ground takes: a broken VENDOR field is the one
     // the refusal diagnoses by name, every other broken field leaves the bare sentence.
     let malformed: &[(&str, String, &str)] = &[
-        (
-            "one character under the minimum length",
-            too_short,
-            INVALID_RESOURCE_ARN,
-        ),
-        (
-            "one character over the maximum length",
-            too_long,
-            INVALID_RESOURCE_ARN,
-        ),
         (
             "another partition",
             format!("arn:xws:appsync:{REGION}:{ACCOUNT}:apis/{ABSENT_API_ID}"),

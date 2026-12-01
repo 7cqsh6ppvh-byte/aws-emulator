@@ -21,6 +21,21 @@
 //! (`smithy_server_runtime::Service::override_refusal`) is handed the broken clauses
 //! alone, with no operation to key on, and the sentence names the RESOURCE the operation
 //! creates — so the operation's own handler is the one place it can be chosen.
+//!
+//! # An identifier that only ADDRESSES a resource
+//!
+//! The form is read where the value NAMES a resource the call writes — a create's or an
+//! update's `name` — and NOT where it only ADDRESSES one that already exists: a `name`,
+//! `typeName` or `fieldName` bound to the URI of a read or a delete is a LOOKUP KEY, and
+//! AppSync resolves it and reports the absent resource (the operation's modelled
+//! `NotFoundException`, HTTP 404, with that lookup's own sentence) rather than refusing the
+//! value for its characters. Those labels therefore carry `skip_validation` in
+//! `src/ops/types/` and no handler checks their form: a value outside the form simply
+//! matches no stored resource, which is the answer.
+//!
+//! What the form is still read for is where the value NAMES a resource a call writes, which
+//! is every create and the updates that state a resource's own name
+//! ([`resource_name_refusal`], and `api_name_refusal` for an API's).
 
 /// `ResourceName`'s modelled length bounds.
 pub const RESOURCE_NAME_MIN_LEN: usize = 1;
@@ -57,6 +72,14 @@ fn matches_resource_name_pattern(name: &str) -> bool {
     super::declared_pattern::matches_declared_pattern(&RESOURCE_NAME_REGEX, name)
 }
 
+/// Whether `name` is INSIDE the form `ResourceName` declares — its length bounds and its
+/// expression together. The one reading of that form in this module.
+fn inside_resource_name_form(name: &str) -> bool {
+    let length = name.chars().count();
+    (RESOURCE_NAME_MIN_LEN..=RESOURCE_NAME_MAX_LEN).contains(&length)
+        && matches_resource_name_pattern(name)
+}
+
 /// The text `BadRequestException` (HTTP 400) carries for a `resource`'s name that is
 /// outside the form `ResourceName` declares.
 ///
@@ -88,10 +111,7 @@ pub fn invalid_identifier_message(subject: &str) -> String {
 /// constraints take the SAME sentence: the service states the member as invalid rather
 /// than stating which clause it broke.
 pub fn resource_name_refusal(resource: &str, name: &str) -> Option<String> {
-    let length = name.chars().count();
-    let within_bounds = (RESOURCE_NAME_MIN_LEN..=RESOURCE_NAME_MAX_LEN).contains(&length);
-    (!within_bounds || !matches_resource_name_pattern(name))
-        .then(|| invalid_resource_name_message(resource))
+    (!inside_resource_name_form(name)).then(|| invalid_resource_name_message(resource))
 }
 
 #[cfg(test)]

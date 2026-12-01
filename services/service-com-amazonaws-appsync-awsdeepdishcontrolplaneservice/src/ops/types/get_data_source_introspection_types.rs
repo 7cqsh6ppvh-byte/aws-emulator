@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#GetDataSourceIntrospectionRequest")]
+// `skip_validation = ["maxResults"]`: "Retrieves the record of an existing introspection"
+// — the introspection the label addresses is resolved FIRST, so the page size is weighed
+// by the handler after that lookup rather than in front of it
+// (`crate::state::page_size_range_refusal`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#GetDataSourceIntrospectionRequest",
+    skip_validation = ["maxResults"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetDataSourceIntrospectionInput {
     pub introspection_id: String,

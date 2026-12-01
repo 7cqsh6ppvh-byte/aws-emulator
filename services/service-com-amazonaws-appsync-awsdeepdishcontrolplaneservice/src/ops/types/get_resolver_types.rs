@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#GetResolverRequest")]
+// `skip_validation = ["typeName", "fieldName"]`: both labels only ADDRESS a resolver of
+// the API, so `ResourceName`'s form is not read in front of the lookup — the lookup owns
+// the answer (see `crate::state::resource_name`, "An identifier that only ADDRESSES a
+// resource").
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#GetResolverRequest",
+    skip_validation = ["typeName", "fieldName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetResolverInput {
     pub api_id: String,

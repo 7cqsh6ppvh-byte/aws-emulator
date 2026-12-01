@@ -18,7 +18,7 @@
 //!    resource is written `<type>/<id>` or `<type>:<id>` — each of which takes the
 //!    expected-vendor sentence;
 //! 2. CONTROL rows whose vendor field IS this service's own, broken in some other field
-//!    instead (length, partition, account, resource type, id alphabet) plus text that is
+//!    instead (partition, account, resource type, id alphabet) plus text that is
 //!    no ARN at all: the vendor clause is about the vendor field, so those keep the bare
 //!    malformed-ARN sentence;
 //! 3. the happy path of the same check: a resource created with tags still round-trips
@@ -162,13 +162,6 @@ fn cases() -> Vec<Case> {
             "this vendor with an id outside the id alphabet",
             format!(
                 "arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}!",
-                &ABSENT_API_ID[..25]
-            ),
-        ),
-        Case::own_vendor(
-            "this vendor under the modelled minimum length",
-            format!(
-                "arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}",
                 &ABSENT_API_ID[..25]
             ),
         ),

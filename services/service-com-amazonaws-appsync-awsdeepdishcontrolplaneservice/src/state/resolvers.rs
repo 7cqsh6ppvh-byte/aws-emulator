@@ -113,6 +113,39 @@ impl GraphqlApiRecord {
                 .any(|resolver| resolver.type_name == type_name)
     }
 
+    /// The refusal text an operation that ADDRESSES ONE resolver by its `typeName` and
+    /// `fieldName` answers with when the API carries no resolver on that pair: the missing
+    /// TYPE where this API's own type system says the type is absent, and the resolver's own
+    /// absence otherwise.
+    ///
+    /// A resolver is reached through its type — `/v1/apis/{apiId}/types/{typeName}/resolvers/
+    /// {fieldName}` — so the type is the OUTER lookup and is reported in its own words
+    /// ([`super::TYPE_NOT_FOUND_MESSAGE`]) when it is what failed; the inner lookup's
+    /// absence ([`RESOLVER_NOT_FOUND_MESSAGE`]) is what the caller is told once the type is
+    /// there. The message is the only signal of which level failed, so a client that would
+    /// create the type before retrying can tell the two apart. WHICH it is does not depend
+    /// on the submitted name's characters: a name the type system does not hold is a type it
+    /// does not hold, whatever the name looks like.
+    ///
+    /// The type lookup can only report an absence it is able to make, so it is skipped where
+    /// the API has NO type system to resolve the name against ([`Self::holds_a_type_system`]
+    /// — no schema installed and no type created): such an API says nothing about whether a
+    /// name is a type of it, and the resolver's own absence is the answer.
+    pub fn absent_resolver_message(&self, type_name: &str) -> &'static str {
+        if self.holds_a_type_system() && !self.holds_type(type_name) {
+            super::TYPE_NOT_FOUND_MESSAGE
+        } else {
+            RESOLVER_NOT_FOUND_MESSAGE
+        }
+    }
+
+    /// Whether this API has a TYPE SYSTEM at all: a schema creation has installed one, or a
+    /// type has been created under it. An API that has neither can say nothing about whether
+    /// a name is a type of it.
+    pub fn holds_a_type_system(&self) -> bool {
+        self.schema_document.is_some() || !self.types.is_empty()
+    }
+
     /// The resolver attached to `field_name` of `type_name`, or `None` when the field
     /// carries none.
     ///

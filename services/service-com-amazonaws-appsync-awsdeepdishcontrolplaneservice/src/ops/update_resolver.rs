@@ -388,7 +388,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A resolver is addressed by the type and field it is attached to, so a field
         // the API carries no resolver on names no resource to update — the update
-        // attaches none, the way a create is the only call that attaches one.
+        // attaches none, the way a create is the only call that attaches one. WHICH
+        // absence is reported is the API's own
+        // (`crate::state::GraphqlApiRecord::absent_resolver_message`): the type is the
+        // outer lookup of this route, so a type its type system does not hold is stated as
+        // the missing type rather than as a missing resolver.
         //
         // What the stored record keeps across the update is what does not come from the
         // request: the order it was attached in (so a listing is not reordered by an
@@ -400,7 +404,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|stored| (stored.seq, stored.arn.clone()))
         else {
             return Err(UpdateResolverErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::RESOLVER_NOT_FOUND_MESSAGE.to_string()),
+                message: Some(api.absent_resolver_message(&input.type_name).to_string()),
             })
             .into());
         };

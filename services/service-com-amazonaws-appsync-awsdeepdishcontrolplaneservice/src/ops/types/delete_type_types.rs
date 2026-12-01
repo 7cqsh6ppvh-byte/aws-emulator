@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#DeleteTypeRequest")]
+// `skip_validation = ["typeName"]`: the label only ADDRESSES a type of the API, so
+// `ResourceName`'s form is not read in front of the lookup — the lookup owns the answer
+// (see `crate::state::resource_name`, "An identifier that only ADDRESSES a resource").
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#DeleteTypeRequest",
+    skip_validation = ["typeName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteTypeInput {
     pub api_id: String,

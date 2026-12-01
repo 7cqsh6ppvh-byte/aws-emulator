@@ -19,15 +19,22 @@
 //! So the ACCEPTED set is the union of the forms this service publishes for a taggable
 //! resource, each checked as its own expression:
 //!
-//! * [`API_ARN_PATTERN`] — the member's own modelled expression AND its `@length` window,
-//!   which together admit exactly the API ARNs this service issues: every field of that
-//!   form is fixed-width but the Region label, so the 70..75 window is the Region label
-//!   being [`ARN_REGION_MIN_LEN`]..[`ARN_REGION_MAX_LEN`] characters long and is written
-//!   into the expression as that group's own bound;
+//! * [`API_ARN_PATTERN`] — the member's own modelled expression with the WIDTHS it fixes
+//!   opened up, which admits the API ARNs this service issues and every ARN of that form a
+//!   caller can address one by;
 //! * [`CHANNEL_NAMESPACE_ARN_PATTERN`] — that same API ARN, then the namespace path and a
 //!   name inside `Namespace`'s own modelled expression. The member's `@length` window
 //!   bounds the API form alone and cannot bound this one, which is longer by the path and
-//!   the name; what carries over is the API ARN it is built on, Region label included.
+//!   the name; what carries over is the API ARN it is built on.
+//!
+//! The WIDTHS the member declares — its `@length` 70..75 window, and the 26 characters its
+//! expression fixes the api id at — are NOT read here: they are a client-side constraint
+//! this service does not re-enforce on the tagging path. The recorded answer to an ARN of
+//! this form whose length is off that window is the ABSENT RESOURCE
+//! ([`super::RESOURCE_NOT_FOUND_MESSAGE`], HTTP 404), so a value of the form is resolved
+//! as the address it is — an address this account holds no resource for names nothing,
+//! whatever its size — while what is read is the ARN's own structure: its partition, the
+//! vendor, a twelve-digit account, and a resource this service publishes a tag map for.
 //!
 //! A value of NEITHER form names no resource this service could address, which is a defect
 //! of the request: it is refused with the surface's own sentence
@@ -46,7 +53,9 @@
 //! cluster ARN) keeps the boundary's check: it is a different member with a pattern of its
 //! own.
 
-/// `ResourceArn`'s modelled `@length` window.
+/// `ResourceArn`'s modelled `@length` window — the window the ARNs this service ISSUES
+/// fall in, which is what a test builds an issued ARN on. It is not a bound the surface
+/// reads: see the module docs.
 pub const RESOURCE_ARN_MIN_LEN: usize = 70;
 pub const RESOURCE_ARN_MAX_LEN: usize = 75;
 
@@ -55,17 +64,19 @@ pub const RESOURCE_ARN_MAX_LEN: usize = 75;
 /// twelve-digit account, `apis/` and a 26-character api id).
 const API_ARN_FIXED_LEN: usize = 61;
 
-/// The Region label widths the two modelled constraints TOGETHER admit: an API ARN of
-/// [`RESOURCE_ARN_MIN_LEN`]..[`RESOURCE_ARN_MAX_LEN`] characters is one whose Region label
-/// is this long, because every other field of the form is fixed-width.
+/// The Region label widths an ARN this service ISSUES carries: an API ARN inside
+/// [`RESOURCE_ARN_MIN_LEN`]..[`RESOURCE_ARN_MAX_LEN`] is one whose Region label is this
+/// long, because every other field of the issued form is fixed-width.
 pub const ARN_REGION_MIN_LEN: usize = RESOURCE_ARN_MIN_LEN - API_ARN_FIXED_LEN;
 pub const ARN_REGION_MAX_LEN: usize = RESOURCE_ARN_MAX_LEN - API_ARN_FIXED_LEN;
 
-/// The modelled `@pattern` of `ResourceArn` with its `@length` window folded into the one
-/// group whose width varies: an API of either resource family, which is the one form the
-/// member itself describes.
+/// The modelled `@pattern` of `ResourceArn` with the WIDTHS it fixes opened up: the Region
+/// label keeps the class and the 0..63 bound the expression declares for it, and the api id
+/// keeps the alphabet the expression declares with no fixed width — the two groups the
+/// member's `@length` window and the expression's `{26}` would have sized (see the module
+/// docs for why neither size is read here).
 pub const API_ARN_PATTERN: &str =
-    r"^arn:aws:appsync:[A-Za-z0-9_/.-]{9,14}:\d{12}:apis/[0-9A-Za-z_-]{26}$";
+    r"^arn:aws:appsync:[A-Za-z0-9_/.-]{0,63}:\d{12}:apis/[0-9A-Za-z_-]+$";
 
 /// The form a CHANNEL NAMESPACE's ARN takes: the API's own ARN
 /// ([`API_ARN_PATTERN`], with its closing anchor opened up) followed by the path this
@@ -76,7 +87,7 @@ pub const API_ARN_PATTERN: &str =
 /// It is the ARN this service MINTS for the resource
 /// ([`super::channel_namespace_resource`]), which is what `ChannelNamespace$channelNamespaceArn`
 /// answers and therefore what a client holds when it asks for that namespace's tags.
-pub const CHANNEL_NAMESPACE_ARN_PATTERN: &str = r"^arn:aws:appsync:[A-Za-z0-9_/.-]{9,14}:\d{12}:apis/[0-9A-Za-z_-]{26}/channelNamespace/([A-Za-z0-9](?:[A-Za-z0-9\-]{0,48}[A-Za-z0-9])?)$";
+pub const CHANNEL_NAMESPACE_ARN_PATTERN: &str = r"^arn:aws:appsync:[A-Za-z0-9_/.-]{0,63}:\d{12}:apis/[0-9A-Za-z_-]+/channelNamespace/([A-Za-z0-9](?:[A-Za-z0-9\-]{0,48}[A-Za-z0-9])?)$";
 
 /// [`API_ARN_PATTERN`] compiled, which is how it is EVALUATED: see
 /// [`super::declared_pattern`] for the one reading of a `@pattern` a handler checks itself.
@@ -112,12 +123,15 @@ pub fn tagged_resource_arn_refusal(candidate: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    /// A Region label of the length the member's `@length` window admits.
+    /// A Region label of the length the ARNs this service issues carry.
     const REGION: &str = "us-west-2";
     const ACCOUNT: &str = "000000000000";
     const API_ID: &str = "abcdefghijklmnopqrstuvwxyz";
 
-    /// RULE: every ARN form this service issues for a taggable resource is accepted.
+    /// RULE: every ARN of a form this surface addresses a resource by is accepted — the
+    /// forms this service ISSUES, and the same forms at a width the member's `@length`
+    /// window and its expression's fixed id length do not admit, because those widths are
+    /// not read here.
     #[test]
     fn every_issued_form_is_accepted() {
         for (case, candidate) in [
@@ -145,20 +159,46 @@ mod tests {
                 "an API in another Region and account",
                 format!("arn:aws:appsync:eu-central-1:123456789012:apis/{API_ID}"),
             ),
-            // The two published bounds of the member's `@length` window, as the widths of
-            // the one field whose width varies.
+            // The ARNs this service ISSUES sit inside the member's `@length` window; the
+            // widths are not read, so a value of the form OUTSIDE that window is accepted
+            // as the address it is and resolved by the store.
             (
-                "an API ARN on the modelled minimum length",
+                "an API ARN on the length of the ARNs this service issues",
                 format!(
                     "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
                     "r".repeat(ARN_REGION_MIN_LEN)
                 ),
             ),
             (
-                "an API ARN on the modelled maximum length",
+                "an API ARN on the longest the issued form reaches",
                 format!(
                     "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
                     "r".repeat(ARN_REGION_MAX_LEN)
+                ),
+            ),
+            (
+                "an API ARN one character under the modelled minimum length",
+                format!(
+                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
+                    "r".repeat(ARN_REGION_MIN_LEN - 1)
+                ),
+            ),
+            (
+                "an API ARN one character over the modelled maximum length",
+                format!(
+                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
+                    "r".repeat(ARN_REGION_MAX_LEN + 1)
+                ),
+            ),
+            (
+                "an api id one character shorter than the issued one",
+                format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}", &API_ID[..25]),
+            ),
+            (
+                "a namespace under an API ARN past the modelled maximum length",
+                format!(
+                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}/channelNamespace/default",
+                    "r".repeat(ARN_REGION_MAX_LEN + 1)
                 ),
             ),
             (
@@ -176,8 +216,8 @@ mod tests {
             );
         }
 
-        // The two bound rows above really are ON the member's published bounds, so what
-        // they accept is those lengths rather than some other width.
+        // The two rows named for the issued window really are ON the member's published
+        // bounds, so what they accept is those lengths rather than some other width.
         for (case, length, region) in [
             ("the modelled minimum", RESOURCE_ARN_MIN_LEN, ARN_REGION_MIN_LEN),
             ("the modelled maximum", RESOURCE_ARN_MAX_LEN, ARN_REGION_MAX_LEN),
@@ -195,7 +235,8 @@ mod tests {
         }
     }
 
-    /// RULE: a value of no issued form is refused, and the sentence names the vendor it
+    /// RULE: a value of no form this surface addresses a resource by is refused — its
+    /// structure broken rather than its size — and the sentence names the vendor it
     /// expected only where the value's vendor field is another one.
     #[test]
     fn a_value_of_no_issued_form_is_refused() {
@@ -206,8 +247,13 @@ mod tests {
                 "Invalid input resource arn: expected vendor appsync",
             ),
             (
-                "an API id one character short",
-                format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}", &API_ID[..25]),
+                "an API id holding a character the id alphabet does not admit",
+                format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{}!", &API_ID[..25]),
+                "Invalid input resource arn",
+            ),
+            (
+                "an API ARN with no api id at all",
+                format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/"),
                 "Invalid input resource arn",
             ),
             (
@@ -233,29 +279,9 @@ mod tests {
                 format!("arn:aws:appsync:{REGION}:{ACCOUNT}:apis/{API_ID}/datasources/orders"),
                 "Invalid input resource arn",
             ),
-            // One past each published bound of the member's `@length` window.
             (
-                "an API ARN one character under the modelled minimum length",
-                format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
-                    "r".repeat(ARN_REGION_MIN_LEN - 1)
-                ),
-                "Invalid input resource arn",
-            ),
-            (
-                "an API ARN one character over the modelled maximum length",
-                format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}",
-                    "r".repeat(ARN_REGION_MAX_LEN + 1)
-                ),
-                "Invalid input resource arn",
-            ),
-            (
-                "a namespace under an API ARN past the modelled maximum length",
-                format!(
-                    "arn:aws:appsync:{}:{ACCOUNT}:apis/{API_ID}/channelNamespace/default",
-                    "r".repeat(ARN_REGION_MAX_LEN + 1)
-                ),
+                "an account that is not twelve digits",
+                format!("arn:aws:appsync:{REGION}:00000000000a:apis/{API_ID}"),
                 "Invalid input resource arn",
             ),
             ("no ARN at all", "not-an-arn".to_string(), "Invalid input resource arn"),

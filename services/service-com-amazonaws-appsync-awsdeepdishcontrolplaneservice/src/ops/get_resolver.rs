@@ -177,7 +177,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let guard = state.lock();
+        let mut guard = state.lock();
+
+        // The only write this read makes: a schema creation the CLOCK already made due
+        // installed the types its document declares, and it was owed at this instant
+        // whether or not anybody called, so the API's type system is materialised before
+        // the type the request names is resolved against it.
+        guard.settle_schema_creations(std::time::SystemTime::now());
+
         let Some(api) = guard.graphql_apis.get(&input.api_id) else {
             return Err(GetResolverErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::API_NOT_FOUND_MESSAGE.to_string()),
@@ -187,10 +194,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A resolver is addressed by the type and field it is attached to, within its
         // API, so a pair the API carries no resolver on names no resource — including
-        // one attached under a DIFFERENT API, and one whose create was refused.
+        // one attached under a DIFFERENT API, and one whose create was refused. WHICH
+        // absence is reported is the API's own
+        // (`crate::state::GraphqlApiRecord::absent_resolver_message`): the type is the
+        // outer lookup of this route, so a type its type system does not hold is stated
+        // as the missing type rather than as a missing resolver.
         let Some(record) = api.resolver(&input.type_name, &input.field_name) else {
             return Err(GetResolverErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::RESOLVER_NOT_FOUND_MESSAGE.to_string()),
+                message: Some(api.absent_resolver_message(&input.type_name).to_string()),
             })
             .into());
         };
