@@ -212,16 +212,20 @@ fn detector() -> &'static LanguageDetector {
 /// back carrying the same rounded confidence, which tells a caller nothing.
 const SCORE_CONTRAST_EXPONENT: i32 = 2;
 
-/// How much evidence the identification was made from: the letters and figures of
-/// the sample the engine read.
+/// How much evidence the identification was made from: the LETTERS of the sample the
+/// engine read.
 ///
 /// The material an identification RESTS ON, which is what the modelled `Score` — "the
 /// level of confidence that Amazon Comprehend has in the accuracy of the detection" —
 /// is a confidence about: a word belongs to as many languages as write it, while a
 /// sentence carries a whole profile of the n-grams the engine models. Punctuation and
-/// whitespace carry no language, so they are not counted.
+/// whitespace carry no language, so they are not counted — and neither do FIGURES: a
+/// number, a version, a measure or an identifier is written the same way whatever
+/// language the document is in, so the engine's letter models read no language in one.
+/// Counting them as material would report a document padded with figures as a more
+/// certain identification than the same sentence without them.
 fn identification_evidence(sample: &str) -> f64 {
-    sample.chars().filter(|c| c.is_alphanumeric()).count() as f64
+    sample.chars().filter(|c| c.is_alphabetic()).count() as f64
 }
 
 /// The weight of the reading in which the document is written in a language the

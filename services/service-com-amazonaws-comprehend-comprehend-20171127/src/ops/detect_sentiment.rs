@@ -1496,14 +1496,23 @@ const SENTIMENT_CONTRAST_EXPONENT: i32 = 6;
 /// document and destroys any ordering between them — and the residual members of one
 /// document are ordered by what that document itself says.
 ///
-/// `MIXED` keeps no such room, because it is not a reading a missed word opens: it is
-/// the confidence that the text expresses a positive AND a negative sentiment at once,
-/// so it is supported only by material of BOTH polarities standing in the text. Where
-/// the engine placed material of at most one polarity, the text itself rules the
-/// reading out, and a reading the text rules out is reported as the zero it is rather
-/// than as a residual the two signed readings leave multiplied — which would report
-/// every one-sided text as faintly mixed and order two of them by nothing the texts
-/// say.
+/// `MIXED` keeps no such room where the document rules the reading out, because it is
+/// not a reading a missed word opens: it is the confidence that the text expresses a
+/// positive AND a negative sentiment at once, so it is supported only by material of
+/// BOTH polarities standing in the text. Where the engine placed material of at most
+/// one polarity, the text itself rules the reading out, and a reading the text rules
+/// out is reported as the zero it is rather than as a residual the two signed readings
+/// leave — which would report every one-sided text as faintly mixed and order two of
+/// them by nothing the texts say.
+///
+/// Where the text DOES carry both, the room it keeps is a room like the other three and
+/// is counted like them: a weight over the document's own words — the share of the open
+/// material that leaves the positive reading open times the share that leaves the
+/// negative one open — and not the PRODUCT of two such rooms, which is a quantity on
+/// the square of the scale the other three members are read on and reports the one
+/// reading that needs two missed words orders of magnitude below where the document's
+/// own material leaves it. So it is strictly below either signed room, since neither
+/// share is the whole, and falls away faster than either as the document rules one out.
 ///
 /// The room is conceded by the reading the document's own material supports, which is
 /// the only one with anything to concede, so the four still sum to 1. A class the
@@ -1566,10 +1575,12 @@ fn open_reading_words(text: &str, share: f64) -> f64 {
 /// ([`MISSED_READING_WEIGHT`]), conceded by the reading the document supports, so such
 /// a reading is not reported as a flat impossibility, the residual members of two
 /// documents are not one shared literal, and the residual members of ONE document are
-/// ordered by what that document itself leaves open. `MIXED` is not one of them: it
-/// says both polarities stand in the text at once, which the text either carries
-/// material for or rules out, so it keeps that room only where the engine placed
-/// material of BOTH polarities and is reported as 0 otherwise. The verdict is the
+/// ordered by what that document itself leaves open. `MIXED` is not one of them where
+/// the text rules it out: it says both polarities stand in the text at once, which the
+/// text either carries material for or rules out, so it keeps a room only where the
+/// engine placed material of BOTH polarities — the share of the open material that
+/// leaves the two signed readings open at once, on the scale the other rooms are
+/// counted on — and is reported as 0 otherwise. The verdict is the
 /// arg-max of the four the response carries.
 ///
 /// Visible to the crate because `DetectTargetedSentiment` scores the clause each
@@ -1637,8 +1648,10 @@ pub(crate) fn score_sentiment(text: &str, language_code: &str) -> (String, Senti
     // `NEUTRAL` is open over the words it read as polar, which it could have over-read;
     // `MIXED` is open over NEITHER, since it is the reading that both polarities stand
     // in the text at once: a text the engine read as carrying at most one of them rules
-    // it out, and it keeps the room the two signed readings leave together only where
-    // the text does carry both.
+    // it out, and only where the text does carry both does it keep a room — the share of
+    // the same open material that leaves the two signed readings open at once, which is
+    // a room on the scale the other three are counted on and strictly below either
+    // signed one.
     let lean = ((reading.compound + 1.0) / 2.0).clamp(0.0, 1.0);
     let unread = open_reading_words(text, (1.0 - signed).clamp(0.0, 1.0));
     let mut confidences = [positive, negative, neutral, mixed];
@@ -1650,7 +1663,7 @@ pub(crate) fn score_sentiment(text: &str, language_code: &str) -> (String, Senti
         open_negative,
         MISSED_READING_WEIGHT * open_reading_words(text, signed.clamp(0.0, 1.0)),
         if carries_both {
-            open_positive * open_negative
+            MISSED_READING_WEIGHT * unread * lean * (1.0 - lean)
         } else {
             0.0
         },

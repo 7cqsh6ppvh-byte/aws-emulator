@@ -18,7 +18,10 @@
 //! live. The kinds with no closed form of their own — a personal name, the place name
 //! an address is written with — come from the service's own recogniser of what a
 //! document names (`crate::ops::detect_entities::pii_bearing_spans`), so this family
-//! and `DetectEntities` cannot disagree. Each span carries the confidence ITS OWN
+//! and `DetectEntities` cannot disagree about what a document names; what crosses over
+//! is that recogniser's EVIDENCE, which is tallied here on the PII question's own scale
+//! rather than reported as the confidence the entity question is answered at. Each
+//! span carries the confidence ITS OWN
 //! evidence leaves, never a constant of the rule class that found it, and this
 //! operation combines the spans of one type into the confidence that the document
 //! CONTAINS that type ([`labels_of`]), which is the detection its `Labels` are about —
@@ -94,7 +97,7 @@ use std::time::Duration;
 
 use regex::Regex;
 
-use crate::ops::detect_entities::Reading;
+use crate::ops::detect_entities::{Characters, Reading};
 use crate::state::{
     enum_value_set_refusal, text_size_refusal, LANGUAGE_CODE_PATH, PII_TEXT_QUOTA_BYTES,
 };
@@ -205,6 +208,19 @@ const EVIDENCE_PER_FORM_CHAR: f64 = 0.75;
 /// which is why the competing reading stays open for them.
 const EVIDENCE_PER_LABELLED_CHAR: f64 = 0.3;
 
+/// Evidence one character of a value the service's own entity recogniser PLACED
+/// holds: a personal name or a place name, which carries no closed form and which no
+/// label in the document admitted — what admits it is the recognition
+/// (`crate::ops::detect_entities::pii_bearing_spans`).
+///
+/// A recognition says what a distinctive published form says and no more: these
+/// characters look like a name of that kind, with no check that the value is one. So a
+/// placed character weighs [`EVIDENCE_PER_FORM_CHAR`], and it weighs that only as far
+/// as the recognition's OWN evidence supported its reading
+/// (`crate::ops::detect_entities::Reading::supported_share`) — a span two rules read
+/// two ways is weaker evidence of a name than one only a single rule can read.
+const EVIDENCE_PER_RECOGNISED_CHAR: f64 = EVIDENCE_PER_FORM_CHAR;
+
 /// Evidence one character of the document's own LABEL holds: the keyword and
 /// separator a contextual rule matched around the value (`social security number:`).
 /// The label is evidence about THIS value rather than about values of a kind, so a
@@ -249,14 +265,23 @@ const CONTAINED: f32 = 1.0;
 /// What one detection's own evidence weighs, for and against the reading it is
 /// reported with: the service's one tally
 /// (`crate::ops::detect_entities::Reading`), with the weights this recognizer reads a
-/// value by.
+/// value by and the room the PII question leaves open ([`READING_NOT_PII`]).
 ///
-/// The confidence FOLLOWS the detection: what the rule verified, how many characters
-/// it accounted for, what the document says beside them, and what else those
-/// characters could have been. Two values found by the same rule are therefore
-/// reported differently when the document gives them different support.
-fn reading_of(evidence: Evidence, value: &str, label_chars: usize) -> Reading {
-    let mut reading = Reading::over(
+/// The confidence FOLLOWS the detection: what the rule verified, how much the
+/// characters it accounted for narrow the reading in the document they were matched in
+/// (`crate::ops::detect_entities::Characters`), what the document says beside them,
+/// and what else those characters could have been. Two values found by the same rule
+/// are therefore reported differently when the document gives them different support,
+/// and two values of the same length written differently are not reported with one
+/// number.
+fn reading_of(
+    document: &Characters,
+    evidence: Evidence,
+    value: &str,
+    label_chars: usize,
+) -> Reading {
+    let mut reading = Reading::over_in(
+        document,
         value,
         evidence.per_value_char(),
         evidence.competing_per_value_char(),
@@ -741,10 +766,12 @@ struct ByteSpan {
     /// Characters of the document's own label for the value that the rule's match
     /// spanned beside it: zero for a rule whose pattern IS the value.
     label_chars: usize,
-    /// The confidence the service's own entity recogniser already computed for this
-    /// span, for a mention IT placed rather than a rule here. One recognition, one
-    /// confidence: a name is reported with the confidence it was recognised with.
-    recognised: Option<f32>,
+    /// For a mention the service's own entity recogniser placed rather than a rule
+    /// here: how far that recognition's own evidence supported its reading
+    /// (`crate::ops::detect_entities::Reading::supported_share`), which is what the
+    /// recognition contributes to the PII question ([`EVIDENCE_PER_RECOGNISED_CHAR`]).
+    /// `None` for a span one of this recognizer's own rules matched.
+    recognised: Option<f64>,
     /// Whether the span is a COMPLETE value of its type rather than a component of
     /// one. See [`PiiSpan::complete`].
     complete: bool,
@@ -821,14 +848,21 @@ pub fn detect_pii_spans(text: &str) -> Vec<PiiSpan> {
     // places either is the service's ONE recogniser of the things a document names
     // (`crate::ops::detect_entities::pii_bearing_spans`) — the same evidence
     // `DetectEntities` types a PERSON or a LOCATION on — rather than a narrower rule
-    // here, so the two operations cannot disagree about what a document names, and
-    // each is reported with the confidence THAT recognition carries. The evidence
-    // class is `Context` for the reason the rules above carry it: what admits the
-    // value is the text around it, not a form or a check digit of its own, and the
-    // recogniser also says which of the two is a WHOLE value of its type. Where a
-    // rule above claimed a wider span over the same characters — the street-address
+    // here, so the two operations cannot disagree about what a document names.
+    //
+    // What crosses over is the recognition's EVIDENCE, not its answer: the question
+    // here is whether the characters are a value of a `PiiEntityType`, not which
+    // `EntityType` they name, and a confidence belongs to the question it answers. So
+    // the span carries how far the recognition's own evidence supported its reading and
+    // is tallied below on this recognizer's own scale
+    // ([`EVIDENCE_PER_RECOGNISED_CHAR`], [`READING_NOT_PII`]), which is why the two
+    // operations report one span with two confidences rather than one literal twice.
+    // The evidence class is `Context` for the reason the rules above carry it: what
+    // admits the value is the text around it, not a form or a check digit of its own,
+    // and the recogniser also says which of the two is a WHOLE value of its type. Where
+    // a rule above claimed a wider span over the same characters — the street-address
     // rule over the whole address line — the overlap sweep below keeps the wider one.
-    for (span, entity_type, confidence, extent) in
+    for (span, entity_type, reading, extent) in
         crate::ops::detect_entities::pii_bearing_spans(text)
     {
         matched.push(ByteSpan {
@@ -837,7 +871,7 @@ pub fn detect_pii_spans(text: &str) -> Vec<PiiSpan> {
             begin: span.start,
             end: span.end,
             label_chars: 0,
-            recognised: Some(confidence),
+            recognised: Some(reading.supported_share()),
             complete: extent == crate::ops::detect_entities::PiiExtent::WholeValue,
         });
     }
@@ -929,6 +963,11 @@ pub fn detect_pii_spans(text: &str) -> Vec<PiiSpan> {
             .or_default() += 1;
     }
 
+    // The characters this document is written with: what every value matched in it is
+    // weighed against, built once for every detection
+    // (`crate::ops::detect_entities::Characters`).
+    let characters = Characters::of(text);
+
     kept.into_iter()
         .map(|span| {
             let value = &text[span.begin..span.end];
@@ -937,16 +976,25 @@ pub fn detect_pii_spans(text: &str) -> Vec<PiiSpan> {
                 .copied()
                 .unwrap_or(1)
                 .saturating_sub(1);
-            let score = span.recognised.unwrap_or_else(|| {
-                let mut reading = reading_of(span.evidence, value, span.label_chars);
-                reading.support += EVIDENCE_PER_CORROBORATING_OCCURRENCE * repeats as f64;
-                reading.confidence()
-            });
+            // One tally, one question: the evidence this detection carries for the
+            // reading that these characters are a value of its type, whether a rule
+            // here matched it or the service's entity recogniser placed it.
+            let mut reading = match span.recognised {
+                Some(share) => Reading::over_in(
+                    &characters,
+                    value,
+                    EVIDENCE_PER_RECOGNISED_CHAR * share,
+                    0.0,
+                    READING_NOT_PII,
+                ),
+                None => reading_of(&characters, span.evidence, value, span.label_chars),
+            };
+            reading.support += EVIDENCE_PER_CORROBORATING_OCCURRENCE * repeats as f64;
             PiiSpan {
                 entity_type: span.entity_type,
                 evidence: span.evidence,
                 complete: span.complete,
-                score,
+                score: reading.confidence(),
                 begin: translate(span.begin),
                 end: translate(span.end),
             }

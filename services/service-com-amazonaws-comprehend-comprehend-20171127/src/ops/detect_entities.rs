@@ -16,8 +16,10 @@
 //! the modifier that places it and the day part that narrows it is reported with all
 //! of them, which is what a client highlighting or redacting the mention needs. Its
 //! `Score` is computed from THAT detection's own evidence ([`Evidence`]) — how much
-//! the rule that fired constrains the characters, how many of the mention's own
-//! characters it accounts for, whether the capital it is written with is evidence or
+//! the rule that fired constrains the characters, WHICH characters it accounted for
+//! and how much each of them narrows the reading in this document
+//! ([`Characters::information_in`]), how many of the mention's own characters it
+//! accounts for, whether the capital it is written with is evidence or
 //! the orthography of a sentence's first word, how the document frames the mention
 //! (the cue words beside it, the mentions it is coordinated with,
 //! [`framing_chars`]), whether the document writes the mention again, and what else
@@ -405,22 +407,28 @@ struct Evidence {
 }
 
 impl Evidence {
-    /// The confidence this span is reported with: the supported reading's share of
-    /// the whole, which is strictly inside `(0, 1)` for any span carrying evidence,
-    /// since [`READING_NOT_AN_ENTITY`] is never closed off.
+    /// The tally this span's evidence leaves, on the scale the entity question is read
+    /// on: what the rules that fired account for, against the typings of the same
+    /// characters they outranked and the one reading no evidence closes off
+    /// ([`READING_NOT_AN_ENTITY`]).
     ///
-    /// Reported on the scale a confidence is read on, which is what the weight of
-    /// that never-excluded reading sets: a mention the evidence accounts for whole
-    /// leaves a residual in the third decimal place, while one the evidence only
-    /// partly accounts for, or one two rules read two ways, keeps the weight of what
-    /// is left open and lands materially below it.
-    fn confidence(&self) -> f32 {
+    /// That never-excluded reading is what puts the tally on the scale a confidence is
+    /// read on: a mention the evidence accounts for whole leaves a residual in the
+    /// third decimal place, while one the evidence only partly accounts for, or one two
+    /// rules read two ways, keeps the weight of what is left open and lands materially
+    /// below it.
+    ///
+    /// The whole of what the recognition carries, which is what an operation asking a
+    /// DIFFERENT question about the same characters is handed: it tallies that evidence
+    /// on its own scale rather than reporting this question's answer
+    /// (`crate::ops::contains_pii_entities`). The entity question's own answer is
+    /// [`Reading::confidence`] of this tally.
+    fn reading(&self) -> Reading {
         Reading {
             support: self.support,
             competing: self.competing,
             never_excluded: READING_NOT_AN_ENTITY,
         }
-        .confidence()
     }
 }
 
@@ -452,12 +460,35 @@ pub(crate) struct Reading {
 
 impl Reading {
     /// The tally in which every character of `text` carries `support` for the reading
-    /// and leaves `competing` against it.
+    /// and leaves `competing` against it, weighed against the text ITSELF: where the
+    /// only material the reading was made from is the value, one of its characters
+    /// narrows the reading by exactly what one character of that material does, which
+    /// is [`Reading::over_in`] with the value as its own reference.
     pub fn over(text: &str, support: f64, competing: f64, never_excluded: f64) -> Self {
-        let chars = text.chars().count() as f64;
+        Self::over_in(
+            &Characters::of(text),
+            text,
+            support,
+            competing,
+            never_excluded,
+        )
+    }
+
+    /// The tally in which every character of `value` carries `support` for the reading
+    /// and leaves `competing` against it, counted in what those characters NARROW in
+    /// the document they were matched in ([`Characters::information_in`]) rather than
+    /// in how many of them there are.
+    pub fn over_in(
+        document: &Characters,
+        value: &str,
+        support: f64,
+        competing: f64,
+        never_excluded: f64,
+    ) -> Self {
+        let counted = document.information_in(value);
         Self {
-            support: chars * support,
-            competing: chars * competing,
+            support: counted * support,
+            competing: counted * competing,
             never_excluded,
         }
     }
@@ -467,6 +498,142 @@ impl Reading {
     pub fn confidence(&self) -> f32 {
         let total = self.support + self.competing + self.never_excluded;
         (self.support / total.max(f64::MIN_POSITIVE)) as f32
+    }
+
+    /// The share of this reading's own evidence that SUPPORTS it, in `[0, 1]`: what
+    /// the evidence leaves of the reading once the readings it could not close off are
+    /// taken out of it, before the reading nothing closes off is weighed in.
+    ///
+    /// It is what one question's evidence carries over to ANOTHER question about the
+    /// same characters: a span two rules read two ways supports either reading less
+    /// than a span only one rule can read, whatever the second question's own weights
+    /// are and whatever room that question leaves open — `never_excluded` is the scale
+    /// of the question being ANSWERED, so it belongs to the tally answering it and not
+    /// to the evidence carried into it.
+    pub fn supported_share(&self) -> f64 {
+        let evidence = self.support + self.competing;
+        if evidence <= 0.0 {
+            return 0.0;
+        }
+        self.support / evidence
+    }
+}
+
+/// The band a character's own information may move the count of the characters a rule
+/// accounted for into.
+///
+/// What a rule reports is still the characters it accounted for: how much ONE of them
+/// narrows the reading may raise or lower what that character contributes by at most a
+/// factor of two either way. So a mention written with the document's rarest
+/// characters is not counted as several times the mention it is, and one written with
+/// its commonest still counts as the characters it covers.
+const NARROWING_FLOOR: f64 = 0.5;
+const NARROWING_CEILING: f64 = 2.0;
+
+/// The characters ONE document is written with: what a match made IN that document is
+/// weighed against.
+///
+/// Built once per document and read once per detection, so weighing every detection of
+/// a document stays linear in the document plus a constant per detection.
+#[derive(Debug, Clone)]
+pub(crate) struct Characters {
+    /// How many times the document writes each character.
+    counts: HashMap<char, usize>,
+    /// How many characters the document holds, which the counts above are shares of.
+    total: usize,
+    /// What ONE character of this document narrows, on average: the scale the
+    /// per-character weights of this service's scorers are stated on.
+    mean: f64,
+}
+
+impl Characters {
+    /// The character distribution of `document`.
+    pub(crate) fn of(document: &str) -> Self {
+        let mut counts: HashMap<char, usize> = HashMap::new();
+        let mut total = 0usize;
+        for character in document.chars() {
+            *counts.entry(character).or_default() += 1;
+            total += 1;
+        }
+        let mut distribution = Self {
+            counts,
+            total,
+            mean: 0.0,
+        };
+        distribution.mean = if total == 0 {
+            0.0
+        } else {
+            document
+                .chars()
+                .map(|character| distribution.narrowing_of(character))
+                .sum::<f64>()
+                / total as f64
+        };
+        distribution
+    }
+
+    /// How much ONE occurrence of `character` narrows a reading of this document: its
+    /// own self-information under the document's character distribution.
+    ///
+    /// A character the document does not write at all is weighed as one it writes once,
+    /// which is the least this document says about a character it carries.
+    fn narrowing_of(&self, character: char) -> f64 {
+        let seen = self.counts.get(&character).copied().unwrap_or(1).max(1) as f64;
+        -(seen / self.total.max(1) as f64).ln()
+    }
+
+    /// The characters of `value` counted in what they NARROW in this document, rather
+    /// than in how many of them there are.
+    ///
+    /// A rule, a lexicon entry or a check digit fixes CHARACTERS — that is the whole of
+    /// what a lexical reader says about a span — and how much that narrows the reading
+    /// depends on WHICH characters it fixed: a spelling written with characters the
+    /// document writes rarely is far less likely to have been matched by coincidence
+    /// than one written with its commonest, so it says more about the span it covers.
+    /// The per-character weights the scorers of this service declare are therefore
+    /// stated per character of AVERAGE information for the document under analysis, and
+    /// a value's own characters are counted in what they actually carry: their mean
+    /// self-information under this document's distribution, over the same mean for the
+    /// document, inside [`NARROWING_FLOOR`]..=[`NARROWING_CEILING`].
+    ///
+    /// Two things that gives a reported confidence, which counting the characters alone
+    /// cannot:
+    ///
+    /// * the value is read as part of THIS text — the same characters, written among
+    ///   different material by two documents, are counted as what they narrow in each;
+    /// * two detections one rule class accounted the same NUMBER of characters of are
+    ///   still separated by their own spellings, so a confidence is not quantised onto
+    ///   the multiples of one per-character weight, where unrelated detections of equal
+    ///   length — in one document, in two, or under two operations — land on one
+    ///   identical value.
+    ///
+    /// Weighing a value against itself returns its character count exactly, which is
+    /// what [`Reading::over`] reports for a reading made from no more material than the
+    /// value.
+    pub(crate) fn information_in(&self, value: &str) -> f64 {
+        let chars = value.chars().count();
+        if chars == 0 || self.total == 0 || self.mean <= f64::EPSILON {
+            return chars as f64;
+        }
+        let narrowed = value
+            .chars()
+            .map(|character| self.narrowing_of(character))
+            .sum::<f64>()
+            / chars as f64;
+        chars as f64 * (narrowed / self.mean).clamp(NARROWING_FLOOR, NARROWING_CEILING)
+    }
+
+    /// What ONE character of `value` narrows in this document, relative to one
+    /// character of the document itself: the factor [`Characters::information_in`]
+    /// counts a value's characters with, for a caller that counts PARTS of a value
+    /// separately — the characters one rule accounted for, the capitals inside the span
+    /// — and weighs each part at its own strength.
+    pub(crate) fn narrowing_in(&self, value: &str) -> f64 {
+        let chars = value.chars().count();
+        if chars == 0 {
+            return 1.0;
+        }
+        self.information_in(value) / chars as f64
     }
 }
 
@@ -1450,7 +1617,7 @@ fn window_end(text: &str, end: usize, width: usize) -> usize {
 }
 
 /// Every entity a lexical pattern rule finds.
-fn pattern_entities(text: &str) -> Vec<Recognised> {
+fn pattern_entities(text: &str, characters: &Characters) -> Vec<Recognised> {
     let mut found = Vec::new();
     for rule in pattern_rules() {
         for captures in rule.re.captures_iter(text) {
@@ -1511,25 +1678,28 @@ fn pattern_entities(text: &str) -> Vec<Recognised> {
             } else {
                 (start, end)
             };
-            let form_chars = text[start..end]
+            // The characters the form fixed, counted in what they narrow in this
+            // document rather than in how many of them there are: whitespace is not one
+            // of them, since no form fixes the space between its parts.
+            let form: String = text[start..end]
                 .chars()
                 .filter(|character| !character.is_whitespace())
-                .count()
-                .max(1);
+                .collect();
+            let form_chars = characters.information_in(&form).max(1.0);
             found.push(Recognised {
                 start,
                 end,
                 entity_type: rule.entity_type,
-                // A closed form's evidence is the span's own characters: how many of
-                // the mention's characters it accounts for, each weighed by how
-                // tightly the form fixes one (the rule's specificity level). The
+                // A closed form's evidence is the span's own characters: how much of
+                // the mention's own material it accounts for, each character weighed by
+                // how tightly the form fixes one (the rule's specificity level). The
                 // completion above is rule-driven too — a deictic modifier and a day
                 // part are closed lists — so every character of the reported mention
                 // is named.
                 evidence: Evidence {
                     support: evidence_per_form_char_level()
                         * f64::from(rule.priority)
-                        * form_chars as f64,
+                        * form_chars,
                     competing: 0.0,
                 },
                 priority: rule.priority,
@@ -1540,7 +1710,7 @@ fn pattern_entities(text: &str) -> Vec<Recognised> {
 }
 
 /// Every entity a capitalized phrase in running text yields.
-fn phrase_entities(text: &str) -> Vec<Recognised> {
+fn phrase_entities(text: &str, characters: &Characters) -> Vec<Recognised> {
     let tokens = tokenize(text);
     // Where this service's part-of-speech tagger reads a proper noun. A capital is
     // evidence of a name everywhere EXCEPT at the start of a sentence, where
@@ -1616,7 +1786,7 @@ fn phrase_entities(text: &str) -> Vec<Recognised> {
             break;
         }
         for part in divide_phrase(&tokens, index..end) {
-            if let Some(entity) = classify_phrase(text, &tokens, part) {
+            if let Some(entity) = classify_phrase(text, characters, &tokens, part) {
                 found.push(entity);
             }
         }
@@ -1955,7 +2125,14 @@ fn organization_bearing_position(text: &str, tokens: &[Token], phrase: Range<usi
 
 /// Type one capitalized phrase from the evidence around and inside it, in order of
 /// the evidence's precision. A phrase no rule places is reported as `OTHER` — unless
-fn classify_phrase(text: &str, tokens: &[Token], phrase: Range<usize>) -> Option<Recognised> {
+/// it is a lone word opening a sentence, where the capital is orthography rather than
+/// evidence of a name, and then nothing is reported.
+fn classify_phrase(
+    text: &str,
+    characters: &Characters,
+    tokens: &[Token],
+    phrase: Range<usize>,
+) -> Option<Recognised> {
     // The phrase as the document writes it, before an honorific or an article in
     // front of the name is trimmed off.
     let written_start = tokens[phrase.start].start;
@@ -1977,9 +2154,10 @@ fn classify_phrase(text: &str, tokens: &[Token], phrase: Range<usize>) -> Option
                 // it is unaccounted for; the orthography of the name corroborates it,
                 // except where the sentence boundary is what explains the capital.
                 evidence: Evidence {
-                    support: EVIDENCE_PER_LEXICON_CHAR * written_chars as f64
+                    support: (EVIDENCE_PER_LEXICON_CHAR * written_chars as f64
                         + EVIDENCE_PER_CAPITALIZED_CHAR
-                            * evidential_capitalized_chars(text, tokens, phrase.clone()) as f64,
+                            * evidential_capitalized_chars(text, tokens, phrase.clone()) as f64)
+                        * characters.narrowing_in(&text[written_start..written_end]),
                     competing: 0.0,
                 },
                 priority: 1,
@@ -2032,6 +2210,11 @@ fn classify_phrase(text: &str, tokens: &[Token], phrase: Range<usize>) -> Option
     let span_chars: usize = chars_of.iter().sum();
     let head_chars = chars_of.first().copied().unwrap_or_default();
     let capitalized = evidential_capitalized_chars(text, tokens, phrase.clone());
+    // What one character of the span narrows in this document, which is what every
+    // character count below is weighed in: a rule accounts for CHARACTERS, and how much
+    // that narrows the reading depends on which ones it accounted for
+    // ([`Characters::narrowing_in`]).
+    let narrowing = characters.narrowing_in(&text[start..end]);
     // One typed reading of the span, weighed from the evidence that typed it: the
     // rule's own strength over the characters it names, corroborated by the span's
     // orthography, against the reading in which the characters that evidence does NOT
@@ -2042,9 +2225,12 @@ fn classify_phrase(text: &str, tokens: &[Token], phrase: Range<usize>) -> Option
             end,
             entity_type,
             evidence: Evidence {
-                support: strength_per_char * named_chars as f64
-                    + EVIDENCE_PER_CAPITALIZED_CHAR * capitalized as f64,
-                competing: READING_UNNAMED_CHAR * span_chars.saturating_sub(named_chars) as f64,
+                support: (strength_per_char * named_chars as f64
+                    + EVIDENCE_PER_CAPITALIZED_CHAR * capitalized as f64)
+                    * narrowing,
+                competing: READING_UNNAMED_CHAR
+                    * span_chars.saturating_sub(named_chars) as f64
+                    * narrowing,
             },
             priority: 1,
         })
@@ -2118,7 +2304,7 @@ fn classify_phrase(text: &str, tokens: &[Token], phrase: Range<usize>) -> Option
             end,
             entity_type: TYPE_OTHER,
             evidence: Evidence {
-                support: EVIDENCE_PER_CAPITALIZED_CHAR * capitalized as f64,
+                support: EVIDENCE_PER_CAPITALIZED_CHAR * capitalized as f64 * narrowing,
                 competing: READING_UNTYPED_NAME,
             },
             priority: 1,
@@ -2394,7 +2580,7 @@ fn weigh_document_framing(text: &str, found: &mut [Recognised]) {
 /// Every entity the recogniser finds in `text`, as the modelled `Entity` list:
 /// ordered by position, each carrying the characters it covers, the modelled type,
 /// the zero-based CHARACTER offsets of that stretch and the confidence its own
-/// evidence leaves that reading ([`Evidence::confidence`]) — a per-detection value,
+/// evidence leaves that reading ([`Evidence::reading`]) — a per-detection value,
 /// not a constant of the rule class that typed it.
 ///
 /// The offsets are consistent with the text by construction: `BeginOffset` is the
@@ -2423,17 +2609,26 @@ pub fn detect_entities(text: &str) -> Vec<Entity> {
 /// `EntityType` it is typed as, and the confidence its own evidence earns it.
 pub(crate) type Recognition = (Range<usize>, &'static str, f32);
 
-/// Every entity the recogniser places in `text`, each as a [`Recognition`], in
-/// document order.
+/// One span the recogniser typed, with the whole READING its evidence left rather
+/// than only the confidence that reading is reported at: the tally an operation asking
+/// another question about the same characters needs ([`Reading::supported_share`]).
+pub(crate) type RecognisedReading = (Range<usize>, &'static str, Reading);
+
+/// Every entity the recogniser places in `text`, each with the reading its own
+/// evidence left, in document order.
 ///
-/// The one recognition pass of this service: [`detect_entities`] is this list with the
-/// spans translated to the character offsets the modelled members carry,
-/// `DetectTargetedSentiment` types and scores its mentions from it, and the PII family
-/// reads [`pii_bearing_spans`] off it, so no two operations can disagree about what a
-/// document names or about how well evidenced each name is.
-pub(crate) fn recognised_spans(text: &str) -> Vec<Recognition> {
-    let mut found = pattern_entities(text);
-    found.extend(phrase_entities(text));
+/// The one recognition pass of this service. [`recognised_spans`] is this list with
+/// each reading reported as the confidence the entity question is answered at,
+/// [`detect_entities`] translates those spans to the character offsets the modelled
+/// members carry, `DetectTargetedSentiment` types and scores its mentions from it, and
+/// the PII family reads [`pii_bearing_spans`] off it — so no two operations can
+/// disagree about what a document names or about how well evidenced each name is.
+pub(crate) fn recognised_readings(text: &str) -> Vec<RecognisedReading> {
+    // The characters this document is written with: what every match made in it is
+    // weighed against, built once for the whole pass.
+    let characters = Characters::of(text);
+    let mut found = pattern_entities(text, &characters);
+    found.extend(phrase_entities(text, &characters));
     let mut recognised = resolve_overlaps(found);
     align_repeated_readings(text, &mut recognised);
     weigh_document_framing(text, &mut recognised);
@@ -2444,9 +2639,19 @@ pub(crate) fn recognised_spans(text: &str) -> Vec<Recognition> {
             (
                 entity.start..entity.end,
                 entity.entity_type,
-                entity.evidence.confidence(),
+                entity.evidence.reading(),
             )
         })
+        .collect()
+}
+
+/// Every entity the recogniser places in `text`, each as a [`Recognition`], in
+/// document order: [`recognised_readings`] with every reading reported as the
+/// confidence the ENTITY question is answered at.
+pub(crate) fn recognised_spans(text: &str) -> Vec<Recognition> {
+    recognised_readings(text)
+        .into_iter()
+        .map(|(span, entity_type, reading)| (span, entity_type, reading.confidence()))
         .collect()
 }
 
@@ -2480,9 +2685,9 @@ pub(crate) enum PiiExtent {
 }
 
 /// Every mention of a kind the PII family reports, as its BYTE span, the modelled
-/// `PiiEntityType` that kind is reported under, the confidence the recogniser's own
-/// evidence leaves the reading, and whether those characters are a whole value of that
-/// type or only a component of one.
+/// `PiiEntityType` that kind is reported under, the READING the recogniser's own
+/// evidence left it, and whether those characters are a whole value of that type or
+/// only a component of one.
 ///
 /// The ONE recogniser of the things a document NAMES, read by the PII family: a
 /// personal name and a place name carry no closed form, so what places one is the
@@ -2492,7 +2697,13 @@ pub(crate) enum PiiExtent {
 /// `PERSON` or a `LOCATION` on. A document's names cannot depend on which operation
 /// asks for them, so `ContainsPiiEntities` and `DetectPiiEntities` place these
 /// entities from this list rather than from a second, narrower recogniser of their
-/// own, and report each with the confidence the recognition carries.
+/// own.
+///
+/// What crosses over is the EVIDENCE, not the answer: the PII family asks a different
+/// question of the same characters — whether they are a value of a `PiiEntityType`,
+/// not which `EntityType` they name — so it tallies this reading on its own scale
+/// (`crate::ops::contains_pii_entities`) instead of reporting the confidence the
+/// entity question is answered at. Two questions about one span have two answers.
 ///
 /// The two kinds, why each is PII, and which of them is a whole value of its type:
 /// * a `PERSON` is the modelled `NAME`, "an individual's name", and a name the
@@ -2510,16 +2721,16 @@ pub(crate) enum PiiExtent {
 /// members carry.
 pub(crate) fn pii_bearing_spans(
     text: &str,
-) -> Vec<(Range<usize>, &'static str, f32, PiiExtent)> {
-    recognised_spans(text)
+) -> Vec<(Range<usize>, &'static str, Reading, PiiExtent)> {
+    recognised_readings(text)
         .into_iter()
-        .filter_map(|(span, entity_type, confidence)| {
+        .filter_map(|(span, entity_type, reading)| {
             let (pii_type, extent) = match entity_type {
                 TYPE_PERSON => ("NAME", PiiExtent::WholeValue),
                 TYPE_LOCATION => ("ADDRESS", PiiExtent::Component),
                 _ => return None,
             };
-            Some((span, pii_type, confidence, extent))
+            Some((span, pii_type, reading, extent))
         })
         .collect()
 }

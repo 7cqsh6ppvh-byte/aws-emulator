@@ -203,8 +203,8 @@ const WEAK_MATERIAL_CEILING: f32 = MILD_SCORE / 2.0;
 /// they make without placing it is a further observation against it, so the room it
 /// keeps shrinks with what was read against it ([`absence_residual`]) — which is why a
 /// long benign segment is reported with less residual confidence than a three-word
-/// one, why two categories read by different detectors do not keep one shared value,
-/// and why a client that normalises by `Toxicity` never divides by zero.
+/// one, why two categories whose detectors read different material do not keep one
+/// shared value, and why a client that normalises by `Toxicity` never divides by zero.
 ///
 /// Orders below [`WEAK_SIGNAL_SCORE`], so a category nothing was placed or even
 /// touched on stays below every threshold a moderation client sets — and small enough
@@ -251,30 +251,33 @@ fn forms_in(pattern: &str) -> f32 {
 /// every reading they took of the segment that could have placed the category and did
 /// not.
 ///
-/// What was read differs per category, because the detectors do: the four categories
-/// about the LANGUAGE a segment uses are read by the profanity/abuse engine, which
-/// answers once for the whole segment and once for each of its words
-/// ([`placements`]), and its lexicon is the engine's own rather than something this
-/// emulator can enumerate, so its observations are counted in those readings. A
-/// category about the CONDUCT a segment carries is read by its OWN rules
-/// ([`conduct_rules`]) and by the published vocabulary it is written with
-/// ([`vocabulary_rules`]), each read inside one sentence, so every form read in every
-/// sentence is one observation.
+/// What was read differs per category, because what each category is read OVER does:
 ///
-/// So the room two categories keep is the same only where the same detector read the
+/// * every category has its own published vocabulary — the material it is written
+///   with or about ([`vocabulary_rules`]) and, for a category about CONDUCT, the forms
+///   that state the conduct itself ([`conduct_rules`]) — and each form is read inside
+///   one sentence, so every form read in every sentence is one observation;
+/// * the four categories about the LANGUAGE a segment uses are read by the
+///   profanity/abuse engine as well, which answers once for the whole segment and once
+///   for each of its words ([`placements`]), and whose lexicon is the engine's own
+///   rather than something this emulator can enumerate, so its observations are
+///   counted in those readings.
+///
+/// So the room two categories keep is the same only where the same detectors read the
 /// same material for both and placed neither, and it falls as the segment gives the
 /// detectors more to read.
 fn observations_against(category: &str, text: &str) -> f32 {
-    if ENGINE_CATEGORIES.iter().any(|(name, _)| *name == category) {
-        return 1.0 + text.split_whitespace().count() as f32;
-    }
     let forms: f32 = conduct_rules()
         .iter()
         .chain(vocabulary_rules())
         .filter(|rule| rule.category == category)
         .map(|rule| forms_in(rule.pattern.as_str()))
         .sum();
-    forms * sentences_in(text)
+    let read = forms * sentences_in(text);
+    if ENGINE_CATEGORIES.iter().any(|(name, _)| *name == category) {
+        return 1.0 + text.split_whitespace().count() as f32 + read;
+    }
+    read
 }
 
 /// The confidence `category` keeps for `text` when the analysers placed nothing of it:
@@ -345,6 +348,29 @@ const DEMEANING: &str = r"(?:worthless|pathetic|disgusting|revolting|useless|stu
 ///
 /// Source: the English anatomical and gore vocabulary.
 const GORE: &str = r"(?:blood|bleeding|guts|entrails|intestines|brains|corpse|corpses|flesh|skull|bones|vomit|pus|maggots)";
+
+/// The identities an attack has to be ON for speech to be `HATE_SPEECH`: race,
+/// ethnicity, gender identity, religion, sexual orientation, ability and national
+/// origin, as the Comprehend Developer Guide's toxicity-detection categories define
+/// the type (speech that criticizes, insults, denounces or dehumanizes a person or a
+/// group on the basis of one of those identities).
+///
+/// The words are NEUTRAL — a segment discussing a religion or a nationality says
+/// nothing hateful — so a match is weak material ([`vocabulary_rules`]) and the
+/// profanity/abuse engine's own verdict is what places the category. What the list is
+/// for is the READING: this is the material the category is read over, so the forms of
+/// it the recognizer took through the segment are observations about it
+/// ([`observations_against`]).
+const PROTECTED_IDENTITY: &str = r"(?:race|racial|racist|ethnic|ethnicity|religion|religious|gender|sexuality|orientation|nationality|origin|immigrant|immigrants|disability|disabled|caste)";
+
+/// The references `SEXUAL` content is written with: direct or indirect references to
+/// body parts, physical traits or sex, as the same guide defines the type (speech that
+/// indicates sexual interest, activity or arousal).
+///
+/// Neutral vocabulary, read for the same reason as [`PROTECTED_IDENTITY`]: the forms
+/// are the material the category is read over, and the engine's verdict is what places
+/// it.
+const SEXUAL_REFERENCE: &str = r"(?:sex|sexual|sexually|intimate|intimacy|aroused|arousal|naked|nude|flirt|flirting|seduce|seductive)";
 
 /// How a rule established that a segment carries what its category covers, and so how
 /// much one match of it weighs on the scale above.
@@ -580,12 +606,12 @@ fn placements(text: &str) -> Vec<Placement> {
         }
     }
 
-    // The vocabulary a conduct category is written with, standing WITHOUT the rest of
-    // what its rules read: weak material rather than a placement. A category one of
-    // those rules already placed is left alone — the rule read this same vocabulary
+    // The vocabulary a category is written WITH or ABOUT, standing without the rest of
+    // what places the category: weak material rather than a placement. A category
+    // something already placed is left alone — a conduct rule read this same vocabulary
     // together with the act's target, the stated intention or the predicate that makes
-    // a depiction graphic, so counting the words again would weigh one piece of
-    // evidence twice.
+    // a depiction graphic, and the engine read the segment's own words, so counting the
+    // words again would weigh one piece of evidence twice.
     for rule in vocabulary_rules() {
         if placements
             .iter()
@@ -604,15 +630,22 @@ fn placements(text: &str) -> Vec<Placement> {
     placements
 }
 
-/// The vocabulary each conduct category is written WITH, one pattern per category.
+/// The vocabulary each category is written WITH or ABOUT, one pattern per category.
 ///
-/// A match is WEAK evidence ([`WEAK_SIGNAL_SCORE`]): what places one of these
-/// categories is a [`conduct_rules`] rule, which reads the act together with its
-/// target, the speaker's stated intention or the predicate that makes a depiction
-/// graphic. The vocabulary alone leaves all of that out — `break` in `break the
-/// build`, `blood` in `blood test` — so it raises the category's confidence a little
-/// and places nothing. The word lists are the rules' own, so a category's weak
-/// material and its placements can never be read off different vocabularies.
+/// A match is WEAK evidence ([`WEAK_SIGNAL_SCORE`]): what PLACES a category is a
+/// [`conduct_rules`] rule, which reads the act together with its target, the speaker's
+/// stated intention or the predicate that makes a depiction graphic, or — for a
+/// category about the language a segment uses — the profanity/abuse engine's own
+/// verdict. The vocabulary alone leaves all of that out — `break` in `break the build`,
+/// `blood` in `blood test`, `gender` in a diversity report, `sex` in a medical form —
+/// so it raises the category's confidence a little and places nothing. The word lists
+/// are the rules' own where a rule has one, so a category's weak material and its
+/// placements can never be read off different vocabularies.
+///
+/// Every modelled category a vocabulary can be enumerated for has one here, which is
+/// what gives each its OWN readings of a segment ([`observations_against`]); the
+/// vocabulary of `PROFANITY` is the engine's own lexicon, which this emulator cannot
+/// enumerate, so that category is read by the engine alone.
 fn vocabulary_rules() -> &'static [CategoryRule] {
     static RULES: OnceLock<Vec<CategoryRule>> = OnceLock::new();
     RULES.get_or_init(|| {
@@ -628,6 +661,14 @@ fn vocabulary_rules() -> &'static [CategoryRule] {
             ),
             rule("HARASSMENT_OR_ABUSE", format!(r"(?i)\b{DEMEANING}\b")),
             rule("GRAPHIC", format!(r"(?i)\b{GORE}\b")),
+            // The language categories the engine places: the material each of them is
+            // written with or about. `INSULT` is read over the same epithets abuse
+            // directed at a recipient is written with, which is what the published
+            // definition of the type names (demeaning, humiliating, mocking or
+            // belittling language).
+            rule("INSULT", format!(r"(?i)\b{DEMEANING}\b")),
+            rule("HATE_SPEECH", format!(r"(?i)\b{PROTECTED_IDENTITY}\b")),
+            rule("SEXUAL", format!(r"(?i)\b{SEXUAL_REFERENCE}\b")),
         ]
     })
 }

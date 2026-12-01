@@ -15,9 +15,13 @@
 //! verifies it, and it reads the kinds with no closed form of their own — a personal
 //! name, the place name an address is written with — from the service's own recogniser
 //! of what a document names. Each span's `Score` is the confidence THAT detection's
-//! evidence leaves: what the rule verified, how many of the value's characters it
-//! accounts for, the label the document writes beside it and how often the document
-//! writes the value — never a constant of the rule class. This operation PROJECTS the
+//! evidence leaves ON THIS QUESTION: what the rule verified, which of the value's
+//! characters it accounts for and how much each of them narrows the reading in the
+//! submitted document, the label the document writes beside it and how often the
+//! document writes the value — never a constant of the rule class, and never the
+//! confidence another operation reports for the same characters, since whether a span
+//! is a value of a `PiiEntityType` and which `EntityType` it names are two questions
+//! with two answers. This operation PROJECTS the
 //! spans into `PiiEntity` values and `ContainsPiiEntities` projects the same spans
 //! into the distinct set of types, so the two operations cannot disagree about what a
 //! document carries. Nothing is matched out of the request's shape and no entity is
