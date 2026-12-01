@@ -58,7 +58,9 @@
 //!   under the members its `PipeTargetEventBridgeEventBusParameters` configure
 //!   ([`event_bus`]); an Amazon Kinesis data stream takes up to five hundred records per
 //!   `PutRecords`, each under the partition key its `PipeTargetKinesisStreamParameters`
-//!   configures ([`kinesis_target`]). A target
+//!   configures ([`kinesis_target`]); and an Amazon SNS topic's `Publish` takes one `Message`
+//!   per call, so that batch becomes N publications the topic carries to its own
+//!   subscriptions ([`sns_target`]). A target
 //!   parameter's value is used as configured unless it is a JSON path into the event
 //!   (`$.…`), which is resolved against each event delivered, so the value can be the
 //!   record's own.
@@ -136,8 +138,8 @@
 //!
 //! Every call this module makes goes to the emulator it is running inside, over the
 //! in-process callback ([`smithy_server_runtime::EmbeddedEmulator`]): the pipe reaches
-//! the sqs, dynamodbstreams, kinesis, lambda and states surfaces of this same emulator, and
-//! the cloudwatchlogs surface its own execution log is written to
+//! the sqs, sns, dynamodbstreams, kinesis, lambda and states surfaces of this same emulator,
+//! and the cloudwatchlogs surface its own execution log is written to
 //! ([`execution_log`]), and nothing else.
 //!
 //! Every one of those calls is made AS THE PIPE'S EXECUTION ROLE, so each stage asks
@@ -180,6 +182,7 @@ mod execution_log;
 mod input_template;
 mod kinesis_source;
 mod kinesis_target;
+mod sns_target;
 mod state_machine;
 mod supervisor;
 
@@ -277,12 +280,13 @@ const MAX_FILTER_STEPS_PER_BATCH: u64 =
 const SQS_EVENT_SOURCE: &str = "aws:sqs";
 
 /// The ARN service namespaces the stages below address: an SQS queue, a DynamoDB table's
-/// stream, a Kinesis data stream, an EventBridge event bus, a Lambda function and a Step
-/// Functions state machine (`states`, the namespace Step Functions signs and publishes its
-/// endpoint under).
+/// stream, a Kinesis data stream, an Amazon SNS topic, an EventBridge event bus, a Lambda
+/// function and a Step Functions state machine (`states`, the namespace Step Functions signs
+/// and publishes its endpoint under).
 const SQS_NAMESPACE: &str = "sqs";
 const DYNAMODB_NAMESPACE: &str = "dynamodb";
 const KINESIS_NAMESPACE: &str = "kinesis";
+const SNS_NAMESPACE: &str = "sns";
 const EVENTS_NAMESPACE: &str = "events";
 const LAMBDA_NAMESPACE: &str = "lambda";
 const STATES_NAMESPACE: &str = "states";
@@ -3329,6 +3333,15 @@ async fn deliver_batch(
             }
             Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
         }
+        Target::Topic(topic) => {
+            // `Publish` takes ONE message per call and `PipeTargetParameters` carries no SNS
+            // parameters shape at all, so a topic target receives one publication per event
+            // and never one message holding the array ([`sns_target::publish`]). What the
+            // topic then does with each message is its subscriptions', so the call says
+            // nothing about the records of the batch.
+            sns_target::publish(callback, clients, topic, payloads).await?;
+            Ok(::service_common::batch_item_failures::BatchReport::WholeBatchProcessed)
+        }
         Target::EventBus(bus) => {
             // `PutEvents` answers one result per ENTRY — the event it published, not the
             // source record it was derived from — so it reports nothing about the records of
@@ -3724,6 +3737,8 @@ enum Target {
         message_group_id: Option<String>,
         message_deduplication_id: Option<String>,
     },
+    /// An Amazon SNS topic: one `Publish` per event ([`sns_target`]).
+    Topic(sns_target::Topic),
     /// An EventBridge event bus: the events are PUT on it, up to ten per call
     /// ([`event_bus`]).
     EventBus(event_bus::Bus),
@@ -3752,6 +3767,7 @@ impl Target {
     fn delivery_action(&self) -> &'static str {
         match self {
             Self::Queue { .. } => SEND_MESSAGE_ACTION,
+            Self::Topic(_) => sns_target::PUBLISH_ACTION,
             Self::EventBus(_) => event_bus::PUT_EVENTS_ACTION,
             Self::Function { .. } => INVOKE_FUNCTION_ACTION,
             Self::StateMachine(machine) => machine.delivery_action(),
@@ -4025,6 +4041,11 @@ fn resolve_target(
                     .filter(|token| !token.is_empty()),
             })
         }
+        (SNS_NAMESPACE, _) => Ok(Target::Topic(sns_target::resolve(
+            arn,
+            parsed.region,
+            parsed.resource,
+        )?)),
         (EVENTS_NAMESPACE, event_bus::EVENT_BUS_RESOURCE) => Ok(Target::EventBus(
             event_bus::resolve(
                 arn,
@@ -4057,9 +4078,9 @@ fn resolve_target(
             )?,
         )),
         (vendor, _) => Err(format!(
-            "its Target names a {vendor} resource, and only an Amazon SQS queue, an \
-             EventBridge event bus, a Kinesis data stream, a Lambda function or a Step \
-             Functions state machine target is delivered to by this emulator"
+            "its Target names a {vendor} resource, and only an Amazon SQS queue, an Amazon SNS \
+             topic, an EventBridge event bus, a Kinesis data stream, a Lambda function or a \
+             Step Functions state machine target is delivered to by this emulator"
         )),
     }
 }

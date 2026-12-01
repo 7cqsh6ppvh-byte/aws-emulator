@@ -403,10 +403,11 @@ async fn re_installed_filter_criteria_decide_every_record_polled_after_them() {
 }
 
 /// The target kinds this one asserts over: a resource no stage of this emulator's data
-/// plane delivers to, and the Amazon SQS queue an update puts in its place. An SNS topic is
-/// a `Target` the model admits (`Target` is an `Arn`) and this data plane serves no stage
-/// for, so a pipe carrying one polls nothing while it does.
-const UNSERVED_TARGET: &str = "arn:aws:sns:us-west-2:000000000000:re-install-unserved";
+/// plane delivers to, and the Amazon SQS queue an update puts in its place. A CloudWatch
+/// Logs log group is a `Target` the model admits (`Target` is an `Arn`, and
+/// `PipeTargetParameters` carries `CloudWatchLogsParameters` for it) and this data plane
+/// serves no stage for, so a pipe carrying one polls nothing while it does.
+const UNSERVED_TARGET: &str = "arn:aws:logs:us-west-2:000000000000:log-group:re-install-unserved";
 
 /// RULE: what a RUNNING pipe does is read from its record, so an `UpdatePipe` that leaves it
 /// a configuration this data plane serves has it polling under that configuration — the

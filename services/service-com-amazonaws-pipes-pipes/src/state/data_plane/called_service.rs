@@ -58,6 +58,12 @@ pub(super) const SQS: Called = Called {
     sdk: "Sqs",
 };
 
+/// Amazon SNS: `awsService.sdkId` `SNS`, `arnNamespace` `sns`.
+pub(super) const SNS: Called = Called {
+    namespace: super::SNS_NAMESPACE,
+    sdk: "Sns",
+};
+
 /// EventBridge: `awsService.sdkId` `EventBridge`, `arnNamespace` `events`.
 pub(super) const EVENTS: Called = Called {
     namespace: super::EVENTS_NAMESPACE,
@@ -221,7 +227,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{Called, Refusal, EVENTS, KINESIS, LAMBDA, SQS, STATES};
+    use super::{Called, Refusal, EVENTS, KINESIS, LAMBDA, SNS, SQS, STATES};
 
     /// A refusal of `status` answered by `called`.
     fn refusal(called: Called, status: u16) -> Refusal {
@@ -243,10 +249,11 @@ mod tests {
     #[test]
     fn a_refusal_is_attributed_to_the_service_that_answered_it() {
         // (case, the called service, its namespace, its name in a sentence, the SDK's name)
-        let rows: [(&str, Called, &str, &str, &str); 5] = [
+        let rows: [(&str, Called, &str, &str, &str); 6] = [
             ("step functions", STATES, "states", "States", "Sfn"),
             ("lambda", LAMBDA, "lambda", "Lambda", "Lambda"),
             ("amazon sqs", SQS, "sqs", "Sqs", "Sqs"),
+            ("amazon sns", SNS, "sns", "Sns", "Sns"),
             ("eventbridge", EVENTS, "events", "Events", "EventBridge"),
             ("kinesis", KINESIS, "kinesis", "Kinesis", "Kinesis"),
         ];

@@ -27,10 +27,10 @@ use std::time::SystemTime;
 use ::serde_json::{json, Value};
 
 use super::{Clients, FailedAttempt, LiveRecord, RunningPipe, SEND_MESSAGE_ACTION};
-
 /// The IAM action a dead letter written to an Amazon SNS topic is authorized under: the
-/// action name of the SNS API call that takes it.
-pub(super) const PUBLISH_ACTION: &str = "sns:Publish";
+/// action name of the SNS API call that takes it, which is the one call this tree publishes
+/// a message by ([`super::sns_target`]).
+use super::sns_target::PUBLISH_ACTION;
 
 /// The version the message's own envelope reports: the layout below, which is the one every
 /// dead letter this emulator writes carries.
