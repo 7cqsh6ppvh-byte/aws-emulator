@@ -30,17 +30,13 @@ use service_com_amazonaws_mq_mq::state::FIRST_CONFIGURATION_REVISION;
 
 use crate::broker_lifecycle::{string_at, Mq};
 use crate::configuration_name::configuration_body;
+use crate::configuration_not_found_wording::expected_message;
 use crate::configuration_wire_form::{base64_data, IDS_NAMING_NOTHING};
 
 /// Amazon MQ's sentence for a write that cannot be turned into a new revision of the
 /// configuration the id names. The id is the only part that varies.
 fn conflict_message(configuration_id: &str) -> String {
     format!("Concurrent update to Configuration [{configuration_id}]. Retry to create a new revision.")
-}
-
-/// Amazon MQ's sentence for a `ConfigurationId` that resolves to no configuration.
-fn not_found_message(configuration_id: &str) -> String {
-    format!("Configuration ID [{configuration_id}] can't be found. Make sure it exists.")
 }
 
 /// A document of the form the engine's `Data` member documents: "the base64-encoded XML
@@ -188,7 +184,7 @@ async fn a_write_against_a_deleted_configuration_id_is_a_conflict() {
         }
         assert_eq!(
             string_at(&mq.describe_configuration(&id).await.2, "/message"),
-            not_found_message(&id),
+            expected_message("DescribeConfiguration", &id),
             "case {case:?}: the read path keeps Amazon MQ's not-found sentence"
         );
 
@@ -234,8 +230,9 @@ async fn a_write_against_an_id_this_service_never_issued_is_not_found() {
         );
         assert_eq!(
             string_at(&answer, "/message"),
-            not_found_message(id),
-            "case {case:?}: expected Amazon MQ's not-found sentence, got {answer:?}"
+            expected_message("UpdateConfiguration", id),
+            "case {case:?}: expected Amazon MQ's not-found sentence for the write path, got \
+             {answer:?}"
         );
     }
 

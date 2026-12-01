@@ -1185,11 +1185,28 @@ pub const USER_API_ACTIVEMQ_ONLY_MESSAGE: &str = "The users API only applies to 
 pub const CONFIGURATION_ID_ATTRIBUTE: &str = "configuration-id";
 
 /// The sentence Amazon MQ answers a `ConfigurationId` that resolves to no
-/// configuration with, on every operation that resolves one — the requested id
-/// is interpolated, so the answer names which configuration was not found.
+/// configuration with, on the operations that READ one (and on the broker
+/// operations that resolve the configuration a broker is to run) — the requested
+/// id is interpolated, so the answer names which configuration was not found.
 /// Shared for the same reason [`broker_not_found_message`] is.
+///
+/// The wording belongs to the operation that answers it, not to the resource:
+/// `UpdateConfiguration` states the same failure in its own words
+/// ([`configuration_to_update_not_found_message`]), so it does not share this one.
 pub fn configuration_not_found_message(configuration_id: &str) -> String {
     format!("Configuration ID [{configuration_id}] can't be found. Make sure it exists.")
+}
+
+/// The sentence Amazon MQ answers `UpdateConfiguration` with when the
+/// `ConfigurationId` it was asked to revise resolves to no configuration.
+///
+/// Amazon MQ words this refusal differently from the read paths'
+/// ([`configuration_not_found_message`]): the fixed text below, with the id the
+/// request carried as its only variable part.
+pub fn configuration_to_update_not_found_message(configuration_id: &str) -> String {
+    format!(
+        "Configuration ID [{configuration_id}] could not be found. Check the ID and try again."
+    )
 }
 
 /// The sentence Amazon MQ answers a write that would make a new revision of a

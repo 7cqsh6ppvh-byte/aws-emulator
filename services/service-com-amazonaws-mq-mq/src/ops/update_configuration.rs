@@ -220,7 +220,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateConfigurationErrorModeled::NotFoundException(
                 NotFoundException {
                     error_attribute: Some(state::CONFIGURATION_ID_ATTRIBUTE.to_string()),
-                    message: Some(state::configuration_not_found_message(
+                    // The sentence belongs to THIS operation: Amazon MQ words the
+                    // write path's unknown-id refusal differently from the read
+                    // paths' (`state::configuration_not_found_message`), so the
+                    // update emits its own template with the id the request sent.
+                    message: Some(state::configuration_to_update_not_found_message(
                         &input.configuration_id,
                     )),
                     resource_share_errors: None,

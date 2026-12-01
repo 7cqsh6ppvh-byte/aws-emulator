@@ -20,7 +20,9 @@
 //! 5. A `ConfigurationId` that names no configuration is refused: a READ of one —
 //!    never minted, or deleted — with the modelled `NotFoundException`, whose sentence
 //!    names the requested id and whose `errorAttribute` names the input member at
-//!    fault. (The write path tells the two apart: see `configuration_deleted_id`.)
+//!    fault, in the wording of the OPERATION that answers it (see
+//!    `configuration_not_found_wording`). (The write path tells a never-minted id from a
+//!    deleted one: see `configuration_deleted_id`.)
 //! 6. `EngineVersion` defaults to the latest version Amazon MQ offers for the engine.
 //!
 //! The value catalogs the tables span are the model's own enumerations
@@ -919,8 +921,9 @@ pub(crate) const IDS_NAMING_NOTHING: &[&str] = &[
 ];
 
 /// RULE 5: every operation that resolves a `ConfigurationId` refuses one that names
-/// nothing with the modelled `NotFoundException` — the sentence naming the requested id
-/// and `errorAttribute` naming the member — whatever form the id takes.
+/// nothing with the modelled `NotFoundException` — the sentence naming the requested id,
+/// in that operation's own wording, and `errorAttribute` naming the member — whatever
+/// form the id takes.
 #[tokio::test]
 async fn a_configuration_id_that_names_nothing_is_refused_naming_it() {
     let mq = Mq::new("us-east-1");
@@ -955,8 +958,9 @@ async fn a_configuration_id_that_names_nothing_is_refused_naming_it() {
             );
             assert_eq!(
                 string_at(&body, "/message"),
-                format!("Configuration ID [{id}] can't be found. Make sure it exists."),
-                "case {case:?}: the sentence must name the requested id, got {body:?}"
+                crate::configuration_not_found_wording::expected_message(operation, id),
+                "case {case:?}: the sentence must name the requested id in this \
+                 operation's own wording, got {body:?}"
             );
             assert_eq!(
                 body.pointer("/errorAttribute").and_then(Value::as_str),
