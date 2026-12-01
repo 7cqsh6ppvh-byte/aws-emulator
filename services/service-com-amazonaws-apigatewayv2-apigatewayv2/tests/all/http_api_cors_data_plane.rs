@@ -8,7 +8,10 @@
 //! `$default` route):
 //!
 //! > An api that carries a `CorsConfiguration` at all OWNS the `Access-Control-*` headers of
-//! > every answer it gives, whatever produced that answer: an `Origin` the configuration's
+//! > the answers a ROUTE of it earned and of the preflight the gateway answers itself,
+//! > whatever produced that answer (which answers those are is
+//! > `cors_decoration_follows_the_matched_route`'s subject, and a request no route matched
+//! > carries no such header at all): an `Origin` the configuration's
 //! > `AllowOrigins` admits is echoed back in `access-control-allow-origin` (the wildcard when
 //! > that is what admitted it), an actual request additionally carries `ExposeHeaders`, either
 //! > carries `access-control-allow-credentials: true` when `AllowCredentials` is set, and a

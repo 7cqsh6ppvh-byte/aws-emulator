@@ -94,3 +94,37 @@ Cause 3 (Origin-bearing request on a CFN-deployed CORS API):
 4. OPTIONS the same url with Origin + Access-Control-Request-Method: GET + Access-Control-Request-Headers: content-type — expect 204 with the origin echoed, GET in access-control-allow-methods and access-control-max-age: 300.
 5. Update the stack removing CorsConfiguration and changing Description: expect a Modify with Replacement False on the Api resource, the same ApiId, GetApi without CorsConfiguration, the preflight now 404 {"message":"Not Found"} with no access-control-* header, and GET /a still 200 with the marker and no CORS headers.
 6. Re-replay apigatewayv2.deploy-apigatewayv2-1-http-api-cors-removed-in-place-then-api-replaced.
+
+## Resolution
+
+ONE divergence was found behind the three causes, in cause 3's rule: an api that carries a
+`CorsConfiguration` put its `Access-Control-*` decoration on answers NO ROUTE of the api earned —
+the `404` `{"message":"Not Found"}` for a path nothing matches, for a path naming no stage and for
+a stage with no deployment released to it, and the `400` for a target no decoding pass can read. A
+configuration states which origins may read what a ROUTE of the api SERVES, so the gateway
+decorates the answer a matched route earned (its integration's own response, and equally the
+refusals the gateway decided for that route — its authorization, the payload quota, its stage's
+throttle) and the preflight it answers itself where no route matches, and nothing else. The
+pre-route answers now leave the data plane bare (`service/invoke.rs`, `Answer::Unmatched`), so a
+route typo reaches a user agent as a CORS failure rather than as a readable `404`, and the whole
+Origin-bearing path is unchanged otherwise: an `Origin` still decides nothing but the decoration.
+
+Causes 1 and 2 carry no divergence in this tree. Both contracts are served as this report states
+them — the disabled default endpoint's `404` `{"message":"Not Found"}` ahead of the integration,
+per-api, in both directions of the member; and the metered route's `429`
+`{"message":"Too Many Requests"}` ahead of the integration, per `RouteKey`, with the twin route on
+the stage's `DefaultRouteSettings` shedding nothing — at the address the control plane publishes,
+over a real socket, on an emulator started from the built binary
+(`core/router/tests/all/apigatewayv2_published_endpoint_enforcements_on_a_started_emulator.rs`).
+They are now also pinned at every spelling of the invoke URL a client builds from
+`Api$ApiEndpoint` — the published value alone, the stage name appended as it stands, and that name
+percent-encoded (`%24default`), the spelling no suite had driven before
+(`tests/all/published_endpoint_stage_segment_spellings.rs`).
+
+The three checks still end as `Check timed out after 60.0s` with no status and no body, byte for
+byte as they did before this change and as the prior filing on these same three replay keys
+(`20261125T223834Z-apigatewayv2-3-net-new-execute-api-data-plane.md`) already recorded after
+publishing three different `ApiEndpoint` forms. Nothing in this tree answers these three requests
+with anything but the contract above, so a later reader should treat the three checks as ungraded
+rather than as passing.
+

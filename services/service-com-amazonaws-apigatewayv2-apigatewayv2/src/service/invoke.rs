@@ -86,7 +86,7 @@
 //! record carry, so a client can join the answer it holds to the record of it.
 //!
 //! On top of those, the api's own `CorsConfiguration` OWNS the `Access-Control-*` headers of
-//! whatever is answered for it ([`cors_decoration`]): `Cors` is a member of the API rather
+//! what a ROUTE of it earned ([`cors_decoration`]): `Cors` is a member of the API rather
 //! than of a backend ("Represents a CORS configuration. Supported only for HTTP APIs"), so
 //! the gateway states them on the answer it returns — an allow-listed `Origin` is echoed
 //! back, a preflight asking about an allow-listed method additionally carries the configured
@@ -95,6 +95,18 @@
 //! is removed before the gateway's own are set: the api's rule, and not the integration's, is
 //! what a user agent reads. An api carrying no configuration governs nothing, so a backend's
 //! own CORS headers are passed on untouched.
+//!
+//! WHICH answers it decorates is that same reading: what a route of the api EARNED, and the
+//! preflight the gateway answers itself (below). The matched route's own answer carries the
+//! decoration whatever produced it — the integration's response, and equally every refusal
+//! the gateway decided for that route: its authorization, the payload quota, and the stage's
+//! throttle on it. A request NO route of the api matched at all carries no `Access-Control-*`
+//! header, whatever the configuration holds ([`Answer::Unmatched`]): a path naming no stage, a
+//! stage with no deployment released to it, a method and path nothing of the served deployment
+//! matches, a target no decoding pass can read — and, before any of them, an endpoint the api
+//! serves nothing on ([`resolved`]). A configuration states which origins may read what the
+//! api SERVES, so a browser is told nothing about what it does not have, and a route typo
+//! reaches a user agent as a CORS failure rather than as a readable `404`.
 //!
 //! A PREFLIGHT of a configured api — the `OPTIONS` request carrying
 //! `Access-Control-Request-Method` — is answered by the GATEWAY only where no route of the
@@ -887,6 +899,7 @@ async fn served<Eng: Send + Sync + 'static>(
     let started = ::std::time::Instant::now();
     let (answered, integration_latency) = match resolved(engine, req, &request_id, Some(ctx)) {
         Err(answered) => (*answered, None),
+        Ok((_decoration, Answer::Unmatched(response))) => (*response, None),
         Ok((decoration, Answer::Now(response))) => (decorated(*response, &decoration), None),
         Ok((decoration, Answer::Dispatch(dispatch))) => {
             let performed = dispatch::perform(engine, ctx, *dispatch, hop).await;
@@ -951,6 +964,7 @@ pub fn serve_without_transport<Eng: Send + Sync + 'static>(
     let (answered, integration_latency) =
         match resolved(&**engine, req, &request_id, serving.as_ref()) {
             Err(answered) => (*answered, None),
+            Ok((_decoration, Answer::Unmatched(response))) => (*response, None),
             Ok((decoration, Answer::Now(response))) => (decorated(*response, &decoration), None),
             Ok((decoration, Answer::Dispatch(dispatch))) => {
                 let performed =
@@ -1311,6 +1325,12 @@ fn resolved<Eng: Send + Sync + 'static>(
 enum Answer {
     /// The gateway's own answer — a refusal, or a status it decided without a backend.
     Now(Box<RtResponse>),
+    /// The gateway's own answer to a request NO ROUTE of the api matched: a path naming no
+    /// stage of it, a stage with no deployment released to it, a method and path nothing of the
+    /// served deployment matches, and a target no decoding pass can read. It carries none of
+    /// the api's `Access-Control-*` decoration, whatever its `CorsConfiguration` holds, because
+    /// a configuration says which origins may read what a route of the api SERVES.
+    Unmatched(Box<RtResponse>),
     /// Everything the route's backend needs, read out of the store.
     Dispatch(Box<dispatch::Dispatch>),
 }
@@ -1350,7 +1370,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
             path = %resolved.invoke_path,
             "the request target carries an escape no decoding pass can read"
         );
-        return Answer::Now(Box::new(bad_request()));
+        return Answer::Unmatched(Box::new(bad_request()));
     };
     // The stage: the target's first segment when it names one, and otherwise the stage that
     // serves the api's root. A path that names neither names a resource of this endpoint
@@ -1363,7 +1383,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
             path = %target.path(),
             "the request names no stage of this api"
         );
-        return Answer::Now(Box::new(not_found()));
+        return Answer::Unmatched(Box::new(not_found()));
     };
     // The deployment the stage serves: "A Deployment must be associated with a Stage for
     // it to be callable over the internet" (the `Deployment` shape's own doc), and what it
@@ -1385,7 +1405,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
         // `403` `{"message":"Forbidden"}` beside it is the gateway's answer for a caller
         // whose CREDENTIAL did not admit the call, which is a different class and must stay
         // distinguishable from this one.
-        return Answer::Now(Box::new(not_found()));
+        return Answer::Unmatched(Box::new(not_found()));
     };
     // The route the request is served by, which is also what decides whether the api's own
     // configuration answers a PREFLIGHT: route matching comes first, and the gateway
@@ -1410,7 +1430,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
             path = %route.path(),
             "no route of this api matches the request"
         );
-        return Answer::Now(Box::new(not_found()));
+        return Answer::Unmatched(Box::new(not_found()));
     };
     // The route's authorization is applied BEFORE anything the route fronts: a request
     // refused here never reaches the integration below, which is what makes an authorizer's
@@ -1509,7 +1529,9 @@ fn payload_bytes(req: &RtRequest) -> Option<usize> {
 /// gateway applies it to the answer it returns for that api, whatever produced that answer.
 /// That is why it is computed here, from the api and the request alone, and applied to the
 /// whole answer below ([`decorated`]) — an integration's response, and equally a refusal the
-/// gateway itself decided.
+/// gateway itself decided for the route that was matched. What it is NOT applied to is an
+/// answer no route of the api earned ([`Answer::Unmatched`]), which this module's own docs
+/// state the rule for.
 ///
 /// What each member decides, from its own documentation:
 ///
