@@ -53,17 +53,18 @@ const REGION: &str = "us-west-2";
 const SIGNING_NAME: &str = "wisdom";
 
 /// An example `UuidOrArn` path label: the form every id label of this model takes. The rows
-/// are refused before any lookup, so it need name no stored resource.
-const ID: &str = "11111111-1111-1111-1111-111111111111";
+/// are refused before any lookup, so it need name no stored resource. Shared with the suites
+/// that state another half of this endpoint's refusal layering.
+pub const ID: &str = "11111111-1111-1111-1111-111111111111";
 
 /// The code and the sentence the layer ahead of the handlers refuses a request BODY with.
-const BAD_REQUEST: &str = "BadRequestException";
-const INVALID_REQUEST_BODY: &str = "Invalid request body";
+pub const BAD_REQUEST: &str = "BadRequestException";
+pub const INVALID_REQUEST_BODY: &str = "Invalid request body";
 
 /// The code the SERVICE itself refuses input with — the one every operation of this model
 /// declares for input it will not accept
 /// (`smithy_query(query="operation",operation="CreateAssistant,CreateKnowledgeBase,ListAssistants")`).
-const VALIDATION: &str = "ValidationException";
+pub const VALIDATION: &str = "ValidationException";
 
 /// The published bounds the rows sit on, each read off the model
 /// (`smithy_query(query="shape",shape="Name,ClientToken,QuickResponseName,Tags,MaxResults,NextToken")`):
@@ -88,7 +89,7 @@ struct Row {
 }
 
 /// A fresh emulator: one engine, this service mounted, no state.
-fn router() -> MultiServiceRouter {
+pub fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -123,7 +124,7 @@ fn request(method: &str, uri: &str, body: Option<&Value>) -> http::Request<Bytes
 /// The status, the error code (from `x-amzn-errortype`, which is what a restJson1 client
 /// resolves the error shape from, falling back to the body's `__type`), the `message` member
 /// and the whole parsed body of one call.
-async fn call(
+pub async fn call(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
