@@ -18,17 +18,17 @@
 //! (`smithy_query(query="operation", operation="GetRevocationStatus",
 //! model_path="services/service-com-amazonaws-signerdata-signerdataplane/smithy-model/com-amazonaws-signerdata-signerdataplane.json")`
 //! binds the one route `GET /revocations`).
+//!
+//! WHICH service claims a request is all this suite asks. What either endpoint ANSWERS is one
+//! reading of one registry — the revocations the Signer CONTROL plane recorded, the only writer
+//! of one (`services/service-com-amazonaws-signerdata-signerdataplane/src/state.rs` says why the
+//! data plane keeps none of its own) — so a revocation is reported at both endpoints alike, which
+//! is `all/signer_revocation_reaches_the_data_plane_endpoint.rs`'s subject.
 
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
 
 use serde_json::Value;
 use smithy_server_runtime::{MultiServiceRouter, Service};
-
-use service_com_amazonaws_signerdata_signerdataplane::state::{
-    RevocationRecord, RevokedEntityKind,
-};
-use service_com_amazonaws_signerdata_signerdataplane::ComAmazonawsSignerdataSignerdataplaneState;
 
 /// AWS Signer's control plane, and the data plane that publishes its own endpoint behind the
 /// same signing name.
@@ -50,10 +50,6 @@ type ClaimRow<'a> = (
     Vec<&'static str>,
 );
 
-/// One row of the end-to-end table: the case, the endpoint host, the service the credential
-/// scope names, and the identifiers the answer must report.
-type AnswerRow<'a> = (&'a str, &'a str, Option<&'a str>, Vec<String>);
-
 /// The region every request below is signed for and addressed to.
 const REGION: &str = "us-east-1";
 
@@ -70,12 +66,8 @@ const DATA_PLANE_KEY: &str = "data-signer";
 const MODELLED_PATH: &str = "/revocations";
 const UNPUBLISHED_PATH: &str = "/signing-profiles/Claim_Probe";
 
-/// The instant the seeded revocation becomes effective, and the instant every request's
-/// `signatureTimestamp` names — equal, so the revocation applies (at or after).
-const EFFECTIVE_EPOCH_SECS: u64 = 1_700_000_000;
-
-/// The same instant in the ISO 8601 `date-time` form an `@httpQuery`-bound timestamp
-/// travels in.
+/// The instant every request's `signatureTimestamp` names, in the ISO 8601 `date-time` form
+/// an `@httpQuery`-bound timestamp travels in.
 const SIGNATURE_TIMESTAMP: &str = "2023-11-14T22:13:20Z";
 
 /// A platform id inside `PlatformId`'s own pattern (`^[a-zA-Z0-9_-]+$`).
@@ -164,22 +156,6 @@ fn claimants(
     .into_iter()
     .filter_map(|(name, claimed)| claimed.then_some(name))
     .collect()
-}
-
-/// Record a revocation in the DATA plane's own registry — the store only that service reads,
-/// so what a read reports says which service answered it.
-fn revoke_in_the_data_plane(engine: &Arc<engine::InMemoryEngine>, entity_id: &str) {
-    engine
-        .state::<ComAmazonawsSignerdataSignerdataplaneState>()
-        .lock()
-        .revoke(
-            RevokedEntityKind::ProfileVersion,
-            entity_id,
-            RevocationRecord::new(
-                entity_id,
-                UNIX_EPOCH + Duration::from_secs(EFFECTIVE_EPOCH_SECS),
-            ),
-        );
 }
 
 /// The status and JSON body of one dispatched request.
@@ -302,11 +278,20 @@ fn each_revocation_request_has_exactly_one_claimant() {
     }
 }
 
-/// And end to end, through the one operation both services model: the claim split decides
-/// WHICH registry answers, so a revocation held only by the data plane is reported exactly
-/// for the requests the data plane claims.
+/// And end to end through the router: every request a service claims is SERVED by it — the
+/// one modelled read answers 200 with the `revokedEntities` list the Signer records hold (an
+/// empty one while nothing is revoked, which the model documents as "Empty if no revocations
+/// found") — while a request no service claims is the ROUTER's own 404 and not either
+/// service's answer.
+///
+/// What a recorded revocation makes that list carry is one reading of one registry, so it is
+/// the same at both endpoints: `all/signer_revocation_reaches_the_data_plane_endpoint.rs`
+/// records one through the control plane's own API and reads it back at each endpoint.
+///
+/// The rows differ along the same signals the claim table varies: the endpoint host, and
+/// whether the routing key comes from a credential scope or from the host label.
 #[tokio::test]
-async fn the_claimed_request_is_answered_from_the_claiming_services_own_registry() {
+async fn every_claimed_request_is_served_and_an_unclaimed_one_is_the_routers_own_404() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let (control_plane, data_plane) = signer_services(&engine);
     let mut router = MultiServiceRouter::new();
@@ -314,45 +299,45 @@ async fn the_claimed_request_is_answered_from_the_claiming_services_own_registry
     router.register_service(control_plane);
     router.register_service(data_plane);
 
-    let revoked = profile_version_arn();
-    revoke_in_the_data_plane(&engine, &revoked);
     let query = revocations_query();
 
-    let rows: Vec<AnswerRow<'_>> = vec![
+    // (case, the endpoint host, the service the credential scope names)
+    let rows: Vec<(&str, &str, Option<&str>)> = vec![
         (
             "anonymous, addressed at the data plane's host",
             DATA_PLANE_KEY,
             None,
-            vec![revoked.clone()],
         ),
         (
             "signed for the data plane's own endpoint",
             DATA_PLANE_KEY,
             Some(DATA_PLANE_KEY),
-            vec![revoked.clone()],
         ),
         (
-            // The shared name's traffic is the control plane's, and its own records hold no
-            // revocation — so the same read answers an empty list there.
             "signed for the shared name, at the data plane's host",
             DATA_PLANE_KEY,
             Some(SIGNING_NAME),
-            vec![],
         ),
         (
             "signed for the shared name, at the control plane's host",
             SIGNING_NAME,
             Some(SIGNING_NAME),
-            vec![],
+        ),
+        (
+            "anonymous, addressed at the control plane's host",
+            SIGNING_NAME,
+            None,
         ),
     ];
 
-    for (case, endpoint_prefix, signed_for, expected) in rows {
+    for (case, endpoint_prefix, signed_for) in rows {
         let (status, body) = answer(&router, request(endpoint_prefix, &query, signed_for)).await;
         let reported = revoked_entities(status, &body, case);
         assert_eq!(
-            reported, expected,
-            "case {case:?}: expected {expected:?}, got {reported:?} ({body})"
+            reported,
+            Vec::<String>::new(),
+            "case {case:?}: nothing is revoked in these records, so the claiming service \
+             answers an empty list, got {reported:?} ({body})"
         );
     }
 

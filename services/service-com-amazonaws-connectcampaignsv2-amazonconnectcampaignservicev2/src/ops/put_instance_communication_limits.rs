@@ -7,6 +7,11 @@
 //! the config this call carried. Idempotent, as the model declares: the same call
 //! twice leaves the same config stored.
 //!
+//! Only an instance that is USABLE by Campaigns has a configuration to write, which
+//! takes both halves of that: the account's Amazon Connect registry holds the instance
+//! (`crate::state::connect_instance_registry_refusal` reads it) AND a finished
+//! onboarding job has enabled it for Campaigns in the request's region.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -213,11 +218,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         // The limits are configuration of the instance as the region this request was
         // signed for holds it, so the instance is resolved in that region alone.
-        //
-        // One guard spans the onboarding check and the write, so a concurrent delete
-        // of the instance's record cannot leave these limits on a record that is no
-        // longer in the store.
         let region = crate::state::request_region(ctx);
+
+        // Writing the limits takes an instance that is USABLE by Campaigns, the same two
+        // halves the read of the same member asks. The registry half first, with no guard
+        // of this service's store held (the lock order that read requires): an id the
+        // account's Amazon Connect registry no longer holds has nothing to configure,
+        // however this service's own onboarding store still reads — so nothing is
+        // persisted for it.
+        match crate::state::connect_instance_registry_refusal(
+            &*self.engine,
+            &input.connect_instance_id,
+        ) {
+            None => {}
+            Some(crate::state::ConnectInstanceRefusal::NoSuchInstance) => {
+                crate::state::audit_onboarding_change(
+                    ctx.parts(),
+                    Self::NAME,
+                    &input.connect_instance_id,
+                    "ResourceNotFoundException",
+                );
+                return Err(
+                    PutInstanceCommunicationLimitsErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::INSTANCE_NOT_FOUND_MESSAGE.to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            Some(crate::state::ConnectInstanceRefusal::RegistryUnavailable) => {
+                return Err(
+                    PutInstanceCommunicationLimitsErrorModeled::InternalServerException(
+                        crate::state::instance_server_fault(
+                            ctx.parts(),
+                            Self::NAME,
+                            &input.connect_instance_id,
+                            crate::state::INSTANCE_REGISTRY_UNAVAILABLE_MESSAGE,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // The other half, and the write. One guard spans the onboarding check and the
+        // write, so a concurrent delete of the instance's record cannot leave these
+        // limits on a record that is no longer in the store.
         let stored = state.lock().put_instance_communication_limits(
             &region,
             &input.connect_instance_id,

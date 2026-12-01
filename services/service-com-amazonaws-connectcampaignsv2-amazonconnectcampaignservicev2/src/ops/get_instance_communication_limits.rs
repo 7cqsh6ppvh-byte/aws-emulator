@@ -7,6 +7,11 @@
 //! nothing when no call has set any. A pure read — it writes nothing, so polling it
 //! never changes what a later caller sees.
 //!
+//! Only an instance that is USABLE by Campaigns has limits to report, which takes both
+//! halves of that: the account's Amazon Connect registry holds the instance
+//! (`crate::state::connect_instance_registry_refusal` reads it) AND a finished
+//! onboarding job has enabled it for Campaigns in the request's region.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -157,12 +162,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // An instance configuration belongs to the region it was onboarded in, so it
         // is resolved in the region this request was signed for.
         let region = crate::state::request_region(ctx);
+
+        // Reporting the limits takes an instance that is USABLE by Campaigns, the same
+        // two halves the write of the same member asks. The registry half first, with no
+        // guard of this service's store held (the lock order that read requires): an id
+        // the account's Amazon Connect registry no longer holds has no limits to report,
+        // however this service's own onboarding store still reads.
+        match crate::state::connect_instance_registry_refusal(
+            &*self.engine,
+            &input.connect_instance_id,
+        ) {
+            None => {}
+            Some(crate::state::ConnectInstanceRefusal::NoSuchInstance) => {
+                return Err(
+                    GetInstanceCommunicationLimitsErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::INSTANCE_NOT_FOUND_MESSAGE.to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            Some(crate::state::ConnectInstanceRefusal::RegistryUnavailable) => {
+                return Err(
+                    GetInstanceCommunicationLimitsErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: crate::state::INSTANCE_REGISTRY_UNAVAILABLE_MESSAGE
+                                .to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
         let store = state.lock();
-        // Instance-wide limits are configuration of the instance, so an instance with
-        // no finished onboarding job holds none to report — the same 404 whether it
-        // was never onboarded or its job is still IN_PROGRESS. `onboarded_instance` is
-        // the predicate `GetConnectInstanceConfig` and `CreateCampaign` ask, so the
-        // three cannot disagree about which instances this service holds a config for.
+        // The other half: instance-wide limits are configuration of the instance, so an
+        // instance with no finished onboarding job holds none to report — the same 404
+        // whether it was never onboarded or its job is still IN_PROGRESS.
+        // `onboarded_instance` is the predicate `GetConnectInstanceConfig` and
+        // `CreateCampaign` ask, so the three cannot disagree about which instances this
+        // service holds a config for.
         let Some(record) = store.onboarded_instance(&region, &input.connect_instance_id, now)
         else {
             return Err(

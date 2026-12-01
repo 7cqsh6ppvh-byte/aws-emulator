@@ -7,8 +7,11 @@
 //! exactly once even if one is deleted mid-walk.
 //!
 //! A FILTERED listing resolves the Connect instance its `filters.instanceIdFilter`
-//! names before listing anything: an instance that is not onboarded to Campaigns in the
-//! region the request was signed for is no campaign target, so the call is refused with
+//! names before listing anything: an instance that is not usable by Campaigns — one the
+//! account's Amazon Connect registry does not hold
+//! (`crate::state::connect_instance_registry_refusal` reads it), or one no finished
+//! onboarding job has enabled for Campaigns in the region the request was signed for —
+//! is no campaign target, so the call is refused with
 //! the modelled `ValidationException` (HTTP 400) rather than answered with an empty
 //! page that would read as "this instance has no campaigns".
 //!
@@ -170,16 +173,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // credential scope is what the result set is scoped by and a campaign created
         // through another region's endpoint is not in it.
         let region = crate::state::request_region(ctx);
+
+        // A FILTERED listing is a question about the instance it filters by, so that
+        // instance has to be one Campaigns can be used with: the registry half of
+        // usability first, with no guard of this service's store held (the lock order
+        // that cross-service read requires), through the gate this service's operations
+        // share. An id the account's Amazon Connect registry no longer holds names
+        // nothing to list the campaigns of, however this service's own onboarding store
+        // still reads, and this operation answers it in its own recorded words.
+        if let Some(wanted) = instance_id.as_deref() {
+            match crate::state::connect_instance_registry_refusal(&*self.engine, wanted) {
+                None => {}
+                Some(crate::state::ConnectInstanceRefusal::NoSuchInstance) => {
+                    return Err(ListCampaignsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: crate::state::INSTANCE_NOT_ONBOARDED_MESSAGE.to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into());
+                }
+                Some(crate::state::ConnectInstanceRefusal::RegistryUnavailable) => {
+                    return Err(ListCampaignsErrorModeled::InternalServerException(
+                        InternalServerException {
+                            message: crate::state::INSTANCE_REGISTRY_UNAVAILABLE_MESSAGE
+                                .to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
         let store = state.lock();
 
-        // A FILTERED listing resolves the instance it filters by BEFORE listing
-        // anything: an instance that is not onboarded to Campaigns in this region is no
-        // campaign target, so there is no set of its campaigns to report — not even an
-        // empty one, which would tell a caller probing for campaigns that the instance
-        // is a target and merely has none. The store's own onboarding predicate answers
-        // it (`is_onboarded`), the same one `CreateCampaign`'s gate and
-        // `GetConnectInstanceConfig`'s projection read, so the three cannot disagree
-        // about which instances those are.
+        // The other half of usability: an instance that is not onboarded to Campaigns in
+        // this region is no campaign target, so there is no set of its campaigns to
+        // report — not even an empty one, which would tell a caller probing for
+        // campaigns that the instance is a target and merely has none. The store's own
+        // onboarding predicate answers it (`is_onboarded`), the same one
+        // `CreateCampaign`'s gate and `GetConnectInstanceConfig`'s projection read, so
+        // the three cannot disagree about which instances those are.
         if let Some(wanted) = instance_id.as_deref() {
             if !store.is_onboarded(&region, wanted, ::std::time::SystemTime::now()) {
                 return Err(ListCampaignsErrorModeled::ValidationException(

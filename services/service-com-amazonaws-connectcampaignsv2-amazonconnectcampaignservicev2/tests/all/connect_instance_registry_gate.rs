@@ -7,35 +7,39 @@
 //! each assertion exercises the restJson1 wire protocol, the modelled constraints and
 //! the handlers together. The rule under test:
 //!
-//! * an operation whose own resource is not the instance's configuration, and which
-//!   only requires the Connect instance it names to be usable by Campaigns, is refused
-//!   with HTTP 404 `ResourceNotFoundException` carrying the service's one fixed text
-//!   for that class whenever EITHER half of usability fails — the account's Amazon
-//!   Connect registry does not hold the instance, or no finished onboarding job has
-//!   enabled it for Campaigns in the request's region — and persists nothing;
+//! * an operation that requires the Connect instance it names to be usable by
+//!   Campaigns is refused with HTTP 404 `ResourceNotFoundException` carrying the
+//!   sentence its own wire states for that class whenever EITHER half of usability
+//!   fails — the account's Amazon Connect registry does not hold the instance, or no
+//!   finished onboarding job has enabled it for Campaigns in the request's region — and
+//!   persists nothing;
 //! * the registry owns whether an instance exists, so its current contents decide the
 //!   answer: an id removed from it stops being usable however this service's own
 //!   onboarding record reads, and an id put back into it is usable again;
-//! * every operation of the class answers that refusal identically, so two of them
-//!   cannot disagree about a request they both refuse.
+//! * every operation of the class answers that refusal with the same status and the
+//!   same modelled error, so two of them cannot disagree about a request they both
+//!   refuse.
 //!
 //! The rows differ along what the rule generalises over: which operation of the class
-//! is called (all five, spanning a write that mints a resource, a write that configures
-//! the instance, a delete and a pure read), how the instance came to be missing from
-//! the registry (removed after onboarding, or never held at all), the form of the
-//! instance id, and the region the request is signed for.
+//! is called (all seven, spanning a write that mints a resource, the writes that
+//! configure the instance, a delete and the pure reads), how the instance came to be
+//! missing from the registry (removed after onboarding, or never held at all), the form
+//! of the instance id, and the region the request is signed for.
 
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::EncryptionConfig;
+use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::{
+    CommunicationLimits, EncryptionConfig,
+};
 use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::state::{
     instance_config_not_found_message, instance_id_not_found_message,
-    ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State, INSTANCE_NOT_FOUND_MESSAGE,
-    ONBOARDING_JOB_DURATION,
+    ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State, StoredInstanceOnboarding,
+    INSTANCE_NOT_FOUND_MESSAGE, INSTANCE_NOT_ONBOARDED_MESSAGE, ONBOARDING_JOB_DURATION,
 };
 
-use super::common::{call, error_code, router_with_engine, Harness};
+use super::common::{call, error_code, onboard_instance, router_with_engine, Harness};
+use super::instance_mutation_audit::limits_body;
 
 /// The region the cases sign for unless they are about more than one.
 const REGION: &str = "us-east-1";
@@ -77,6 +81,30 @@ fn lambda_identifier(function_arn: &str) -> Value {
     json!({"lambda": {"functionArn": function_arn}})
 }
 
+/// An `InstanceCommunicationLimitsConfig` whose `communicationLimitsList` holds `count`
+/// entries, each inside `CommunicationLimit`'s modelled bounds — the config carried by
+/// the one builder this crate keeps for that body
+/// ([`super::instance_mutation_audit::limits_body`]), so the cases that COMPARE what a
+/// read projects against what a put wrote name the same shape the put sent.
+fn limits_config(count: usize) -> Value {
+    limits_body(count)["communicationLimitsConfig"].clone()
+}
+
+/// How many `communicationLimitsList` entries `record` holds for its instance — `None`
+/// when no call has configured any, and `Some(0)` for a config naming an empty list.
+///
+/// Read off the stored record rather than off a response, so a case can say what the
+/// store itself holds for an instance.
+fn stored_entry_count(record: &StoredInstanceOnboarding) -> Option<usize> {
+    record
+        .communication_limits
+        .as_ref()
+        .map(|config| match config.all_channel_subtypes.as_ref() {
+            Some(CommunicationLimits::communicationLimitsList(list)) => list.len(),
+            None => 0,
+        })
+}
+
 /// A minimal telephony `CreateCampaign` body for `instance` under `name`: both
 /// `outboundMode` and `defaultOutboundConfig` are required by the model.
 fn campaign_body(instance: &str, name: &str) -> Value {
@@ -97,12 +125,14 @@ fn campaign_body(instance: &str, name: &str) -> Value {
 /// fixture really set up, so the registry is the only difference between the two phases.
 ///
 /// The class is every operation that needs a USABLE instance: starting an onboarding
-/// job, creating a campaign, and the instance-integration operations. The status and the
+/// job, creating a campaign, the instance-integration operations, and the two on the
+/// instance's communication limits. The status and the
 /// code are the class's; which sentence each one states is a fact of its own wire, and
 /// `instance_refusal_messages.rs` tables all of them.
 fn class_operations(instance: &str) -> Vec<ClassRow> {
     let onboarding = format!("/v2/connect-instance/{instance}/onboarding");
     let integrations = format!("/v2/connect-instance/{instance}/integrations");
+    let limits = format!("/v2/connect-instance/{instance}/communication-limits");
     let onboarding_body = json!({"encryptionConfig": {"enabled": false}});
     vec![
         (
@@ -159,6 +189,18 @@ fn class_operations(instance: &str) -> Vec<ClassRow> {
             ("GET", integrations, Value::Null),
             usability_sentence,
         ),
+        (
+            "PutInstanceCommunicationLimits",
+            ("PUT", limits.clone(), limits_body(1)),
+            ("PUT", limits.clone(), limits_body(2)),
+            usability_sentence,
+        ),
+        (
+            "GetInstanceCommunicationLimits",
+            ("GET", limits.clone(), Value::Null),
+            ("GET", limits, Value::Null),
+            usability_sentence,
+        ),
     ]
 }
 
@@ -175,24 +217,28 @@ async fn send(router: &Harness, region: &str, request: &Request) -> (u16, Value)
 }
 
 /// Register `instance` in the account's Connect registry, onboard it to Campaigns in
-/// `region` and let the clock reach the instant its job is due at, then give it both
-/// integrations the rows act on — so every operation of the class has a resource to act
-/// on and both halves of usability hold.
+/// `region` and wait for its job to report SUCCEEDED, then give it both integrations and
+/// the communication-limits config the rows act on — so every operation of the class has
+/// a resource to act on and both halves of usability hold.
+///
+/// The onboarding wait is on the CONDITION the job reaching its due instant produces, as
+/// `super::common::onboard_instance` polls for it, rather than on a span of the clock.
 async fn prepare(router: &Harness, region: &str, instance: &str) {
-    router.register_connect_instance(region, instance);
+    onboard_instance(router, region, instance).await;
+
     let (status, body) = call(
         router,
         region,
         "PUT",
-        &format!("/v2/connect-instance/{instance}/onboarding"),
-        &json!({"encryptionConfig": {"enabled": false}}),
+        &format!("/v2/connect-instance/{instance}/communication-limits"),
+        &limits_body(1),
     )
     .await;
     assert_eq!(
         status, 200,
-        "fixture: onboarding {instance:?} in {region:?} expected HTTP 200, got {status} {body}"
+        "fixture: configuring {instance:?}'s communication limits expected HTTP 200, \
+         got {status} {body}"
     );
-    tokio::time::sleep(ONBOARDING_JOB_DURATION + Duration::from_millis(150)).await;
 
     for function_arn in [FIRST_FUNCTION, SECOND_FUNCTION] {
         let (status, body) = call(
@@ -464,21 +510,9 @@ async fn the_gate_follows_the_registry_for_every_id_form_and_region() {
         for region in [REGION, OTHER_REGION] {
             let case = format!("{form} in {region}");
             let (router, _engine) = router_with_engine();
-            router.register_connect_instance(region, &instance);
-            let (status, body) = call(
-                &router,
-                region,
-                "PUT",
-                &format!("/v2/connect-instance/{instance}/onboarding"),
-                &json!({"encryptionConfig": {"enabled": false}}),
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: onboarding the registered instance expected HTTP 200, \
-                 got {status} {body}"
-            );
-            tokio::time::sleep(ONBOARDING_JOB_DURATION + Duration::from_millis(150)).await;
+            // Registered and onboarded, waiting for the job's reported status rather
+            // than for a span of the clock.
+            onboard_instance(&router, region, &instance).await;
 
             let (status, body) = call(
                 &router,
@@ -526,5 +560,218 @@ async fn the_gate_follows_the_registry_for_every_id_form_and_region() {
                  again, got {status} {body}"
             );
         }
+    }
+}
+
+/// The two operations on the instance's communication limits follow the registry like
+/// every other member of the class: once the account no longer holds the instance
+/// neither the read nor the write is served, and the refused write persists NOTHING —
+/// so the record still carries the config the last SERVED write left, which the read
+/// projects again as soon as the account holds the instance once more.
+///
+/// The rows differ along what the rule generalises over: how many entries the served and
+/// the refused `communicationLimitsList` carry (the empty list, one entry, and the
+/// `@length` maximum of 2 — source: `smithy_query(query="shape",
+/// shape="CommunicationLimits")`), the form of the instance id, and the region the
+/// request is signed for.
+#[tokio::test]
+async fn the_communication_limits_pair_follows_the_registry_and_a_refused_put_stores_nothing() {
+    // (case, the instance id, the region, the entries the served put writes, the
+    // entries the refused put carries)
+    let rows: Vec<(&str, String, &str, usize, usize)> = vec![
+        ("one entry, then two", "a".to_string(), REGION, 1, 2),
+        (
+            "the @length maximum of two entries, then one",
+            "11111111-2222-3333-4444-555555555555".to_string(),
+            OTHER_REGION,
+            2,
+            1,
+        ),
+        (
+            "an empty list: communicationLimitsList has no @length minimum",
+            "A-z_0.9".to_string(),
+            REGION,
+            0,
+            1,
+        ),
+        (
+            "256 characters (length maximum), then an empty list",
+            "i".repeat(256),
+            OTHER_REGION,
+            1,
+            0,
+        ),
+    ];
+
+    for (case, instance, region, served_entries, refused_entries) in rows {
+        let (router, engine) = router_with_engine();
+        let path = format!("/v2/connect-instance/{instance}/communication-limits");
+        let served = limits_config(served_entries);
+        onboard_instance(&router, region, &instance).await;
+
+        // Written and projected while both halves of usability hold, so whatever the
+        // second phase answers is about the registry and nothing else.
+        let (status, body) = call(&router, region, "PUT", &path, &limits_body(served_entries)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 configuring the usable instance, \
+             got {status} {body}"
+        );
+        let (status, body) = call(&router, region, "GET", &path, &Value::Null).await;
+        assert_eq!(
+            (status, &body["communicationLimitsConfig"]),
+            (200, &served),
+            "case {case:?}: expected the read to project the config just put, \
+             got {status} {body}"
+        );
+
+        assert!(
+            router.deregister_connect_instance(&instance),
+            "case {case:?}: the onboarded instance has a registry record to remove"
+        );
+
+        let refused = limits_body(refused_entries);
+        let (status, body) = call(&router, region, "PUT", &path, &refused).await;
+        assert_instance_not_found(
+            &format!("{case}: the write"),
+            status,
+            &body,
+            INSTANCE_NOT_FOUND_MESSAGE,
+        );
+        let (status, body) = call(&router, region, "GET", &path, &Value::Null).await;
+        assert_instance_not_found(
+            &format!("{case}: the read"),
+            status,
+            &body,
+            INSTANCE_NOT_FOUND_MESSAGE,
+        );
+
+        // The refused write left the record exactly as the served one did: the store
+        // holds no configuration for an instance the account does not hold.
+        let state =
+            engine.state::<ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State>();
+        let held = state
+            .lock()
+            .instance_onboarding(region, &instance)
+            .map(stored_entry_count);
+        assert_eq!(
+            held,
+            Some(Some(served_entries)),
+            "case {case:?}: expected the refused put to leave the {served_entries} entries \
+             the served put wrote, got {held:?}"
+        );
+
+        // Put the instance back, and the read is served again — projecting that same
+        // config, since the refusals wrote nothing.
+        router.register_connect_instance(region, &instance);
+        let (status, body) = call(&router, region, "GET", &path, &Value::Null).await;
+        assert_eq!(
+            (status, &body["communicationLimitsConfig"]),
+            (200, &served),
+            "case {case:?}: expected the re-registered instance to project {served} again, \
+             got {status} {body}"
+        );
+    }
+}
+
+/// A listing FILTERED by an instance is a question about that instance, so it follows
+/// the registry too — in the words its own wire states for an instance it cannot list
+/// the campaigns of (the modelled `ValidationException`, HTTP 400, and the service's
+/// not-onboarded sentence), while the unfiltered listing over the same store is still
+/// served and still holds the campaign.
+///
+/// The rows differ along what the rule generalises over: the form of the instance id and
+/// the region the request is signed for.
+#[tokio::test]
+async fn a_filtered_listing_follows_the_registry_too() {
+    let rows: Vec<(&str, String, &str)> = vec![
+        (
+            "uuid form",
+            "22222222-3333-4444-5555-666666666666".to_string(),
+            REGION,
+        ),
+        (
+            "256 characters (length maximum)",
+            "c".repeat(256),
+            OTHER_REGION,
+        ),
+    ];
+
+    for (case, instance, region) in rows {
+        let (router, _engine) = router_with_engine();
+        onboard_instance(&router, region, &instance).await;
+        let name = "listed-while-the-account-holds-the-instance";
+        let (status, body) = call(
+            &router,
+            region,
+            "PUT",
+            "/v2/campaigns",
+            &campaign_body(&instance, name),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the usable instance to be a campaign target, \
+             got {status} {body}"
+        );
+
+        let filter = json!({"filters": {"instanceIdFilter": {"value": instance, "operator": "Eq"}}});
+        let (status, body) = call(&router, region, "POST", "/v2/campaigns-summary", &filter).await;
+        let listed: Vec<&str> = body["campaignSummaryList"]
+            .as_array()
+            .map(|summaries| {
+                summaries
+                    .iter()
+                    .filter_map(|summary| summary["name"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            (status, listed),
+            (200, vec![name]),
+            "case {case:?}: expected the filtered listing to hold the instance's campaign, \
+             got {status} {body}"
+        );
+
+        assert!(
+            router.deregister_connect_instance(&instance),
+            "case {case:?}: the onboarded instance has a registry record to remove"
+        );
+
+        let (status, body) = call(&router, region, "POST", "/v2/campaigns-summary", &filter).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400 filtering by an instance the account does not \
+             hold, got {status} {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("ValidationException"),
+            "case {case:?}: expected ValidationException, got {:?}",
+            error_code(&body)
+        );
+        assert_eq!(
+            body.get("message").and_then(Value::as_str),
+            Some(INSTANCE_NOT_ONBOARDED_MESSAGE),
+            "case {case:?}: expected the sentence this operation states for an instance it \
+             cannot list the campaigns of, got {body}"
+        );
+
+        // The refusal is about the FILTER and nothing else: the campaign is still in the
+        // store, as the unfiltered listing of the same region reports.
+        let names = campaign_names(&router, region, case).await;
+        assert_eq!(
+            names,
+            vec![name.to_string()],
+            "case {case:?}: expected the refusal to have removed nothing, got {names:?}"
+        );
+
+        // And the filtered listing is served again once the account holds the instance.
+        router.register_connect_instance(region, &instance);
+        let (status, body) = call(&router, region, "POST", "/v2/campaigns-summary", &filter).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the re-registered instance's listing to be served again, \
+             got {status} {body}"
+        );
     }
 }
