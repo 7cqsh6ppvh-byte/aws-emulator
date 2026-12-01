@@ -20,12 +20,13 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::{
-    MAX_TOPIC_NAME_LENGTH, RESOURCE_NOT_FOUND_MESSAGE, TOPIC_ACTIVATION_DELAY,
+    MAX_TOPIC_NAME_LENGTH, RESOURCE_NOT_FOUND_MESSAGE,
     TOPIC_DELETION_DELAY,
 };
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    hold_until, pct, sleep_past_activation, ClusterRequest, Emulator, Owed, Reply, ACCOUNT,
+    HELD_WINDOW, REGION,
 };
 
 /// The topic calls, written as methods on the shared harness's [`Emulator`] so
@@ -150,13 +151,6 @@ fn expected_topic_arn(cluster_arn: &str, topic: &str) -> String {
     format!("{prefix}:topic/{identity}/{topic}")
 }
 
-/// Sleep past the emulator's own `CREATING` -> `ACTIVE` span for a topic, so a
-/// later read sees a settled topic. `std::thread::sleep` because the workspace's
-/// tokio carries no timer feature; nothing else has to make progress here.
-fn sleep_past_topic_activation() {
-    std::thread::sleep(TOPIC_ACTIVATION_DELAY + Duration::from_millis(250));
-}
-
 /// Sleep past the span after which a `DELETING` topic is gone.
 fn sleep_past_topic_deletion() {
     std::thread::sleep(TOPIC_DELETION_DELAY + Duration::from_millis(250));
@@ -213,6 +207,14 @@ async fn a_created_topic_reads_back_from_the_record() {
             "case {case:?}: expected a new topic to be CREATING, got {}",
             created.body
         );
+        // The read below is taken in the state the create left the topic in,
+        // however long the rows before it took: the activation it is owed is held
+        // off until the whole table has been read back.
+        hold_until(
+            &emulator,
+            Owed::TopicActivation(&cluster, &case.name),
+            HELD_WINDOW,
+        );
 
         let described = emulator.describe_topic(&cluster, &case.name).await;
         assert_eq!(
@@ -260,9 +262,15 @@ async fn a_created_topic_reads_back_from_the_record() {
         );
     }
 
-    // One wait for the whole table: the activation each topic was owed falls due
+    // One pass for the whole table: the activation each topic was owed falls due
     // whether or not anybody read it, so every row is ACTIVE afterwards.
-    sleep_past_topic_activation();
+    for case in &rows {
+        hold_until(
+            &emulator,
+            Owed::TopicActivation(&cluster, &case.name),
+            Duration::ZERO,
+        );
+    }
     for case in &rows {
         let described = emulator.describe_topic(&cluster, &case.name).await;
         assert_eq!(

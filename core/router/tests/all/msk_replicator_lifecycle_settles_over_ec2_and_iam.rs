@@ -69,8 +69,10 @@ const LOOK: Duration = Duration::from_millis(50);
 const LOOKS: usize = 1_200;
 
 /// One emulator carrying Amazon EC2, AWS IAM and Amazon MSK over ONE shared engine, as the
-/// production router mounts them.
-fn emulator() -> MultiServiceRouter {
+/// production router mounts them, handing the shared engine back beside it: a suite that has
+/// to read a resource in the state its create left it in holds the instant that transition
+/// comes due ([`hold_cluster_activation`]), and the engine is where that instant lives.
+fn emulator_over_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // The signature is never checked here, as in every other suite of this crate; the
@@ -85,9 +87,30 @@ fn emulator() -> MultiServiceRouter {
         )),
     );
     router.register_service(service_com_amazonaws_kafka_kafka::EmulatedService::new(
-        engine,
+        Arc::clone(&engine),
     ));
-    router
+    (router, engine)
+}
+
+/// How far ahead [`hold_cluster_activation`] writes a cluster's activation instant to HOLD
+/// it in `CREATING`: generous, because nothing waits for it to pass.
+const HELD_WINDOW: Duration = Duration::from_secs(600);
+
+/// Write the instant the clock owes the cluster `arn` its `CREATING` -> `ACTIVE` transition
+/// `window` ahead of now — the one stored field that decides when it comes due.
+///
+/// The service owes the transition at a STORED instant, so a suite that has to read the
+/// cluster in `CREATING` moves the instant instead of racing the span: the read then reports
+/// the same state however long the calls before it took.
+fn hold_cluster_activation(engine: &Arc<engine::InMemoryEngine>, arn: &str, window: Duration) {
+    let state = service_com_amazonaws_kafka_kafka::state::service_state(&**engine)
+        .expect("the kafka service state is mounted on this engine");
+    let mut store = state.lock();
+    let held = store
+        .clusters
+        .get_mut(arn)
+        .unwrap_or_else(|| panic!("the registry holds the cluster {arn} that was just created"));
+    held.active_due = std::time::SystemTime::now() + window;
 }
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name`, which is
@@ -458,7 +481,7 @@ async fn replicator_once_in_state(
 #[tokio::test]
 async fn the_cluster_operation_and_replicator_lifecycles_settle_with_ec2_and_iam_mounted() {
     let case = "two clusters, a storage update and a replicator";
-    let router = emulator();
+    let (router, engine) = emulator_over_engine();
     let subnets = ec2_subnets(&router).await;
     let role = given_role(
         &router,
@@ -469,6 +492,10 @@ async fn the_cluster_operation_and_replicator_lifecycles_settle_with_ec2_and_iam
 
     let source = given_cluster(&router, "settles-source", &subnets).await;
     let target = given_cluster(&router, "settles-target", &subnets).await;
+    // Both clusters are read in the state their creates left them in, whatever the calls in
+    // between take: the activation each is owed is held off until that phase is over.
+    hold_cluster_activation(&engine, &source, HELD_WINDOW);
+    hold_cluster_activation(&engine, &target, HELD_WINDOW);
 
     // Still CREATING: both changes are refused in MSK's fixed sentence, and neither moves
     // the cluster's version.
@@ -503,6 +530,8 @@ async fn the_cluster_operation_and_replicator_lifecycles_settle_with_ec2_and_iam
     );
 
     // Both clusters settle, and the update the CREATING cluster refused is now accepted.
+    hold_cluster_activation(&engine, &source, Duration::ZERO);
+    hold_cluster_activation(&engine, &target, Duration::ZERO);
     let settled = cluster_once_active(&router, &source, case).await;
     cluster_once_active(&router, &target, case).await;
     let accepted = update_storage(&router, &source, &settled, 11).await;

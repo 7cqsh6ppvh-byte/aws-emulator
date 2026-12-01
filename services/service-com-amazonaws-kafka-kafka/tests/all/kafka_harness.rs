@@ -1328,6 +1328,62 @@ pub fn sleep_past_activation() {
     std::thread::sleep(CLUSTER_ACTIVATION_DELAY + Duration::from_millis(250));
 }
 
+/// How far ahead [`hold_until`] writes a stored due instant to HOLD a transition in
+/// flight: generous, because nothing waits for it to pass.
+pub const HELD_WINDOW: Duration = Duration::from_secs(600);
+
+/// WHICH stored instant a suite is deciding: the one a transition of this service
+/// comes due at.
+///
+/// The service owes each transition at an instant it STORES, so a suite that has to
+/// read a transient value — a cluster still `CREATING`, a topic still `DELETING` —
+/// moves that instant instead of racing the span: the read then reports the same
+/// value however long the calls before it took.
+pub enum Owed<'a> {
+    /// A cluster's `CREATING` -> `ACTIVE` activation, by cluster ARN.
+    ClusterActivation(&'a str),
+    /// A topic's activation, by its cluster's ARN and its own name.
+    TopicActivation(&'a str, &'a str),
+    /// A topic's removal from the registry, by the same pair.
+    TopicRemoval(&'a str, &'a str),
+}
+
+/// Write the instant `owed` comes due `window` ahead of now: a window holds the
+/// transition in flight, and [`Duration::ZERO`] makes it due, so the next read
+/// materialises it.
+///
+/// One helper for every suite that decides a transition's instant, beside the
+/// sleeping and polling helpers above.
+pub fn hold_until(emulator: &Emulator, owed: Owed<'_>, window: Duration) {
+    let state = service_com_amazonaws_kafka_kafka::state::service_state(&*emulator.engine)
+        .expect("the kafka service state is mounted on the harness engine");
+    let mut store = state.lock();
+    let due = SystemTime::now() + window;
+    match owed {
+        Owed::ClusterActivation(arn) => {
+            let held = store
+                .clusters
+                .get_mut(arn)
+                .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
+            held.active_due = due;
+        }
+        Owed::TopicActivation(cluster, topic) => {
+            let held = store
+                .topics
+                .get_mut(&(cluster.to_string(), topic.to_string()))
+                .unwrap_or_else(|| panic!("the cluster {cluster} holds the topic {topic}"));
+            held.active_due = due;
+        }
+        Owed::TopicRemoval(cluster, topic) => {
+            let held = store
+                .topics
+                .get_mut(&(cluster.to_string(), topic.to_string()))
+                .unwrap_or_else(|| panic!("the cluster {cluster} holds the topic {topic}"));
+            held.removal_due = Some(due);
+        }
+    }
+}
+
 /// How long [`poll_until_active`] waits for a cluster to report `ACTIVE` before
 /// a suite calls it a failure: far longer than the span the service owes that
 /// transition, so the deadline says nothing about how fast the host runs.

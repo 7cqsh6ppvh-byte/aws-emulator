@@ -22,6 +22,8 @@
 //! a different SASL mechanism on), its broker count, and which of the three
 //! operations is asked for.
 
+use std::time::Duration;
+
 use serde_json::json;
 
 // The model's own `ClusterState` enum, so the served set is checked against the
@@ -35,7 +37,8 @@ use service_com_amazonaws_kafka_kafka::state::{
 };
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Reply, ACCOUNT, REGION,
+    hold_until, pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Owed,
+    Reply, ACCOUNT, HELD_WINDOW, REGION,
 };
 
 /// The sentence Amazon MSK refuses `BatchAssociateScramSecret` with on a cluster
@@ -165,6 +168,17 @@ fn assert_refused_with(reply: &Reply, case: &str, expected: &str) {
     );
 }
 
+/// Hold every cluster of `arns` in the state its create left it in, through the
+/// harness's own hold helper ([`hold_until`]): the instant each activation comes
+/// due is a stored field, so this suite decides when it falls due instead of
+/// racing the span, and what the gate answers does not depend on how fast the host
+/// runs the calls in between.
+fn hold_creating(emulator: &Emulator, arns: &[String], window: Duration) {
+    for arn in arns {
+        hold_until(emulator, Owed::ClusterActivation(arn), window);
+    }
+}
+
 /// One row of the cluster table.
 struct ClusterRow {
     case: &'static str,
@@ -233,6 +247,10 @@ async fn the_state_is_answered_before_the_authentication_while_the_cluster_is_cr
     for row in &rows {
         arns.push(emulator.create_ok(&row.request).await);
     }
+    // Every row is probed in the state its create left it in, whatever the calls
+    // before it take: the activation each cluster is owed is held off until this
+    // phase is over.
+    hold_creating(&emulator, &arns, HELD_WINDOW);
 
     for (row, arn) in rows.iter().zip(&arns) {
         let case = row.case;
@@ -277,7 +295,7 @@ async fn the_state_is_answered_before_the_authentication_while_the_cluster_is_cr
     // The cluster settles on its own, and nothing the refusals did is visible:
     // the SCRAM-enabled cluster now serves the association, and every other row
     // is refused on its authentication — the state gate has stepped aside.
-    sleep_past_activation();
+    hold_creating(&emulator, &arns, Duration::ZERO);
     for (row, arn) in rows.iter().zip(&arns) {
         let case = row.case;
         assert_eq!(

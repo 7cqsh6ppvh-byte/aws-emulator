@@ -307,13 +307,46 @@ use crate::ops::types::{
     ZookeeperAccess,
 };
 
-/// How long after a cluster create a new cluster becomes `ACTIVE`.
+/// How long a clock-owed transition of this service's resources stays in flight:
+/// the span between the call that starts one and the instant the service owes its
+/// terminal value.
 ///
-/// CHOSEN, not documented: the real service takes many minutes to provision
-/// brokers. The project fixes an emulated clock-owed transition at 250–750 ms, so
-/// a caller that describes the cluster immediately still observes `CREATING` (and
-/// the state errors that go with it) while a caller that waits sees `ACTIVE`.
-pub const CLUSTER_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// CHOSEN, not documented: the real service takes minutes. What the span has to
+/// satisfy is a pair of readings, and both of them are a client's:
+///
+/// * the call that STARTS the transition answers the transient value, and a caller
+///   that reads the resource in the same breath — before it has done anything else
+///   — still observes it, together with the state refusals that go with it. So the
+///   span is never zero;
+/// * a client that LOOKS AGAIN observes the terminal value on its FIRST re-read.
+///   A client polls a lifecycle at an AWS-sized interval (seconds to tens of
+///   seconds), so a span its first re-read misses costs that client a whole
+///   interval per transition — and a bring-up that crosses several of them
+///   (a cluster's activation, the change an update applies, a topic's activation)
+///   then outlasts the budget the client has for the whole sequence, which is how
+///   a sub-second span still makes an emulated lifecycle unusable.
+///
+/// The second reading is what fixes the magnitude: the gap between a client's call
+/// and its next one is a round trip — under a hundredth of a second against an
+/// emulator on the same machine — so the span has to be shorter than that, while
+/// staying above the time one caller's own two calls take in process.
+///
+/// It is the span of the transitions a client crosses to BRING A CLUSTER UP — a
+/// cluster's activation ([`CLUSTER_ACTIVATION_DELAY`]), the change an accepted
+/// cluster update applies ([`CLUSTER_UPDATE_DELAY`]) and a topic's activation and
+/// removal ([`TOPIC_ACTIVATION_DELAY`], [`TOPIC_DELETION_DELAY`]) — because those
+/// are the ones a single client sequence crosses SEVERAL of before it can use the
+/// cluster, so a span each of them loses compounds into that sequence's whole
+/// budget. A transition a caller polls on its own and nothing else waits behind —
+/// a VPC connection's placement, a channel's, a replicator's, a configuration's
+/// removal, and the rolling restart a `RebootBroker` has to be observable AS —
+/// keeps the longer span of its own above.
+pub const CLOCK_OWED_SPAN: Duration = Duration::from_millis(5);
+
+/// How long after a cluster create a new cluster becomes `ACTIVE`:
+/// [`CLOCK_OWED_SPAN`], the one span every clock-owed transition of this service
+/// takes.
+pub const CLUSTER_ACTIVATION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// The `KafkaBrokerNodeId` a broker-storage update must name, per
 /// `BrokerEBSVolumeInfo`'s model documentation: "The broker identifier must be set
@@ -498,12 +531,12 @@ pub fn cluster_has_broker_nodes(state: &str) -> bool {
 /// same registry.
 ///
 /// CHOSEN, not documented: the real service reconfigures or restarts brokers over
-/// minutes.
-/// The project fixes an emulated clock-owed transition at 250–750 ms, so a caller
+/// minutes. [`CLOCK_OWED_SPAN`], the one span every clock-owed transition of this
+/// service takes, so a caller
 /// that describes the cluster immediately still observes `UPDATING`, its active
-/// operation ARN and the pre-update configuration, while a caller that waits sees
-/// the new configuration and the new cluster version.
-pub const CLUSTER_UPDATE_DELAY: Duration = Duration::from_millis(500);
+/// operation ARN and the pre-update configuration, while a caller that looks again
+/// sees the new configuration and the new cluster version on its first re-read.
+pub const CLUSTER_UPDATE_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// How long a `RebootBroker` stays in flight before the cluster leaves
 /// `REBOOTING_BROKER` and its operation reports
@@ -568,9 +601,10 @@ pub const MAX_SERVERLESS_VPC_ENTRIES: usize = 16;
 /// `AVAILABLE`.
 ///
 /// CHOSEN, not documented: the real service takes minutes to place the
-/// PrivateLink endpoint. The project fixes an emulated clock-owed transition at
-/// 250–750 ms, so a caller that describes the connection immediately still
-/// observes `CREATING` while a caller that waits sees `AVAILABLE`.
+/// PrivateLink endpoint. A client polls this one transition on its own, so the
+/// span is the project's 250–750 ms rather than [`CLOCK_OWED_SPAN`]: a caller that
+/// describes the connection immediately still observes `CREATING` while a caller
+/// that waits sees `AVAILABLE`.
 pub const VPC_CONNECTION_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 
 /// The `VpcConnectionState` of a connection whose PrivateLink endpoint is still
@@ -595,10 +629,9 @@ pub const VPC_CONNECTION_STATE_REJECTED: &str = "REJECTED";
 ///
 /// CHOSEN, not documented, for the same reason as
 /// [`VPC_CONNECTION_ACTIVATION_DELAY`] and sized the same: the real service
-/// withdraws the PrivateLink endpoint's acceptance, and the project fixes an
-/// emulated clock-owed transition at 250–750 ms, so a caller that reads the
-/// connection immediately still observes `REJECTING` while a caller that waits
-/// sees `REJECTED`.
+/// withdraws the PrivateLink endpoint's acceptance, and a caller polls this one
+/// transition on its own, so a caller that reads the connection immediately still
+/// observes `REJECTING` while a caller that waits sees `REJECTED`.
 pub const VPC_CONNECTION_REJECTION_DELAY: Duration = Duration::from_millis(500);
 
 /// Absolute ceiling on the VPC-connection registry.
@@ -626,17 +659,18 @@ pub const VPC_CONNECTION_AUTHENTICATION_TYPES: [&str; 3] = [
 /// How long after `CreateTopic` a new topic becomes `ACTIVE`.
 ///
 /// CHOSEN, not documented: the real service creates the topic on the cluster's
-/// brokers, which takes as long as it takes. The project fixes an emulated
-/// clock-owed transition at 250–750 ms, so a caller that describes the topic
-/// immediately still observes `CREATING` while one that waits sees `ACTIVE`.
-pub const TOPIC_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
+/// brokers, which takes as long as it takes. [`CLOCK_OWED_SPAN`], the one span
+/// every clock-owed transition of this service takes, so a caller that describes
+/// the topic immediately still observes `CREATING` while one that looks again sees
+/// `ACTIVE` on its first re-read.
+pub const TOPIC_ACTIVATION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// How long after `DeleteTopic` a topic marked `DELETING` is actually gone.
 ///
 /// CHOSEN, not documented, for the same reason: `DeleteTopic` answers the
 /// non-terminal `DELETING` status, so the record must remain readable for a span
 /// before it leaves the registry.
-pub const TOPIC_DELETION_DELAY: Duration = Duration::from_millis(500);
+pub const TOPIC_DELETION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// The longest legal Apache Kafka topic name: 249 characters
 /// (`org.apache.kafka.common.internals.Topic.MAX_NAME_LENGTH`, which reserves
@@ -688,9 +722,10 @@ pub const TOPIC_ALREADY_EXISTS_MESSAGE: &str = "Topic already exists.";
 /// How long after `CreateChannel` a new channel becomes `ACTIVE`.
 ///
 /// CHOSEN, not documented: the real service takes a while to stand a channel's
-/// delivery pipeline up. The project fixes an emulated clock-owed transition at
-/// 250–750 ms, so a caller that describes the channel immediately still observes
-/// `CREATING` while a caller that waits sees `ACTIVE`.
+/// delivery pipeline up. A client polls this one transition on its own, so the
+/// span is the project's 250–750 ms rather than [`CLOCK_OWED_SPAN`]: a caller that
+/// describes the channel immediately still observes `CREATING` while a caller that
+/// waits sees `ACTIVE`.
 pub const CHANNEL_ACTIVATION_DELAY: Duration = Duration::from_millis(500);
 
 /// How long after `DeleteChannel` a channel marked `DELETING` is actually gone.
@@ -1884,10 +1919,11 @@ pub const CONFIGURATION_STATE_DELETING: &str = "DELETING";
 ///
 /// CHOSEN, not documented: Amazon MSK answers the delete with the non-terminal
 /// `DELETING` state and completes the removal on its own, which takes as long as
-/// it takes. The span is never zero, so a caller that retries its update right
-/// after the delete still meets the configuration in `DELETING` — and short
-/// enough that a caller polling the deletion to completion sees it leave the
-/// registry.
+/// it takes. A caller crosses this one transition on its own and nothing else
+/// waits behind it, so it keeps its own span rather than taking
+/// [`CLOCK_OWED_SPAN`]: never zero, so a caller that retries its update right
+/// after the delete still meets the configuration in `DELETING`, and short enough
+/// that a caller polling the deletion sees it leave the registry.
 pub const CONFIGURATION_DELETION_DELAY: Duration = Duration::from_secs(3);
 
 /// The description a configuration or one of its revisions stores for the

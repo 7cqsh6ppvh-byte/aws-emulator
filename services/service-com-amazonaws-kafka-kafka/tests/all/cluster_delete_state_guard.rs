@@ -24,11 +24,14 @@
 //! own, and a stale one) — a state refusal is the state's, not one request
 //! shape's.
 
+use std::time::Duration;
+
 use serde_json::{json, Value};
 use service_com_amazonaws_kafka_kafka::state::CLUSTER_ARN_MEMBER;
 
 use crate::kafka_harness::{
-    pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Reply,
+    hold_until, pct, sleep_past_activation, sleep_past_update, ClusterRequest, Emulator, Owed,
+    Reply, HELD_WINDOW,
 };
 
 /// `CreateClusterV2`'s URI, per the model's `http` binding on that operation.
@@ -294,6 +297,10 @@ async fn a_delete_is_refused_while_the_cluster_is_still_being_created() {
     let mut minted = Vec::new();
     for row in &rows {
         let arn = create(&emulator, row).await;
+        // The row is probed in the state the create left the cluster in, whatever
+        // the calls in between take: the activation it is owed is held off until
+        // the probes are done.
+        hold_until(&emulator, Owed::ClusterActivation(&arn), HELD_WINDOW);
         assert_eq!(
             reported_state(&emulator, &arn).await,
             "CREATING",
@@ -322,7 +329,9 @@ async fn a_delete_is_refused_while_the_cluster_is_still_being_created() {
 
     // The refusals changed nothing, so every cluster still settles ACTIVE on its
     // own — never DELETING — and is deletable then.
-    sleep_past_activation();
+    for arn in &minted {
+        hold_until(&emulator, Owed::ClusterActivation(arn), Duration::ZERO);
+    }
     for (row, arn) in rows.iter().zip(&minted) {
         assert_eq!(
             reported_state(&emulator, arn).await,
@@ -391,6 +400,9 @@ async fn the_broker_level_reads_are_refused_until_the_cluster_has_brokers() {
     let mut minted = Vec::new();
     for row in &clusters {
         let arn = create(&emulator, row).await;
+        // Each read is taken in the state the create left the cluster in, however
+        // long the reads before it took.
+        hold_until(&emulator, Owed::ClusterActivation(&arn), HELD_WINDOW);
         for read in &reads {
             let case = format!("{} {}", row.case, read.case);
             let reply = emulator
@@ -423,7 +435,9 @@ async fn the_broker_level_reads_are_refused_until_the_cluster_has_brokers() {
         minted.push(arn);
     }
 
-    sleep_past_activation();
+    for arn in &minted {
+        hold_until(&emulator, Owed::ClusterActivation(arn), Duration::ZERO);
+    }
     for (row, arn) in clusters.iter().zip(&minted) {
         for read in &reads {
             let case = format!("{} {}", row.case, read.case);
@@ -667,6 +681,9 @@ async fn each_state_guard_answers_the_sentence_its_own_operation_answers() {
     // A cluster the service is still provisioning: it has no brokers yet, so every
     // row is refused — each with its own sentence over CREATING.
     let creating = emulator.create_ok(&ClusterRequest::named("guard-creating")).await;
+    // Every row is answered in the state the create left the cluster in, however
+    // long the rows before it took.
+    hold_until(&emulator, Owed::ClusterActivation(&creating), HELD_WINDOW);
     for row in &rows {
         let reply = emulator
             .call(
