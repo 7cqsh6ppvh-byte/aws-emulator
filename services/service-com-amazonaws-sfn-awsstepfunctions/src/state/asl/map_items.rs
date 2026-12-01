@@ -32,6 +32,13 @@
 //! RECORDS is what it would have recorded had each turn been walked once, and the
 //! concurrency shows only in the work.
 //!
+//! The bound the DEFINITION states is an upper bound and not a promise: the service runs
+//! an inline `Map`'s iterations under a ceiling of its own
+//! ([`INLINE_MAP_ITERATIONS_IN_FLIGHT`]), so a state asking for more parallelism than
+//! that — the "no limit" its default asks for included — has that many iterations in
+//! flight and starts the items past them as earlier ones end
+//! ([`admitted_at_once`]).
+//!
 //! One concern in a file of its own, reached from the walk through
 //! [`Interpreter::run_map_items`]; the names stay reachable unqualified from the module
 //! root and from the walk, as the other parts of this module's tree are.
@@ -215,6 +222,47 @@ fn in_item_order(results: &mut Vec<(usize, Value)>) -> Value {
     Value::Array(produced.into_iter().map(|(_, value)| value).collect())
 }
 
+/// How many iterations of ONE INLINE `Map` state the service has in flight at a time,
+/// however much parallelism the state's own bound asks for.
+///
+/// Documented service behaviour and not a figure of this emulator's own: a `Map` state's
+/// "concurrent iterations may be limited. When this occurs, some iterations will not
+/// begin until previous iterations have completed. The likelihood of this occurring
+/// increases when your input array has more than 40 items." So the parallelism a state
+/// asks for — `MaxConcurrency`'s documented default of `0`, which "places no limit on
+/// parallelism", included — is served only up to this many iterations at one instant, and
+/// the items past it begin as earlier ones end. A reader counting the iterations a
+/// history shows as RUNNING (started, not yet succeeded, failed or aborted) therefore
+/// reads this figure for a state with more items than it, and the item count for a state
+/// with fewer: an unbounded `Map` fans out no wider than the service itself does.
+///
+/// A DISTRIBUTED `Map` runs each item as a CHILD workflow execution rather than as an
+/// iteration of this execution — which is what that mode is for — and its own ceiling is
+/// far above this one, so what bounds such a state here is only what this emulator keeps
+/// live together ([`MAX_LIVE_MAP_ITERATIONS`]).
+pub(super) const INLINE_MAP_ITERATIONS_IN_FLIGHT: usize = 40;
+
+/// How many of a `Map` state's items are in flight at ONE instant: the parallelism the
+/// state asks for, held to the ceiling the service runs that state's iterations under.
+///
+/// "MaxConcurrency … its default value is 0, which places no limit on parallelism": a
+/// state that declares none, or declares that default, asks for every item at once, and
+/// one that declares a figure asks for that many — and either request is served only up
+/// to the ceiling its mode runs under ([`INLINE_MAP_ITERATIONS_IN_FLIGHT`],
+/// [`MAX_LIVE_MAP_ITERATIONS`]). It is never zero: a state with no items at all still has
+/// one chunk to walk.
+fn admitted_at_once(plan: &MapPlan<'_>) -> usize {
+    let asked = match plan.concurrency {
+        0 => plan.items.len(),
+        declared => declared,
+    };
+    let ceiling = match plan.distributed {
+        true => MAX_LIVE_MAP_ITERATIONS,
+        false => INLINE_MAP_ITERATIONS_IN_FLIGHT,
+    };
+    asked.clamp(1, ceiling)
+}
+
 impl Interpreter<'_> {
     /// [`Interpreter::run_map_items`]' own work, inside the stop it restores.
     pub(super) fn walk_map_items(
@@ -247,14 +295,17 @@ impl Interpreter<'_> {
         attempt
     }
 
-    /// Every item of the state, chunk by chunk: `MaxConcurrency` of them run at once,
-    /// and a chunk's span is its longest item's rather than the sum.
+    /// Every item of the state, chunk by chunk: as many of them as the state's run
+    /// admits at once run together ([`admitted_at_once`]), and a chunk's span is its
+    /// longest item's rather than the sum.
     ///
     /// A state that declares no `MaxConcurrency` asks for every item at once, and one
-    /// that declares a figure asks for that many: either way no more than
-    /// [`MAX_LIVE_MAP_ITERATIONS`] of them are LIVE together, so what the fan-out holds
-    /// in memory does not grow with the item count. The items past it are started as
-    /// the live ones finish, so every item still runs.
+    /// that declares a figure asks for that many; either way the parallelism the run
+    /// really has is held to the ceiling the service runs a state's iterations under
+    /// ([`INLINE_MAP_ITERATIONS_IN_FLIGHT`]) and to what this emulator keeps LIVE
+    /// together ([`MAX_LIVE_MAP_ITERATIONS`]), so neither the fan-out a state produces
+    /// nor what it holds in memory grows with the item count. The items past the
+    /// ceiling are started as the live ones finish, so every item still runs.
     fn run_item_chunks(
         &mut self,
         plan: &MapPlan<'_>,
@@ -263,10 +314,7 @@ impl Interpreter<'_> {
         at: Duration,
         tallied: &mut Tallied,
     ) -> Attempt {
-        let batch = match plan.concurrency {
-            0 => plan.items.len().clamp(1, MAX_LIVE_MAP_ITERATIONS),
-            declared => declared.min(MAX_LIVE_MAP_ITERATIONS),
-        };
+        let batch = admitted_at_once(plan);
         // "ToleratedFailureCount" and "ToleratedFailurePercentage" are what lets a
         // state go on iterating past a failed item, and they are a MAP RUN's budget: the
         // language defines a tolerated-failure threshold for a Distributed Map alone

@@ -1164,9 +1164,12 @@ pub const MAX_NESTING_DEPTH: usize = 16;
 /// It bounds what runs TOGETHER and nothing else: the items past it are started as the
 /// live ones finish, so every item of the state still runs, and the Map Run goes on
 /// reporting the `MaxConcurrency` the state declared — the configuration is the state's
-/// own, and what `DescribeMapRun` answers is that configuration. Nothing this emulator
-/// serves reports how many items really ran at one instant, and no suite asserts more
-/// than this many of them running together.
+/// own, and what `DescribeMapRun` answers is that configuration. An INLINE `Map` is held
+/// to a tighter, SERVICE ceiling before this one is reached
+/// ([`INLINE_MAP_ITERATIONS_IN_FLIGHT`]), because how many of its iterations are in
+/// flight at one instant is something a reader counts off the execution's own history;
+/// what this bound is left to hold is a DISTRIBUTED state, whose items run as child
+/// workflow executions under a far higher ceiling of the service's own.
 pub const MAX_LIVE_MAP_ITERATIONS: usize = 256;
 
 /// The most levels an intrinsic-function invocation may nest
