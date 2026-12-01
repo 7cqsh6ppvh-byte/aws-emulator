@@ -1484,10 +1484,10 @@ fn member_not_valid(member: &str) -> String {
 
 /// The modelled 400 for a `nextToken` this service did not issue.
 ///
-/// A constant for the condition rather than a rendering of the rejected token:
-/// every paginated list in this service refuses an unissued cursor with the same
-/// text, so a paginating client can recognise "restart the scan" without parsing
-/// anything out of the message.
+/// Worded from the member alone rather than from the rejected token: every paginated
+/// list in this service refuses an unissued cursor with the same text, so a
+/// paginating client can recognise "restart the scan" without parsing anything out of
+/// the message.
 pub fn invalid_next_token() -> ValidationException {
     ValidationException {
         message: Some(refusal_message(member_not_valid("NextToken"))),

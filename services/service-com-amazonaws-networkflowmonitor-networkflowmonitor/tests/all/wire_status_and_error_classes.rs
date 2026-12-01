@@ -19,6 +19,14 @@
 //! few or too many, trailing text) and every operation of this service that carries a
 //! `scopeId` label — `UpdateScope` excepted, which is still a 501 stub.
 //!
+//! The SENTENCE that refusal words is the one the plane the request reached states:
+//! the query interface (`/workloadInsights/{scopeId}/…`) carries the scope as an input
+//! MEMBER and no ARN, so it names that member, while the scope resource operations
+//! (`/scopes/{scopeId}`) address the scope as the resource its ARN names. Which
+//! sentence belongs to which plane is a rule of its own, pinned beside the other
+//! message rules in `error_message_rules`; here it is read off the operation's URI so
+//! every row of this table asserts the sentence its own plane states.
+//!
 //! RULE 2 (a reference that resolves to nothing is refused as the operation's own
 //! modelled resolution error): a request naming a scope or a monitor the store does
 //! not hold is refused differently depending on WHAT the reference is to that call.
@@ -125,7 +133,10 @@ const MONITOR_DOES_NOT_EXIST: &str = "Specified monitor does not exist.";
 /// generated form with: the input member the identifier arrived in, and nothing of the
 /// value it carried. The scope-resource operations word the same fault after the ARN
 /// form they address a scope by (`nfm::state::INVALID_SCOPE_ID`).
-const SCOPE_ID_NOT_VALID: &str = "ScopeId provided isn't valid.";
+///
+/// `pub` because the message-wording suite asserts the same sentence over its own table
+/// of both planes (`crate::error_message_rules`), so the two suites compare one spelling.
+pub const SCOPE_ID_NOT_VALID: &str = "ScopeId provided isn't valid.";
 
 /// One operation of this service that carries a `scopeId` `@httpLabel`.
 struct ScopeOp {
@@ -266,10 +277,11 @@ impl ScopeOp {
     }
 }
 
-/// Values that are NOT of the form a `scopeId` takes. Each row says what about the
-/// form it breaks, so the table spans the class rather than repeating one spelling;
-/// the first is the identifier the recorded request carried.
-const MALFORMED_SCOPE_IDS: &[(&str, &str)] = &[
+/// Values that are NOT of the form a `scopeId` takes, for a table that spans the class
+/// rather than repeating one spelling; the first is the identifier the recorded request
+/// carried. `pub` because the message rules read the same catalog
+/// (`crate::error_message_rules`), so one table of malformed forms serves both suites.
+pub const MALFORMED_SCOPE_IDS: &[(&str, &str)] = &[
     ("an identifier of another service's form", "sc-tor-b66da349"),
     ("a bare word", "not-a-scope-id"),
     ("a single digit", "0"),

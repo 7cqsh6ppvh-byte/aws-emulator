@@ -28,7 +28,7 @@
 //! - `override_refusal` — EDITED HERE. How this service words a request the
 //!   framework refused before any handler ran: AWS's own envelope and clauses, with
 //!   an enum's admissible value set listed in ascending order of its values. See
-//!   [`sorted_enum_value_sets`] and the inline note on that method.
+//!   [`in_sorted_enum_value_set_order`] and the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -43,7 +43,6 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
-use aws_smithy_schema_server::{envelope, Violation, ViolationKind};
 use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use smithy_server_runtime::{
     http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
@@ -52,17 +51,7 @@ use std::sync::Arc;
 
 pub mod sdk_envelope;
 
-/// The error code this service answers a boundary constraint refusal with.
-///
-/// It is the code the framework's own restJson1 default already picks, and the code
-/// every operation of this service declares for a bad request
-/// (`smithy_query(query="operation",operation="ListMonitors")`:
-/// `ValidationException`, HTTP 400). It is named here because a chosen message has
-/// to travel with its matching code — a reworded message under a different code
-/// would change what a client branches on.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
-
-/// `violations` with every enum requirement's value set listed in ASCENDING ORDER of
+/// `refusal` with every enum requirement's value set listed in ASCENDING ORDER of
 /// its values, and every other violation exactly as the framework stated it.
 ///
 /// THE RULE: a constraint-validation message states the admissible set of an
@@ -70,35 +59,24 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// the enum in. The order is derived from the values themselves, so it holds for
 /// every enum this service declares — the monitor status a listing filters on, the
 /// metric and destination category a query is started with — rather than for the one
-/// member a recording covers. Nothing else about the clause is this service's to
-/// choose: the envelope, the member path, the echoed value and every other
-/// requirement come straight back from [`envelope`], so they cannot drift from the
-/// framework's.
+/// member a recording covers. The re-ordering happens BEFORE the clauses are
+/// rendered, so the envelope, the error count, the member path, the echoed value and
+/// every other requirement still come from the one place that writes them, and the
+/// order itself is the fleet's one home for it
+/// (`service_common::validation_message::in_sorted_enum_order`).
 ///
-/// The structurally right home for this rule is the framework's own
-/// `Violation::requirement` (`vendor/smithy-schema-server/src/constraints.rs`), which
-/// a fix may not change from here, or the shared `override_refusal` body in
-/// `services/common/src/validation_message.rs` — whose seam today chooses only how a
-/// `@pattern` is quoted, and whose services' recordings do not all agree that a value
-/// set is sorted. Until one of the two learns the rule, it is stated here, for the
-/// one service whose recordings show it.
-fn sorted_enum_value_sets(violations: &[Violation]) -> Vec<Violation> {
-    violations
-        .iter()
-        .map(|violation| match &violation.kind {
-            ViolationKind::EnumValue(allowed) => {
-                let mut sorted = allowed.clone();
-                sorted.sort_unstable();
-                Violation {
-                    path: violation.path.clone(),
-                    kind: ViolationKind::EnumValue(sorted),
-                    value: violation.value.clone(),
-                    sensitive: violation.sensitive,
-                }
-            }
-            _ => violation.clone(),
-        })
-        .collect()
+/// A refusal that carries no violation (an unauthenticated caller) is handed back as
+/// it came: there is nothing to re-order.
+fn in_sorted_enum_value_set_order(refusal: &Refusal) -> Refusal {
+    match refusal {
+        Refusal::Invalid(violations) => Refusal::Invalid(
+            violations
+                .iter()
+                .map(::service_common::validation_message::in_sorted_enum_order)
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }
 
 /// The `com-amazonaws-networkflowmonitor-networkflowmonitor` emulated service: the generated [`ServiceDefinition`] plus
@@ -178,24 +156,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // every operation of this service, and the code the framework's own default
         // picks here, so what a client branches on is unchanged.
         //
-        // THE MESSAGE is the framework's own envelope and clauses, with ONE rule of
-        // this service's applied on top: an enum's admissible value set is listed in
-        // ascending order of its values (`sorted_enum_value_sets`).
+        // THE MESSAGE is stated by the workspace's ONE renderer of an AWS
+        // constraint refusal, `service_common::aws_validation_refusal`: it keeps the
+        // framework's envelope, its member paths, its error count and every other
+        // requirement, and restates only the renderings that are AWS's rather than the
+        // framework's — a `@pattern` quoted WITHOUT the whole-value anchors a model
+        // wraps the service's expression in (the check itself still uses the model's
+        // expression as written), and a collection's `@length` clause stated without a
+        // value half.
+        //
+        // The one thing chosen here is the ORDER an enum's admissible value set is
+        // listed in (`in_sorted_enum_value_set_order`).
         //
         // An authentication refusal keeps the framework's wording and its 403: it is
-        // not an input-constraint failure.
+        // not an input-constraint failure, and the renderer declines it.
         //
         // A boundary refusal also keeps the framework's SHAPE whole: it closes at the
         // constraint clause. A refusal of this service's own closes at its sentence too —
         // the envelope a client renders around either is the SDK's and reaches no wire
         // (`sdk_envelope`).
-        match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: VALIDATION_EXCEPTION.to_string(),
-                message: envelope(&sorted_enum_value_sets(violations))?,
-            }),
-            _ => None,
-        }
+        ::service_common::aws_validation_refusal(&in_sorted_enum_value_set_order(refusal))
     }
 
     fn override_routing_error(

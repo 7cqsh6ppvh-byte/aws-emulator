@@ -29,6 +29,19 @@
 //! `message` and the error class in `__type`, and nothing else, so two refusals of ONE
 //! condition carry the same body byte for byte while each names its own call in the header.
 //!
+//! RULE 4 (which input a refusal names): a value that could be no identifier this
+//! service ever minted is refused by naming the INPUT MEMBER the request carried it on
+//! where the request carries that member and nothing else — the query interface's
+//! `scopeId` path label, and a listing cursor — and by naming the ARN a resource is
+//! addressed by only where the request addresses the resource itself, on the scope
+//! control plane. The sentence is fixed text in either case: it echoes nothing of the
+//! rejected value.
+//!
+//! RULE 5 (how a `@pattern` requirement is quoted): a constraint refusal reports the
+//! modelled expression WITHOUT the pair of whole-value anchors the model wraps it in,
+//! around the value and the member path the request supplied. The CHECK still uses the
+//! model's expression as written — only the rendering drops them.
+//!
 //! RULE 3 holds over the WHOLE surface of this service, not only its control plane, so it
 //! is pinned over the QUERY plane's own refusals — the three `StartQuery*` / `StopQuery*` /
 //! `GetQueryStatus*` / `GetQueryResults*` lifecycles — and along the TEARDOWN a client
@@ -1440,5 +1453,372 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
         BTreeSet::from([400u16, 404]),
         "the rows must span the statuses the query plane refuses a client with, got \
          {statuses:?}"
+    );
+}
+
+/// The sentence the QUERY INTERFACE words a `scopeId` it could never have minted with:
+/// fixed text that names the input MEMBER the value arrived on, and echoes nothing of
+/// the value. Read from the wire suite, which asserts the same sentence over its own
+/// table of `scopeId`-bearing operations, so the two compare one spelling.
+const SCOPE_ID_NOT_VALID: &str = crate::wire_status_and_error_classes::SCOPE_ID_NOT_VALID;
+
+/// The sentence the SCOPE CONTROL PLANE words the same malformed identifier with: there
+/// the request addresses the scope as the resource its ARN names, so that is the subject
+/// the sentence has.
+const SCOPE_ARN_NOT_VALID: &str = "The provided Scope ARN is not valid";
+
+/// The sentence a listing words a cursor it never issued with — the same
+/// `<member> provided isn't valid.` form as [`SCOPE_ID_NOT_VALID`], which is what makes
+/// rule 4 a rule about the INPUT a refusal names rather than one sentence's prose.
+const NEXT_TOKEN_NOT_VALID: &str = "NextToken provided isn't valid.";
+
+/// One request carrying an identifier this service could not have minted, and the
+/// sentence the plane it reaches words that identifier with.
+struct UnmintableCall {
+    /// What this row varies, named in every assertion.
+    case: String,
+    method: &'static str,
+    /// The URI, with the offending identifier already in it.
+    uri: String,
+    body: Option<Value>,
+    sentence: &'static str,
+}
+
+/// RULE 4: a value that could be no identifier this service ever minted is refused by
+/// naming the INPUT MEMBER it arrived on wherever the request carries only that member —
+/// the query interface's `scopeId` path label, and a listing cursor — and by naming the
+/// ARN a scope is addressed by only on the scope control plane, which addresses the
+/// resource itself.
+///
+/// The rows span both planes, every operation of the query interface that takes a
+/// `scopeId` (both workload-insights families × start, status, results and stop), all
+/// three control-plane operations that take one, the HTTP method (POST, GET, DELETE,
+/// PATCH), the member the identifier arrives on (`scopeId`, `nextToken`) and every way a
+/// value can fail the `scopeId` form (the catalog the wire suite spans that class with).
+/// The recorded request is one row.
+#[tokio::test]
+async fn an_unmintable_identifier_is_refused_by_the_input_it_arrived_on() {
+    let emulator = Emulator::new();
+    // A live scope, so each refusal below is about the identifier the request carried
+    // rather than about an empty store.
+    let anchor = emulator.scope_for_monitors().await;
+    assert!(
+        !anchor.is_empty(),
+        "the anchor scope must be created before the table runs"
+    );
+
+    // The two families of the query interface: every operation of each takes the scope as
+    // a `scopeId` path label and carries no ARN at all.
+    let query_families = [QueryFamily::WorkloadInsights, QueryFamily::WorkloadInsightsData];
+
+    for (fault, scope_id) in crate::wire_status_and_error_classes::MALFORMED_SCOPE_IDS {
+        let mut calls: Vec<UnmintableCall> = Vec::new();
+        for family in query_families {
+            let collection = family.collection(scope_id);
+            calls.extend([
+                UnmintableCall {
+                    case: format!("{family:?} StartQuery / {fault}"),
+                    method: "POST",
+                    uri: collection.clone(),
+                    body: Some(start_query_body(
+                        family,
+                        "2026-10-22T19:07:07Z",
+                        "2026-10-22T20:07:07Z",
+                    )),
+                    sentence: SCOPE_ID_NOT_VALID,
+                },
+                UnmintableCall {
+                    case: format!("{family:?} GetQueryStatus / {fault}"),
+                    method: "GET",
+                    uri: format!("{collection}/{UNMINTED_QUERY_ID}/status"),
+                    body: None,
+                    sentence: SCOPE_ID_NOT_VALID,
+                },
+                UnmintableCall {
+                    case: format!("{family:?} GetQueryResults / {fault}"),
+                    method: "GET",
+                    uri: format!("{collection}/{UNMINTED_QUERY_ID}/results"),
+                    body: None,
+                    sentence: SCOPE_ID_NOT_VALID,
+                },
+                UnmintableCall {
+                    case: format!("{family:?} StopQuery / {fault}"),
+                    method: "DELETE",
+                    uri: format!("{collection}/{UNMINTED_QUERY_ID}"),
+                    body: None,
+                    sentence: SCOPE_ID_NOT_VALID,
+                },
+            ]);
+        }
+        // The control plane's own three, on the same malformed identifier.
+        calls.extend([
+            UnmintableCall {
+                case: format!("GetScope / {fault}"),
+                method: "GET",
+                uri: format!("/scopes/{scope_id}"),
+                body: None,
+                sentence: SCOPE_ARN_NOT_VALID,
+            },
+            UnmintableCall {
+                case: format!("DeleteScope / {fault}"),
+                method: "DELETE",
+                uri: format!("/scopes/{scope_id}"),
+                body: None,
+                sentence: SCOPE_ARN_NOT_VALID,
+            },
+            UnmintableCall {
+                case: format!("UpdateScope / {fault}"),
+                method: "PATCH",
+                uri: format!("/scopes/{scope_id}"),
+                body: Some(json!({})),
+                sentence: SCOPE_ARN_NOT_VALID,
+            },
+        ]);
+
+        for call in &calls {
+            let answer = emulator
+                .call(call.method, &call.uri, call.body.clone())
+                .await;
+            assert_validation(&call.case, &answer, call.sentence);
+            // The sentence is fixed text for the condition: the rejected value is not in it.
+            assert!(
+                !answer.sentence().contains(scope_id),
+                "case {:?}: the sentence must echo nothing of the rejected value, got {:?}",
+                call.case,
+                answer.sentence()
+            );
+        }
+    }
+
+    // The other identifier a request carries as a member of its own: a listing cursor no
+    // page of this service issued, worded the same way and naming its own member.
+    assert_validation(
+        "ListMonitors resuming from a cursor this service never issued",
+        &emulator.list_monitors("?nextToken=zzzz").await,
+        NEXT_TOKEN_NOT_VALID,
+    );
+}
+
+/// One member whose value breaks the `@pattern` its target shape declares, and the two
+/// renderings of that expression: the model's and the refusal's.
+struct PatternRow {
+    /// What this row varies, named in every assertion.
+    case: &'static str,
+    method: &'static str,
+    uri: String,
+    body: Option<Value>,
+    /// The member path the clause names.
+    member: &'static str,
+    /// The value the request carried at that member.
+    value: &'static str,
+    /// The expression the MODEL declares, anchor pair included.
+    modelled: &'static str,
+    /// The expression the refusal must quote: `modelled` less that pair.
+    quoted: &'static str,
+}
+
+/// RULE 5: a `@pattern` requirement is quoted WITHOUT the pair of whole-value anchors
+/// the model wraps the expression in, inside the framework's own clause over the value
+/// and the member path the request supplied.
+///
+/// The rows span the three patterns this service's members declare and the shapes they
+/// take — a character class (`ResourceName`, `^[a-zA-Z0-9_.-]+$`), a prefix with a
+/// wildcard tail (`Arn`, `^arn:.*$`) and a fixed-width grouped expression
+/// (`UuidString`, `^[a-f0-9]{8}-…-[a-f0-9]{12}$`), each read off
+/// `smithy_query(query="operation",operation="CreateMonitor")` and
+/// `…="GetQueryStatusMonitorTopContributors"` — along with where the value travels (a
+/// path label or a body member), the operation that refuses it, and the offending value.
+/// The recorded request is the first row.
+#[tokio::test]
+async fn a_pattern_requirement_is_quoted_without_the_models_anchors() {
+    let emulator = Emulator::new();
+    let scope_arn = emulator.scope_for_monitors().await;
+
+    // `ResourceName`, from the model: `@length(1..255)` and `@pattern("^[a-zA-Z0-9_.-]+$")`.
+    let resource_name = ("^[a-zA-Z0-9_.-]+$", "[a-zA-Z0-9_.-]+");
+    // `UuidString`: `@length(36..36)`, so every value below is 36 characters long and only
+    // the pattern is broken.
+    let uuid_string = (
+        "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$",
+        "[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}",
+    );
+    // `Arn`: `@length(20..2048)`, so the value below is longer than 20 characters and only
+    // the pattern is broken.
+    let arn = ("^arn:.*$", "arn:.*");
+
+    let monitor_body = |name: &str, scope: &str, token: Option<&str>| {
+        let mut body = json!({
+            "monitorName": name,
+            "scopeArn": scope,
+            "localResources": [{ "type": "AWS::EC2::VPC", "identifier": "vpc-pattern" }],
+        });
+        if let Some(token) = token {
+            body["clientToken"] = json!(token);
+        }
+        Some(body)
+    };
+
+    let rows: Vec<PatternRow> = vec![
+        PatternRow {
+            case: "a monitorName path label on the query-status read",
+            method: "GET",
+            uri: format!("/monitors/sim2real~probe~nfm/topContributorsQueries/{UNMINTED_QUERY_ID}/status"),
+            body: None,
+            member: "monitorName",
+            value: "sim2real~probe~nfm",
+            modelled: resource_name.0,
+            quoted: resource_name.1,
+        },
+        PatternRow {
+            case: "a monitorName path label on the control-plane read",
+            method: "GET",
+            uri: "/monitors/probe*live".to_string(),
+            body: None,
+            member: "monitorName",
+            value: "probe*live",
+            modelled: resource_name.0,
+            quoted: resource_name.1,
+        },
+        PatternRow {
+            case: "a monitorName path label on a delete",
+            method: "DELETE",
+            uri: "/monitors/probe=live".to_string(),
+            body: None,
+            member: "monitorName",
+            value: "probe=live",
+            modelled: resource_name.0,
+            quoted: resource_name.1,
+        },
+        PatternRow {
+            case: "a monitorName body member on a create",
+            method: "POST",
+            uri: "/monitors".to_string(),
+            body: monitor_body("probe~created", &scope_arn, None),
+            member: "monitorName",
+            value: "probe~created",
+            modelled: resource_name.0,
+            quoted: resource_name.1,
+        },
+        PatternRow {
+            case: "a clientToken body member of the declared length",
+            method: "POST",
+            uri: "/monitors".to_string(),
+            body: monitor_body(
+                "pattern-probe",
+                &scope_arn,
+                Some("ZZZZZZZZ-abcd-4ef0-8123-000000000000"),
+            ),
+            member: "clientToken",
+            value: "ZZZZZZZZ-abcd-4ef0-8123-000000000000",
+            modelled: uuid_string.0,
+            quoted: uuid_string.1,
+        },
+        PatternRow {
+            case: "a scopeArn body member past the declared minimum length",
+            method: "POST",
+            uri: "/monitors".to_string(),
+            body: monitor_body("pattern-probe", "not-an-arn-but-long-enough", None),
+            member: "scopeArn",
+            value: "not-an-arn-but-long-enough",
+            modelled: arn.0,
+            quoted: arn.1,
+        },
+    ];
+
+    for row in &rows {
+        // The two renderings must differ, or the row proves nothing about the drop.
+        assert_ne!(
+            row.modelled, row.quoted,
+            "case {:?}: this row only tests the anchor drop if the two renderings differ",
+            row.case
+        );
+        let answer = emulator.call(row.method, &row.uri, row.body.clone()).await;
+        assert_validation(
+            row.case,
+            &answer,
+            &one_validation_error(
+                row.value,
+                row.member,
+                &format!("Member must satisfy regular expression pattern: {}", row.quoted),
+            ),
+        );
+        // And the model's own text, anchors included, is nowhere in the message.
+        assert!(
+            !answer.sentence().contains(row.modelled),
+            "case {:?}: expected the expression without its anchors, got {:?}",
+            row.case,
+            answer.sentence()
+        );
+    }
+}
+
+/// RULE 5 through a member NESTED in a list in the body: the drop is a property of the
+/// requirement, not of where the value travelled, so a nested `@pattern` is quoted the
+/// same way.
+///
+/// `PerformanceMonitorTarget.identifier` declares `@length(20..128)` and
+/// `@pattern("^arn:.*$")`
+/// (`smithy_query(query="shape",shape="PerformanceMonitorTarget")`), so a value longer
+/// than twenty characters that does not open with the ARN prefix breaks the pattern
+/// alone. The member PATH of a nested value is the framework's to spell, so this asserts
+/// the clause around it rather than that spelling.
+#[tokio::test]
+async fn a_nested_pattern_requirement_drops_its_anchors_too() {
+    let emulator = Emulator::new();
+    let answer = emulator
+        .create_performance_monitor(json!({
+            "monitorName": "nested-pattern-probe",
+            "targets": [{
+                "type": "AWS::EC2::VPC",
+                "identifier": "not-an-arn-but-long-enough"
+            }],
+        }))
+        .await;
+    assert_eq!(
+        answer.status, 400,
+        "a nested value outside its pattern must be refused: got {} with body {}",
+        answer.status, answer.body
+    );
+    let message = answer.sentence();
+    assert!(
+        message.starts_with("1 validation error detected: Value 'not-an-arn-but-long-enough' at '")
+            && message.contains("identifier")
+            && message.ends_with(
+                "failed to satisfy constraint: Member must satisfy regular expression \
+                 pattern: arn:.*"
+            ),
+        "expected the nested clause to quote the pattern without its anchors, got \
+         {message:?}"
+    );
+}
+
+/// RULE 5's companion rendering, which the same shared renderer owns: a COLLECTION that
+/// broke its own `@length` is stated with NO value half — `Value at '<member>' …` —
+/// because a list and a map have no scalar rendering to quote, while a SCALAR member's
+/// clause keeps the value it carried.
+///
+/// The rows are the two sides of that boundary on members the model bounds: `targets` on
+/// `CreateScope` (`@length(1..1000)` on the list,
+/// `smithy_query(query="operation",operation="CreateScope")`) sent empty, and
+/// `maxResults` on `ListScopes` (`@range(1..25)`) sent one past its maximum.
+#[tokio::test]
+async fn a_collection_length_clause_states_no_value_and_a_scalar_clause_states_its_own() {
+    let emulator = Emulator::new();
+
+    assert_validation(
+        "an empty targets list, one below the declared minimum",
+        &emulator.create_scope(json!({ "targets": [] })).await,
+        "1 validation error detected: Value at 'targets' failed to satisfy constraint: \
+         Member must have length greater than or equal to 1",
+    );
+
+    assert_validation(
+        "a scalar one past its declared maximum",
+        &emulator.list_scopes("?maxResults=26").await,
+        &one_validation_error(
+            "26",
+            "maxResults",
+            "Member must have value less than or equal to 25",
+        ),
     );
 }

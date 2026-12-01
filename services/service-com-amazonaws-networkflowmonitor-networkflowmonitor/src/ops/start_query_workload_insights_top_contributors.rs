@@ -191,7 +191,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The FORM of the `scopeId` is a property of the request alone too: a value
         // that cannot be an identifier this service generates is the modelled 400,
-        // decided before the store is consulted.
+        // decided before the store is consulted. This request carries the scope as an
+        // input MEMBER and no ARN at all, so the refusal names that member
+        // ([`crate::state::invalid_query_scope_id`]) rather than the ARN the scope
+        // control plane addresses a scope by.
         if !crate::state::is_scope_id(&input.scope_id) {
             return Err(
                 StartQueryWorkloadInsightsTopContributorsErrorModeled::ValidationException(
