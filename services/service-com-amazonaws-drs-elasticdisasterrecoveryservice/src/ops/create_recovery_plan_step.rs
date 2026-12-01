@@ -1,15 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateRecoveryPlanStep
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateRecoveryPlanStep`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateRecoveryPlanStep::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds one step to the Recovery Plan the request's `recoveryPlanArn` addresses: it
+//! mints the step's id and ARN (under the plan's own ARN, see
+//! `crate::state::recovery_plan_steps`), puts the step at the position `stepOrder`
+//! names — after the last step the plan holds, for a create that names no order — and
+//! answers 201 with the STORED step, so a following `ListRecoveryPlanSteps` reports
+//! exactly what was created. Adding a step changes the plan, so the plan's
+//! `updatedAt` is restamped with the instant of this call.
+//!
+//! The step's composition is judged BEFORE anything is written, so a refused create
+//! leaves the plan exactly as it was:
+//!
+//! * a WAIT step is a timed pause between steps, so it cannot be the first step of a
+//!   plan — a create whose `configuration` carries `waitStepConfiguration` and whose
+//!   position is the first is the modelled `ValidationException` (400), carrying
+//!   `crate::state::recovery_plan_steps::WAIT_CANNOT_BE_FIRST_MESSAGE`;
+//! * a plan holds at most `crate::state::recovery_plan_steps::STEPS_PER_PLAN` steps
+//!   — the bound `stepOrder`'s own modelled range states — so a create past it is the
+//!   modelled `ServiceQuotaExceededException` (402);
+//! * an ARN this account holds no plan for is the modelled
+//!   `ResourceNotFoundException` (404), the one refusal every plan operation shares.
+//!
+//! A create that repeats a `clientToken` an earlier create of a step on the same plan
+//! carried reports THAT step again rather than minting a second one: the token is
+//! modelled `@idempotencyToken`, so it identifies the REQUEST, and a repeat of one
+//! request is the step it already made (the same reading `CreateRecoveryPlan`
+//! performs).
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +183,122 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateRecoveryPlanStep` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateRecoveryPlanStepErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateRecoveryPlanStep"))
+        // `ctx` carries request metadata only: the step hangs off the plan the
+        // request's ARN addresses, and the step's own ARN is derived from the plan's,
+        // which already names its partition, Region and account.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateRecoveryPlanStepErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the service store is unavailable".to_string(),
+                    retry_after_seconds: 0,
+                },
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // The one reading every plan operation performs
+        // (`crate::state::recovery_plans`): the id the ARN addresses is what the store
+        // is keyed by, and the stored plan's own ARN must match the request's in full.
+        let Some(plan) = store.recovery_plan(&input.recovery_plan_arn) else {
+            return Err(CreateRecoveryPlanStepErrorModeled::ResourceNotFoundException(
+                crate::state::recovery_plans::not_found(&input.recovery_plan_arn),
+            )
+            .into());
+        };
+
+        // `clientToken` is modelled `@idempotencyToken`: a create carrying one a step
+        // of this plan was minted with IS that create, so it reports that step and
+        // mints nothing. The member's length starts at 0, and an empty token names no
+        // request, so it is read as no token at all.
+        let client_token = input
+            .client_token
+            .as_deref()
+            .filter(|token| !token.is_empty());
+        if let Some(already) = client_token.and_then(|token| plan.step_created_with(token)) {
+            return Ok(CreateRecoveryPlanStepOutput {
+                recovery_plan_step: already.clone(),
+            });
+        }
+
+        // Where this step would land, and therefore whether it would be the plan's
+        // FIRST step: both refusals below are decided from the plan as it stands, with
+        // nothing written yet, so a refused create leaves the plan's steps untouched.
+        let position = plan.step_position(input.step_order);
+        let held = plan.steps.len();
+        let plan_arn = plan.arn.clone();
+
+        // A WAIT step is a timed pause BETWEEN steps, so there is nothing for it to
+        // pause after when it is first: the plan's composition rule, refused as the
+        // modelled client-input error rather than acted on.
+        if position == 0 && crate::state::recovery_plan_steps::is_wait(&input.configuration) {
+            return Err(CreateRecoveryPlanStepErrorModeled::ValidationException(
+                crate::state::field_validation_failed(
+                    crate::state::recovery_plan_steps::WAIT_CANNOT_BE_FIRST_MESSAGE.to_string(),
+                ),
+            )
+            .into());
+        }
+
+        // Every step of a plan reports its own 1-based order, and that member is
+        // modelled `@range(min: 1, max: 20)`, so a plan that already holds that many
+        // steps can take no further one.
+        if held >= crate::state::recovery_plan_steps::STEPS_PER_PLAN {
+            return Err(
+                CreateRecoveryPlanStepErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "Cannot create more than {} steps in a recovery plan",
+                            crate::state::recovery_plan_steps::STEPS_PER_PLAN
+                        )),
+                        code: None,
+                        resource_id: Some(plan_arn),
+                        resource_type: Some(
+                            crate::state::recovery_plan_steps::RESOURCE_TYPE.to_string(),
+                        ),
+                        service_code: Some(crate::state::SERVICE_CODE.to_string()),
+                        quota_code: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The id is minted first because the step's ARN is derived from it, and from
+        // the ARN of the plan that holds the step. Both timestamps are the instant of
+        // THIS call: a step nothing has changed yet was last updated when it was
+        // created.
+        let step_id = store.next_id(crate::state::recovery_plan_steps::ID_PREFIX);
+        let now = crate::state::recovery_plans::now();
+        let record = crate::state::recovery_plan_steps::RecoveryPlanStepRecord {
+            step: RecoveryPlanStep {
+                recovery_plan_step_arn: crate::state::recovery_plan_steps::arn(
+                    &plan_arn, &step_id,
+                ),
+                // Restated for every step the plan holds by the insert below, which is
+                // what keeps a plan's orders contiguous when a step lands before others.
+                step_order: crate::state::recovery_plan_steps::step_order(position),
+                step_name: input.step_name,
+                configuration: input.configuration,
+                created_at: now.clone(),
+                updated_at: now.clone(),
+            },
+            client_token: client_token.map(std::string::ToString::to_string),
+        };
+
+        let plan = store
+            .recovery_plan_mut(&plan_arn)
+            .expect("the plan read above is still held, under the same lock");
+        // The plan's step composition — and so possibly its status — just changed, and
+        // `updatedAt` is the instant of the last call that changed the plan.
+        plan.updated_at = now;
+        // Insert, then report the step as it now stands IN the plan, so a 201 can only
+        // describe what was persisted — never the request echoed past a failed write.
+        let stored = plan.insert_step(position, record);
+
+        Ok(CreateRecoveryPlanStepOutput {
+            recovery_plan_step: stored,
+        })
     }
 }

@@ -19,10 +19,10 @@
 
 use std::collections::HashMap;
 
+use super::recovery_plan_steps::RecoveryPlanStepRecord;
 use super::ComAmazonawsDrsElasticdisasterrecoveryserviceState;
 use crate::ops::types::{
-    RecoveryPlan, RecoveryPlanStep, RecoveryPlanStepConfiguration, RecoveryPlanSummary,
-    ResourceNotFoundException,
+    RecoveryPlan, RecoveryPlanStepConfiguration, RecoveryPlanSummary, ResourceNotFoundException,
 };
 
 /// The prefix of every Recovery Plan id: the model's `RecoveryPlanID` is
@@ -83,9 +83,10 @@ pub struct RecoveryPlanRecord {
     /// second one. `None` for a create that named no token.
     pub client_token: Option<String>,
     /// The steps this plan orchestrates, in step order. A plan is created holding
-    /// none — steps are added by the step operations — and a plan that holds steps
-    /// has their composition judged by [`Self::status`].
-    pub steps: Vec<RecoveryPlanStep>,
+    /// none — steps are added by the step operations (see
+    /// `crate::state::recovery_plan_steps`) — and a plan that holds steps has their
+    /// composition judged by [`Self::status`].
+    pub steps: Vec<RecoveryPlanStepRecord>,
 }
 
 impl RecoveryPlanRecord {
@@ -101,9 +102,9 @@ impl RecoveryPlanRecord {
     /// minted.
     pub fn status(&self) -> &'static str {
         let unexecutable = !self.steps.is_empty()
-            && !self.steps.iter().any(|step| {
+            && !self.steps.iter().any(|held| {
                 matches!(
-                    step.configuration,
+                    held.step.configuration,
                     RecoveryPlanStepConfiguration::serverStepConfiguration(_)
                 )
             });

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRecoveryPlanSteps
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRecoveryPlanSteps`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRecoveryPlanSteps::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the steps the Recovery Plan the request's `recoveryPlanArn` addresses
+//! holds, one page at a time, in step order — the order the plan stores them in (see
+//! `crate::state::recovery_plan_steps`). A READ: it answers from the store and writes
+//! nothing, so what one caller gets is what the next one gets, and a plan holding no
+//! step reports an empty list rather than a refusal.
+//!
+//! Each step is reported as the modelled `RecoveryPlanStep` the create that minted it
+//! persisted, so a listed step cannot disagree with the step the create answered
+//! with. An ARN this account holds no plan for is the modelled
+//! `ResourceNotFoundException` (404), the one refusal every plan operation shares.
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +120,10 @@ impl From<ListRecoveryPlanStepsErrorModeled> for ListRecoveryPlanStepsError {
     }
 }
 
+/// Namespaces this operation's `nextToken`, so a token minted by another paginated
+/// DRS operation is refused rather than silently resuming in the wrong collection.
+const PAGE_TOKEN_KIND: &str = "RecoveryPlanSteps";
+
 /// The `ListRecoveryPlanSteps` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -154,18 +160,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRecoveryPlanSteps` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRecoveryPlanStepsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRecoveryPlanSteps"))
+        // `ctx` carries request metadata only: the plan is addressed by the ARN in the
+        // request, which already names its Region and account.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListRecoveryPlanStepsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the service store is unavailable".to_string(),
+                    retry_after_seconds: 0,
+                },
+            )
+            .into());
+        };
+        // Shared-reference guard only: `@readonly`, so nothing here mutates the store.
+        let store = state.lock();
+
+        let Some(plan) = store.recovery_plan(&input.recovery_plan_arn) else {
+            return Err(ListRecoveryPlanStepsErrorModeled::ResourceNotFoundException(
+                crate::state::recovery_plans::not_found(&input.recovery_plan_arn),
+            )
+            .into());
+        };
+
+        // Only the page itself is rendered to the wire shape: the selection is a list
+        // of borrows over the plan's own step order, keyed by each step's ARN — which
+        // is what a page token names, so a step added or removed between pages cannot
+        // make a page skip another step.
+        let all = plan
+            .steps
+            .iter()
+            .map(|held| (held.step.recovery_plan_step_arn.as_str(), held));
+
+        let page = crate::state::paginate(
+            PAGE_TOKEN_KIND,
+            all,
+            input.max_results,
+            input.next_token.as_deref(),
+            |held| held.step.clone(),
+        )
+        .map_err(|message| {
+            ListRecoveryPlanStepsErrorModeled::ValidationException(ValidationException {
+                message: Some(message.clone()),
+                code: None,
+                reason: None,
+                field_list: Some(vec![ValidationExceptionField {
+                    name: Some("nextToken".to_string()),
+                    message: Some(message),
+                }]),
+            })
+        })?;
+
+        Ok(ListRecoveryPlanStepsOutput {
+            recovery_plan_steps: page.items,
+            next_token: page.next_token,
+        })
     }
 }
