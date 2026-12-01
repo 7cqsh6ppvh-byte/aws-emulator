@@ -17,9 +17,9 @@
 //!    span, so each reports its own confidence for it; neither reports the other's.
 //! 4. `DetectToxicContent` reports one score per content type, measured by that type's
 //!    own detectors, so a benign segment is not answered with one literal repeated.
-//! 5. `DetectSentiment`'s `Mixed` is the zero it is where the document rules the
-//!    reading out, and a room on the scale the other members are read on where the
-//!    document leaves it open.
+//! 5. `DetectSentiment`'s `Mixed` is a room on the scale the other members are read
+//!    on: the room the document's own material leaves it, below either signed room
+//!    where the document is one-sided and above every other member where it is not.
 //! 6. `DetectDominantLanguage` rests on the material the engine read the language in:
 //!    figures carry no language and do not make an identification more certain.
 //!
@@ -422,8 +422,7 @@ async fn every_content_type_keeps_the_room_its_own_detectors_leave() {
 
 /// `(case, document, whether the document carries material of BOTH polarities)`: the
 /// rows differ in which polarity the document carries, how much of it does, and whether
-/// it carries both — which is what decides whether the MIXED reading is open at all and
-/// how much room it keeps.
+/// it carries both — which is what decides how much room the MIXED reading keeps.
 const SENTIMENT_DOCUMENTS: &[(&str, &str, bool)] = &[
     (
         "plain fact",
@@ -467,14 +466,17 @@ async fn the_mixed_reading_keeps_a_room_on_the_scale_the_others_are_read_on() {
         };
         let mixed = member("Mixed");
         if !carries_both {
-            // MIXED says both polarities stand in the document at once, which a
-            // one-sided document rules out: a reading the document rules out is the
-            // zero it is, not a faint residual every such document shares.
-            assert_eq!(
-                mixed, 0.0,
+            // MIXED says both polarities stand in the document at once, which one word
+            // of the other polarity the engine's lexicon missed is enough to leave
+            // open: a one-sided document keeps the room its own material leaves that
+            // reading — below either signed room, since both have to be open for it to
+            // be — rather than the flat zero of an impossible reading.
+            let signed = member("Positive").min(member("Negative"));
+            assert!(
+                mixed > 0.0 && mixed < signed,
                 "case {case:?}: the document carries material of at most one polarity, \
-                 so the MIXED reading is ruled out rather than faintly reported, got \
-                 {mixed} in {answer}"
+                 so the MIXED reading keeps the room the document leaves it, below the \
+                 narrower signed room {signed}, got {mixed} in {answer}"
             );
             continue;
         }

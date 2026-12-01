@@ -19,9 +19,9 @@
 //!    how much sentiment-bearing material the document holds.
 //! 3. `BatchDetectSyntax`: a tag is the reading the token's own evidence and the
 //!    context it stands in support, so the same word in two contexts can come back
-//!    with two tags, and the confidence is FULL only where no competing reading of the
-//!    token is left open — a token one of whose readings stays live is reported below
-//!    it.
+//!    with two tags, and the confidence is a share of everything the token leaves open
+//!    — strictly below 1 even where no competing reading of the token is left, and
+//!    visibly below that where one of its readings stays live.
 //!
 //! The fourth analyser of the family, `BatchDetectKeyPhrases`, is held in
 //! `noun_phrase_key_phrases.rs`, which reads this suite's batch helpers.
@@ -364,19 +364,15 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
         );
         // No reading a missed WORD could have opened is impossible: a client
         // thresholding on one of those members must read a small confidence where the
-        // engine found no word for it, not a flat zero. MIXED is not such a reading —
-        // it says both polarities stand in the document at once, which a one-sided
-        // document rules out — so it is reported as the zero it is there.
+        // engine found no word for it, not a flat zero. MIXED is such a reading too —
+        // one word of the other polarity the lexicon missed is enough to open it for a
+        // document the engine read as one-sided — so it is reported at the room the
+        // document leaves it rather than at a flat 0.
         for (member, score) in &scores {
             assert!(
-                *score >= 0.0 && *score < 1.0,
+                *score > 0.0 && *score < 1.0,
                 "case {case:?}: expected SentimentScore.{member} inside \
-                 [0, 1), got {score} in {entry}"
-            );
-            assert!(
-                *score > 0.0 || *member == "Mixed",
-                "case {case:?}: expected SentimentScore.{member}, a reading the \
-                 document leaves open, above 0, got {score} in {entry}"
+                 (0, 1), got {score} in {entry}"
             );
         }
         let winner = scores
@@ -478,10 +474,12 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
             confidence(case, opposite)
         );
     }
-    // MIXED is the confidence the document carries BOTH polarities at once, so a
-    // document the engine read as carrying at most one of them rules the reading out
-    // and it is reported as the zero it is, rather than as a residual a missed word
-    // leaves the two signed readings together.
+    // MIXED is the confidence the document carries BOTH polarities at once, which one
+    // word of the other polarity the lexicon missed is enough to leave open: a document
+    // the engine read as carrying at most one of them keeps the room its own material
+    // leaves that reading — strictly below either signed room, since both of them have
+    // to be open for it to be — rather than a flat zero a client comparing residuals
+    // between documents can read nothing from.
     for case in [
         "one positive word",
         "several positive words",
@@ -490,10 +488,12 @@ async fn the_four_sentiment_confidences_are_a_distribution_the_document_decides(
         "plain fact",
     ] {
         let mixed = confidence(case, "Mixed");
-        assert_eq!(
-            mixed, 0.0,
-            "case {case:?}: the document carries at most one polarity, so MIXED is \
-             ruled out by the document and reported as 0, got {mixed}"
+        let signed = confidence(case, "Positive").min(confidence(case, "Negative"));
+        assert!(
+            mixed > 0.0 && mixed < signed,
+            "case {case:?}: the document carries at most one polarity, so MIXED keeps \
+             the room the document leaves it, below the narrower signed room {signed}, \
+             got {mixed}"
         );
     }
 }
@@ -644,8 +644,8 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
                 .to_string();
             let score = token["PartOfSpeech"]["Score"].as_f64().unwrap_or(f64::NAN);
             assert!(
-                score > 0.0 && score <= 1.0,
-                "case {case:?}: expected a Score in (0, 1], got {score} in {token}"
+                score > 0.0 && score < 1.0,
+                "case {case:?}: expected a Score in (0, 1), got {score} in {token}"
             );
             tagged.push((case, text, tag, score));
         }
@@ -687,14 +687,16 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
          got {auxiliary_tag:?} both times"
     );
 
-    // Full confidence exactly where the token's own evidence left ONE reading: a
-    // determiner one word class claims has no second reading for a position to
-    // overturn, so nothing takes a share of the confidence reported for it.
+    // Next to full confidence — and never AT it — where the token's own evidence left
+    // ONE reading: a determiner one word class claims has no second reading for a
+    // position to overturn, so nothing takes a share of its confidence beyond the one
+    // reading no cue closes off, that the tagger read the token wrongly altogether.
     let (_, determiner) = reading(COPULA_CASE, "The");
-    assert_eq!(
-        determiner, 1.0,
+    assert!(
+        determiner < 1.0 && determiner > CONTESTED_CONFIDENCE_CEILING,
         "case {COPULA_CASE:?}: expected \"The\", which one word class claims and \
-         nothing competes for, to be reported at full confidence, got {determiner}"
+         nothing competes for, to be reported inside \
+         ({CONTESTED_CONFIDENCE_CEILING}, 1), got {determiner}"
     );
 
     // A HAIR below it where the position decided the class AGAINST a reading the word
@@ -712,11 +714,11 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
          rules out, to be reported inside ({CONTESTED_CONFIDENCE_CEILING}, 1), got \
          {main_verb_score}"
     );
-    assert_eq!(
-        auxiliary_score, 1.0,
+    assert!(
+        auxiliary_score < 1.0 && auxiliary_score > main_verb_score,
         "case {PASSIVE_CASE:?}: expected \"was\", whose own word class is the reading \
-         the position leaves it, to be reported at full confidence, got \
-         {auxiliary_score}"
+         the position leaves it, to be reported below 1 and above the same form whose \
+         reading a position displaced ({main_verb_score}), got {auxiliary_score}"
     );
     assert!(
         main_verb_score < auxiliary_score,
@@ -760,8 +762,8 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
         .filter(|(_, text, _, _)| text.chars().any(char::is_alphabetic))
     {
         assert!(
-            *score > 0.0 && *score <= 1.0,
-            "case {case:?}: expected {text:?} to be reported inside (0, 1], got {score}"
+            *score > 0.0 && *score < 1.0,
+            "case {case:?}: expected {text:?} to be reported inside (0, 1), got {score}"
         );
         if *score > CONTESTED_CONFIDENCE_CEILING {
             settled.push(*score);
@@ -779,7 +781,7 @@ async fn a_tag_is_the_reading_the_token_and_its_context_support() {
     let spread = distinct(settled.iter().copied());
     assert!(
         spread > 1,
-        "expected the settled tokens to be reported from their own evidence — at 1 \
+        "expected the settled tokens to be reported from their own evidence — next to 1 \
          where the word carries one reading and below it where the position displaced \
          one — got {spread} distinct value(s) across {settled:?}"
     );

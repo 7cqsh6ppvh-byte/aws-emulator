@@ -240,19 +240,15 @@ async fn sentiment_follows_how_much_of_the_document_carries_sentiment() {
              got {total} from {output}"
         );
         // No reading a missed WORD could have opened is impossible: the two signed
-        // readings and NEUTRAL stay strictly positive where the engine found no word
-        // for them. MIXED is not such a reading — it says both polarities stand in the
-        // document at once — so a one-sided document rules it out and reports it as 0.
+        // readings, NEUTRAL and MIXED all stay strictly positive where the engine found
+        // no word for them — MIXED says both polarities stand in the document at once,
+        // which one word of the other polarity the lexicon missed is enough to leave
+        // open — so none of the four is reported as a flat impossibility.
         for (label, score) in &by_label {
             assert!(
-                *score >= 0.0 && *score < 1.0,
-                "case {case:?}: expected SentimentScore.{label} inside [0, 1), \
+                *score > 0.0 && *score < 1.0,
+                "case {case:?}: expected SentimentScore.{label} inside (0, 1), \
                  got {score}"
-            );
-            assert!(
-                *score > 0.0 || *label == "Mixed",
-                "case {case:?}: expected SentimentScore.{label}, a reading the \
-                 document leaves open, above 0, got {score}"
             );
         }
         let winner = by_label
@@ -278,14 +274,20 @@ async fn sentiment_follows_how_much_of_the_document_carries_sentiment() {
             .find(|(label, _)| *label == "Mixed")
             .map_or(f64::NAN, |(_, score)| *score);
         if *expected != "MIXED" {
-            // Every row but the balanced one is written one-sidedly, and MIXED says
-            // BOTH polarities stand in the document at once, so the document itself
-            // rules the reading out and it is reported as the zero it is rather than
-            // as a residual a missed word leaves.
-            assert_eq!(
-                mixed, 0.0,
-                "case {case:?}: the document carries at most one polarity, so MIXED is \
-                 ruled out by the document and reported as 0, got {mixed} in {output}"
+            // Every row but the balanced one is written one-sidedly, so MIXED — the
+            // reading that BOTH polarities stand in the document at once — keeps only
+            // the room the document's own material leaves it: below either signed room,
+            // since both of them have to be open for it to be, and never a flat zero.
+            let signed = by_label
+                .iter()
+                .filter(|(label, _)| *label == "Positive" || *label == "Negative")
+                .map(|(_, score)| *score)
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                mixed > 0.0 && mixed < signed,
+                "case {case:?}: the document carries at most one polarity, so MIXED \
+                 keeps the room the document leaves it, below the narrower signed room \
+                 {signed}, got {mixed} in {output}"
             );
         } else {
             assert!(
@@ -917,8 +919,8 @@ async fn a_tokens_confidence_is_the_share_of_the_readings_its_evidence_leaves() 
             .unwrap_or_else(|| panic!("case {case:?}: no token {word:?} in {tokens:?}"));
         let score = token["PartOfSpeech"]["Score"].as_f64().unwrap_or(f64::NAN);
         assert!(
-            score > 0.0 && score <= 1.0,
-            "case {case:?}: a confidence is reported inside (0, 1], got {score} in {token}"
+            score > 0.0 && score < 1.0,
+            "case {case:?}: a confidence is reported inside (0, 1), got {score} in {token}"
         );
         if *is_settled {
             // Nothing is left competing for the reading, so the confidence is at or
@@ -943,11 +945,13 @@ async fn a_tokens_confidence_is_the_share_of_the_readings_its_evidence_leaves() 
     }
 
     // A word only one word class claims, standing where no other reading is open, is
-    // identified with nothing competing for the confidence at all.
+    // identified with nothing competing for the confidence but the one reading no cue
+    // closes off — that the tagger read the token wrongly altogether — so it is
+    // reported next to 1 at what its own material leaves and never at the certainty.
     let (case, unambiguous) = settled[0];
-    assert_eq!(
-        unambiguous, 1.0,
-        "case {case:?}: one reading and no competitor is a full confidence, got \
+    assert!(
+        unambiguous < 1.0 && unambiguous > 0.99,
+        "case {case:?}: one reading and no competitor is reported inside (0.99, 1), got \
          {unambiguous}"
     );
     // The two kinds are DISTINGUISHABLE, which is what a caller filtering on

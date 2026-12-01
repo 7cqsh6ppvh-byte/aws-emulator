@@ -362,22 +362,22 @@ async fn an_ambiguous_word_is_reported_with_a_lower_confidence_than_an_unambiguo
     );
 
     // Two words whose class is settled: "the" is a determiner and nothing else, so no
-    // second reading of it takes a share of the confidence and it is reported at full
-    // confidence; "that" is also a pronoun and a subordinating conjunction but stands
-    // for the noun its clause modifies, which settles it against readings the word
-    // really carries, so it is reported a hair below 1 and far above the word no
-    // position settles.
+    // second reading of it takes a share of the confidence and it is reported at what
+    // its own characters leave against the reading nothing closes off; "that" is also a
+    // pronoun and a subordinating conjunction but stands for the noun its clause
+    // modifies, which settles it against readings the word really carries, so it is
+    // reported below the determiner and far above the word no position settles.
     let determiner = score_of("The");
-    assert_eq!(
-        determiner, 1.0,
+    assert!(
+        determiner < 1.0 && determiner > 0.999,
         "case \"ambiguity\": expected \"The\", which one word class claims and nothing \
-         competes for, to be reported at full confidence, got {determiner}"
+         competes for, to be reported inside (0.999, 1), got {determiner}"
     );
     let relativizer = score_of("that");
     assert!(
-        relativizer < 1.0 && relativizer > 0.999,
+        relativizer < determiner && relativizer > 0.999,
         "case \"ambiguity\": expected \"that\", whose other readings the position rules \
-         out, to be reported inside (0.999, 1), got {relativizer}"
+         out, to be reported inside (0.999, {determiner}), got {relativizer}"
     );
     for (word, settled) in [("The", determiner), ("that", relativizer)] {
         assert!(

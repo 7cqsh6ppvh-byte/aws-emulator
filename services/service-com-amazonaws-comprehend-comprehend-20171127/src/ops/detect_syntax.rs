@@ -85,6 +85,12 @@ use super::types::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+// The ONE tally of this service's rule-based scorers: a confidence is the supported
+// reading's share of everything the evidence leaves open, weighed against the reading
+// no evidence closes off. A part-of-speech reading is tallied there like a name, a key
+// phrase or a language, so two confidences this service reports are read off one scale.
+use super::detect_entities::Reading;
+
 /// The largest `Text` this operation accepts, in UTF-8 bytes: the real-time quota
 /// Comprehend publishes for a single-document inference call, stated once for every
 /// real-time inference operation in [`crate::state::REALTIME_TEXT_QUOTA_BYTES`].
@@ -109,15 +115,20 @@ pub(crate) const TAGGABLE_LANGUAGES: &[&str] = &["en"];
 // word for, an inflection, a derivational suffix, a syntactic context — weighs each
 // by the cue that speaks for it, and reports the DISTRIBUTION that induces. The tag
 // is the reading holding the most weight and `PartOfSpeech.Score` is that reading's
-// share of the whole, so the confidence follows the token's own evidence: a token whose
-// evidence leaves ONE reading has nothing to take a share of its confidence and is
-// reported at full confidence; a token whose class the position it stands in settles
-// keeps the hair of confidence the reading that position displaced still holds, since
-// the word carries that reading wherever else it stands; two word classes claiming one
-// word leave the most frequent reading holding only its share, and a position that
-// merely PREFERS one of two readings the word genuinely keeps leaves the other the
-// share it allows it. So no two tokens whose evidence differs are reported alike, and
-// the confidence says which identifications rest on the position the token stands in.
+// share of everything the token leaves open: the readings that compete for it, tallied
+// over the token's own characters, and the one reading no cue closes off — that the
+// analysis of THIS token is not the right one ([`READING_NOT_THIS_TAG`]). So the
+// confidence follows the token's own evidence and no identification comes back
+// certain: a token whose evidence leaves ONE reading is reported as close to 1 as the
+// material it was read from allows and never AT it, so two such tokens written with
+// different amounts of material are reported differently; a token whose class the
+// position it stands in settles keeps the hair of confidence the reading that position
+// displaced still holds, since the word carries that reading wherever else it stands;
+// two word classes claiming one word leave the most frequent reading holding only its
+// share, and a position that merely PREFERS one of two readings the word genuinely
+// keeps leaves the other the share it allows it. So no two tokens whose evidence
+// differs are reported alike, and the confidence says which identifications rest on
+// the position the token stands in.
 //
 // The weights below are the model's parameters: one per KIND of evidence, applied
 // identically to every token of every document, so no request can select them.
@@ -125,8 +136,10 @@ pub(crate) const TAGGABLE_LANGUAGES: &[&str] = &["en"];
 
 /// The class a token's Unicode general categories decide on their own: punctuation, a
 /// symbol, a figure, and the nominal a word written unbroken is (a mail address, a
-/// URL). There is no competing reading of such a token, so its reported confidence is
-/// exactly 1.
+/// URL). No other reading competes for such a token, so its whole confidence is what
+/// its own characters leave against the reading nothing closes off
+/// ([`READING_NOT_THIS_TAG`]) — a hair below 1, and a different hair for a one-character
+/// mark than for a mail address.
 const CUE_CATEGORY: f64 = 1.0;
 
 /// The most frequent reading of a word the closed-class lexicon carries.
@@ -186,14 +199,14 @@ const CUE_CONTEXT: f64 = 1.0;
 /// It is what calibrates a resolved token's reported confidence, and it is what
 /// `PartOfSpeech.Score` — "the confidence that Amazon Comprehend has that the part of
 /// speech was correctly identified" — describes: a token whose class its own evidence
-/// and its position settle between them is reported a hair below 1, by the share the
-/// reading that position displaced keeps, while a token whose own evidence left ONE
-/// reading — no second word class claims the word, so no position has anything to
-/// overturn — is reported AT 1, there being no other reading of it to hold a share.
-/// Leaving an excluded reading nothing instead collapses both onto the single literal
-/// 1: every settled token of every document comes back identical, the confidence stops
-/// following the token's own evidence, and a caller filtering on it can no longer tell
-/// an identification its position decided from one nothing could contest.
+/// and its position settle between them is reported below a token whose own evidence
+/// left ONE reading, by the share the reading that position displaced keeps, while
+/// that uncontested token is reported at what its own material leaves against the
+/// reading nothing closes off ([`READING_NOT_THIS_TAG`]) and not at 1. Leaving an
+/// excluded reading nothing instead collapses both onto one value: every settled token
+/// of every document comes back identical, the confidence stops following the token's
+/// own evidence, and a caller filtering on it can no longer tell an identification its
+/// position decided from one nothing could contest.
 ///
 /// The size is what keeps the three apart on the scale a confidence is read on: a
 /// displaced reading of this weight leaves a settled token orders of magnitude above
@@ -220,6 +233,32 @@ const CONTEXT_CONTRADICTED: f64 = 1e-5;
 /// ambiguous token distinguishable from a settled one: the first comes back a few
 /// hundredths below 1, the second at or next to it.
 const CONTEXT_OUTWEIGHED: f64 = 0.05;
+
+/// The weight of the reading in which the tagger's analysis of a token is NOT the right
+/// one at all, on the scale the token's own material is tallied in.
+///
+/// The tagger reads a token from the word classes its lexicon carries, the inflections
+/// and suffixes English forms, and the positions its rules recognise. None of those
+/// closes off the reading that the word belongs to a class the lexicon does not hold,
+/// or stands in a construction no rule reads — so a part of speech is never identified
+/// with certainty, which is what `PartOfSpeech.Score` is a confidence ABOUT, and what
+/// keeps every reported value strictly below 1 however settled the token is.
+///
+/// It is weighed BESIDE the token's own material rather than applied as a factor over
+/// it, and in the same unit: it weighs as much as a hundred-thousandth of one character
+/// of the token. So the residual an uncontested token carries is a function of the token
+/// — a one-character mark keeps the whole of it, a word of several characters keeps a
+/// fraction, and two such tokens are not reported alike — while the share the competing
+/// readings hold stays what separates a settled token from a contested one.
+const READING_NOT_THIS_TAG: f64 = 1e-5;
+
+/// How many of a token's characters can bear on how certain its tagging can be.
+///
+/// The material a tagging rests on is the word, and a word has said everything it can
+/// about its own class long before this many characters: a document writing one
+/// unbroken word of hundreds of characters (a URL, an identifier) may not be reported
+/// as more certain than any confidence the modelled float width can carry below 1.
+const TAG_EVIDENCE_CHAR_CEILING: f64 = 64.0;
 
 /// Characters that end a sentence, after which a capitalised word is no longer
 /// evidence of a proper noun. A line break does too, and is handled where
@@ -679,15 +718,16 @@ impl Readings {
         self.support(tag, weight);
     }
 
-    /// The reading holding the most weight, and its share of the whole.
+    /// The reading holding the most weight, and its share of every reading the token's
+    /// own evidence and the position it stands in leave open.
     ///
     /// The share is strictly positive, and it is 1 exactly when the token carries ONE
     /// reading and nothing competes for it — a word a single word class claims, a token
-    /// its Unicode categories decide — which is the analysis no other reading takes a
-    /// share of. Every token that carries a second reading is reported below 1, by the
-    /// share that reading holds: the hair [`CONTEXT_CONTRADICTED`] leaves one the
-    /// position rules out, and visibly more where both readings stay open.
-    fn reported(&self) -> (&'static str, f32) {
+    /// its Unicode categories decide. Every token that carries a second reading holds
+    /// less: the hair [`CONTEXT_CONTRADICTED`] leaves one the position rules out, and
+    /// visibly more where both readings stay open. It is a share of the readings the
+    /// tagger PLACED, which is not yet a confidence — [`Readings::confidence`] is.
+    fn leading(&self) -> (&'static str, f64) {
         let mut best: Option<(&'static str, f64)> = None;
         let mut total = 0.0;
         for (tag, weight) in &self.readings {
@@ -701,8 +741,41 @@ impl Readings {
             // token carries at least one character, but the class is reported rather
             // than asserted away.
             None => ("O", 1.0),
-            Some((tag, weight)) => (tag, (weight / total.max(f64::MIN_POSITIVE)) as f32),
+            Some((tag, weight)) => (tag, weight / total.max(f64::MIN_POSITIVE)),
         }
+    }
+
+    /// The tag reported for the token: the reading holding the most weight.
+    fn tag(&self) -> &'static str {
+        self.leading().0
+    }
+
+    /// The confidence the token written as `text` is reported with: the leading
+    /// reading's share of everything that token leaves open, on the scale a confidence
+    /// is read on.
+    ///
+    /// One tally ([`Reading`]) over the token's OWN characters, up to
+    /// [`TAG_EVIDENCE_CHAR_CEILING`]: each of them carries the share the reported
+    /// reading holds as evidence for it and leaves the rest to the readings that
+    /// compete for the token, weighed beside the one reading no cue closes off —
+    /// that the tagger's analysis of this token is not the right one
+    /// ([`READING_NOT_THIS_TAG`]).
+    ///
+    /// So the value is strictly inside `(0, 1)` for every token, whatever settled it: a
+    /// token nothing competes for is reported at what its own material leaves against
+    /// that never-excluded reading rather than at a certainty, two such tokens written
+    /// with different amounts of material are reported differently, and a token one of
+    /// whose readings stays live is reported visibly below both by the share that
+    /// reading holds.
+    fn confidence(&self, text: &str) -> f32 {
+        let evidence = (text.chars().count() as f64).min(TAG_EVIDENCE_CHAR_CEILING);
+        let share = self.leading().1;
+        Reading {
+            support: evidence * share,
+            competing: evidence * (1.0 - share),
+            never_excluded: READING_NOT_THIS_TAG,
+        }
+        .confidence()
     }
 }
 
@@ -1000,18 +1073,15 @@ pub(crate) fn syntax_tokens(text: &str) -> Vec<SyntaxToken> {
     analyse(text)
         .into_iter()
         .enumerate()
-        .map(|(position, analysed)| {
-            let (tag, score) = analysed.readings.reported();
-            SyntaxToken {
-                token_id: Some(position as i32 + 1),
-                text: Some(analysed.text.to_string()),
-                begin_offset: Some(analysed.begin as i32),
-                end_offset: Some(analysed.end as i32),
-                part_of_speech: Some(PartOfSpeechTag {
-                    tag: Some(tag.to_string()),
-                    score: Some(score),
-                }),
-            }
+        .map(|(position, analysed)| SyntaxToken {
+            token_id: Some(position as i32 + 1),
+            text: Some(analysed.text.to_string()),
+            begin_offset: Some(analysed.begin as i32),
+            end_offset: Some(analysed.end as i32),
+            part_of_speech: Some(PartOfSpeechTag {
+                tag: Some(analysed.tag().to_string()),
+                score: Some(analysed.score()),
+            }),
         })
         .collect()
 }
@@ -1068,12 +1138,13 @@ pub(crate) struct AnalysedToken<'a> {
 impl AnalysedToken<'_> {
     /// The tag this token is reported with.
     pub(crate) fn tag(&self) -> &'static str {
-        self.readings.reported().0
+        self.readings.tag()
     }
 
-    /// The confidence this token's tag is reported with.
+    /// The confidence this token's tag is reported with, tallied over the token's own
+    /// characters ([`Readings::confidence`]).
     pub(crate) fn score(&self) -> f32 {
-        self.readings.reported().1
+        self.readings.confidence(self.text)
     }
 
     /// Whether this token is the predicative complement of a copula. See

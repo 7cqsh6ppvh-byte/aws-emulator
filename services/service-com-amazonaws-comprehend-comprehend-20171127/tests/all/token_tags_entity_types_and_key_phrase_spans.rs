@@ -27,8 +27,9 @@
 //!    phrase ends in the text — at a word of the document — never at a fixed character
 //!    boundary.
 //! 5. `SentimentScore.Mixed` is the confidence that a positive AND a negative sentiment
-//!    stand in the text at once, so a text carrying at most one polarity rules it out
-//!    and it is reported as 0 rather than as a residual the two signed readings leave.
+//!    stand in the text at once, which one word of the other polarity the lexicon missed
+//!    is enough to leave open, so a text carrying at most one polarity keeps the room
+//!    its own material leaves that reading — below either signed room, never a flat 0.
 
 use serde_json::{json, Value};
 
@@ -564,7 +565,7 @@ async fn a_key_phrase_ends_where_the_phrase_ends_in_the_document() {
 const SENTIMENT_MEMBERS: &[&str] = &["Positive", "Negative", "Neutral", "Mixed"];
 
 /// Rule 5. The rows differ along the polarity the document carries: none at all, one of
-/// the two, and both at once — which is the only reading MIXED has any material for.
+/// the two, and both at once — which is what decides how much room MIXED keeps.
 const SENTIMENT_ROWS: &[(&str, &str, bool)] = &[
     ("plain fact", "The meeting starts at three.", false),
     ("one polarity", "The battery life is excellent.", false),
@@ -621,10 +622,12 @@ async fn mixed_is_reported_only_where_both_polarities_stand_in_the_text() {
                      MIXED is supported, got {mixed} in {scores}"
                 );
             } else {
-                assert_eq!(
-                    mixed, 0.0,
+                let signed = member("Positive").min(member("Negative"));
+                assert!(
+                    mixed > 0.0 && mixed < signed,
                     "case {case:?} ({where_from}): the text carries at most one polarity, \
-                     so MIXED is ruled out and reported as 0, got {mixed} in {scores}"
+                     so MIXED keeps the room the text leaves it, below the narrower \
+                     signed room {signed}, got {mixed} in {scores}"
                 );
             }
             for name in ["Positive", "Negative", "Neutral"] {
@@ -640,7 +643,7 @@ async fn mixed_is_reported_only_where_both_polarities_stand_in_the_text() {
 
     // And a targeted-sentiment mention reads the same way: the clause bearing on the
     // mention is scored by the same scorer, so a mention standing in a clause of plain
-    // fact has MIXED ruled out for it too.
+    // fact keeps the same room for MIXED — above zero and below either signed room.
     let output = comprehend
         .ok(
             "DetectTargetedSentiment",
@@ -660,11 +663,16 @@ async fn mixed_is_reported_only_where_both_polarities_stand_in_the_text() {
     );
     for mention in &mentions {
         let scores = &mention["MentionSentiment"]["SentimentScore"];
-        assert_eq!(
-            scores["Mixed"].as_f64(),
-            Some(0.0),
+        let mixed = scores["Mixed"].as_f64().unwrap_or(f64::NAN);
+        let signed = scores["Positive"]
+            .as_f64()
+            .unwrap_or(f64::NAN)
+            .min(scores["Negative"].as_f64().unwrap_or(f64::NAN));
+        assert!(
+            mixed > 0.0 && mixed < signed,
             "case \"a factual document\": the clause carries at most one polarity, so \
-             MIXED is ruled out for the mention, got {mention}"
+             MIXED keeps the room the clause leaves it, below the narrower signed room \
+             {signed}, got {mention}"
         );
     }
 }
