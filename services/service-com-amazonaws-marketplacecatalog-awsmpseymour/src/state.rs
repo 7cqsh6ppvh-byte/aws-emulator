@@ -2548,9 +2548,11 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     /// and record what evaluating those entities against this catalog's
     /// frameworks found.
     ///
-    /// A change naming an existing entity mutates that record and bumps its
-    /// revision; a change naming none creates the record under the id
-    /// `StartChangeSet` reserved for it.
+    /// A change naming an existing entity mutates that record; a change naming
+    /// none creates the record under the id `StartChangeSet` reserved for it.
+    /// Either way the entity's revision counts change SETS, so it advances by
+    /// one per entity this call writes, whatever number of this set's changes
+    /// reached that entity.
     ///
     /// Applying a change is also where the catalog EVALUATES what the change
     /// submitted: a delivery option of a product one of its security frameworks
@@ -2564,6 +2566,12 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         let region = record.region.clone();
         let change_set_id = record.id.clone();
         let stamp = iso8601(at);
+        // The revision counts the change SETS that have applied a change to the
+        // entity, so the entities this one reaches each move ONE revision
+        // however many of its changes reach them: a change set may carry
+        // several changes against one entity (only the (entity, change type)
+        // pair is unique within it), and applying it is one application.
+        let mut revised: HashSet<String> = HashSet::new();
         for change in changes {
             let entity_id = change.entity_id.clone();
             let mut details = change.details_value();
@@ -2593,7 +2601,9 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
                         tags: Vec::new(),
                     }
                 });
-                entry.revision = entry.revision.saturating_add(1);
+                if revised.insert(entity_id.clone()) {
+                    entry.revision = entry.revision.saturating_add(1);
+                }
                 entry.last_modified_date = stamp.clone();
                 // The schema version moves with the changes, as the
                 // last-modified instant does: the entity is at the version the

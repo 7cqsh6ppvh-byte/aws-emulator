@@ -511,12 +511,15 @@ async fn a_change_resolves_the_entity_of_the_change_it_names() {
                     entity.text("/EntityType")
                 );
                 // The identifier a reader gets back addresses the entity at the revision
-                // the applied changes left it at, one per change.
+                // the applied change sets left it at: the revision counts change SETS,
+                // so the one change set that applied every one of these changes moved it
+                // by one — that each change reached the entity is what the details above
+                // report.
                 assert_eq!(
                     entity.text("/EntityIdentifier"),
-                    format!("{entity_id}@{acting}"),
-                    "case {case:?}: every change that named the entity must have been \
-                     applied to it, got {:?}",
+                    format!("{entity_id}@1"),
+                    "case {case:?}: one applied change set leaves the entity at revision \
+                     1, however many of its changes named it, got {:?}",
                     entity.text("/EntityIdentifier")
                 );
             }
