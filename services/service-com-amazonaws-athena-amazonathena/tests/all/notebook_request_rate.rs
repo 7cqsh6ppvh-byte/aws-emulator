@@ -12,8 +12,9 @@
 //!
 //! The rules are asserted over SETS rather than one call: the first test walks a whole burst
 //! and classifies every outcome in it (inside the capacity, past it), and the second walks a
-//! table of the service's other notebook operations — two reads, a listing and a mutation
-//! that writes a notebook — each driven while the metered operation is being refused.
+//! table of the service's other notebook operations — two reads, a listing, a mutation that
+//! writes a notebook and one that removes a notebook — each driven while the metered
+//! operation is being refused.
 //!
 //! Nothing here waits out a span: a burst looks for the CONDITION — the refusal — call by
 //! call, because a budget the rate refills may serve a call at any point and that call
@@ -228,8 +229,9 @@ async fn a_burst_past_the_metered_rate_is_refused_with_the_throttling_error() {
 }
 
 /// The budget belongs to the operation it is published for: each of the service's other
-/// notebook operations — a read of a notebook's content, a read of its metadata, a listing
-/// and an import that writes one — is served while the metered operation is being refused.
+/// notebook operations — a read of a notebook's content, a read of its metadata, a listing,
+/// an import that writes one and a delete that removes one — is served while the metered
+/// operation is being refused.
 #[tokio::test]
 async fn an_operation_no_rate_is_metered_for_is_served_while_the_metered_one_is_throttled() {
     let router = router();
@@ -251,9 +253,10 @@ async fn an_operation_no_rate_is_metered_for_is_served_while_the_metered_one_is_
     burst(&router, "spend", BURST_CALLS).await;
 
     // Rows differ along the operation: a read of one notebook's content, a read of its
-    // metadata, a listing of the workgroup's notebooks and a mutation that writes one. No
-    // rate is metered for any of them, so each is served — and each row re-establishes that
-    // the metered one is refused at that moment rather than assuming it from the burst.
+    // metadata, a listing of the workgroup's notebooks, a mutation that writes one and a
+    // mutation that removes one. No rate is metered for any of them, so each is served — and
+    // each row re-establishes that the metered one is refused at that moment rather than
+    // assuming it from the burst.
     let rows: Vec<(&str, &str, Value)> = vec![
         (
             "a read of one notebook's content",
@@ -279,6 +282,12 @@ async fn an_operation_no_rate_is_metered_for_is_served_while_the_metered_one_is_
                 "Type": NOTEBOOK_TYPE_IPYNB,
                 "Payload": "{}",
             }),
+        ),
+        (
+            // Last, because it is what removes the notebook the rows above read.
+            "a mutation that removes a notebook",
+            "DeleteNotebook",
+            json!({ "NotebookId": notebook_id }),
         ),
     ];
 

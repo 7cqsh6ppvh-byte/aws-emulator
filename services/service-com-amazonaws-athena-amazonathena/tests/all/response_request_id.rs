@@ -15,8 +15,7 @@
 //! The rows vary what the rule generalises over: whether the answer is a success or a
 //! refusal, the HTTP status, and the LAYER that produced it — a handler's output, a
 //! handler-raised modelled refusal, a constraint refusal the boundary validator raised
-//! while an operation was being served, the scaffold's 501, and a routing failure no
-//! operation produced at all.
+//! while an operation was being served, and a routing failure no operation produced at all.
 //!
 //! What the rule does not change, and this suite pins beside it: the status each call
 //! answers with, and the body of a refusal — its `__type` and its `Message` — stay exactly
@@ -40,8 +39,9 @@ const PLACEHOLDER_ID: &str = "00000000-0000-0000-0000-000000000000";
 /// the not-found rows read.
 const UNMINTED_EXECUTION: &str = "8e58232c-89af-4f1d-89b5-0ebc79aa8b03";
 
-/// A notebook id this suite never created, which is what the scaffold row names: the row's
-/// subject is the header a 501 carries, so the id only has to satisfy the modelled member.
+/// A notebook id this suite never created, which is what the notebook row names: the row's
+/// subject is the header the refusal carries, so the id only has to satisfy the modelled
+/// member.
 const UNMINTED_NOTEBOOK: &str = "a3c0e8f6-4b2d-4a21-9f1c-6d5b7e8a9c04";
 
 /// One answer of this service: the call that produces it, and the status it comes back
@@ -126,11 +126,13 @@ async fn answers(router: &MultiServiceRouter) -> Vec<Answer> {
             status: Some(400),
         },
         Answer {
-            // The scaffold's 501: an answer a still-stubbed operation produced.
-            case: "a scaffolded operation's 501",
+            // A refusal raised by a handler of ANOTHER resource of this service, so the id
+            // is not a property of one family of operations: no notebook answers to that
+            // id, so there is none to delete.
+            case: "a handler-raised modelled refusal of a delete",
             operation: "DeleteNotebook",
             body: json!({ "NotebookId": UNMINTED_NOTEBOOK }),
-            status: Some(501),
+            status: Some(400),
         },
         Answer {
             // An answer NO operation produced: a target this service's model names no

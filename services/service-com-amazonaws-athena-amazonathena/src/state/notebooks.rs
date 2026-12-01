@@ -274,6 +274,21 @@ impl NotebookRegistry {
         removed.len()
     }
 
+    /// Remove the notebook `id` names and answer with the record the registry no longer
+    /// holds, or `None` when it held none under that id.
+    ///
+    /// `DeleteNotebook` "Deletes the specified notebook", so what goes is the ONE notebook
+    /// the id addresses: the content it held is no longer held, and the workgroup it lived
+    /// in keeps every other notebook it holds. Any `ClientRequestToken` that minted it goes
+    /// with it — a token whose notebook is gone cannot answer with the same id, so it is not
+    /// kept pointing at nothing — which is the same rule a recursive delete of the whole
+    /// workgroup follows ([`Self::remove_work_group`]).
+    pub fn remove(&mut self, id: &str) -> Option<NotebookRecord> {
+        let removed = self.notebooks.remove(id)?;
+        self.request_tokens.retain(|_, minted| minted != id);
+        Some(removed)
+    }
+
     /// Whether no notebook is held at all.
     pub fn is_empty(&self) -> bool {
         self.notebooks.is_empty()

@@ -52,6 +52,11 @@ const WELL_KNOWN_POLICIES: &[(&str, &str)] = &[
     ("/", "IAMFullAccess"),
     ("/", "IAMReadOnlyAccess"),
     ("/", "AmazonS3FullAccess"),
+    // The per-service access policies a client attaches to the role it provisions before
+    // it calls that service at all, which is how the full-access family of a service is
+    // resolved by name.
+    ("/", "AmazonAthenaFullAccess"),
+    ("/", "AWSGlueConsoleFullAccess"),
     ("/service-role/", "AWSLambdaBasicExecutionRole"),
     ("/service-role/", "AmazonECSTaskExecutionRolePolicy"),
 ];

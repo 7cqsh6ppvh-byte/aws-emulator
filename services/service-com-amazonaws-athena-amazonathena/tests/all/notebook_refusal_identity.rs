@@ -227,6 +227,7 @@ async fn a_notebook_id_that_names_no_notebook_is_refused_with_the_not_found_clas
             ("ExportNotebook", json!({ "NotebookId": id })),
             ("GetNotebookMetadata", json!({ "NotebookId": id })),
             ("ListNotebookSessions", json!({ "NotebookId": id })),
+            ("DeleteNotebook", json!({ "NotebookId": id })),
             (
                 "StartSession",
                 json!({

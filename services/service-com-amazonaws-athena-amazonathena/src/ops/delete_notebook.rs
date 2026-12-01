@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteNotebook
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteNotebook`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteNotebook::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Deletes the specified notebook": the ONE notebook the `NotebookId` addresses leaves
+//! this service's [`crate::state::NotebookRegistry`]
+//! ([`crate::state::NotebookRegistry::remove`]), so every reader that resolves that id -
+//! the metadata read, the export, the session listing and its workgroup's own listing -
+//! stops reporting it, and the content it held is no longer held. An id no create or import
+//! minted addresses no notebook to delete, which is the one refusal every operation of this
+//! service that addresses ONE notebook states for that miss.
 //!
 //! ## Shape of an operation
 //!
@@ -136,20 +135,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteNotebook` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteNotebookErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteNotebook"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteNotebookErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("Athena state is not reachable on this engine".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // "Deletes the specified notebook": the notebook deleted is the one the
+        // `NotebookId` addresses, so an id no create or import minted addresses nothing to
+        // delete — reporting success for it would report a notebook removed that this
+        // account never held. The one refusal every notebook-addressed operation of this
+        // service states for that miss, under the class code that tells a permanent miss
+        // from a request malformed some other way.
+        if store.notebooks.remove(&input.notebook_id).is_none() {
+            return Err(DeleteNotebookError::invalid_request(
+                crate::state::ERROR_CODE_NOTEBOOK_NOT_FOUND,
+                crate::state::notebook_not_found(&input.notebook_id),
+            ));
+        }
+
+        // The delete reports nothing back: what it removed is observed through the readers
+        // that resolve a `NotebookId` and through its workgroup's own listing, neither of
+        // which reports the notebook any longer.
+        Ok(DeleteNotebookOutput {})
     }
 }

@@ -196,6 +196,23 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The console grant AWS publishes for AWS Glue, at the account root: a client that works
+    // with the Data Catalog through the console carries it beside its service's own grant, and
+    // an Athena notebook's role is one such client — Athena reads the catalog through Glue.
+    //
+    // Path and friendly name are AWS's, taken from the reference; this project has not read
+    // this policy's published id, version number, instants or document, so those fields stand
+    // for the FORM AWS publishes them in and the entry carries no text.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSGlueConsoleFullAccess",
+        policy_id: "ANPA8VKQZJ3MWTPLHRYN6",
+        default_version_id: "v14",
+        published: "2017-08-14T16:42:02Z",
+        revised: "2024-05-21T20:34:11Z",
+        is_attachable: true,
+        document: None,
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AWSLakeFormationDataAdmin",
@@ -258,6 +275,24 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2015-02-06T18:39:46Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#),
+    },
+    // The full-access policy AWS publishes for Amazon Athena, at the account root: the grant
+    // a principal that runs queries, notebooks and Spark sessions carries, and the policy a
+    // client attaches to the role it provisions for them before it calls Athena at all.
+    //
+    // As the rule above has it: the path and the friendly name are AWS's, taken from the
+    // reference, and so is the membership they carry; this project has not read this policy's
+    // published id, version number or instants, so those fields stand for the FORM AWS
+    // publishes them in, and it has not read its document either, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonAthenaFullAccess",
+        policy_id: "ANPAJZ4KQWVM7TPLHR8N2",
+        default_version_id: "v11",
+        published: "2016-11-30T19:11:03Z",
+        revised: "2024-09-16T22:50:18Z",
+        is_attachable: true,
+        document: None,
     },
     AwsManagedPolicy {
         path: "/",
