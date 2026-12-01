@@ -165,11 +165,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.profile_id,
                 &input.profile_object_unique_key,
             )
-            .ok_or_else(|| {
-                not_found(crate::state::profile_object_not_found(
-                    &input.profile_object_unique_key,
-                ))
-            })?;
+            // The object the request named is not held under that object type and profile,
+            // and the service reports that in one fixed sentence: the key the request
+            // carried is not part of it.
+            .ok_or_else(|| not_found(crate::state::PROFILE_OBJECT_NOT_FOUND.to_string()))?;
         // One more action in the profile's history: the caller deleted one of its
         // objects.
         domain.record_profile_action(

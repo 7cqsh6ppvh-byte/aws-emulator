@@ -2274,9 +2274,11 @@ pub fn profile_object_unique_key(object_type_name: &str, identity: &str) -> Stri
     ::hex::encode(digest.finalize())
 }
 
-/// The refusal for an `Object` that is not what the member must hold. Fixed text for the
-/// class: it interpolates nothing out of the request, whose `Object` is sensitive.
-const NOT_AN_OBJECT: &str = "Object must be a string serialized from a JSON object";
+/// The refusal for an `Object` that is not what the member must hold, as the service words
+/// it: the ingest it could not carry out, and the member that made the input invalid. Fixed
+/// text for the class, trailing period included: it interpolates nothing out of the request,
+/// whose `Object` is sensitive and is therefore never echoed back.
+const NOT_AN_OBJECT: &str = "Failed to put profile object due to the Object is invalid.";
 
 /// The refusal for an object carrying none of the key values its type says every object of
 /// that type carries. Fixed text for the class: it names the two key roles and nothing of
@@ -2685,11 +2687,24 @@ pub fn store_unavailable() -> crate::ops::types::InternalServerException {
 }
 
 /// The `ResourceNotFoundException` message for a profile object type a domain does not
-/// hold, as the service words that refusal: the resource kind, the name the request
-/// carried, and "not found". Shared by every operation addressing one object type, so
-/// the same absent name reads the same whichever of them was called.
+/// hold, as the OBJECT-TYPE surface words that refusal: the resource kind, the name the
+/// request's `{ObjectTypeName}` label carried, and "not found". Shared by the operations
+/// addressing one object type as a resource of its own
+/// (`/domains/{DomainName}/object-types/{ObjectTypeName}`), so the same absent name reads
+/// the same whichever of them was called.
 pub fn object_type_not_found(object_type_name: &str) -> String {
     format!("ObjectType {object_type_name} not found")
+}
+
+/// The `ResourceNotFoundException` message the PROFILE-OBJECT LISTING words an object type
+/// the domain has not defined with: `ListProfileObjects` reports that absence in its own
+/// fixed sentence — the resource kind as the API spells it and "is not found" — whose only
+/// variable part is the `ObjectTypeName` the request body carried. Each surface words this
+/// absence the way its own API does: the object-type surface with
+/// [`object_type_not_found`], and the ingest operations with
+/// [`ingested_object_type_not_found`].
+pub fn listed_object_type_not_found(object_type_name: &str) -> String {
+    format!("ObjectType {object_type_name} is not found")
 }
 
 /// How many values one key name takes, wherever a request names a key and the values to
@@ -2844,13 +2859,12 @@ pub fn profile_not_found(profile_id: &str) -> String {
     format!("Profile with profileId {profile_id} is not found in the domain")
 }
 
-/// The `ResourceNotFoundException` message for a profile object the domain holds no
-/// record of under the object type and profile the request named, worded like every other
-/// per-resource absence this service reports: the resource kind, the identifier the
-/// request carried, and "not found" (the form `object_type_not_found` takes).
-pub fn profile_object_not_found(profile_object_unique_key: &str) -> String {
-    format!("ProfileObject {profile_object_unique_key} not found")
-}
+/// The `ResourceNotFoundException` message for a profile object the domain holds no record
+/// of under the object type and profile the request named, as the service words that
+/// refusal: ONE fixed sentence naming the resource kind generically and where it was looked
+/// for, which interpolates nothing at all from the request — in particular not the
+/// `ProfileObjectUniqueKey` it carried, which is therefore never echoed back.
+pub const PROFILE_OBJECT_NOT_FOUND: &str = "Profile object is not found in the system";
 
 /// The `ResourceNotFoundException` message for a recommender schema a domain does not
 /// hold, as the service words that refusal: the resource kind as the API spells it and

@@ -186,7 +186,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // longer hold.
             domain.expire_profile_objects(now);
             if !domain.object_types.contains_key(&input.object_type_name) {
-                return Err(not_found(crate::state::object_type_not_found(
+                return Err(not_found(crate::state::listed_object_type_not_found(
                     &input.object_type_name,
                 )));
             }
