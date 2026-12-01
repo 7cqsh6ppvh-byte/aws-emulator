@@ -4,11 +4,19 @@
 //! Reports the billing preferences stored for ONE feature, straight from this
 //! service's state: the keys `UpdateBillingPreferences` set under that feature, or,
 //! for a history feature, the recorded changes to the feature behind it. The
-//! optional `PREFERENCE_KEY` filter narrows the keys and `maxResults`/`nextToken`
+//! `PREFERENCE_KEY` filter narrows the keys and `maxResults`/`nextToken`
 //! page through them; a feature nothing has set reports an empty list, and a
 //! feature the caller has no access to (`state::has_feature_access`, the
 //! organization-wide features' gate) is refused 403 `AccessDeniedException`
 //! rather than reported as empty.
+//!
+//! The filter is required exactly where the model says it is: the preferences of
+//! a feature that belong to ONE Reserved Instance or Savings Plan rather than to
+//! the account are read by NAMING that benefit, so for such a feature the single
+//! filter value identifies the benefit (`benefit/{ri|sp}/{benefitId}`) and
+//! selects its keys, and a request that carries no such value — or one outside
+//! that form — is refused 400 `ValidationException` rather than answered with
+//! every benefit's keys.
 //!
 //! ## Shape of an operation
 //!
@@ -180,6 +188,11 @@ const SCOPE_EVERY_KEY: &[u8] = b"\0*";
 /// admits no NUL, so two different key sets cannot digest the same bytes.
 const SCOPE_KEY_TERMINATOR: &[u8] = b"\0";
 
+/// What the scope digests before the identifier of a request that selects ONE
+/// benefit's keys. A `PreferenceKey` can spell no NUL either, so the keys of a
+/// benefit are never the scope of a request that named keys.
+const SCOPE_ONE_BENEFIT: &[u8] = b"\0benefit";
+
 /// The opaque `nextToken` for a page of `feature` taken under the filter scope
 /// `scope`, whose last entry was `cursor`.
 ///
@@ -314,9 +327,6 @@ fn validate_filters(input: &GetBillingPreferencesInput) -> Result<(), GetBilling
 /// they select is the INTERSECTION of their value sets; the model admits only
 /// one filter per request today, which is that intersection of one.
 ///
-/// The one place the request's filters are interpreted, so what a page REPORTS
-/// and what its token is scoped to cannot read them two ways.
-///
 /// Each value names the SLOT a key is stored under
 /// ([`crate::state::preference_slot_key`]), so a filter naming a credit selects
 /// that credit's key however it spelled the credit's id — the same reading the
@@ -342,42 +352,137 @@ fn filtered_keys(input: &GetBillingPreferencesInput) -> Option<BTreeSet<Cow<'_, 
     selected
 }
 
-/// Whether `entry` is one the request's filters select.
-fn matches_filters(
-    entry: &crate::state::PreferenceEntry,
-    selected: Option<&BTreeSet<Cow<'_, str>>>,
-) -> bool {
-    selected.is_none_or(|keys| keys.contains(entry.key.as_str()))
+/// What a request SELECTS from the entries stored under the feature it names.
+///
+/// The one reading of the request's `filters`, so what a page REPORTS and what
+/// its token is scoped to cannot read them two ways.
+enum Selection<'a> {
+    /// Every entry of the feature: the request's filters narrow nothing.
+    Every,
+    /// Exactly the keys the filter's values name.
+    Keys(BTreeSet<Cow<'a, str>>),
+    /// The preference keys of the ONE resource the filter's single value
+    /// identifies — how a feature whose preferences belong to a Reserved
+    /// Instance or Savings Plan is read, since such a value identifies the
+    /// benefit rather than spelling a key of it
+    /// ([`crate::state::benefit_identifier`]).
+    Benefit(&'a str),
 }
 
-/// The scope of the SEQUENCE this request pages through, which travels in every
-/// `nextToken` the walk hands back.
-///
-/// A cursor is a position among the entries the request selects, so a token is
-/// usable only by a request that selects the same ones: the scope covers every
-/// member that narrows the sequence — here the filtered keys, digested in one
-/// canonical order so two requests naming the same keys in different orders
-/// share a scope. `maxResults` is deliberately NOT part of it: a page size is
-/// how much of one walk a caller takes, not which entries the walk is over, so
-/// a caller may change it between pages.
-///
-/// A digest rather than the keys themselves, because `filters` carries up to
-/// ten `PreferenceKey` values of up to 2148 characters — far more than the
-/// modeled `PageToken` length holds — and the scope only ever has to be
-/// COMPARED with the one the next request computes. It is the whole digest, at
-/// one width whatever the request's filters are.
-fn filter_scope(selected: Option<&BTreeSet<Cow<'_, str>>>) -> String {
-    let mut digest = ::sha2::Sha256::new();
-    match selected {
-        None => digest.update(SCOPE_EVERY_KEY),
-        Some(keys) => {
-            for key in keys {
-                digest.update(key.as_bytes());
+impl Selection<'_> {
+    /// Whether `entry` is one this selection reports.
+    fn matches(&self, entry: &crate::state::PreferenceEntry) -> bool {
+        match self {
+            Self::Every => true,
+            Self::Keys(keys) => keys.contains(entry.key.as_str()),
+            Self::Benefit(identifier) => crate::state::key_of_benefit(identifier, &entry.key),
+        }
+    }
+
+    /// The scope of the SEQUENCE this request pages through, which travels in
+    /// every `nextToken` the walk hands back.
+    ///
+    /// A cursor is a position among the entries the request selects, so a token
+    /// is usable only by a request that selects the same ones: the scope covers
+    /// every member that narrows the sequence — the filtered keys, digested in
+    /// one canonical order so two requests naming the same keys in different
+    /// orders share a scope, or the identifier of the one resource whose keys
+    /// the request selects. `maxResults` is deliberately NOT part of it: a page
+    /// size is how much of one walk a caller takes, not which entries the walk
+    /// is over, so a caller may change it between pages.
+    ///
+    /// A digest rather than the keys themselves, because `filters` carries up to
+    /// ten `PreferenceKey` values of up to 2148 characters — far more than the
+    /// modeled `PageToken` length holds — and the scope only ever has to be
+    /// COMPARED with the one the next request computes. It is the whole digest,
+    /// at one width whatever the request's filters are.
+    fn scope(&self) -> String {
+        let mut digest = ::sha2::Sha256::new();
+        match self {
+            Self::Every => digest.update(SCOPE_EVERY_KEY),
+            Self::Keys(keys) => {
+                for key in keys {
+                    digest.update(key.as_bytes());
+                    digest.update(SCOPE_KEY_TERMINATOR);
+                }
+            }
+            Self::Benefit(identifier) => {
+                digest.update(SCOPE_ONE_BENEFIT);
+                digest.update(identifier.as_bytes());
                 digest.update(SCOPE_KEY_TERMINATOR);
             }
         }
+        hex::encode(digest.finalize())
     }
-    hex::encode(digest.finalize())
+}
+
+/// What the request selects, or the modeled `ValidationException` for filters
+/// that cannot select anything at all.
+///
+/// The filters are read against the FEATURE, because the model states the
+/// filter's rule per feature: a feature whose preferences belong to a resource
+/// rather than to the account is read by naming that resource
+/// ([`crate::state::feature_requires_resource_filter`]), so for one of those the
+/// filter is required and its single value has to identify the resource. Every
+/// other feature's preferences are the account's own, and a request that names
+/// no key reports them all.
+fn requested_selection<'a>(
+    input: &'a GetBillingPreferencesInput,
+    feature: &str,
+) -> Result<Selection<'a>, GetBillingPreferencesError> {
+    validate_filters(input)?;
+    if crate::state::feature_requires_resource_filter(feature) {
+        return benefit_selection(input, feature);
+    }
+    Ok(match filtered_keys(input) {
+        Some(keys) => Selection::Keys(keys),
+        None => Selection::Every,
+    })
+}
+
+/// The benefit whose preference keys a read of a benefit-scoped feature
+/// reports, from the one value its required filter carries.
+///
+/// "For `BENEFIT_LEVEL_SHARING`, this filter is required. Specify exactly one
+/// value that identifies the Reserved Instance (RI) or Savings Plan (SP), in
+/// the form `benefit/{ri|sp}/{benefitId}`" (`filters` doc). Both halves are
+/// refused with the modeled `ValidationException` (400) BEFORE any entry is
+/// considered, so the answer does not depend on what the store happens to hold:
+/// a request carrying no value, or more than one, names no benefit, and a value
+/// outside the documented form identifies none.
+fn benefit_selection<'a>(
+    input: &'a GetBillingPreferencesInput,
+    feature: &str,
+) -> Result<Selection<'a>, GetBillingPreferencesError> {
+    // Every filter that reached here is the `PREFERENCE_KEY` filter
+    // (`validate_filters`), so these are the values the request named.
+    let mut values = input
+        .filters
+        .iter()
+        .flatten()
+        .flat_map(|filter| filter.value.iter().flatten());
+    let named = values.next();
+    let Some(identifier) = named.filter(|_| values.next().is_none()) else {
+        return Err(invalid_field(
+            "filters",
+            &format!(
+                "for {feature}, this filter is required: specify exactly one value that \
+                 identifies the Reserved Instance (RI) or Savings Plan (SP), in the form {}",
+                crate::state::BENEFIT_IDENTIFIER_FORM
+            ),
+        ));
+    };
+    if crate::state::benefit_identifier(identifier).is_none() {
+        return Err(invalid_field(
+            "filters",
+            &format!(
+                "{identifier} identifies no Reserved Instance (RI) or Savings Plan (SP): \
+                 specify one value in the form {}",
+                crate::state::BENEFIT_IDENTIFIER_FORM
+            ),
+        ));
+    }
+    Ok(Selection::Benefit(identifier))
 }
 
 impl<Eng> GetBillingPreferences<Eng> {
@@ -419,7 +524,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(feature) = input.features.first() else {
             return Err(invalid_field("features", "specify exactly one feature"));
         };
-        validate_filters(&input)?;
+        // What the request selects from the feature's entries, refused here if
+        // its filters select nothing the model admits.
+        let selection = requested_selection(&input, feature)?;
 
         // The access decision is per FEATURE, and it is made BEFORE the rest of
         // the request is considered and before anything is read: a feature this
@@ -447,10 +554,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let state = state.lock();
 
-        // The entries the request selects, and the scope of that selection
-        // every token of this walk is bound to.
-        let selected = filtered_keys(&input);
-        let scope = filter_scope(selected.as_ref());
+        // The scope of the selection every token of this walk is bound to.
+        let scope = selection.scope();
 
         // The page resumes strictly AFTER the entry the previous page ended on,
         // so a preference written or removed between two pages cannot make the
@@ -487,7 +592,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 continue;
             }
-            if !matches_filters(&entry, selected.as_ref()) {
+            if !selection.matches(&entry) {
                 continue;
             }
             if page.len() == limit {

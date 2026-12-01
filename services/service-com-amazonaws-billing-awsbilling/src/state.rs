@@ -188,6 +188,12 @@ mod credit_transfers;
 
 pub use credit_transfers::*;
 
+/// The preferences that belong to ONE Reserved Instance or Savings Plan, rather
+/// than to the account: which feature's those are, and the keys of one benefit.
+mod benefit_sharing;
+
+pub use benefit_sharing::*;
+
 /// `CUSTOM`, the `BillingViewType` a view created through `CreateBillingView`
 /// carries (one of `BILLING_VIEW_TYPE_VALUES` in `ops::types`).
 pub const BILLING_VIEW_TYPE_CUSTOM: &str = "CUSTOM";

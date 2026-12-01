@@ -151,8 +151,26 @@ fn plain_key() -> &'static str {
     "sharing"
 }
 
-/// `GetBillingPreferences` for one feature.
+/// The feature whose preferences belong to ONE Reserved Instance or Savings
+/// Plan, which a read has to name: "For `BENEFIT_LEVEL_SHARING`, this filter is
+/// required. Specify exactly one value that identifies the Reserved Instance
+/// (RI) or Savings Plan (SP), in the form `benefit/{ri|sp}/{benefitId}`"
+/// (`smithy_query(query="shape", shape="GetBillingPreferencesRequest")`, member
+/// `filters`).
+const BENEFIT_FEATURE: &str = "BENEFIT_LEVEL_SHARING";
+
+/// The benefit a read of [`BENEFIT_FEATURE`] names, in that documented form.
+const BENEFIT_IDENTIFIER: &str = "benefit/sp/AAA";
+
+/// `GetBillingPreferences` for one feature, satisfying the modelled per-feature
+/// filter rule so each row is about the access gate.
 fn get_body(feature: &str) -> Value {
+    if feature == BENEFIT_FEATURE {
+        return json!({
+            "features": [feature],
+            "filters": [{ "name": "PREFERENCE_KEY", "value": [BENEFIT_IDENTIFIER] }],
+        });
+    }
     json!({ "features": [feature] })
 }
 

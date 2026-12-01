@@ -82,6 +82,17 @@ pub(crate) fn seed_credit(engine: &Arc<engine::InMemoryEngine>) {
     crate::credits::seed(engine, vec![crate::credits::credit(CREDIT_ID, ACCOUNT_ID)]);
 }
 
+/// The feature whose preferences belong to ONE Reserved Instance or Savings
+/// Plan rather than to the account, so a read of it has to name the benefit:
+/// "For `BENEFIT_LEVEL_SHARING`, this filter is required"
+/// (`smithy_query(query="shape", shape="GetBillingPreferencesRequest")`,
+/// member `filters`).
+pub(crate) const BENEFIT_FEATURE: &str = "BENEFIT_LEVEL_SHARING";
+
+/// The benefit a read of [`BENEFIT_FEATURE`] names, in the documented
+/// `benefit/{ri|sp}/{benefitId}` form the same doc states.
+pub(crate) const BENEFIT_IDENTIFIER: &str = "benefit/ri/AAA";
+
 /// The key an update of `feature` carries.
 pub(crate) fn key_for(feature: &str) -> &'static str {
     if feature == "CREDIT_PREFERENCE_OPTIONS" {
@@ -91,8 +102,17 @@ pub(crate) fn key_for(feature: &str) -> &'static str {
     }
 }
 
-/// `GetBillingPreferences` for one feature.
+/// `GetBillingPreferences` for one feature: a request that satisfies the
+/// modelled per-feature filter rule, so every row below is about the access gate
+/// rather than about the filter (pinned in
+/// `tests/all/benefit_level_sharing_filter.rs`).
 pub(crate) fn get_body(feature: &str) -> Value {
+    if feature == BENEFIT_FEATURE {
+        return json!({
+            "features": [feature],
+            "filters": [{ "name": "PREFERENCE_KEY", "value": [BENEFIT_IDENTIFIER] }],
+        });
+    }
     json!({ "features": [feature] })
 }
 
