@@ -325,6 +325,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             }),
                             // Filled in below, from the registry's schema as it stands now.
                             custom_metadata_schema_compliance_status: None,
+                            // The association that binds this record to a publisher,
+                            // "present only when the registry record is associated with a
+                            // publisher" — the one the publisher surface holds for it.
+                            publisher_association: state
+                                .record_publisher_association(&record.record_arn),
+                            // "Absent when the workload is not quarantined."
+                            quarantine_status: record.quarantine_status(),
                         },
                         record.custom_metadata.clone(),
                     )

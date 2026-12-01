@@ -249,6 +249,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The change to the registry's record visibility configuration is admitted before
+        // anything is written: the document has to be the stringified JSON object the member
+        // documents, and a `revision` the request named is a PRECONDITION — "if the
+        // precondition isn't met, the request fails with a ConflictException" — so a
+        // revision that is not the one in force refuses the whole update rather than leaving
+        // the rest of it applied. Both rules are the state module's, so this operation and a
+        // create admit the same documents.
+        if let Some(change) = input.record_visibility_configuration.as_ref() {
+            match registry.record_visibility.refusal(change) {
+                Some(crate::state::RecordVisibilityRefusal::Precondition(message)) => {
+                    return Err(UpdateRegistryErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(message),
+                        },
+                    )
+                    .into());
+                }
+                Some(crate::state::RecordVisibilityRefusal::Invalid(message)) => {
+                    return Err(UpdateRegistryErrorModeled::ValidationException(
+                        ValidationException {
+                            message,
+                            reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+                            field_list: None,
+                        },
+                    )
+                    .into());
+                }
+                None => {}
+            }
+        }
+
         // A registry is usable once it reaches READY, so one that is still being created or
         // is being deleted has no settled configuration for a patch to apply to, and one
         // whose previous update is still being processed is already carrying out a change —
@@ -364,6 +395,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .optional_value
                 .map(crate::state::auto_detection_for);
         }
+        // The change travels with this asynchronous update: until the update settles it is
+        // the `pending` change a read reports beside the configuration in force, and the
+        // configuration itself — and its revision — moves when the update does.
+        if let Some(change) = input.record_visibility_configuration.as_ref() {
+            registry.record_visibility.arm(change);
+        }
 
         registry.status = crate::state::REGISTRY_UPDATING.to_string();
         // The reason described the status the registry has just left, and nothing is
@@ -386,6 +423,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: registry.status.clone(),
             status_reason: registry.status_reason.clone(),
             auto_detection: registry.auto_detection.clone(),
+            record_visibility_configuration_state: registry.record_visibility.reported(),
             created_at: registry.created_at,
             updated_at: registry.updated_at,
         })

@@ -23,6 +23,7 @@ pub struct CreateRegistryInput {
     pub approval_configuration: Option<ApprovalConfiguration>,
     pub custom_metadata_schema_configuration: Option<CustomMetadataSchemaConfiguration>,
     pub auto_detection_configuration: Option<AutoDetectionConfiguration>,
+    pub record_visibility_configuration: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#CreateRegistryResponse")]

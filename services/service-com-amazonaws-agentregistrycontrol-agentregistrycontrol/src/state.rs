@@ -17,7 +17,7 @@ use ::aws_smithy_types::DateTime;
 use crate::ops::types::{
     ApprovalConfiguration, AutoDetection, AutoDetectionConfiguration,
     CustomMetadataSchemaConfiguration, Descriptors, DiscoveryConfiguration,
-    EncryptionConfiguration, Provenance, PublisherAssociation,
+    EncryptionConfiguration, Provenance, PublisherAssociation, RegistryRecordPublisherAssociation,
 };
 
 mod artifact;
@@ -26,6 +26,8 @@ mod descriptor_payload;
 mod mcp_server_schema;
 mod patch;
 mod publishers;
+mod quarantine;
+mod record_visibility;
 mod schema_evolution;
 
 /// The skill package a registry record carries: the bound and the checksum a write of one
@@ -40,6 +42,19 @@ pub use artifact::{
 /// binds a registry record to one, the identifiers both are addressed by, and how a request
 /// about either is refused. See [`publishers`].
 pub use publishers::*;
+
+/// The quarantine of the workload a registry record describes: the statuses it is reported
+/// in, what the store keeps for one, and how a request about one is refused. See
+/// [`quarantine`].
+pub use quarantine::*;
+
+/// A registry's record visibility configuration: the configuration in force, the change that
+/// has not taken effect yet, and the precondition a change may be made under. See
+/// [`record_visibility`].
+pub use record_visibility::{
+    document_refusal as record_visibility_document_refusal, RecordVisibility,
+    RecordVisibilityRefusal, NO_CONFIG,
+};
 
 /// Applying the PATCH wrappers an update operation of this service takes: a leaf wrapper
 /// over an optional field, and a wrapper over a structure whose members are each
@@ -537,6 +552,9 @@ pub struct Registry {
     pub created_at: DateTime,
     pub updated_at: DateTime,
     pub tags: BTreeMap<String, String>,
+    /// The record visibility configuration this registry holds, and the change to it that
+    /// has not taken effect yet. See [`RecordVisibility`].
+    pub record_visibility: RecordVisibility,
     /// Keyed by record id, so `ListRegistryRecords` has a stable order and its
     /// `nextToken` names a well-defined resume point.
     pub records: BTreeMap<String, RegistryRecord>,
@@ -622,6 +640,10 @@ pub struct RegistryRecord {
     /// The revision the approval workflow last published, or `None` for a record no
     /// approval has published: see [`ApprovedRevision`].
     pub approved_revision: Option<ApprovedRevision>,
+    /// The quarantine the record's workload is under, or `None` for a record whose workload
+    /// is not quarantined — "a record without a quarantine status is not quarantined". See
+    /// [`Quarantine`].
+    pub quarantine: Option<Quarantine>,
 }
 
 impl RegistryRecord {
@@ -644,6 +666,37 @@ impl RegistryRecord {
             RECORD_REJECTED | RECORD_DEPRECATED => self.approved_revision = None,
             _ => {}
         }
+    }
+
+    /// The `QuarantineStatus` a read of this record reports, or `None` where its workload is
+    /// not quarantined: "absent when the workload is not quarantined".
+    pub fn quarantine_status(&self) -> Option<String> {
+        self.quarantine
+            .as_ref()
+            .map(|quarantine| quarantine.status.clone())
+    }
+
+    /// The account that quarantined this record's workload, where one is quarantined.
+    pub fn quarantined_by(&self) -> Option<String> {
+        self.quarantine
+            .as_ref()
+            .map(|quarantine| quarantine.by.clone())
+    }
+
+    /// "The timestamp when the workload WAS quarantined": the instant the quarantine took
+    /// effect, so a quarantine this service is still applying reports none yet.
+    pub fn quarantined_at(&self) -> Option<DateTime> {
+        self.quarantine
+            .as_ref()
+            .and_then(|quarantine| quarantine.quarantined_at)
+    }
+
+    /// The reason given for the quarantine this record's workload is under, where one is
+    /// quarantined.
+    pub fn quarantine_reason(&self) -> Option<String> {
+        self.quarantine
+            .as_ref()
+            .map(|quarantine| quarantine.reason.clone())
     }
 
     /// The content this record holds now, as a revision.
@@ -791,6 +844,11 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
                             registry.status = REGISTRY_READY.to_string();
                             registry.updated_at = pending.at;
                             registry.pending = None;
+                            // The change the update was carrying takes effect with the
+                            // update itself: until this instant a read reports it as the
+                            // pending change, and from here on as the configuration in
+                            // force, at its next revision.
+                            registry.record_visibility.apply_pending();
                         }
                         RegistryTransition::Removed => {
                             removed.push((registry.name.clone(), registry.registry_arn.clone()));
@@ -814,6 +872,30 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
                     } else {
                         arm(pending.due_at);
                     }
+                }
+                // The quarantine of the record's workload runs on its own clock: it is not
+                // the record's lifecycle status, so a quarantine step and a lifecycle step
+                // are owed independently of one another.
+                let mut lifted = false;
+                if let Some(quarantine) = record.quarantine.as_mut() {
+                    if let Some(pending) = quarantine.pending.clone() {
+                        if pending.due_at <= now {
+                            match pending.to {
+                                QuarantineTransition::Quarantined => {
+                                    quarantine.settle_quarantined(pending.at);
+                                }
+                                // A lifted quarantine leaves the record with no quarantine
+                                // status at all, which is what the whole value being
+                                // dropped reports.
+                                QuarantineTransition::Lifted => lifted = true,
+                            }
+                        } else {
+                            arm(pending.due_at);
+                        }
+                    }
+                }
+                if lifted {
+                    record.quarantine = None;
                 }
             }
             true
@@ -949,6 +1031,21 @@ impl ComAmazonawsAgentregistrycontrolAgentregistrycontrolState {
                 return candidate;
             }
         }
+    }
+
+    /// The publisher association of the registry record `record_arn` names, in the form a
+    /// read of the RECORD reports it, or `None` where that record has none.
+    ///
+    /// The association itself is the one `ListPublisherAssociations` serves — the store
+    /// holds one copy of it, keyed by the record it binds — so what a record's read reports
+    /// about its association and what the publisher surface reports about it cannot differ.
+    pub fn record_publisher_association(
+        &self,
+        record_arn: &str,
+    ) -> Option<RegistryRecordPublisherAssociation> {
+        self.associations
+            .get(record_arn)
+            .map(record_publisher_association)
     }
 
     /// The tag set of the resource `addressed` names, to read, or `None` when this state

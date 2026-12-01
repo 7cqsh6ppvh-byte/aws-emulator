@@ -263,6 +263,9 @@ pub struct Provenance {
 pub enum SourceDetails {
     agentcoreRuntime(AgentCoreRuntimeSourceDetails),
     agentcoreGateway(AgentCoreGatewaySourceDetails),
+    quickAgent(QuickAgentSourceDetails),
+    devopsAgentAgentSpace(DevOpsAgentAgentSpaceSourceDetails),
+    eksDeployment(EksDeploymentSourceDetails),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#AgentCoreRuntimeSourceDetails")]
@@ -271,6 +274,7 @@ pub struct AgentCoreRuntimeSourceDetails {
     pub protocol_configuration: Option<AgentCoreRuntimeProtocolConfiguration>,
     pub authorizer_configuration: Option<AuthorizerConfiguration>,
     pub workload_identity_details: Option<WorkloadIdentityDetails>,
+    pub workload_identity_template_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#AgentCoreRuntimeProtocolConfiguration")]
@@ -367,6 +371,32 @@ pub struct AgentCoreGatewaySourceDetails {
     pub authorizer_type: Option<String>,
     pub authorizer_configuration: Option<AuthorizerConfiguration>,
     pub workload_identity_details: Option<WorkloadIdentityDetails>,
+    pub workload_identity_template_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#QuickAgentSourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct QuickAgentSourceDetails {
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#DevOpsAgentAgentSpaceSourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct DevOpsAgentAgentSpaceSourceDetails {
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#EksDeploymentSourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct EksDeploymentSourceDetails {
+    pub cluster_arn: String,
+    pub namespace: String,
+    pub deployment_name: String,
+    pub service_account_name: Option<String>,
+    pub workload_type: String,
+    pub workload_identity_template_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.agentregistrycontrol#AuthorizationData")]
@@ -383,6 +413,15 @@ pub struct OAuth2AuthorizationData {
     pub user_id: Option<String>,
     pub authorization_attempt_id: Option<String>,
     pub expires_at: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#RegistryRecordPublisherAssociation")]
+#[derive(Debug, Clone, Default)]
+pub struct RegistryRecordPublisherAssociation {
+    pub public_identifier: String,
+    pub publisher_arn: String,
+    pub status: String,
+    pub status_reason: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#UpdatedDescription")]
@@ -439,6 +478,27 @@ pub struct AutoDetection {
     pub status_reason: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#RecordVisibilityConfigurationState")]
+#[derive(Debug, Clone, Default)]
+pub struct RecordVisibilityConfigurationState {
+    pub current: Option<CurrentRecordVisibilityConfiguration>,
+    pub pending: Option<PendingRecordVisibilityConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#CurrentRecordVisibilityConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct CurrentRecordVisibilityConfiguration {
+    pub document: String,
+    pub revision: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#PendingRecordVisibilityConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct PendingRecordVisibilityConfiguration {
+    pub change: String,
+    pub document: Option<String>,
+}
+
 /// The values `AgentCoreGatewayProtocolType` accepts on the wire.
 pub const AGENT_CORE_GATEWAY_PROTOCOL_TYPE_VALUES: &[&str] = &["MCP"];
 
@@ -464,7 +524,7 @@ pub const AUTO_APPROVAL_RULE_VALUES: &[&str] = &["APPROVE_ALL"];
 
 
 /// The values `AutoDetectionScope` accepts on the wire.
-pub const AUTO_DETECTION_SCOPE_VALUES: &[&str] = &["ORGANIZATION"];
+pub const AUTO_DETECTION_SCOPE_VALUES: &[&str] = &["ACCOUNT", "ORGANIZATION"];
 
 
 /// The values `AutoDetectionStatus` accepts on the wire.
@@ -499,8 +559,16 @@ pub const INBOUND_TOKEN_CLAIM_VALUE_TYPE_VALUES: &[&str] = &["STRING", "STRING_A
 pub const PROVENANCE_RELATION_VALUES: &[&str] = &["DETECTED_FROM"];
 
 
+/// The values `QuarantineStatus` accepts on the wire.
+pub const QUARANTINE_STATUS_VALUES: &[&str] = &["QUARANTINED", "QUARANTINING", "UNQUARANTINING"];
+
+
 /// The values `RecordType` accepts on the wire.
 pub const RECORD_TYPE_VALUES: &[&str] = &["AGENT", "CUSTOM", "GATEWAY", "MCP", "SKILL", "WEB_BOT"];
+
+
+/// The values `RecordVisibilityConfigurationChange` accepts on the wire.
+pub const RECORD_VISIBILITY_CONFIGURATION_CHANGE_VALUES: &[&str] = &["DELETE", "PUT"];
 
 
 /// The values `RegistryAuthorizerType` accepts on the wire.
@@ -532,7 +600,7 @@ pub const REGISTRY_STATUS_VALUES: &[&str] = &["CREATE_FAILED", "CREATING", "DELE
 
 
 /// The values `SourceType` accepts on the wire.
-pub const SOURCE_TYPE_VALUES: &[&str] = &["AWS::BedrockAgentCore::Gateway", "AWS::BedrockAgentCore::Runtime"];
+pub const SOURCE_TYPE_VALUES: &[&str] = &["AWS::BedrockAgentCore::Gateway", "AWS::BedrockAgentCore::Runtime", "AWS::DevOpsAgent::AgentSpace", "AWS::EKS::Deployment", "AWS::QuickSight::Agent"];
 
 
 /// The values `ValidationExceptionReason` accepts on the wire.

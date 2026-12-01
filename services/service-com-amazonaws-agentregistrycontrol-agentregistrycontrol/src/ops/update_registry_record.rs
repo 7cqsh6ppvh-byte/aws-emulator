@@ -609,6 +609,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             custom_metadata_schema_compliance_status: crate::state::custom_metadata_status_of(
                 &verdict,
             ),
+            // The quarantine of the workload the record describes. An edit of the record's
+            // content decides nothing about it, so what this answers is the quarantine the
+            // record carries — none at all for a workload that is not quarantined.
+            quarantine_status: record.quarantine_status(),
+            quarantined_by: record.quarantined_by(),
+            quarantined_at: record.quarantined_at(),
+            quarantine_reason: record.quarantine_reason(),
             // The authorization "a GitHub user must complete before the record's
             // synchronization starts". `triggerSynchronization` reaches no outside source
             // here, so this edit starts no synchronization and there is no authorization to

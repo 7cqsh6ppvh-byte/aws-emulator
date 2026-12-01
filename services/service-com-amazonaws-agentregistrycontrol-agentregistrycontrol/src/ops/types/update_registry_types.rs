@@ -21,6 +21,7 @@ pub struct UpdateRegistryInput {
     pub approval_configuration: Option<UpdatedApprovalConfiguration>,
     pub custom_metadata_schema_configuration: Option<UpdatedCustomMetadataSchemaConfiguration>,
     pub auto_detection_configuration: Option<UpdatedAutoDetectionConfiguration>,
+    pub record_visibility_configuration: Option<RecordVisibilityConfigurationUpdate>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#UpdatedDiscoveryConfiguration")]
@@ -53,6 +54,27 @@ pub struct UpdatedAutoDetectionConfiguration {
     pub optional_value: Option<AutoDetectionConfiguration>,
 }
 
+#[smithy_macros::smithy(union_for = "com.amazonaws.agentregistrycontrol#RecordVisibilityConfigurationUpdate")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum RecordVisibilityConfigurationUpdate {
+    Put(RecordVisibilityConfigurationPut),
+    Delete(RecordVisibilityConfigurationDelete),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#RecordVisibilityConfigurationPut")]
+#[derive(Debug, Clone, Default)]
+pub struct RecordVisibilityConfigurationPut {
+    pub document: String,
+    pub revision: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#RecordVisibilityConfigurationDelete")]
+#[derive(Debug, Clone, Default)]
+pub struct RecordVisibilityConfigurationDelete {
+    pub revision: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#UpdateRegistryResponse")]
 #[derive(Debug, Clone)]
 pub struct UpdateRegistryOutput {
@@ -67,6 +89,7 @@ pub struct UpdateRegistryOutput {
     pub status: String,
     pub status_reason: Option<String>,
     pub auto_detection: Option<AutoDetection>,
+    pub record_visibility_configuration_state: Option<RecordVisibilityConfigurationState>,
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
 }

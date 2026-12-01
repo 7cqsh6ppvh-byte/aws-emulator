@@ -263,6 +263,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .artifact_sha256
                         .as_deref()
                         .map(crate::state::artifact_download),
+                    // The quarantine of the workload the record describes, which is reported
+                    // only while the record carries one: "a record without a quarantine
+                    // status is not quarantined".
+                    quarantine_status: record.quarantine_status(),
+                    quarantined_by: record.quarantined_by(),
+                    quarantined_at: record.quarantined_at(),
+                    quarantine_reason: record.quarantine_reason(),
+                    // The association that binds this record to a publisher, "present only
+                    // when the registry record is associated with a publisher" — the one the
+                    // publisher surface holds for it, seen from the record.
+                    publisher_association: state
+                        .record_publisher_association(&record.record_arn),
                     // The source a record's content "was last synchronized from". This
                     // service synchronizes no record's content from an outside source — a
                     // record carries the content its own write supplied — so no record has

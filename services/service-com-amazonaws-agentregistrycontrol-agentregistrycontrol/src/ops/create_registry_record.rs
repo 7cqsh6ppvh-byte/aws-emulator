@@ -198,7 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // schema accepts, are both refused here — before the request is remembered for its
         // token and before any state precondition, since what does not hold is the request
         // itself.
-        if let Some(message) = crate::state::descriptor_payload_refusal(Some(&input.descriptors)) {
+        if let Some(message) = crate::state::descriptor_payload_refusal(input.descriptors.as_ref()) {
             return Err(CreateRegistryRecordErrorModeled::ValidationException(
                 ValidationException {
                     message,
@@ -456,7 +456,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             display_name: input.display_name,
             description: input.description,
             record_type: input.record_type,
-            descriptors: Some(input.descriptors),
+            descriptors: input.descriptors,
             // CHOSEN, not modelled: `recordVersion` is optional on input but
             // `RegistryRecordSummary` reports one, so a record created without a version
             // carries the emulator's first version. The value is stored, so every later
@@ -483,6 +483,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Nothing is published until the registry's approval workflow approves the
             // record, so a record this call creates has no approved revision yet.
             approved_revision: None,
+            // A record is created with no quarantine status: "a record without a quarantine
+            // status is not quarantined", and nothing has asked for one.
+            quarantine: None,
         };
         let status = record.status.clone();
 

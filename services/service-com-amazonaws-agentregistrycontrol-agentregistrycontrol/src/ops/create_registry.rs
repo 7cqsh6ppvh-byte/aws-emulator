@@ -179,6 +179,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx);
+        // The record visibility configuration is "a stringified JSON object", so a document
+        // that is not one is refused here — before the request is remembered for its token
+        // and before any state precondition, since what does not hold is the request itself.
+        if let Some(message) = input
+            .record_visibility_configuration
+            .as_deref()
+            .and_then(crate::state::record_visibility_document_refusal)
+        {
+            return Err(CreateRegistryErrorModeled::ValidationException(
+                ValidationException {
+                    message,
+                    reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
         let mut state = state.lock();
         state.materialise_due_transitions();
 
@@ -263,6 +280,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let auto_detection = input
             .auto_detection_configuration
             .map(crate::state::auto_detection_for);
+        // The configuration a create supplies is in force from the start: a create names no
+        // precondition and leaves nothing pending, so it is the registry's first revision of
+        // the configuration, which is the value a later change's precondition names.
+        let mut record_visibility = crate::state::RecordVisibility::default();
+        if let Some(document) = input.record_visibility_configuration {
+            record_visibility.put(document);
+        }
         let registry = crate::state::Registry {
             registry_id: registry_id.clone(),
             registry_arn: registry_arn.clone(),
@@ -288,6 +312,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_at,
             updated_at: created_at,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
+            record_visibility,
             records: ::std::collections::BTreeMap::new(),
             pending: Some(pending),
         };

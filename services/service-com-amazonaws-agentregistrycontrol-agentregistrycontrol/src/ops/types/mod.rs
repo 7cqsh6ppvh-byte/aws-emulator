@@ -30,9 +30,11 @@ pub mod list_publishers_types;
 pub mod list_registries_types;
 pub mod list_registry_records_types;
 pub mod list_tags_for_resource_types;
+pub mod quarantine_registered_workload_types;
 pub mod shared_types;
 pub mod submit_registry_record_for_approval_types;
 pub mod tag_resource_types;
+pub mod unquarantine_registered_workload_types;
 pub mod untag_resource_types;
 pub mod update_publisher_association_approval_status_types;
 pub mod update_registry_record_status_types;
@@ -73,11 +75,15 @@ pub use list_registry_records_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use quarantine_registered_workload_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use submit_registry_record_for_approval_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use tag_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use unquarantine_registered_workload_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use untag_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

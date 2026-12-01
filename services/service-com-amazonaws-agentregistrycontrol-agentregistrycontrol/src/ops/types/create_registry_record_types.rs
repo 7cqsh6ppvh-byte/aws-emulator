@@ -19,7 +19,7 @@ pub struct CreateRegistryRecordInput {
     pub display_name: Option<String>,
     pub description: Option<String>,
     pub record_type: String,
-    pub descriptors: Descriptors,
+    pub descriptors: Option<Descriptors>,
     pub artifact: Option<RegistryRecordArtifactUpload>,
     pub record_version: Option<String>,
     pub client_token: Option<String>,

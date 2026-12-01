@@ -31,6 +31,7 @@ pub struct GetRegistryOutput {
     pub status: String,
     pub status_reason: Option<String>,
     pub auto_detection: Option<AutoDetection>,
+    pub record_visibility_configuration_state: Option<RecordVisibilityConfigurationState>,
     pub created_at: ::aws_smithy_types::DateTime,
     pub updated_at: ::aws_smithy_types::DateTime,
 }

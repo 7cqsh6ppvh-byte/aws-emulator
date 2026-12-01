@@ -51,7 +51,9 @@ pub struct RegistryRecordSummary {
     pub created_by_auto_detection: Option<bool>,
     pub created_by: Option<String>,
     pub provenance_summary_list: Option<Vec<ProvenanceSummary>>,
+    pub publisher_association: Option<RegistryRecordPublisherAssociation>,
     pub custom_metadata_schema_compliance_status: Option<String>,
+    pub quarantine_status: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.agentregistrycontrol#ProvenanceSummary")]

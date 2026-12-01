@@ -38,6 +38,9 @@ service-common = { path = "../common" }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so the crate's suites are one test
+# target and a new suite needs no declaration.
+automod = { workspace = true }
 # `rand`: the generator the property-based curation-workflow suite draws its walks over the
 # record lifecycle from, seeded so a run is reproducible. Test-only: nothing in `src/` draws
 # random values.

@@ -130,6 +130,9 @@ impl Seeded {
             // A seeded record publishes no revision of its own: a row states the status it
             // is in, and a discovery read projects the record as it stands.
             approved_revision: None,
+            // A seeded record's workload is not quarantined: the discovery surface reports
+            // no member of a quarantine, so no row of these tests varies over one.
+            quarantine: None,
         })
     }
 
@@ -205,6 +208,9 @@ pub(crate) fn seed_record(
             created_at,
             updated_at: created_at,
             tags: BTreeMap::new(),
+            // A seeded registry holds no record visibility configuration: it is the control
+            // plane's, and no discovery response carries a member of one.
+            record_visibility: owner::RecordVisibility::default(),
             records: BTreeMap::new(),
             pending: None,
         });

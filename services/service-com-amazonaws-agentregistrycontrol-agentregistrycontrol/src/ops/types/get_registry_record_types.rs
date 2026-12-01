@@ -39,6 +39,11 @@ pub struct GetRegistryRecordOutput {
     pub created_by: Option<String>,
     pub custom_metadata: Option<::aws_smithy_types::Document>,
     pub custom_metadata_schema_compliance_status: Option<String>,
+    pub quarantine_status: Option<String>,
+    pub quarantined_by: Option<String>,
+    pub quarantined_at: Option<::aws_smithy_types::DateTime>,
+    pub quarantine_reason: Option<String>,
+    pub publisher_association: Option<RegistryRecordPublisherAssociation>,
     pub artifact: Option<RegistryRecordArtifactDownload>,
     pub synchronized_source: Option<RegistryRecordSynchronizedSource>,
 }

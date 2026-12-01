@@ -211,6 +211,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             status: registry.status.clone(),
             status_reason: registry.status_reason.clone(),
             auto_detection: registry.auto_detection.clone(),
+            // The configuration in force and the change that has not taken effect yet, which
+            // is the value a later change's `revision` precondition names.
+            record_visibility_configuration_state: registry.record_visibility.reported(),
             created_at: registry.created_at,
             updated_at: registry.updated_at,
         })

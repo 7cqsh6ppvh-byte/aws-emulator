@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 
 use ::aws_smithy_types::DateTime;
 
-use crate::ops::types::{DomainChallenge, Identifier};
+use crate::ops::types::{DomainChallenge, Identifier, PublisherAssociation, RegistryRecordPublisherAssociation};
 
 use super::{DueTransition, ARN_SERVICE};
 
@@ -245,6 +245,24 @@ pub fn record_kind(record_type: &str) -> Option<&'static str> {
         "SKILL" => Some("skill"),
         "WEB_BOT" => Some("webbot"),
         _ => None,
+    }
+}
+
+/// The publisher association of a registry record, as a READ OF THE RECORD reports it.
+///
+/// The record's own reads carry a `RegistryRecordPublisherAssociation`, which is the stored
+/// association seen from the record: the record is the one it binds, so the member naming it
+/// is not part of that view, and the publisher is named by its ARN. Written once here, so
+/// every read that reports a record's association reports the association the publisher
+/// surface holds for it.
+pub fn record_publisher_association(
+    association: &PublisherAssociation,
+) -> RegistryRecordPublisherAssociation {
+    RegistryRecordPublisherAssociation {
+        public_identifier: association.public_identifier.clone(),
+        publisher_arn: association.publisher.clone(),
+        status: association.status.clone(),
+        status_reason: association.status_reason.clone(),
     }
 }
 
