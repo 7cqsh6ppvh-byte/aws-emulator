@@ -19,7 +19,9 @@
 //! - `can_handle` — which requests this service claims. The default matches the
 //!   request's resolved route key against this service's signing name. Edit it
 //!   for anything the model does not express: a signing name shared by several
-//!   services, or routing that keys on the access-key id.
+//!   services, or routing that keys on the access-key id. EDITED HERE, because the
+//!   signing name IS shared: the rule this service claims by is stated at that method
+//!   and nowhere else, so nothing beside it can come to say something different.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. EDITED HERE: the key and the handler stay the generated table's, but
 //!   `GetRevocationStatus` — whose `signatureTimestamp` is bound to the query string —
@@ -73,6 +75,14 @@ fn first_path_segment(path: &str) -> Option<&str> {
     let segment = path.trim_start_matches('/').split('/').next()?;
     (!segment.is_empty()).then_some(segment)
 }
+
+/// This service's endpoint prefix, as the model gives it (`data-signer`) — distinct
+/// from its SigV4 signing name (`signer`), which the generated identity carries.
+///
+/// The value a routing key is compared against, and nothing more: WHICH requests this
+/// service claims is stated once, at [`Service::can_handle`] below — the code that reads
+/// this constant — so an editor has one statement of that rule to read and to change.
+pub const ENDPOINT_PREFIX: &str = "data-signer";
 
 /// Whether `parts` addresses a path inside `path_segments` — the model-derived first URI
 /// path segments this service declares (`crate::ROUTE_PATH_SEGMENTS`).
@@ -164,6 +174,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // (`/revocations`, see `claims_modeled_path`), so a request addressed at this
         // endpoint on a path this model does not publish reaches the router's own
         // `404 UnknownService` rather than this service.
+        //
+        // This is the ONE statement of the rule, and
+        // `core/router/tests/all/signer_data_plane_endpoint_claim.rs` asks the code for
+        // it with both services mounted — the only way "how many services claim this
+        // request" can be asked at all.
         match smithy_server_runtime::resolve_route_key(parts) {
             Some(key) if key == ENDPOINT_PREFIX => {
                 claims_modeled_path(parts, crate::ROUTE_PATH_SEGMENTS)
@@ -276,11 +291,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         None
     }
 }
-
-/// This service's endpoint prefix, as the model gives it (`data-signer`) — distinct
-/// from its SigV4 signing name (`signer`), which the generated identity carries.
-/// `can_handle` claims a request that names either.
-pub const ENDPOINT_PREFIX: &str = "data-signer";
 
 /// The error code every refusal of a request's own values carries: the modelled
 /// shape that is this service's 400
