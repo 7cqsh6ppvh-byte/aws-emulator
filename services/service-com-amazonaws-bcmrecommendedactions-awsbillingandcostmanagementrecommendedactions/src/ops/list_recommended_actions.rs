@@ -522,22 +522,25 @@ fn enum_violation(path: String, value: &str, allowed: Vec<String>) -> Violation 
     }
 }
 
-/// A caller-supplied value, capped before a refusal echoes it: a message must not
-/// amplify an arbitrarily long request value into the response. Both the cap
-/// (`MAX_ECHOED_VALUE` = 256) and the elision text are the boundary validator's own
-/// (`vendor/smithy-schema-server/src/constraints.rs`), so a long value refused here
-/// reads exactly as the same value refused there. This is rendering only: the
-/// ORIGINAL value is what the membership test above reads.
+/// The largest a caller-supplied value is echoed at before a refusal states it: a
+/// message must not amplify an arbitrarily long request value into the response.
+/// This is the boundary validator's own ceiling (`MAX_ECHOED_VALUE` = 256 in
+/// `vendor/smithy-schema-server/src/constraints.rs`), so a long value refused here
+/// reads exactly as the same value refused there.
+///
+/// Public so the suite that pins the bounded rendering states the ceiling ONCE, from
+/// here, rather than carrying a number of its own beside this one.
+pub const MAX_ECHOED_VALUE: usize = 256;
+
+/// A caller-supplied value, capped before a refusal echoes it ([`MAX_ECHOED_VALUE`]).
+///
+/// The elision is NOT spelled here: it is the shared, character-boundary-safe one
+/// every service renders ([`service_common::validation::quoted_echo_up_to`]), asked
+/// for this service's ceiling — the same rendering the boundary validator writes, so
+/// a value elided on this path and one elided there cannot drift apart. This is
+/// rendering only: the ORIGINAL value is what the membership test above reads.
 fn echoed(value: &str) -> String {
-    const MAX_ECHOED_VALUE: usize = 256;
-    if value.len() <= MAX_ECHOED_VALUE {
-        return value.to_string();
-    }
-    let mut end = MAX_ECHOED_VALUE;
-    while end > 0 && !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}... [{} bytes]", &value[..end], value.len())
+    service_common::validation::quoted_echo_up_to(value, MAX_ECHOED_VALUE).into_owned()
 }
 
 /// A 500 `InternalServerException`: the service could not reach its own store.
@@ -553,16 +556,17 @@ fn internal_server_error(message: impl Into<String>) -> ListRecommendedActionsEr
 /// shape="ActionFilter,FilterValues")`).
 const FILTER_VALUES_MIN_LEN: i64 = 1;
 
-/// Ceiling on the violations ONE refusal accumulates, matching the boundary
-/// validator's own (`MAX_VIOLATIONS` in
-/// `vendor/smithy-schema-server/src/constraints.rs`).
+/// Ceiling on the violations ONE refusal accumulates: the shared number the
+/// framework's constraint walk itself stops collecting at
+/// ([`service_common::validation::MAX_VIOLATIONS`]), rather than a literal of this
+/// crate's own that could drift from it.
 ///
 /// Every violation is STATED TWICE into the refusal body — a clause in the message
 /// and a `fieldList` entry — each statement carrying the value set it failed, so the
 /// COUNT is what turns a request-chosen list length into an arbitrarily large
 /// response. The walk below STOPS at the cap (a caller cannot act on thousands of
 /// clauses) and, like the framework, the envelope keeps counting what was recorded.
-const MAX_VIOLATIONS: usize = 100;
+const MAX_VIOLATIONS: usize = service_common::validation::MAX_VIOLATIONS;
 
 /// One validated `ActionFilter`: the field it reads, whether it keeps or excludes a
 /// match, and the values it compares against.

@@ -14,6 +14,14 @@
 //! The suite sends RAW request bytes, because the inputs it reasons about are
 //! bodies a JSON value cannot express: a member present with the wrong JSON type,
 //! and text that is not JSON at all.
+//!
+//! It also pins what BOUNDS a refusal, so none is sized by the request: a value a
+//! refusal states is held to one ceiling by the shared, character-boundary-safe
+//! rendering ([`service_common::validation::quoted_echo_up_to`]), and a refusal
+//! names at most the shared number of members
+//! ([`service_common::validation::MAX_VIOLATIONS`]) — the one rendering and the one
+//! count the whole tree shares, asserted here against the shared crate rather than
+//! against numbers restated in this file.
 
 use std::sync::Arc;
 
@@ -21,6 +29,12 @@ use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_bcmrecommendedactions_awsbillingandcostmanagementrecommendedactions as bcm;
+
+// The handler's own refusal builder for an input the service could not read, and the
+// ceiling it echoes a caller value at.
+use bcm::ops::list_recommended_actions::{
+    cannot_parse_input, ListRecommendedActionsErrorModeled, MAX_ECHOED_VALUE,
+};
 
 /// The awsJson1_0 target this service answers.
 const TARGET: &str = "AWSBillingAndCostManagementRecommendedActions.ListRecommendedActions";
@@ -438,6 +452,162 @@ async fn a_readable_input_is_still_served() {
         assert!(
             payload.get("recommendedActions").is_some(),
             "case {case:?}: expected a reported page, got {payload}"
+        );
+    }
+}
+
+/// The `ValidationException` the handler states for an input it could not READ.
+///
+/// Built by calling that builder directly. The one string this operation's wire can
+/// put past the echo ceiling would be the codec's explanation, and the codec words
+/// its failures with the offending token's JSON type rather than its text
+/// (`vendor/smithy-schema-server/src/json.rs`), so no request body can drive an
+/// oversized string into this refusal from the outside. The rendering is still the
+/// one a client reads: this is the function the input validator calls for that class
+/// (`src/service.rs`).
+fn cannot_parse(
+    case: &str,
+    detail: &str,
+    members: &[(String, String)],
+) -> bcm::ops::types::ValidationException {
+    match cannot_parse_input(detail, members) {
+        ListRecommendedActionsErrorModeled::ValidationException(stated) => stated,
+        other => panic!("case {case:?}: expected a ValidationException, got {other:?}"),
+    }
+}
+
+/// Values differing along what the elision rule generalises over: byte length (well
+/// under the ceiling [`MAX_ECHOED_VALUE`], just under it, at it, just past it, many
+/// times it — rounded up to a whole character, so each case states the length it
+/// actually sent) and encoding (ASCII, 3-byte and 4-byte characters, so a prefix
+/// taken at the ceiling lands mid-character unless the walk steps back to a
+/// boundary).
+fn echoed_values() -> Vec<(String, String)> {
+    let mut values = Vec::new();
+    for (length, bytes) in [
+        ("well under the ceiling", 3_usize),
+        ("one byte under the ceiling", MAX_ECHOED_VALUE - 1),
+        ("exactly at the ceiling", MAX_ECHOED_VALUE),
+        ("one byte past the ceiling", MAX_ECHOED_VALUE + 1),
+        ("many times the ceiling", MAX_ECHOED_VALUE * 20),
+    ] {
+        for (encoding, unit) in [
+            ("ascii", "K"),
+            ("3-byte characters", "\u{20ac}"),
+            ("4-byte characters", "\u{1f9fe}"),
+        ] {
+            values.push((
+                format!("a value {length} in {encoding}"),
+                unit.repeat(bytes.div_ceil(unit.len())),
+            ));
+        }
+    }
+    values
+}
+
+#[test]
+fn no_string_a_refusal_states_is_sized_by_the_request() {
+    // A refusal must not amplify an arbitrarily long request value into the
+    // response, so every string it states is held to one ceiling by ONE
+    // character-boundary-safe rendering: the value itself while it fits, and past
+    // that a prefix of it on a character boundary followed by the whole value's byte
+    // count. That rendering is the shared one every service in this tree states
+    // (`service_common::validation::quoted_echo_up_to`), asked for the ceiling the
+    // handler states, so the two assertions below are the rule itself — the shape of
+    // the rendering — and the shared span's own output, not a second copy of either.
+    for (name, value) in echoed_values() {
+        let case = format!("{name} ({} bytes)", value.len());
+        let members = vec![(value.clone(), value.clone())];
+        let stated = cannot_parse(&case, &value, &members);
+
+        let fields = stated.field_list.clone().unwrap_or_default();
+        assert_eq!(
+            fields.len(),
+            1,
+            "case {case:?}: expected the one named member to be stated, got {fields:?}"
+        );
+        // Every slot of the refusal that carries a caller-chosen string: the
+        // explanation, the member's name and the member's own clause.
+        let slots = [
+            ("the message", stated.message.clone()),
+            ("the entry's name", fields[0].name.clone()),
+            ("the entry's message", fields[0].message.clone()),
+        ];
+        let marker = format!("... [{} bytes]", value.len());
+        for (slot, rendered) in slots {
+            if value.len() <= MAX_ECHOED_VALUE {
+                // Within the ceiling the value is stated as it arrived: eliding a
+                // string that fits would report text the caller did not send.
+                assert_eq!(
+                    rendered, value,
+                    "case {case:?}: expected {slot} to state the value as sent, got {rendered:?}"
+                );
+                continue;
+            }
+            // Past the ceiling: shorter than what arrived, a PREFIX of it on a
+            // character boundary (so no character is cut in half), no longer than
+            // the ceiling plus the marker, and naming the whole value's byte count.
+            assert!(
+                rendered.ends_with(&marker),
+                "case {case:?}: expected {slot} to end with {marker:?}, got {rendered:?}"
+            );
+            let prefix = rendered
+                .strip_suffix(&marker)
+                .expect("the marker was just asserted");
+            assert!(
+                prefix.len() <= MAX_ECHOED_VALUE && value.starts_with(prefix),
+                "case {case:?}: expected {slot} to state at most {MAX_ECHOED_VALUE} bytes of the \
+                 value as sent, got {} bytes: {prefix:?}",
+                prefix.len()
+            );
+            assert!(
+                MAX_ECHOED_VALUE - prefix.len() < 4,
+                "case {case:?}: expected {slot} to state as much of the value as the ceiling \
+                 allows on a character boundary, got {} bytes of {MAX_ECHOED_VALUE}",
+                prefix.len()
+            );
+            // And it is byte-for-byte what the shared rendering makes of the value,
+            // so this service's refusals and every other service's cannot drift.
+            assert_eq!(
+                rendered,
+                service_common::validation::quoted_echo_up_to(&value, MAX_ECHOED_VALUE).as_ref(),
+                "case {case:?}: expected {slot} to be the shared rendering of the value"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_refusal_names_at_most_the_shared_number_of_members() {
+    // Each named member is stated into the body as an entry carrying its own name
+    // and clause, so the COUNT is what turns a request-chosen number of unreadable
+    // members into an arbitrarily large refusal. The ceiling is the SHARED one the
+    // framework's constraint walk itself stops collecting at, read from the shared
+    // crate here rather than restated, so this expectation and the handler's cap
+    // cannot disagree. (The other refusal path's cap is pinned on the wire by
+    // `tests/all/list_recommended_actions.rs`'s
+    // `a_refusal_names_at_most_the_capped_number_of_members`; this is the cap on the
+    // unreadable-input path, which that test does not reach.)
+    let cap = service_common::validation::MAX_VIOLATIONS;
+    for count in [0_usize, 1, 2, cap - 1, cap, cap + 1, cap * 5] {
+        let case = format!("{count} unreadable members");
+        let members: Vec<(String, String)> = (0..count)
+            .map(|index| (format!("member{index}"), format!("clause {index}")))
+            .collect();
+        let stated = cannot_parse(&case, "the request could not be read", &members);
+        assert_eq!(
+            stated.reason, "cannotParse",
+            "case {case:?}: expected reason cannotParse, got {:?}",
+            stated.reason
+        );
+        // The model makes `fieldList` optional where `reason` is required, so a
+        // refusal with no member to name carries no list at all.
+        let named = stated.field_list.unwrap_or_default();
+        assert_eq!(
+            named.len(),
+            count.min(cap),
+            "case {case:?}: expected at most {cap} named members, got {}",
+            named.len()
         );
     }
 }
