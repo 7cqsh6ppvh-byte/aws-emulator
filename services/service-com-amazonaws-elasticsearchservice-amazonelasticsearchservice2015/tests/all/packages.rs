@@ -12,9 +12,10 @@
 //!    record, with the id the service minted for it.
 //!
 //! `DescribePackages` reports "all packages available to Amazon ES", which is
-//! the set of packages this account HOLDS in the Region the call was signed for;
-//! that the listing is exactly those records is the subject of
-//! `published_package_catalog.rs`.
+//! the catalog the service publishes together with the packages this account
+//! HOLDS in the Region the call was signed for; that the listing is exactly
+//! those is the subject of `published_package_catalog.rs`, so the rows below
+//! assert on the account's OWN packages within the listing.
 //! 2. A created package is `COPYING` for a non-zero span and then settles on
 //!    `AVAILABLE`, which is when it has an `AvailablePackageVersion` — and no
 //!    read changes what the next read sees.
@@ -27,6 +28,7 @@
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::published_packages;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{call_in, router, Answer};
@@ -569,26 +571,24 @@ async fn max_results_pages_the_set_and_next_token_resumes_it() {
 
     let whole = describe_packages(&router, &json!({})).await;
     let all: Vec<Value> = reported(&whole, "no page size");
+    let own = [
+        "dict-page-0",
+        "dict-page-1",
+        "dict-page-2",
+        "dict-page-3",
+        "dict-page-4",
+    ];
     assert_eq!(
-        own_names(
-            &whole,
-            "no page size",
-            &[
-                "dict-page-0",
-                "dict-page-1",
-                "dict-page-2",
-                "dict-page-3",
-                "dict-page-4"
-            ]
-        )
-        .len(),
-        5,
+        own_names(&whole, "no page size", &own).len(),
+        own.len(),
         "a request naming no page size must report every package of this account, got {all:?}"
     );
+    // …and the packages the service publishes to every account beside them, and
+    // nothing else: the whole set is those two and no third thing.
     assert_eq!(
         all.len(),
-        5,
-        "the answer must carry this account's own packages and nothing else, got {all:?}"
+        own.len() + published_packages().len(),
+        "the answer must carry this account's own packages and the published catalog, got {all:?}"
     );
     assert!(
         whole.missing("/NextToken"),

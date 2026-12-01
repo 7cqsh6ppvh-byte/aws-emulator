@@ -31,6 +31,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::published_packages;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every call below is signed for.
@@ -356,7 +357,8 @@ async fn a_create_imports_the_object_its_source_names() {
     }
 
     // Nothing the object store could not serve was created: the listing holds
-    // exactly the rows whose object was staged.
+    // exactly the rows whose object was staged, beside the packages the service
+    // publishes to every account.
     let listed = described(&router, "after the table").await;
     let mut names: Vec<String> = listed
         .iter()
@@ -372,6 +374,11 @@ async fn a_create_imports_the_object_its_source_names() {
         .iter()
         .filter(|row| row.importable)
         .map(|row| row.name.to_string())
+        .chain(
+            published_packages()
+                .into_iter()
+                .map(|package| package.package_name),
+        )
         .collect();
     expected.sort();
     assert_eq!(

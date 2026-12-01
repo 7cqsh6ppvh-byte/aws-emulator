@@ -17,11 +17,11 @@
 //!
 //! What decides that is IAM's evaluation of the policies in force on the role, not the shape of
 //! the document a client wrote: the first table below spans the FORMS a grant arrives in — an
-//! action wildcard over a whole service namespace, a prefix wildcard covering some calls of the
-//! retrieval and not others, an explicit `Deny` beside an `Allow`, a resource wildcard over
-//! every stream of the Region, and a grant carried by an ATTACHED managed policy rather than by
-//! an inline one — where the sibling suite `delivery_role_refusal` spans which ACTIONS and
-//! which RESOURCE a plain inline `Allow` names.
+//! action wildcard over a whole service namespace, a prefix wildcard covering the create's own
+//! call and not the calls after it, an explicit `Deny` beside an `Allow`, a resource wildcard
+//! over every stream of the Region, and a grant carried by an ATTACHED managed policy rather
+//! than by an inline one — where the sibling suite `delivery_role_refusal` spans which ACTIONS
+//! and which RESOURCE a plain inline `Allow` names.
 //!
 //! The second case is the pair a client sets up over ONE source stream: the under-permissioned
 //! create is refused and leaves no stream and an empty destination, while its

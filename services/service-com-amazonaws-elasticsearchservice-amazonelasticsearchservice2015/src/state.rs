@@ -24,11 +24,12 @@
 //! per revision, appended by `CreatePackage` and `UpdatePackage` — and a
 //! [`DomainPackage`] records one package installed on one domain, which
 //! `AssociatePackage` writes and the two list operations read. Every package a
-//! package read reports or resolves an id against is one this store HOLDS for
-//! the Region the call was signed for
+//! package read reports or resolves an id against is one VISIBLE to the account
 //! ([`ComAmazonawsElasticsearchserviceAmazonelasticsearchservice2015State::visible_packages`]):
-//! the listing, the per-id reads and the associations are all projections of
-//! those records, so a package nothing created is reported by none of them.
+//! one this store holds for the Region the call was signed for, or one the
+//! SERVICE publishes ([`published_packages`]) and every account therefore sees.
+//! The listing, the per-id reads and the associations all answer from that one
+//! set, so a package a listing names is a package a later read can resolve.
 //!
 //! The other resource this store holds is the outbound
 //! [`CrossClusterSearchConnection`]: `CreateOutboundCrossClusterSearchConnection`
@@ -1284,6 +1285,11 @@ impl CrossClusterSearchConnection {
 mod package_catalog;
 pub use package_catalog::*;
 
+/// The packages the SERVICE publishes, which every account sees beside the ones it
+/// created itself — read-only reference data rather than records of this store.
+mod published_package_catalog;
+pub use published_package_catalog::*;
+
 /// Whether the Amazon S3 object a package's content is imported from can be READ
 /// by this service, which is what decides whether a package is minted at all.
 pub mod package_source;
@@ -1643,24 +1649,32 @@ impl ComAmazonawsElasticsearchserviceAmazonelasticsearchservice2015State {
     }
 
     /// Every package VISIBLE in one Region, in package-id order: the packages
-    /// this account created there, and nothing else.
+    /// the SERVICE publishes ([`published_packages`]) and the packages this
+    /// account created in that Region.
     ///
-    /// This is the set the package reads report and resolve an id against, and
-    /// it is a projection of the STORE: a package exists for this service only
-    /// once a create wrote its record, so an id nothing created resolves
-    /// nowhere and a listing reports no package the account does not hold. The
-    /// set is ordered by package id, so two calls report the same order and a
-    /// pagination token names a place in it.
+    /// This is the set the package reads report and resolve an id against —
+    /// `DescribePackages` describes "all packages available to Amazon ES", not
+    /// only the ones a caller created. The published entries are projected from
+    /// the read-only catalog on each call rather than inserted into the store, so
+    /// reporting them writes nothing and they are the same in every Region, while
+    /// an account's own package is held by the Region its create was signed for.
+    /// The merged set is ordered by package id, so two calls report the same
+    /// order and a pagination token names a place in it.
     pub fn visible_packages(&self, region: &str) -> Vec<Package> {
-        let mut visible: Vec<Package> = self.packages_in(region).cloned().collect();
+        let mut visible = published_packages();
+        visible.extend(self.packages_in(region).cloned());
         visible.sort_by(|left, right| left.package_id.cmp(&right.package_id));
         visible
     }
 
     /// The visible package of one Region carrying `package_id` — the record this
-    /// account's create wrote there, if the store holds one.
+    /// account's create wrote there, else one the service publishes, and `None`
+    /// for an id neither set holds.
     pub fn visible_package(&self, region: &str, package_id: &str) -> Option<Package> {
-        self.packages.get(&package_key(region, package_id)).cloned()
+        self.packages
+            .get(&package_key(region, package_id))
+            .cloned()
+            .or_else(|| published_package(package_id))
     }
 
     /// The package of `region` carrying `package_name`, if the store holds one:

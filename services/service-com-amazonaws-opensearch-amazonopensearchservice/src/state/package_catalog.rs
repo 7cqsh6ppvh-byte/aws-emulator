@@ -41,14 +41,13 @@
 //! operations guarantee is the shape and the resolution rules above, so a row may be
 //! added or reworded without changing any of them.
 //!
-//! There is no sibling table to keep these rows in step with: the 2015-01-01 surface of
-//! this service (`service-com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015`)
-//! publishes no catalog of its own — its `DescribePackages` reports the packages an
-//! account created in the Region of the call and nothing else (that crate's
-//! `state::...::visible_packages`) — and its own `PackageDetails` has no member for an
-//! engine version, a plugin's properties or a package configuration, which are the three
-//! things a vended plugin package is described BY. A plugin named below is named here
-//! alone.
+//! The 2015-01-01 surface of this service
+//! (`service-com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015`) publishes
+//! the SAME catalog: a package is one resource of the service published through two API
+//! versions, so that surface reads the rows below rather than stating a catalog of its own
+//! (that crate's `state::published_package_catalog`), and reports each row through its own
+//! narrower `PackageDetails`, which has no member for an engine version, a plugin's
+//! properties or a package configuration. A plugin named below is named here alone.
 
 use super::*;
 

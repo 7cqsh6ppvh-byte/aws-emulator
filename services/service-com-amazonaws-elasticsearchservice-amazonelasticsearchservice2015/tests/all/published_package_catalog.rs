@@ -4,34 +4,39 @@
 //! restJson1 requests through the router.
 //!
 //! RULE: every package a package read reports, or resolves an id against, is one
-//! this account CREATED in the Region the call was signed for, projected from
-//! that package's own stored record and version history — `DescribePackages`
-//! reports those records and nothing else, `GetPackageVersionHistory` and
-//! `AssociatePackage` resolve an id only among them, and each entry's
-//! `AvailablePackageVersion` and `LastUpdatedAt` are that package's own newest
-//! revision. The service serves no catalogue of its own beside the store, so a
-//! read reports no package a later read cannot resolve, and an account that
-//! created nothing is reported nothing.
+//! AVAILABLE to the account — a package the SERVICE publishes, which every
+//! account sees in every Region, or one this account created in the Region the
+//! call was signed for — projected from that package's own record and version
+//! history. `DescribePackages` reports that whole set, `GetPackageVersionHistory`
+//! resolves an id in it and reports the package's versions newest first, and each
+//! entry's `AvailablePackageVersion` and `LastUpdatedAt` are that package's own
+//! newest revision. So a listing names no package a per-id read cannot resolve,
+//! and an account that created nothing is still shown what the service publishes.
 //!
-//! The suite is the successor of the one that pinned an emulator-authored
-//! catalogue of plugin packages in this file: those rows were reference data
-//! this emulator invented — packages no account created, reported `AVAILABLE`
-//! with ids, descriptions and stamps written here — so the rows below pin their
-//! ABSENCE together with the projection that replaces them.
+//! The rows differ along what the rule generalises over: whether a package is
+//! published or created, how many packages the account created (none, one,
+//! several), the Region each was created in, how many revisions each has, and how
+//! an id misses (never minted, minted in another Region, well formed in either
+//! published form).
 //!
-//! The rows differ along what the rule generalises over: how many packages the
-//! account created (none, one, several), the Region each was created in, how
-//! many revisions each package has, and how an id misses (never minted, minted
-//! in another Region, well formed in the other published form). The members
-//! asserted are `PackageDetails`'s and `PackageVersionHistory`'s own:
+//! The published catalog itself is stated ONCE for the whole service, by the
+//! 2021-01-01 surface of it, and this surface reports those rows through its own
+//! `PackageDetails`; the suite therefore asserts the catalog's SHAPE and its
+//! resolution rules here, and reads the row set from the service rather than
+//! restating it. The members asserted are `PackageDetails`'s and
+//! `PackageVersionHistory`'s own:
 //!
 //! ```text
 //! smithy_query(query="shape",shape="PackageDetails,PackageVersionHistory",model_path="services/service-com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015/smithy-model/com-amazonaws-elasticsearchservice-amazonelasticsearchservice2015.json")
 //! ```
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::{
+    catalog_fits_this_surface, published_packages, PACKAGE_STATUS_AVAILABLE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{call_in, router, Answer};
@@ -42,6 +47,10 @@ const REGION: &str = "us-west-2";
 /// A second Region, so nothing here can pass by reporting a package another
 /// Region holds.
 const OTHER_REGION: &str = "eu-west-1";
+
+/// A third Region, so the published catalog is asserted somewhere no row of this
+/// suite creates anything.
+const THIRD_REGION: &str = "ap-southeast-2";
 
 /// How often a package is looked at again while the clock owes it its copy, and
 /// how long that looking goes on. The span belongs to the service, so nothing
@@ -150,6 +159,37 @@ fn text(entry: &Value, case: &str, member: &str) -> String {
         .to_string()
 }
 
+/// Every page of a describe, walked to the end so a catalog larger than one page
+/// is reported whole.
+async fn whole_listing(router: &MultiServiceRouter, region: &str, case: &str) -> Vec<Value> {
+    let mut entries: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+    loop {
+        let body = match &token {
+            Some(token) => json!({"NextToken": token}),
+            None => json!({}),
+        };
+        let answer = describe_packages_in(router, region, &body).await;
+        entries.extend(reported(&answer, case));
+        token = answer
+            .body
+            .pointer("/NextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if token.is_none() {
+            return entries;
+        }
+    }
+}
+
+/// The ids the service publishes, which every account sees.
+fn published_ids() -> Vec<String> {
+    published_packages()
+        .into_iter()
+        .map(|package| package.package_id)
+        .collect()
+}
+
 /// The entry `package_id` is reported under, once the clock has finished its
 /// copy — looked for again until the condition holds or [`AVAILABLE_BY`] passes.
 async fn available_entry(
@@ -173,7 +213,7 @@ async fn available_entry(
             "case {case:?}: {package_id} must be reported exactly once, got {entries:?}"
         );
         let entry = entries[0].clone();
-        if entry.pointer("/PackageStatus") == Some(&json!("AVAILABLE")) {
+        if entry.pointer("/PackageStatus") == Some(&json!(PACKAGE_STATUS_AVAILABLE)) {
             return entry;
         }
         assert!(
@@ -184,40 +224,150 @@ async fn available_entry(
     }
 }
 
-/// RULE: an account that created nothing is reported no packages at all, in any
-/// Region, and no id resolves.
+/// RULE: an account that created nothing is still shown the packages the service
+/// publishes — the same ones in every Region — and each is a full
+/// `PackageDetails` whose history read resolves.
 #[tokio::test]
-async fn an_account_that_created_nothing_is_reported_no_packages() {
+async fn the_published_catalog_is_served_to_an_account_that_created_nothing() {
     let router = router();
-    for region in [REGION, OTHER_REGION, "ap-southeast-2"] {
-        let answer = describe_packages_in(&router, region, &json!({})).await;
-        let entries = reported(&answer, region);
-        assert!(
-            entries.is_empty(),
-            "case {region:?}: a Region whose account created nothing must report no package, \
-             got {entries:?}"
+    let published = published_ids();
+    assert!(
+        !published.is_empty(),
+        "the service must publish a catalog at all, got {published:?}"
+    );
+    assert!(
+        catalog_fits_this_surface(),
+        "every published package must satisfy this surface's own PackageDetails constraints"
+    );
+
+    for region in [REGION, OTHER_REGION, THIRD_REGION] {
+        let entries = whole_listing(&router, region, region).await;
+        let ids: Vec<String> = entries
+            .iter()
+            .map(|entry| text(entry, region, "PackageID"))
+            .collect();
+        assert_eq!(
+            ids, published,
+            "case {region:?}: an account that created nothing must be shown exactly the \
+             published catalog, got {ids:?}"
         );
+
+        for entry in &entries {
+            let case = format!("{region}: {}", text(entry, region, "PackageID"));
+            // The members `PackageDetails` declares for a package that is in no
+            // error state: every one of them is reported.
+            for member in [
+                "PackageID",
+                "PackageName",
+                "PackageType",
+                "PackageDescription",
+                "PackageStatus",
+                "AvailablePackageVersion",
+            ] {
+                let value = text(entry, &case, member);
+                assert!(
+                    !value.is_empty(),
+                    "case {case:?}: {member} must be reported, got {entry}"
+                );
+            }
+            for member in ["CreatedAt", "LastUpdatedAt"] {
+                assert!(
+                    entry.pointer(&format!("/{member}")).and_then(Value::as_f64).is_some(),
+                    "case {case:?}: {member} must be a timestamp, got {entry}"
+                );
+            }
+            assert_eq!(
+                text(entry, &case, "PackageStatus"),
+                PACKAGE_STATUS_AVAILABLE,
+                "case {case:?}: a published package is in place, so it is available, got {entry}"
+            );
+            // "Additional information if the package is in an error state. Null
+            // otherwise": a published package is in no error state.
+            assert!(
+                entry
+                    .pointer("/ErrorDetails")
+                    .is_none_or(Value::is_null),
+                "case {case:?}: a package in no error state reports no ErrorDetails, got {entry}"
+            );
+        }
+    }
+
+    // The same ids, and no others, are the ones a per-id read resolves.
+    for package_id in &published {
+        let read = history_in(&router, REGION, package_id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {package_id:?}: the history of a published package must answer 200, got {} {}",
+            read.status, read.body
+        );
+        assert_eq!(
+            read.at(package_id, "/PackageID"),
+            &json!(package_id),
+            "case {package_id:?}: the history must echo the id it was read by, got {:?}",
+            read.body.pointer("/PackageID")
+        );
+        let listed = read
+            .at(package_id, "/PackageVersionHistoryList")
+            .as_array()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {package_id:?}: PackageVersionHistoryList is not a list, got {}",
+                    read.body
+                )
+            })
+            .clone();
         assert!(
-            answer.missing("/NextToken"),
-            "case {region:?}: a page that ended the set carries no NextToken, got {:?}",
-            answer.body.pointer("/NextToken")
+            !listed.is_empty(),
+            "case {package_id:?}: a published package has at least its first version, got {}",
+            read.body
+        );
+        // Newest first: the stamps do not increase down the list, and the head is
+        // the version the listing calls available.
+        let stamps: Vec<f64> = listed
+            .iter()
+            .map(|entry| {
+                entry
+                    .pointer("/CreatedAt")
+                    .and_then(Value::as_f64)
+                    .unwrap_or_else(|| {
+                        panic!("case {package_id:?}: an entry has no CreatedAt, got {entry}")
+                    })
+            })
+            .collect();
+        for pair in stamps.windows(2) {
+            assert!(
+                pair[0] >= pair[1],
+                "case {package_id:?}: CreatedAt must not increase down a newest-first history, \
+                 got {stamps:?}"
+            );
+        }
+        let entry = available_entry(&router, REGION, package_id, package_id).await;
+        assert_eq!(
+            listed[0].pointer("/PackageVersion"),
+            Some(&json!(text(&entry, package_id, "AvailablePackageVersion"))),
+            "case {package_id:?}: the available version must head the history, got {:?}",
+            listed[0].pointer("/PackageVersion")
         );
     }
 
     // Rows differ along HOW the id misses: both published forms of a well-formed
-    // `PackageID`, and one of the form this service itself mints.
+    // `PackageID`, neither of them an id this service holds a package under.
     for (case, package_id) in [
         ("the form an account's own package carries", "pkg-00000000000000ff"),
         (
-            "the long form an AWS-published package carries",
-            "pkg-10b3c5c4ab016794431c100a4963d8d1e07e3673",
+            "the long form a published package carries",
+            "pkg-0000000000000000000000000000000000000001",
         ),
-        ("the form published package ids carry", "F1234567890"),
+        ("the form an AWS-published id carries", "F1234567890"),
     ] {
+        assert!(
+            !published.iter().any(|each| each == package_id),
+            "case {case:?}: {package_id} must be an id the catalog does not publish"
+        );
         let read = history_in(&router, REGION, package_id).await;
         assert_eq!(
             read.status, 404,
-            "case {case:?}: an id nothing created must be refused, got {} {}",
+            "case {case:?}: an id nothing holds must be refused, got {} {}",
             read.status, read.body
         );
         assert!(
@@ -235,10 +385,10 @@ async fn an_account_that_created_nothing_is_reported_no_packages() {
     }
 }
 
-/// RULE: the listing is exactly the packages the account created in the Region
-/// the call was signed for.
+/// RULE: the listing is the published catalog plus the packages the account
+/// created in the Region the call was signed for.
 #[tokio::test]
-async fn the_listing_is_exactly_what_this_account_created_here() {
+async fn the_listing_is_the_published_catalog_and_what_this_account_created_here() {
     // Rows differ along how many packages the Region holds.
     let rows: [(&str, &[&str], &[&str]); 3] = [
         ("one package here, none elsewhere", &["dict-only"], &[]),
@@ -253,6 +403,7 @@ async fn the_listing_is_exactly_what_this_account_created_here() {
             &["dict-far-one", "dict-far-two"],
         ),
     ];
+    let published: BTreeSet<String> = published_ids().into_iter().collect();
     for (case, here, there) in rows {
         let router = router();
         let mut minted: Vec<(String, String)> = Vec::new();
@@ -263,17 +414,27 @@ async fn the_listing_is_exactly_what_this_account_created_here() {
             created(&router, OTHER_REGION, name).await;
         }
 
-        let entries = reported(&describe_packages_in(&router, REGION, &json!({})).await, case);
+        let entries = whole_listing(&router, REGION, case).await;
         let mut got: Vec<(String, String)> = entries
             .iter()
             .map(|entry| (text(entry, case, "PackageID"), text(entry, case, "PackageName")))
+            .filter(|(id, _)| !published.contains(id))
             .collect();
         got.sort();
         let mut expected = minted.clone();
         expected.sort();
         assert_eq!(
             got, expected,
-            "case {case:?}: the listing must report exactly this Region's own packages"
+            "case {case:?}: beside the published catalog the listing must report exactly this \
+             Region's own packages"
+        );
+        let listed: BTreeSet<String> = entries
+            .iter()
+            .map(|entry| text(entry, case, "PackageID"))
+            .collect();
+        assert!(
+            published.iter().all(|id| listed.contains(id)),
+            "case {case:?}: the published catalog must be reported beside them, got {listed:?}"
         );
 
         // Every id the listing gave resolves, and only those: the listing names
@@ -302,8 +463,9 @@ async fn the_listing_is_exactly_what_this_account_created_here() {
                 "case {case:?}: the history must echo the id it was read by, got {:?}",
                 read.body.pointer("/PackageID")
             );
-            // …and the same id resolves in no other Region, because a package is
-            // held by the Region its create was signed for.
+            // …and the same id resolves in no other Region, because a package the
+            // ACCOUNT created is held by the Region its create was signed for —
+            // unlike a published one, which every Region reports.
             let elsewhere = history_in(&router, OTHER_REGION, id).await;
             assert_eq!(
                 elsewhere.status, 404,

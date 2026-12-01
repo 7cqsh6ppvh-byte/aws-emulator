@@ -3,13 +3,17 @@
 //! The packages this account HOLDS, as stored: one record per package a
 //! `CreatePackage` minted, carrying every revision of that package's content.
 //!
-//! A package exists for this service only once a create wrote its record, so
-//! every answer about a package — the create's own `PackageDetails`, the
-//! `DescribePackages` listing, the version history and an association's
-//! `PackageVersion` — is a projection of the record below. There is no table of
-//! packages beside the store: a listing reports the records of the Region the
-//! call was signed for and nothing else, which is what keeps it from reporting a
-//! package the account does not own and cannot read back.
+//! A package of the ACCOUNT exists for this service only once a create wrote its
+//! record, so every answer about one — the create's own `PackageDetails`, its
+//! entry in the `DescribePackages` listing, its version history and an
+//! association's `PackageVersion` — is a projection of the record below. The
+//! packages the SERVICE publishes are no account's and are held in no store:
+//! they are projected from the read-only catalog beside this one
+//! ([`super::published_packages`]), and the two together are what a package read
+//! reports and resolves an id against
+//! ([`super::ComAmazonawsElasticsearchserviceAmazonelasticsearchservice2015State::visible_packages`]).
+//! An account's own package is held by the Region its create was signed for, so a
+//! listing reports no package another Region holds.
 
 use super::*;
 
@@ -126,14 +130,20 @@ pub struct Package {
     /// `PackageID`, unique per package, so it is half the key the store holds
     /// the record under.
     pub package_id: String,
-    /// `PackageName`, the name the caller gave the package. Unique among the
-    /// packages of one region, which is the scope a create checks it in.
+    /// `PackageName`, the name the package carries: the one a create gave it,
+    /// unique among the packages of one region, which is the scope a create
+    /// checks it in, or the one the catalog states for a published package.
     pub package_name: String,
-    /// `PackageType` — one of `PACKAGE_TYPE_VALUES`.
+    /// `PackageType`. One of `PACKAGE_TYPE_VALUES` for a package a CREATE minted,
+    /// which is the set that member's own constraint admits; a package the service
+    /// publishes carries the type the service publishes it as, which this model's
+    /// snapshot of the enum need not list ([`super::published_packages`]).
     pub package_type: String,
-    /// `PackageDescription`, where the create supplied one.
+    /// `PackageDescription`, where the create supplied one or the catalog states
+    /// one.
     pub package_description: Option<String>,
-    /// The S3 location the content was imported from, as the request gave it.
+    /// The S3 location the content was imported from, as the request gave it —
+    /// empty for a published package, whose content is the service's own.
     pub source: PackageSource,
     /// When the package was created.
     pub created_at: SystemTime,
