@@ -62,8 +62,12 @@ fn unconfigured_settings() -> Value {
     })
 }
 
-/// `GetDataLakeSettings`' `DataLakeSettings` for `catalog_id` (the account's catalog when
-/// `None`), asserting it answered 200 and carried the member.
+/// `GetDataLakeSettings`' MODELLED `DataLakeSettings` for `catalog_id` (the account's
+/// catalog when `None`), asserting it answered 200 and carried the member.
+///
+/// The three members the served wire carries beside the modelled ones are asserted present
+/// and then taken out, so the rules below compare the MODELLED structure a write persisted;
+/// what those three hold is `served_data_lake_settings_members.rs`.
 async fn get_settings(
     router: &MultiServiceRouter,
     case: &str,
@@ -78,10 +82,20 @@ async fn get_settings(
         status, 200,
         "case {case:?}: expected GetDataLakeSettings 200, got {status} {payload:?}"
     );
-    payload
+    let mut settings = payload
         .get("DataLakeSettings")
         .cloned()
-        .unwrap_or_else(|| panic!("case {case:?}: expected a DataLakeSettings, got {payload:?}"))
+        .unwrap_or_else(|| panic!("case {case:?}: expected a DataLakeSettings, got {payload:?}"));
+    let members = settings
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a settings object, got {payload:?}"));
+    for served in crate::served_data_lake_settings_members::SERVED_MEMBERS {
+        assert!(
+            members.remove(served).is_some(),
+            "case {case:?}: expected the served member {served:?} on the wire, got {payload:?}"
+        );
+    }
+    settings
 }
 
 /// `PutDataLakeSettings` of `settings` for `catalog_id`, answering `(status, body)`.
