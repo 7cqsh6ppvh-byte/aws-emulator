@@ -254,6 +254,18 @@ pub fn missing_item_key_message(attribute: &str) -> String {
     format!("{INVALID_PARAMETER_CLAUSE}: Missing the key {attribute} in the item")
 }
 
+/// How the STATEMENT surface words the same gap: a statement writes its item as a tuple
+/// the statement itself spells, and AWS states the key attribute that tuple gave no value
+/// for in its own sentence, naming that attribute.
+///
+/// The defect is the same one the item API states as
+/// [`missing_item_key_message`] — the schema declares a key attribute the written item
+/// does not carry — so the attribute name is read off the table's key schema here too;
+/// only the sentence is the statement surface's.
+pub fn missing_statement_item_key_message(attribute: &str) -> String {
+    format!("Key attribute should be present in the item: Key {attribute}")
+}
+
 /// How an `ExclusiveStartKey` that is NO KEY of the schema being paged is refused: a
 /// resume token is not an item selector — a caller gets it from the previous page's
 /// `LastEvaluatedKey` — so AWS states the TOKEN invalid, in this one fixed sentence that
@@ -294,6 +306,10 @@ pub const START_KEY_INVALID_MESSAGE: &str = "The provided starting key is invali
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KeySource {
     Item,
+    /// The item one PartiQL `INSERT` spells as a tuple, whose missing key attribute the
+    /// statement surface words in its own sentence
+    /// ([`missing_statement_item_key_message`]).
+    StatementItem,
     BatchItem,
     TransactItem,
     Key,
@@ -306,6 +322,9 @@ impl KeySource {
     fn absent(self, attribute: &str) -> RequestError {
         match self {
             Self::Item => RequestError::Validation(missing_item_key_message(attribute)),
+            Self::StatementItem => {
+                RequestError::Validation(missing_statement_item_key_message(attribute))
+            }
             // A resume token that leaves out a key attribute the schema declares carries
             // no key of that schema, so it is the invalid TOKEN with nothing appended —
             // the same sentence every other map that is not this schema's key earns, which
@@ -331,7 +350,7 @@ impl KeySource {
     fn mismatch(self) -> RequestError {
         match self {
             Self::StartKey => RequestError::Validation(START_KEY_INVALID_MESSAGE.to_string()),
-            Self::Item | Self::BatchItem | Self::TransactItem | Self::Key => {
+            Self::Item | Self::StatementItem | Self::BatchItem | Self::TransactItem | Self::Key => {
                 RequestError::Validation(KEY_SCHEMA_MISMATCH_MESSAGE.to_string())
             }
         }

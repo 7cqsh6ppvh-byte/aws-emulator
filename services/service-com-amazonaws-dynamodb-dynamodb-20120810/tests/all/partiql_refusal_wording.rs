@@ -474,17 +474,20 @@ fn semantic_rows() -> Vec<Row> {
             expected: PARAMETERS.to_string(),
         },
         Row {
+            // A number a STATEMENT spells is reported with the document it stands in: the
+            // statement's own (`root`) for a value it carries, and the attribute a `SET`
+            // assigns for the one it assigns.
             case: "a number literal past the stored precision, in a VALUE",
             statement: format!("INSERT INTO {TABLE} VALUE {{'pk': 'z', 'n': {THIRTY_NINE_DIGITS}}}"),
             parameters: Value::Null,
-            expected: "Attempting to store more than 38 significant digits in a Number"
+            expected: "Attempting to store more than 38 significant digits in a Number under root"
                 .to_string(),
         },
         Row {
             case: "a number literal past the stored precision, in a SET clause",
             statement: format!("UPDATE {TABLE} SET n = {THIRTY_NINE_DIGITS} WHERE pk = 'a'"),
             parameters: Value::Null,
-            expected: "Attempting to store more than 38 significant digits in a Number"
+            expected: "Attempting to store more than 38 significant digits in a Number under root"
                 .to_string(),
         },
         Row {
@@ -903,7 +906,8 @@ fn cross_surface_rows() -> Vec<Row> {
             case: "a number literal past the stored precision",
             statement: format!("INSERT INTO {TABLE} VALUE {{'pk': 'z', 'n': {THIRTY_NINE_DIGITS}}}"),
             parameters: Value::Null,
-            expected: "Attempting to store more than 38 significant digits in a Number".to_string(),
+            expected: "Attempting to store more than 38 significant digits in a Number under root"
+                .to_string(),
         },
         Row {
             case: "a parameter list that does not fill the markers",

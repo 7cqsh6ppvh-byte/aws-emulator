@@ -2689,12 +2689,29 @@ fn check_room_for(
     Ok(())
 }
 
-/// One operand of a condition: a document path, a literal value, or `size (path)`.
+/// One operand of a condition: a document path, a literal value, or a `size` call.
 #[derive(Debug, Clone)]
 enum Operand {
     Path(DocumentPath),
     Value(AttributeValue),
-    Size(DocumentPath),
+    Size(SizedOperand),
+}
+
+/// What one `size` call reports the size OF.
+///
+/// "size (path) — Returns a number representing an attribute's size" (the
+/// `ConditionExpression` function reference) names the location form, and AWS is observed
+/// to measure a VALUE the request carried as well — `size(:text)` is evaluated and
+/// compared rather than refused — so the call takes either, and what it answers is the
+/// size of whatever it was given ([`size_of_value`]). A value of a type that HAS no size
+/// is the one refusal left ([`check_sized_value`]), because only a location could carry
+/// something measurable there.
+#[derive(Debug, Clone)]
+enum SizedOperand {
+    /// The location whose stored value is measured.
+    Path(DocumentPath),
+    /// A value the request carried, measured as it stands.
+    Value(AttributeValue),
 }
 
 /// One node of a parsed `ConditionExpression`.
@@ -2845,8 +2862,10 @@ fn collect_operand_attributes(
     reads: &mut BTreeMap<String, BTreeSet<AttributeRead>>,
 ) {
     match operand {
-        Operand::Path(path) | Operand::Size(path) => read_otherwise(path, reads),
-        Operand::Value(_) => {}
+        Operand::Path(path) | Operand::Size(SizedOperand::Path(path)) => {
+            read_otherwise(path, reads);
+        }
+        Operand::Value(_) | Operand::Size(SizedOperand::Value(_)) => {}
     }
 }
 
@@ -2975,10 +2994,17 @@ fn resolve_operand(operand: &Operand, item: &Item) -> Option<AttributeValue> {
     match operand {
         Operand::Value(value) => Some(value.clone()),
         Operand::Path(path) => path.get(item).cloned(),
-        Operand::Size(path) => path
+        // A `size` call answers the size of what it was given: the value stored at the
+        // location it names, or the value the request carried ([`SizedOperand`]). A
+        // location holding nothing has no size, which is the operand that addresses
+        // nothing.
+        Operand::Size(SizedOperand::Path(path)) => path
             .get(item)
             .and_then(size_of_value)
             .map(|size| AttributeValue::N(size.to_string())),
+        Operand::Size(SizedOperand::Value(value)) => {
+            size_of_value(value).map(|size| AttributeValue::N(size.to_string()))
+        }
     }
 }
 
@@ -3846,14 +3872,46 @@ impl<'a> ExprParser<'a> {
             self.at += 2;
             let stated = self.operands_in_call();
             self.check_operand_count(SIZE_FUNCTION, 1, stated)?;
-            let path = self.function_path(SIZE_FUNCTION, stated.is_some(), Grammar::Condition)?;
+            let measured = self.sized_operand(stated.is_some())?;
             self.expect(&ExprToken::Close)?;
-            return Ok(Operand::Size(path));
+            return Ok(Operand::Size(measured));
         }
         match self.peek() {
             Some(ExprToken::Word(_) | ExprToken::Alias(_)) => Ok(Operand::Path(self.path()?)),
             _ => Err(self.syntax()),
         }
+    }
+
+    /// What one `size` call measures: the location it names, or the value the request
+    /// carried ([`SizedOperand`]).
+    ///
+    /// Read through the parentheses that group the argument, like every other argument of
+    /// this grammar ([`Self::argument`]). A CALL written here states no value to measure,
+    /// which is the refusal every operand position of this service states for one
+    /// ([`Self::call_in_an_operand_position`]), and a value whose TYPE has no size leaves
+    /// nothing but a location that could carry one ([`check_sized_value`]). Both are rules
+    /// about the argument of a call the expression CLOSED, so neither is asked of text that
+    /// ran out inside the call — that is the syntax error the parse stops at, which is what
+    /// reading the argument as a path then reports.
+    fn sized_operand(&mut self, closed: bool) -> Result<SizedOperand, RequestError> {
+        self.argument(|parser| {
+            if closed {
+                if let Some(inner) = parser.peek_call() {
+                    return Err(parser.call_in_an_operand_position(
+                        Grammar::Condition,
+                        &inner,
+                        Some(SIZE_FUNCTION),
+                    ));
+                }
+                if let Some(ExprToken::Placeholder(placeholder)) = parser.peek().cloned() {
+                    parser.at += 1;
+                    let value = parser.placeholder_value(&placeholder)?;
+                    check_sized_value(parser.member, &value)?;
+                    return Ok(SizedOperand::Value(value));
+                }
+            }
+            parser.path().map(SizedOperand::Path)
+        })
     }
 
     /// The refusal a CALL written where `grammar` states an OPERAND earns, decided by three

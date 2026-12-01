@@ -246,6 +246,22 @@ pub(super) fn stated_operand_type(operand: &Operand) -> Option<&'static str> {
 /// written as that call: "Returns a number representing an attribute's size".
 const SIZE_OPERAND_TYPE: &str = "N";
 
+/// Hold the value one `size` call was given to the types that HAVE a size.
+///
+/// "size (path) — Returns a number representing an attribute's size", and only a string, a
+/// binary value, a set, a list and a map have one ([`size_of_value`]) — a number, a boolean
+/// and a null do not. A value of one of those types measures nothing wherever it stands, so
+/// the call can only have meant a LOCATION, and that is what the refusal states
+/// ([`requires_document_path`]) — the same sentence a call given no location at all earns.
+/// A value whose type does have a size is measured as it stands, and an operand that reads
+/// an attribute is left to the evaluation, where what it holds is known.
+pub(super) fn check_sized_value(member: &str, value: &AttributeValue) -> Result<(), RequestError> {
+    if size_of_value(value).is_some() {
+        return Ok(());
+    }
+    Err(requires_document_path(member, SIZE_FUNCTION))
+}
+
 /// `begins_with` relates one TEXT to another, so each of its operands is a string or a
 /// binary value, and an operand of any other type — in EITHER position — is refused when
 /// the expression is read.

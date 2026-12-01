@@ -531,6 +531,17 @@ impl Table {
             .map_err(Into::into)
     }
 
+    /// The primary key of the item one PartiQL `INSERT` spells.
+    ///
+    /// The same walk over the same key schema as [`Self::key_of_item`] — a statement writes
+    /// a whole item, so a key attribute it does not carry is reported as the key that item
+    /// gave no value for — stated in the sentence the STATEMENT surface words that gap with
+    /// ([`missing_statement_item_key_message`]).
+    pub fn key_of_statement_item(&self, item: &Item) -> Result<ItemKey, RequestError> {
+        self.key_from(item, KeySource::StatementItem, EmptyStartKeyElement::NamesTheKey)
+            .map_err(Into::into)
+    }
+
     /// The primary key of an item ONE ELEMENT of a BATCHED write carries (a
     /// `BatchWriteItem` `PutRequest`).
     ///

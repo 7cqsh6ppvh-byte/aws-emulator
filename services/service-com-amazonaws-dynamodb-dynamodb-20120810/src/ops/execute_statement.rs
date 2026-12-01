@@ -904,7 +904,7 @@ fn insert_item(
             ));
         }
         table.check_index_keys(&item).map_err(lift)?;
-        table.key_of_item(&item).map_err(lift)?
+        table.key_of_statement_item(&item).map_err(lift)?
     };
     if store
         .active_table(region, name, now)

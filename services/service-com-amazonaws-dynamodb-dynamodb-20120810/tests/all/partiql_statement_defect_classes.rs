@@ -253,32 +253,34 @@ async fn an_index_read_inside_a_transaction_is_refused_at_the_slot_that_carried_
 /// diagnosed as that keyword and one that spells no keyword as the term it is.
 ///
 /// Which is what makes `"double quotes"` the way a name colliding with a keyword is
-/// written: the two diagnoses differ only in the word, and the reserved set is the
-/// LANGUAGE's — its clause words and verbs, the type names a value can be cast to, the
-/// date parts, the trim specifications and the names of its function special forms —
-/// rather than the subset this dialect's own clauses happen to read.
+/// written: the diagnoses differ only in the word — a reserved word that is one of the
+/// language's OPERATORS is reported as the operator it is — and the reserved set is the
+/// LANGUAGE's: its clause words and verbs, the operators it spells as words, the type names
+/// a value can be cast to, the date parts, the trim specifications and the names of its
+/// function special forms, rather than the subset this dialect's own clauses happen to read.
 #[tokio::test]
 async fn a_bare_word_where_a_name_belongs_is_diagnosed_by_the_word_it_spells() {
     let router = seeded().await;
 
-    // One word per group the language's keyword set is made of. None of them is a word
-    // this dialect reads at the positions below, so what refuses each is that it is a
-    // keyword at all.
-    let reserved: [(&str, &str); 14] = [
-        ("a clause word", "select"),
-        ("a verb", "update"),
-        ("an operator spelled as a word", "between"),
-        ("a type name", "varchar"),
-        ("the second word of a type name", "precision"),
-        ("the second word of another type name", "varying"),
-        ("a collection type", "tuple"),
-        ("a type name spelled in full", "integer8"),
-        ("a date part", "year"),
-        ("the smallest date part", "second"),
-        ("a compound date part", "timezone_hour"),
-        ("a trim specification", "leading"),
-        ("the other trim specification", "trailing"),
-        ("the name of a function special form", "size"),
+    // One word per group the language's keyword set is made of, with the phrase that group
+    // earns. None of them is a word this dialect reads at the positions below, so what
+    // refuses each is that it is a reserved word at all — reported as the OPERATOR it is
+    // where the word spells one of the language's operators.
+    let reserved: [(&str, &str, &str); 14] = [
+        ("a clause word", "select", "Unexpected keyword"),
+        ("a verb", "update", "Unexpected keyword"),
+        ("an operator spelled as a word", "between", "Unexpected operator"),
+        ("a type name", "varchar", "Unexpected keyword"),
+        ("the second word of a type name", "precision", "Unexpected keyword"),
+        ("the second word of another type name", "varying", "Unexpected keyword"),
+        ("a collection type", "tuple", "Unexpected keyword"),
+        ("a type name spelled in full", "integer8", "Unexpected keyword"),
+        ("a date part", "year", "Unexpected keyword"),
+        ("the smallest date part", "second", "Unexpected keyword"),
+        ("a compound date part", "timezone_hour", "Unexpected keyword"),
+        ("a trim specification", "leading", "Unexpected keyword"),
+        ("the other trim specification", "trailing", "Unexpected keyword"),
+        ("the name of a function special form", "size", "Unexpected keyword"),
     ];
 
     // One statement per position a statement writes a NAME in: a projection item, a path
@@ -303,13 +305,13 @@ async fn a_bare_word_where_a_name_belongs_is_diagnosed_by_the_word_it_spells() {
         }),
     ];
 
-    for (group, word) in reserved {
+    for (group, word, phrase) in reserved {
         for (position, write) in positions {
             let statement = write(word);
             let case = format!("{group} ({word}) as {position}");
             let (status, answered) =
                 call(&router, "ExecuteStatement", json!({"Statement": &statement})).await;
-            let expected = parse_failure("Unexpected keyword");
+            let expected = parse_failure(phrase);
             assert_eq!(
                 (status, error_code(&answered).as_str(), message(&answered)),
                 (400, "ValidationException", expected.clone()),

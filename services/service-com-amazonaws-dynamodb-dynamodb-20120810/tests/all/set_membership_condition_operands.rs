@@ -470,8 +470,10 @@ async fn the_calls_whose_signature_declares_a_path_still_require_one() {
             needs_a_path("attribute_type"),
         ),
         (
-            "size given a value",
-            "size(:one) = :tier",
+            // `size` is the one call here that takes a value as well, so what it refuses
+            // is a value whose TYPE has no size — a number has none.
+            "size given a value of a type that has no size",
+            "size(:tier) = :tier",
             needs_a_path("size"),
         ),
         (

@@ -653,7 +653,9 @@ fn check_distinct_write_targets(
             // all writes nothing either.
             crate::state::PartiqlStatement::Select(_)
             | crate::state::PartiqlStatement::Exists(_) => continue,
-            crate::state::PartiqlStatement::Insert(insert) => table.key_of_item(&insert.item),
+            crate::state::PartiqlStatement::Insert(insert) => {
+                table.key_of_statement_item(&insert.item)
+            }
             crate::state::PartiqlStatement::Update(update) => {
                 crate::state::singleton_key(table, &update.filter)
             }
@@ -821,7 +823,7 @@ fn insert_item(
             ));
         }
         table.check_index_keys(&item)?;
-        table.key_of_item(&item)?
+        table.key_of_statement_item(&item)?
     };
     if store.active_table(region, name, now)?.items.contains_key(&key) {
         return Err(

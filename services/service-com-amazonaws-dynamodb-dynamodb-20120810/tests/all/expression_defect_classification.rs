@@ -402,10 +402,13 @@ fn call_shape_rows() -> Vec<Row> {
             expected: clause("FilterExpression", &operand_count("size", 2)),
         },
         Row {
-            case: "a filter taking the size of a value placeholder",
+            // A value whose TYPE has no size could only have been meant as a location, so
+            // the call is refused for the path it needs; a value that HAS one is measured
+            // as it stands, which the suite that drives the whole domain covers.
+            case: "a filter taking the size of a value of a type that has no size",
             operation: "Scan",
             request: json!({"TableName": TABLE, "FilterExpression": "size(:v) > :n",
-                            "ExpressionAttributeValues": {":v": {"S": "beta"},
+                            "ExpressionAttributeValues": {":v": {"BOOL": true},
                                                           ":n": {"N": "1"}}}),
             expected: clause("FilterExpression", &needs_a_path("size")),
         },

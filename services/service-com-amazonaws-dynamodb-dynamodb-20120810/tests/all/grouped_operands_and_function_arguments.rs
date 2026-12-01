@@ -390,11 +390,13 @@ async fn grouping_does_not_change_what_an_operand_is() {
                 .to_string(),
         },
         Refused {
-            case: "a grouped value where size needs a path",
+            // `size` takes a value as well, so what it refuses is a value whose TYPE has
+            // no size — a number has none, however it is grouped.
+            case: "a grouped value of a type that has no size where size reads one",
             operation: "Scan",
             request: json!({"TableName": TABLE}),
             member: "FilterExpression",
-            expression: "size((:abc)) = :three",
+            expression: "size((:four)) = :three",
             clause: "Operator or function requires a document path; operator or function: size"
                 .to_string(),
         },

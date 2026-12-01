@@ -194,8 +194,8 @@ fn collect_node_paths<'c>(node: &'c ConditionNode, paths: &mut Vec<&'c DocumentP
 /// carried addresses nothing.
 fn collect_operand_path<'c>(operand: &'c Operand, paths: &mut Vec<&'c DocumentPath>) {
     match operand {
-        Operand::Path(path) | Operand::Size(path) => paths.push(path),
-        Operand::Value(_) => {}
+        Operand::Path(path) | Operand::Size(SizedOperand::Path(path)) => paths.push(path),
+        Operand::Value(_) | Operand::Size(SizedOperand::Value(_)) => {}
     }
 }
 

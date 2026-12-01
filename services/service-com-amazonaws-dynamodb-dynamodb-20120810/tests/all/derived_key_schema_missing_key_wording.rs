@@ -21,10 +21,11 @@
 //! row then writes the COMPLETE item and reads it back, so a refusal is known to be about
 //! the key the item omitted rather than about the write.
 //!
-//! The second suite holds the OTHER single-item write surfaces to the same sentence: a
-//! PartiQL `INSERT` carries an item too, over `ExecuteStatement` and inside one slot of
-//! `BatchExecuteStatement`, and reads its item's key through the same walk over the
-//! schema.
+//! The second suite holds the OTHER single-item write surfaces to the same RULE, in the
+//! sentence each surface words it with: a PartiQL `INSERT` carries an item too, over
+//! `ExecuteStatement` and inside one slot of `BatchExecuteStatement`, and reads its item's
+//! key through the same walk over the schema — naming the same attribute in the statement
+//! surface's own wording ("Key attribute should be present in the item: Key <name>").
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -39,6 +40,13 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 /// naming the attribute the table's key schema declares.
 fn missing_the_key(attribute: &str) -> String {
     format!("{INVALID_PARAMETER}: Missing the key {attribute} in the item")
+}
+
+/// The sentence the STATEMENT surface states for the same gap: a PartiQL `INSERT` spells
+/// its item as a tuple, and the key attribute that tuple gave no value for is named in the
+/// statement surface's own wording.
+fn missing_the_statement_key(attribute: &str) -> String {
+    format!("Key attribute should be present in the item: Key {attribute}")
 }
 
 /// One key attribute as a client that derived the schema declares it: the name it read,
@@ -273,7 +281,7 @@ async fn a_partiql_insert_names_the_declared_key_its_item_gave_no_value_for() {
             json!({"Statement": statement}),
         )
         .await;
-        let expected = missing_the_key(named);
+        let expected = missing_the_statement_key(named);
         assert_eq!(
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"
@@ -303,7 +311,7 @@ async fn a_partiql_insert_names_the_declared_key_its_item_gave_no_value_for() {
                 slot["Error"]["Code"].as_str().unwrap_or("<no Code>"),
                 slot["Error"]["Message"].as_str().unwrap_or("<no Message>"),
             ),
-            ("ValidationError", missing_the_key(named).as_str()),
+            ("ValidationError", missing_the_statement_key(named).as_str()),
             "case {case:?}, batched: expected the slot to name {named:?}, got {slot}"
         );
     }

@@ -131,7 +131,9 @@ impl Position {
 ///
 /// The phrases this surface is RECORDED answering with are
 /// [`Self::NotDataManipulation`], [`Self::Identifier`], [`Self::TrailingToken`],
-/// [`Self::UnexpectedTerm`], [`Self::FromAfterSelectList`], [`Self::AfterSemicolon`] and
+/// [`Self::UnexpectedTerm`], [`Self::UnexpectedKeyword`], [`Self::UnexpectedOperator`],
+/// [`Self::InfixRightHandSide`], [`Self::FromAfterSelectList`],
+/// [`Self::AfterSemicolon`] and
 /// the EMPTY phrase of [`Self::Unterminated`]. [`Self::Keyword`] covers the keyword
 /// positions no recorded answer names, with the reference parser's own phrase, so the
 /// class a client sees is still the class that failed; a recording that names one of those
@@ -164,6 +166,10 @@ enum ParseDefect {
     TrailingToken,
     /// The token at that position is not one the grammar admits there.
     UnexpectedTerm,
+    /// An INFIX operator — one of the boolean connectives, or a comparison — is the last
+    /// thing the statement spells, so the expression it relates its left side TO is not
+    /// there at all.
+    InfixRightHandSide,
     /// A TYPE NAME was required there — the language's `IS` test names the type it tests
     /// for ([`STATEMENT_TYPE_NAMES`]) — and what the statement spells is not one.
     TypeName,
@@ -172,6 +178,9 @@ enum ParseDefect {
     /// unquoted word is read as the keyword it is and the grammar has no place for it
     /// there.
     UnexpectedKeyword,
+    /// The token at that position is one of the dialect's OPERATORS — spelled as a symbol
+    /// or as a word — standing where the grammar admits none.
+    UnexpectedOperator,
     /// The text STOPS inside a run it never closes — a string literal, a quoted name or a
     /// `/* … */` comment — so there is no token at the position to name and the parser
     /// reports no phrase for it at all.
@@ -200,8 +209,10 @@ impl ParseDefect {
             Self::AfterSemicolon => "Unexpected token after semicolon. (Only one query is allowed.)",
             Self::TrailingToken => "Unexpected token after expression",
             Self::UnexpectedTerm => "Unexpected term",
+            Self::InfixRightHandSide => "Missing right-hand side expression of infix operator",
             Self::TypeName => "Expected type name",
             Self::UnexpectedKeyword => "Unexpected keyword",
+            Self::UnexpectedOperator => "Unexpected operator",
             Self::Unterminated | Self::Lexeme => "",
             Self::ExpectedRightCurly => "Expected RIGHT_CURLY",
             Self::ExpectedRightBracket => "Expected RIGHT_BRACKET",
@@ -446,21 +457,68 @@ pub const PARAMETER_COUNT_MESSAGE: &str =
 pub const MANDATORY_KEY_EQUALITY_MESSAGE: &str =
     "Where clause does not contain a mandatory equality on all key attributes";
 
-/// How a token the grammar has no place for is refused: a bare word that spells one of
-/// the dialect's keywords is reported as the KEYWORD it is, and anything else as the
-/// term it is.
+/// How a token the grammar has no place for is refused: a token that is one of the
+/// dialect's OPERATORS is reported as the operator it is, a bare word that spells one of
+/// its other keywords as the KEYWORD it is, and anything else as the term it is.
 ///
-/// The two phrases are the parser's own for those two positions, and which one a
-/// statement earns is a fact of its text: `{status: 1}` writes a name where a tuple
-/// takes a quoted one, and `{timestamp: 1}` writes a keyword there.
+/// The three phrases are the parser's own for those positions, and which one a statement
+/// earns is a fact of its text: `WHERE pk = LIKE` writes an operator where an operand
+/// belongs, `WHERE ORDER BY pk` writes a clause keyword where a predicate belongs, and
+/// `{status: 1}` writes a plain name where a tuple takes a quoted one.
 fn unexpected_token(token: Option<&Token>) -> RequestError {
     match token {
-        Some(Token::Word(word)) if is_statement_keyword(word) => {
-            statement_parse_error(ParseDefect::UnexpectedKeyword)
+        Some(Token::Word(word)) if is_statement_keyword(word) => unexpected_word(word),
+        Some(token) if is_operator_token(token) => {
+            statement_parse_error(ParseDefect::UnexpectedOperator)
         }
         _ => statement_parse_error(ParseDefect::UnexpectedTerm),
     }
 }
+
+/// Which of the two phrases a bare WORD the grammar has no place for earns: an operator
+/// of the dialect is reported as one, and every other reserved word as the keyword it is.
+///
+/// Stated once for every position that reads a word where the grammar admits none — an
+/// operand, a name a clause needs ([`StatementParser::identifier`]) — so the two phrases
+/// cannot drift between them.
+fn unexpected_word(word: &str) -> RequestError {
+    if STATEMENT_OPERATOR_WORDS
+        .iter()
+        .any(|operator| word.eq_ignore_ascii_case(operator))
+    {
+        return statement_parse_error(ParseDefect::UnexpectedOperator);
+    }
+    statement_parse_error(ParseDefect::UnexpectedKeyword)
+}
+
+/// Whether one token is an OPERATOR of the dialect: the symbols it spells arithmetic and
+/// comparison with, and the words it spells its logical, membership, type-test, pattern and
+/// set operators with ([`STATEMENT_OPERATOR_WORDS`]).
+///
+/// An operator is a token of its own in this language whichever way it is spelled, so a
+/// word that spells one is not the ordinary keyword a clause word is: that is what tells
+/// `LIKE` standing where an operand belongs from `ORDER` standing where a predicate does.
+fn is_operator_token(token: &Token) -> bool {
+    match token {
+        Token::Compare(_) | Token::Plus | Token::Minus | Token::Star | Token::Slash => true,
+        Token::Word(word) => STATEMENT_OPERATOR_WORDS
+            .iter()
+            .any(|operator| word.eq_ignore_ascii_case(operator)),
+        _ => false,
+    }
+}
+
+/// The operators this language spells as WORDS: the two logical connectives and the
+/// negation, the membership test, the type test, the pattern match, the range test and the
+/// three set operators.
+///
+/// Each of them is an operator of the expression grammar rather than a clause word, which
+/// is why a statement that writes one where the grammar admits no token is told it wrote an
+/// OPERATOR there. They are reserved words as well ([`STATEMENT_KEYWORDS`]), so a name that
+/// collides with one is still spelled `"quoted"`.
+const STATEMENT_OPERATOR_WORDS: [&str; 10] = [
+    "and", "between", "except", "in", "intersect", "is", "like", "not", "or", "union",
+];
 
 /// How a statement that parses but asks for something this dialect does not serve is
 /// refused, naming the rule it broke.
@@ -621,6 +679,36 @@ fn unsupported_value_data_type(token: &str, key: &str, at: Position) -> RequestE
         "Unsupported data type: {token} under key {key} at {}",
         at.stated()
     ))
+}
+
+/// How a statement that spells an ION LITERAL is refused: the Ion TYPE the literal
+/// denotes, the key of the document that holds it, and where the statement spells it.
+///
+/// PartiQL embeds Ion with `` `backticks` ``, and this surface stores DynamoDB attribute
+/// values rather than Ion values — "Each attribute value is described as a name-value pair.
+/// The name is the data type" over the `AttributeValue` union — so a literal of Ion's own
+/// type system denotes no value an item can hold. The sentence is stated like every other
+/// refusal about a value this surface cannot store ([`unsupported_value_data_type`]): the
+/// type, the document holding it, and the position, so a client is told what it wrote and
+/// where.
+fn ion_literal_unsupported(ion_type: &str, key: &str, at: Position) -> RequestError {
+    RequestError::Validation(format!(
+        "Ion Literals are not supported: {ion_type} under key {key} at {}",
+        at.stated()
+    ))
+}
+
+/// The Ion TYPE one `` `literal` `` denotes, as Amazon's own implementation of the format
+/// reads it ([`ion_rs`], already this crate's reader and writer for Ion), named the way Ion
+/// names its types.
+///
+/// The literal's text is Ion rather than PartiQL, so nothing here reads it: the element is
+/// parsed by that library and the type reported is the one it answers
+/// (`IonType`), upper-cased. `None` is text the library cannot read as ONE Ion value at all
+/// — text that denotes no Ion value states no type for a refusal to name.
+fn ion_literal_type(text: &str) -> Option<String> {
+    let element = ::ion_rs::Element::read_one(text.as_bytes()).ok()?;
+    Some(element.ion_type().to_string().to_ascii_uppercase())
 }
 
 /// How a statement that compares `MISSING` with an operator is refused.
@@ -882,8 +970,26 @@ fn check_scalar_operands<'o>(
 /// a constraint on an input MEMBER the request sent, and a literal inside the statement
 /// text is not one — the statement is the member, and what it says is this parser's to
 /// report.
-fn statement_number(lexeme: &str) -> Result<String, RequestError> {
-    canonical_number_text(lexeme).map_err(unenveloped)
+///
+/// `key` is the DOCUMENT the number stands in, which this surface names after the clause:
+/// a statement spells its numbers itself, so a client is told WHERE in the statement the
+/// number it cannot store sits, exactly as it is told for a value whose type this surface
+/// cannot store ([`unsupported_value_data_type`]).
+fn statement_number(lexeme: &str, key: &str) -> Result<String, RequestError> {
+    canonical_number_text(lexeme)
+        .map_err(unenveloped)
+        .map_err(|refusal| under_key(refusal, key))
+}
+
+/// One refusal about a value the statement SPELLS, with the document that value stands in
+/// named after it.
+fn under_key(refusal: RequestError, key: &str) -> RequestError {
+    match refusal {
+        RequestError::Validation(message) => {
+            RequestError::Validation(format!("{message} under {key}"))
+        }
+        other => other,
+    }
 }
 
 // ===========================================================================
@@ -901,6 +1007,10 @@ enum Token {
     Quoted(String),
     /// A `'single-quoted'` string literal, with `''` standing for one quote.
     Text(String),
+    /// A `` `backtick-quoted` `` run, which is how Ion spells a literal of its own type
+    /// system inside PartiQL text: the run's TEXT is kept so the refusal can name the Ion
+    /// type it denotes ([`ion_literal_type`]).
+    Ion(String),
     /// A numeric literal, exactly as the statement spelled it: the lexeme is kept so
     /// the stored `N` carries the number it denotes to the documented 38 significant
     /// digits rather than whatever a primitive could hold.
@@ -993,6 +1103,15 @@ fn tokenize(statement: &str) -> Result<Lexemes, RequestError> {
                 } else {
                     Token::Quoted(text)
                 });
+                at = next;
+            }
+            // A `` ` `` opens an ION literal — the embedding PartiQL defines for a value of
+            // Ion's own type system — read as the run it is so the refusal can name the
+            // type that run denotes ([`ion_literal_unsupported`]); a run the text never
+            // closes stops the scan inside it, like every other quoted run.
+            '`' => {
+                let (text, next) = ion_literal(&characters, at)?;
+                tokens.push(Token::Ion(text));
                 at = next;
             }
             c if c.is_ascii_digit() => {
@@ -1176,6 +1295,25 @@ fn quoted(
     }
     // The text stops inside the run: there is no token at the position the parse
     // stopped at, so the refusal names no phrase for it.
+    Err(statement_parse_error(ParseDefect::Unterminated))
+}
+
+/// Read one `` `backtick-quoted` `` Ion literal starting at `at`, answering the text
+/// between the delimiters and where the run ends.
+///
+/// The run carries Ion text rather than PartiQL text, so nothing inside it is read as a
+/// token of this dialect; a run the statement never closes stops the scan inside it, which
+/// is the defect every unclosed run earns ([`ParseDefect::Unterminated`]).
+fn ion_literal(characters: &[char], at: usize) -> Result<(String, usize), RequestError> {
+    let mut text = String::new();
+    let mut index = at + 1;
+    while index < characters.len() {
+        if characters[index] == '`' {
+            return Ok((text, index + 1));
+        }
+        text.push(characters[index]);
+        index += 1;
+    }
     Err(statement_parse_error(ParseDefect::Unterminated))
 }
 
@@ -1934,15 +2072,21 @@ impl StatementParser<'_> {
     ///
     /// A `"double-quoted"` name is a NAME whatever it spells; a bare word is read as the
     /// text it is, so one that spells a keyword of the dialect
-    /// ([`is_statement_keyword`]) is the keyword rather than the name a clause needs
-    /// there, and the statement is refused as one ([`ParseDefect::UnexpectedKeyword`]) —
+    /// ([`is_statement_keyword`]) is the keyword — or the OPERATOR ([`unexpected_word`]) —
+    /// rather than the name a clause needs there, and the statement is refused as one,
     /// which is what makes quoting the way a name that collides with a keyword is
     /// spelled.
+    ///
+    /// Text that STOPS where the name belongs spells no name either, so it earns the same
+    /// defect as text that spells the wrong token there
+    /// ([`ParseDefect::Identifier`]): what the position needed is a name, whether the
+    /// statement wrote something else or nothing at all.
     fn identifier(&mut self) -> Result<String, RequestError> {
+        if self.at_end() {
+            return Err(statement_parse_error(ParseDefect::Identifier));
+        }
         match self.bump()? {
-            Token::Word(word) if is_statement_keyword(word) => {
-                Err(statement_parse_error(ParseDefect::UnexpectedKeyword))
-            }
+            Token::Word(word) if is_statement_keyword(word) => Err(unexpected_word(word)),
             Token::Word(word) => Ok(word.clone()),
             Token::Quoted(name) => Ok(name.clone()),
             _ => Err(statement_parse_error(ParseDefect::Identifier)),
@@ -2706,15 +2850,17 @@ impl StatementParser<'_> {
                 });
             }
         }
-        let left = self.set_operand(&document)?;
+        let left = self.set_operand(&self.assigned_value_document(&document))?;
         self.refuse_unsupported_update_operator()?;
         if self.accept(&Token::Plus) {
-            let right = self.set_operand(&document)?;
+            self.check_infix_right_hand_side()?;
+            let right = self.set_operand(&self.assigned_value_document(&document))?;
             self.refuse_unsupported_update_operator()?;
             return Ok(UpdateClause::Set(path, SetExpression::Sum(left, right)));
         }
         if self.accept(&Token::Minus) {
-            let right = self.set_operand(&document)?;
+            self.check_infix_right_hand_side()?;
+            let right = self.set_operand(&self.assigned_value_document(&document))?;
             self.refuse_unsupported_update_operator()?;
             return Ok(UpdateClause::Set(
                 path,
@@ -2722,6 +2868,24 @@ impl StatementParser<'_> {
             ));
         }
         Ok(UpdateClause::Set(path, SetExpression::Single(left)))
+    }
+
+    /// The DOCUMENT the value a `SET` clause assigns stands in, where `assigned` is the
+    /// attribute the clause assigns ([`StatementPath::document`]).
+    ///
+    /// A COLLECTION is stepped into, so its members stand inside the attribute it is
+    /// assigned to; a scalar stands in the item itself ([`ROOT_VALUE_KEY`]). The same
+    /// reading a tuple's entries are stepped into under
+    /// ([`StatementParser::tuple_entries`]), so an `INSERT` and an `UPDATE` writing the
+    /// identical value report the identical document.
+    fn assigned_value_document(&self, assigned: &str) -> String {
+        if matches!(
+            self.peek(),
+            Some(Token::OpenBrace | Token::OpenBracket | Token::OpenBag)
+        ) {
+            return assigned.to_string();
+        }
+        ROOT_VALUE_KEY.to_string()
     }
 
     /// Refuse an arithmetic operator standing where a `SET` clause has just read an
@@ -2781,6 +2945,7 @@ impl StatementParser<'_> {
     fn disjunction(&mut self) -> Result<Predicate, RequestError> {
         let mut branches = vec![self.conjunction()?];
         while self.accept_word("or") {
+            self.check_infix_right_hand_side()?;
             branches.push(self.conjunction()?);
         }
         Ok(if branches.len() == 1 {
@@ -2793,6 +2958,7 @@ impl StatementParser<'_> {
     fn conjunction(&mut self) -> Result<Predicate, RequestError> {
         let mut branches = vec![self.negation()?];
         while self.accept_word("and") {
+            self.check_infix_right_hand_side()?;
             branches.push(self.negation()?);
         }
         Ok(if branches.len() == 1 {
@@ -2800,6 +2966,23 @@ impl StatementParser<'_> {
         } else {
             Predicate::All(branches)
         })
+    }
+
+    /// Hold the INFIX operator the parse has just read to the expression it relates its
+    /// left side to: text that STOPS there states no right-hand side at all, which is what
+    /// the refusal says ([`ParseDefect::InfixRightHandSide`]) rather than naming a token
+    /// there is none of.
+    ///
+    /// Asked of every infix operator of the predicate grammar — the two boolean connectives
+    /// and the comparisons — because what is missing is the same thing in each case: the
+    /// operator's right operand. A token that IS there and the grammar cannot admit is the
+    /// term (or the keyword) it is, reported where the parse stops at it
+    /// ([`unexpected_token`]).
+    fn check_infix_right_hand_side(&self) -> Result<(), RequestError> {
+        if self.peek().is_some() {
+            return Ok(());
+        }
+        Err(statement_parse_error(ParseDefect::InfixRightHandSide))
     }
 
     fn negation(&mut self) -> Result<Predicate, RequestError> {
@@ -2976,6 +3159,7 @@ impl StatementParser<'_> {
             return Err(unexpected_token(self.peek()));
         };
         self.at += 1;
+        self.check_infix_right_hand_side()?;
         let right = self.operand()?;
         check_relational_operands(operator, &left, &right)?;
         Ok(Predicate::Compare(left, operator, right))
@@ -3273,7 +3457,20 @@ impl StatementParser<'_> {
             }
             Some(Token::Number(lexeme)) => {
                 self.at += 1;
-                Ok(AttributeValue::N(statement_number(&lexeme)?))
+                Ok(AttributeValue::N(statement_number(&lexeme, key)?))
+            }
+            // An ION literal denotes a value of Ion's own type system, which this surface
+            // does not store: the refusal names that TYPE, the document holding it and
+            // where the statement spells it ([`ion_literal_unsupported`]). Text the Ion
+            // reader cannot read as one value of that type system denotes no value at all,
+            // which is the lexical defect the run is ([`ParseDefect::Lexeme`]).
+            Some(Token::Ion(text)) => {
+                let at = self.position();
+                self.at += 1;
+                let Some(ion_type) = ion_literal_type(&text) else {
+                    return Err(statement_parse_error(ParseDefect::Lexeme));
+                };
+                Err(ion_literal_unsupported(&ion_type, key, at))
             }
             Some(Token::Minus | Token::Plus) => {
                 let negative = self.peek() == Some(&Token::Minus);
@@ -3287,7 +3484,7 @@ impl StatementParser<'_> {
                 } else {
                     lexeme
                 };
-                Ok(AttributeValue::N(statement_number(&signed)?))
+                Ok(AttributeValue::N(statement_number(&signed, key)?))
             }
             Some(Token::Parameter) => {
                 self.at += 1;
