@@ -43,20 +43,26 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::query_wire::{form_encode, opt_element};
 
 /// The Region every call below is signed for, which is what each handler reads its Region from.
-const REGION: &str = "us-east-1";
+///
+/// This and the rest of this suite's harness are `pub(crate)` because
+/// [`crate::pipes_filtered_sqs_source_is_drained`] asks a DIFFERENT question of the same filtered
+/// path (a role granting only the calls the stages make, source parameters carrying nothing but
+/// the criteria, a wholly suppressed batch) and drives it through this one harness rather than a
+/// second copy of it.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// How long work the pipe has to do on its own is given before a case fails. Far above the data
 /// plane's own poll interval and the span a pipe takes to reach RUNNING, so a case fails only
 /// when the pipe did not do the work at all.
-const BUDGET: Duration = Duration::from_secs(30);
+pub(crate) const BUDGET: Duration = Duration::from_secs(30);
 
 /// How long an assertion that a record is NEVER delivered watches for, after everything the
 /// patterns admit has arrived. A delivery that was going to be made would have: it is many times
 /// the poller's own interval.
-const QUIET: Duration = Duration::from_secs(2);
+pub(crate) const QUIET: Duration = Duration::from_secs(2);
 
 /// How often a queue or a pipe is looked at again while waiting.
-const LOOK_AGAIN: Duration = Duration::from_millis(25);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(25);
 
 /// The visibility timeout each source queue is created with: a record the pipe took is hidden
 /// from every other consumer for this long, so a record that reappears is one the pipe did not
@@ -64,7 +70,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(25);
 const SOURCE_VISIBILITY: &str = "60";
 
 /// The `eventSource` an Amazon SQS record envelope reports.
-const SQS_EVENT_SOURCE: &str = "aws:sqs";
+pub(crate) const SQS_EVENT_SOURCE: &str = "aws:sqs";
 
 /// Exactly the members an Amazon SQS record envelope carries. `md5OfMessageAttributes` is the one
 /// member a record decides: Amazon SQS reports that digest for a message that CARRIES message
@@ -96,19 +102,22 @@ const ENVELOPE_ATTRIBUTES: [&str; 4] = [
 
 /// The message attribute a send carries, when the case gives it one. An envelope reports an
 /// attribute's value under `stringValue`, beside the `dataType` it was sent with.
-const PROBE_ATTRIBUTE: &str = "probe";
+///
+/// `pub(crate)` with the rest of this harness, so the sibling suite asserts on the SAME attribute
+/// name and data type rather than a second spelling of them.
+pub(crate) const PROBE_ATTRIBUTE: &str = "probe";
 
 /// The `DataType` every message attribute below is sent with.
-const PROBE_DATA_TYPE: &str = "String";
+pub(crate) const PROBE_DATA_TYPE: &str = "String";
 
 /// One message a case sends to its source queue.
-struct Sent {
+pub(crate) struct Sent {
     /// The `MessageBody`, as the producer sends it.
-    body: &'static str,
+    pub(crate) body: &'static str,
     /// The `probe` message attribute's `StringValue`, when the case gives the message one.
-    probe: Option<&'static str>,
+    pub(crate) probe: Option<&'static str>,
     /// Whether the pipe's `FilterCriteria` must admit it, so it reaches the target.
-    admitted: bool,
+    pub(crate) admitted: bool,
 }
 
 /// One row of the filtered-delivery table.
@@ -126,10 +135,10 @@ struct Row {
 }
 
 /// What one `SendMessage` reported for a record: the values that record's envelope must carry.
-struct Receipt {
-    message_id: String,
-    md5_of_body: String,
-    md5_of_message_attributes: Option<String>,
+pub(crate) struct Receipt {
+    pub(crate) message_id: String,
+    pub(crate) md5_of_body: String,
+    pub(crate) md5_of_message_attributes: Option<String>,
 }
 
 /// RULE: see the module docs — a RUNNING pipe carrying `FilterCriteria` consumes its source,
@@ -223,8 +232,9 @@ async fn a_running_pipe_with_filter_criteria_delivers_the_records_its_patterns_a
 async fn run_row(row: &Row) {
     let case = row.case;
     let router = emulator();
-    let (source_url, source_arn) = given_queue(&router, case, &format!("{case}-src"), true).await;
-    let (target_url, target_arn) = given_queue(&router, case, &format!("{case}-tgt"), false).await;
+    let (source_url, source_arn) =
+        given_queue(&router, case, &format!("{case}-src"), Some(SOURCE_VISIBILITY)).await;
+    let (target_url, target_arn) = given_queue(&router, case, &format!("{case}-tgt"), None).await;
     let role_arn =
         given_role(&router, case, &format!("{case}-role"), &source_arn, &target_arn).await;
 
@@ -342,8 +352,9 @@ const SECOND_WAVE: [Sent; 2] = [
 async fn a_running_pipe_keeps_filtering_the_records_sent_after_it_moved_a_batch() {
     let case = "waves-after-the-first-batch";
     let router = emulator();
-    let (source_url, source_arn) = given_queue(&router, case, &format!("{case}-src"), true).await;
-    let (target_url, target_arn) = given_queue(&router, case, &format!("{case}-tgt"), false).await;
+    let (source_url, source_arn) =
+        given_queue(&router, case, &format!("{case}-src"), Some(SOURCE_VISIBILITY)).await;
+    let (target_url, target_arn) = given_queue(&router, case, &format!("{case}-tgt"), None).await;
     let role_arn =
         given_role(&router, case, &format!("{case}-role"), &source_arn, &target_arn).await;
     given_pipe(
@@ -406,7 +417,7 @@ async fn a_running_pipe_keeps_filtering_the_records_sent_after_it_moved_a_batch(
 }
 
 /// Every assertion about ONE delivered envelope, against what the record's source reported.
-fn assert_envelope(
+pub(crate) fn assert_envelope(
     case: &str,
     envelope: &Value,
     sent: &Sent,
@@ -536,7 +547,7 @@ fn assert_envelope(
 }
 
 /// The envelope one delivered message carries as its body.
-fn envelope_of(case: &str, message: &Value) -> Value {
+pub(crate) fn envelope_of(case: &str, message: &Value) -> Value {
     let payload = message["Body"].as_str().unwrap_or_default();
     serde_json::from_str(payload).unwrap_or_else(|error| {
         panic!("case {case:?}: a delivered body is not JSON ({error}): {payload:?}")
@@ -544,7 +555,7 @@ fn envelope_of(case: &str, message: &Value) -> Value {
 }
 
 /// The source message body one delivered envelope carries.
-fn envelope_body(case: &str, message: &Value) -> String {
+pub(crate) fn envelope_body(case: &str, message: &Value) -> String {
     let envelope = envelope_of(case, message);
     envelope["body"]
         .as_str()
@@ -576,7 +587,7 @@ fn source_parameters(batch_size: Option<i64>, patterns: &[&str]) -> Value {
 /// Pipes, Amazon SQS and IAM on ONE engine, exactly as `core/router/src/lib.rs` mounts them.
 /// Request authentication is off, as in every other suite here; the calls the pipe's own stages
 /// make are signed either way (the credential scope is what routes them).
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -605,7 +616,11 @@ fn authorization(service: &str) -> String {
 }
 
 /// One Amazon SQS call over its `awsJson1.0` wire.
-async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn sqs(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -628,7 +643,7 @@ async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16
 
 /// One EventBridge Pipes call over its `restJson1` wire, on the URI the operation's `@http`
 /// binding declares.
-async fn pipes(
+pub(crate) async fn pipes(
     router: &MultiServiceRouter,
     method: &str,
     path: &str,
@@ -653,7 +668,11 @@ async fn pipes(
 
 /// One IAM call: IAM speaks `awsQuery`, so its parameters travel as a form body and its answer
 /// comes back as XML.
-async fn iam(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)]) -> (u16, String) {
+pub(crate) async fn iam(
+    router: &MultiServiceRouter,
+    action: &str,
+    params: &[(&str, &str)],
+) -> (u16, String) {
     let mut body = format!("Action={action}&Version=2010-05-08");
     for (name, value) in params {
         body.push('&');
@@ -675,17 +694,18 @@ async fn iam(router: &MultiServiceRouter, action: &str, params: &[(&str, &str)])
     (status, payload)
 }
 
-/// A queue called `name`, with the source's own visibility timeout when `source`; answered with
-/// its url and the ARN a pipe names it by.
-async fn given_queue(
+/// A queue called `name`, created with the visibility timeout `visibility` names — and with no
+/// attributes at all when it names none, so the queue keeps the timeout a queue a client creates
+/// has. Answered with its url and the ARN a pipe names it by.
+pub(crate) async fn given_queue(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
-    source: bool,
+    visibility: Option<&str>,
 ) -> (String, String) {
     let mut request = json!({ "QueueName": name });
-    if source {
-        request["Attributes"] = json!({ "VisibilityTimeout": SOURCE_VISIBILITY });
+    if let Some(seconds) = visibility {
+        request["Attributes"] = json!({ "VisibilityTimeout": seconds });
     }
     let (status, created) = sqs(router, "CreateQueue", &request).await;
     assert_eq!(
@@ -780,7 +800,7 @@ async fn given_role(
 /// A pipe named after the case, from `source_arn` to `target_arn`, carrying `parameters` and no
 /// target parameters at all, waited on until it reports `CurrentState` RUNNING — which is when it
 /// polls.
-async fn given_pipe(
+pub(crate) async fn given_pipe(
     router: &MultiServiceRouter,
     case: &str,
     source_arn: &str,
@@ -825,7 +845,12 @@ async fn given_pipe(
 
 /// Send one message to the queue at `url`, answered with what Amazon SQS reported for it — the id
 /// and digests that record's envelope must carry.
-async fn send(router: &MultiServiceRouter, case: &str, url: &str, message: &Sent) -> Receipt {
+pub(crate) async fn send(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+    message: &Sent,
+) -> Receipt {
     let mut request = json!({ "QueueUrl": url, "MessageBody": message.body });
     if let Some(probe) = message.probe {
         request["MessageAttributes"] = json!({
@@ -853,7 +878,7 @@ async fn send(router: &MultiServiceRouter, case: &str, url: &str, message: &Sent
 
 /// One `ReceiveMessage` of up to ten messages at `url`, asking for every attribute a delivery
 /// could carry, each deleted so a later look does not count it twice.
-async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
+pub(crate) async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value> {
     let (status, received) = sqs(
         router,
         "ReceiveMessage",
@@ -889,7 +914,7 @@ async fn drain(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<Value>
 
 /// Every message delivered to `url`, collected until there are at least `want` of them or
 /// `budget` lapses.
-async fn collect_at_least(
+pub(crate) async fn collect_at_least(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,
@@ -908,7 +933,7 @@ async fn collect_at_least(
 }
 
 /// Every message that arrives at `url` during the whole of `budget`.
-async fn collect_during(
+pub(crate) async fn collect_during(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,
@@ -927,13 +952,13 @@ async fn collect_during(
 /// plus the ones a consumer has taken and not deleted ("messages that are in flight",
 /// `ApproximateNumberOfMessagesNotVisible`), which is what a record a pipe took and did not
 /// finish with is one of.
-const HELD_ATTRIBUTES: [&str; 2] = [
+pub(crate) const HELD_ATTRIBUTES: [&str; 2] = [
     "ApproximateNumberOfMessages",
     "ApproximateNumberOfMessagesNotVisible",
 ];
 
 /// Wait until the queue at `url` holds `want` records, answering what it held last.
-async fn wait_for_held(
+pub(crate) async fn wait_for_held(
     router: &MultiServiceRouter,
     case: &str,
     url: &str,

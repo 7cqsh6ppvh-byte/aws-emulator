@@ -37,3 +37,38 @@ Against the emulator's pipes/SQS endpoints (any region/account):
 4. SendMessage a non-matching body, then SendMessage a matching body with marker 'control'.
 5. ReceiveMessage on the target: only the matching record must arrive, as the SQS record envelope whose messageId and md5OfBody equal the SendMessage response for the matching send.
 6. GetQueueAttributes on the source for ApproximateNumberOfMessages and ApproximateNumberOfMessagesNotVisible: both must reach '0' — the filtered-out message is consumed, not left behind.
+
+## Resolution note
+
+Driven exactly as "Steps to Reproduce" asks — a role trusting `pipes.amazonaws.com` carrying only
+the calls the stages make (`sqs:ReceiveMessage`/`sqs:DeleteMessage` on the source,
+`sqs:SendMessage` on the target, and NO `sqs:GetQueueAttributes`), `SourceParameters` carrying the
+`FilterCriteria` and nothing else (no `SqsQueueParameters`), a source queue left with the
+visibility timeout a queue a client creates has, one non-matching send followed by one matching
+send — the pipe reaches `CurrentState` `RUNNING`, the matching record reaches the target about a
+tenth of a second later as the Amazon SQS record envelope (`messageId` and `md5OfBody` the values
+the source `SendMessage` reported, `eventSource` `aws:sqs`, `eventSourceARN` the SOURCE queue), the
+non-matching record never reaches the target, and BOTH are consumed, so the source reports
+`ApproximateNumberOfMessages` and `ApproximateNumberOfMessagesNotVisible` at 0. That holds in
+process and on the emulator a client STARTS (the built binary, request authentication on, SigV4
+over TLS, every service mounted), under long-polling receives that ask for every attribute a
+delivery could carry under both spellings of the system-attribute selector, and for a record sent
+AFTER a batch every record of which the criteria suppressed.
+
+`core/router/tests/all/pipes_filtered_sqs_source_is_drained.rs` pins that over the wire with
+pipes, Amazon SQS and IAM on one engine: a table whose rows differ in which record of a batch the
+pattern admits and in what order, in a body spelling no JSON document among the suppressed ones,
+and in how many patterns are ORed; a second test in which the wholly suppressed batch is consumed
+before the admitted record is even sent; and a third driving the whole sequence against the started
+binary.
+
+What is NOT green is this report's own replay key (`_collect#31|Timeout`): replaying the recorded
+unit still ends in the harness's "Check timed out after 60.0s" inside the check's collect step,
+with no call answering an error and nothing in the emulator's log. The narrative above ("the pipe
+does not deliver the matching control record ... or does not converge to RUNNING") is inference
+from that timeout, and the runs above refute it. The sibling report
+`20261103T175414Z-pipes-updatepipe-re-installing-filtercriteria-on-a-running.md` records for this
+check family that the check's own protocol carries unconditional idle-drain windows of at least
+60 s each plus multi-minute probe loops, so the cap is reached inside the check's own waiting; no
+emulator change shortens an unconditional idle window. A later reader should not take the key as
+verified.
