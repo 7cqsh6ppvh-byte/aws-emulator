@@ -913,6 +913,9 @@ async fn start_replay_refuses_a_request_no_replay_can_be_started_for() {
             "ValidationException",
         ),
         (
+            // A filter that is a rule ARN but names a rule nobody put: the rule
+            // does not exist, which is a missing RESOURCE rather than a bad
+            // parameter.
             "a FilterArns naming no rule at all",
             json!({
                 "ReplayName": "no-rule",
@@ -922,7 +925,7 @@ async fn start_replay_refuses_a_request_no_replay_can_be_started_for() {
                     "FilterArns": [format!("arn:aws:events:{REGION}:{account}:rule/nope")],
                 },
             }),
-            "ValidationException",
+            "ResourceNotFoundException",
         ),
     ];
 

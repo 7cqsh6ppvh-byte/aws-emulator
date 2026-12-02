@@ -3615,6 +3615,26 @@ pub fn parse_tagged_resource(arn: &str, request_region: &str) -> Result<TaggedRe
     Err(not_a_tagged_resource(arn))
 }
 
+/// The rule a member documented as holding a RULE ARN names: the Region, the
+/// event bus and the rule name the ARN carries, or `None` for text that names no
+/// rule of this service at all.
+///
+/// The SAME reading of a rule ARN [`parse_tagged_resource`] does — the forms this
+/// service mints ([`rule_arn`]), held to `RuleName`'s and `EventBusName`'s
+/// grammars — asked of a member documented as holding rule ARNs rather than of a
+/// taggable resource, so one ARN names one rule whichever member carried it. Text
+/// that is no ARN, an ARN of another service, an ARN of another resource kind of
+/// this service, and a bare rule NAME each name no rule.
+///
+/// Whether the rule EXISTS is the caller's next question, asked of the store the
+/// Region and bus this answers name.
+pub fn rule_named_by_arn(arn: &str, request_region: &str) -> Option<TaggedResource> {
+    match parse_tagged_resource(arn, request_region) {
+        Ok(resource @ TaggedResource::Rule { .. }) => Some(resource),
+        _ => None,
+    }
+}
+
 /// Write `submitted` into the tag set `stored`, or `Err(reason)` when the
 /// request, or the set it would leave, carries more than
 /// [`MAX_TAGS_PER_RESOURCE`] tags.
@@ -3818,8 +3838,10 @@ pub fn replayed_envelope(archived: &str, replay_name: &str) -> Option<::serde_js
 ///
 /// Its `EventPattern` MIRRORS the archive's ([`archive_rule_pattern`]), so what
 /// the rule selects and what the archive keeps are the same thing, and its one
-/// target is the archive the selected events go to.
-pub fn archive_rule(region: &str, archive: &ArchiveRecord) -> RuleRecord {
+/// target is the archive the selected events go to. `managed_by` is the principal
+/// of the service that created it, as this environment names this service
+/// ([`managed_rule_owner::provisioning_principal`]).
+pub fn archive_rule(region: &str, archive: &ArchiveRecord, managed_by: &str) -> RuleRecord {
     let name = archive_rule_name(&archive.name);
     // The one target of the rule is the ARCHIVE itself: that is where the events
     // the rule selects go. Its `Id` is the rule's own name, so the target a
@@ -3838,7 +3860,7 @@ pub fn archive_rule(region: &str, archive: &ArchiveRecord) -> RuleRecord {
         role_arn: None,
         // The rule belongs to this service, which created it on the account's
         // behalf — which is what makes it a managed rule.
-        managed_by: Some(SERVICE_PRINCIPAL.to_string()),
+        managed_by: Some(managed_by.to_string()),
         created_by: Some(account_id().to_string()),
         event_bus_name: archive.event_bus_name.clone(),
         targets: vec![StoredTarget {

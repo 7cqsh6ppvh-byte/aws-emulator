@@ -324,7 +324,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         };
-        let rule = crate::state::archive_rule(&region, &stored);
+        let rule = crate::state::archive_rule(
+            &region,
+            &stored,
+            // The rule is provisioned by THIS service, so it reports this
+            // service's own principal in the environment the call arrived in
+            // (`crate::state::managed_rule_owner::provisioning_principal`).
+            &crate::state::managed_rule_owner::provisioning_principal(
+                ctx.parts(),
+                ctx.endpoint().as_str(),
+            ),
+        );
         if let Some(bus) = store.bus_mut(&region, &bus_name) {
             bus.rules.insert(rule.name.clone(), rule);
         }

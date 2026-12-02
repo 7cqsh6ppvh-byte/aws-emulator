@@ -10,8 +10,9 @@
 //! `[EventStartTime, EventEndTime]` ([`crate::state::ReplayRecord::replays`]), and
 //! each of them is re-published onto `Destination.Arn` — "the ARN of the event bus
 //! to replay event to. You can replay events only to the event bus specified to
-//! create the archive", so a destination that is not the archive's source bus is
-//! refused. An `EventSourceArn` that resolves to no archive this account holds is
+//! create the archive", so a destination naming no event bus of this account is
+//! the missing bus it is and one that exists but is not the archive's source bus
+//! is refused. An `EventSourceArn` that resolves to no archive this account holds is
 //! refused as the PARAMETER it is — a `ValidationException` naming the member and
 //! the archive the ARN named — and a `ReplayName` already held is
 //! `ResourceAlreadyExistsException`: the name is the replay's identity, which is
@@ -28,8 +29,13 @@
 //! [`crate::ops::put_events::deliver`]), so a replayed event reaches a target
 //! exactly as a live one does. "A list of ARNs for rules to replay events to"
 //! (`ReplayDestination$FilterArns`) CONFINES that routing: when the destination
-//! carries filters, only the rules they name are matched at all, and a filter
-//! naming no rule of that bus is refused.
+//! carries filters, only the rules they name are matched at all. Every entry is
+//! RESOLVED to the rule it names before any replay comes into being — it has to
+//! be the ARN of a rule ([`FILTER_ARNS_MUST_BE_RULE_ARNS`]) that exists
+//! ([`crate::state::no_such_rule`]), that no Amazon Web Services service manages
+//! ([`SERVICE_RULE_REPLAY_REFUSAL_FILTER`]) and that is a rule OF THE DESTINATION
+//! BUS ([`CROSS_BUS_REPLAY_REFUSAL_FILTER`]) — so a refused call leaves neither a
+//! replay nor its name behind.
 //!
 //! The replay is answered in [`crate::state::REPLAY_STATE_STARTING`] and works
 //! its way to [`crate::state::REPLAY_STATE_COMPLETED`] through
@@ -226,6 +232,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let destination_bus = destination_bus.to_string();
         let filters = input.destination.filter_arns.clone();
+        // "A list of ARNs for rules to replay events to"
+        // (`ReplayDestination$FilterArns`): every entry names a RULE by ARN, so
+        // an entry that is not a rule ARN at all — a bare rule name, an ARN of
+        // another resource kind, text that is no ARN — names no rule of any bus
+        // and is refused on its FORM, before anything is resolved and before any
+        // replay record comes into being. Each entry is read ONCE here, into the
+        // rule it names (`crate::state::rule_named_by_arn`), and resolved below.
+        let mut named_rules: Vec<(String, String, String)> = Vec::new();
+        for filter in filters.as_deref().unwrap_or_default() {
+            let Some(crate::state::TaggedResource::Rule {
+                region: rule_region,
+                event_bus_name,
+                name,
+            }) = crate::state::rule_named_by_arn(filter, &region)
+            else {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    FILTER_ARNS_MUST_BE_RULE_ARNS,
+                ));
+            };
+            named_rules.push((rule_region, event_bus_name, name));
+        }
 
         // Under the lock, and only for as long as reading and writing the
         // records takes: resolve the archive, decide every refusal, create the
@@ -259,14 +286,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "Parameter EventSourceArn is not valid. Reason: {reason}"
                 )));
             };
-            // "You can replay events only to the event bus specified to create
-            // the archive" (`ReplayDestination$Arn`).
-            if destination_bus != archive.event_bus_name {
+            let archive_name = archive.name.clone();
+            let archive_bus = archive.event_bus_name.clone();
+
+            // `Destination.Arn` is "the ARN of the event bus to replay event
+            // to", so a name no bus of this account holds is a resource that is
+            // not there — reported as this service reports a missing bus
+            // wherever one is resolved ([`crate::state::no_such_event_bus`]) —
+            // and the CONSTRAINT on which bus it may be is asked of a bus that
+            // exists: "you can replay events only to the event bus specified to
+            // create the archive" (`ReplayDestination$Arn`).
+            let Some(bus) = store.bus(&region, &destination_bus) else {
+                return Err(StartReplayErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::no_such_event_bus(&destination_bus)),
+                    },
+                )
+                .into());
+            };
+            if destination_bus != archive_bus {
                 return Err(crate::scaffolded::Scaffolded::validation(
                     CROSS_BUS_REPLAY_REFUSAL_DESTINATION,
                 ));
             }
-            let archive_name = archive.name.clone();
+            // What the destination's filters are held to, decided BEFORE the
+            // replay record comes into being so a refused call leaves no replay
+            // behind and no name taken. Each entry is the ARN of a rule
+            // (checked above), so it is RESOLVED to that rule:
+            //
+            // * an ARN naming no rule of the bus it names is a rule that does
+            //   not exist, reported as this service reports a missing rule
+            //   anywhere ([`crate::state::no_such_rule`]) — the rule by name and
+            //   the bus it was sought on;
+            // * a rule ANOTHER service manages on the account's behalf
+            //   (`Rule$ManagedBy`) is that service's, including the one serving
+            //   an archive ([`crate::state::archive_rule`]): a replay routed
+            //   through it would fan events out through a rule the client never
+            //   authored and cannot change, so naming one is refused;
+            // * "a list of ARNs for rules to replay events to"
+            //   (`ReplayDestination$FilterArns`) names rules OF THE DESTINATION
+            //   BUS, so a rule that exists on another bus would take the replay
+            //   off the destination bus, which this operation does not permit.
+            //
+            // What the replay is CONFINED to is the resolved rules' own ARNs, so
+            // the routing below is confined to the very rules the filters were
+            // accepted as.
+            let mut confined: Option<Vec<String>> = None;
+            if filters.is_some() {
+                let mut resolved: Vec<String> = Vec::new();
+                for (rule_region, event_bus_name, name) in &named_rules {
+                    let held = store
+                        .bus(rule_region, event_bus_name)
+                        .and_then(|bus| bus.rules.get(name));
+                    let Some(rule) = held else {
+                        return Err(StartReplayErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::no_such_rule(event_bus_name, name)),
+                            },
+                        )
+                        .into());
+                    };
+                    if rule.managed_by.is_some() {
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            SERVICE_RULE_REPLAY_REFUSAL_FILTER,
+                        ));
+                    }
+                    if rule_region != &region || event_bus_name != &destination_bus {
+                        return Err(crate::scaffolded::Scaffolded::validation(
+                            CROSS_BUS_REPLAY_REFUSAL_FILTER,
+                        ));
+                    }
+                    resolved.push(rule.arn.clone());
+                }
+                confined = Some(resolved);
+            }
 
             // The name is the replay's identity, so a name this store already
             // holds is a resource that already exists — never a second replay
@@ -312,28 +405,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })
                 .unwrap_or_default();
 
-            let Some(bus) = store.bus(&region, &destination_bus) else {
-                return Err(StartReplayErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::no_such_event_bus(&destination_bus)),
-                    },
-                )
-                .into());
-            };
-            // "A list of ARNs for rules to replay events to"
-            // (`ReplayDestination$FilterArns`): a filter names a rule OF THE
-            // DESTINATION BUS, so one that names no rule of that bus — a rule of
-            // another bus, or none at all — is refused rather than silently
-            // replaying to nothing.
-            if let Some(filters) = filters.as_deref() {
-                for filter in filters {
-                    if !bus.rules.values().any(|rule| rule.arn == *filter) {
-                        return Err(crate::scaffolded::Scaffolded::validation(
-                            CROSS_BUS_REPLAY_REFUSAL_FILTER,
-                        ));
-                    }
-                }
-            }
             // The rules the replayed events are matched against: the bus's own,
             // CONFINED to the filters when the destination carries them. A rule
             // created after the events were archived is among them, because
@@ -342,9 +413,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .rules
                 .values()
                 .filter(|rule| {
-                    filters
+                    confined
                         .as_deref()
-                        .is_none_or(|filters| filters.contains(&rule.arn))
+                        .is_none_or(|confined| confined.contains(&rule.arn))
                 })
                 .filter_map(|rule| crate::ops::put_events::CompiledRule::of(rule, &store))
                 .collect();
@@ -563,11 +634,37 @@ const CROSS_BUS_REPLAY_REFUSAL_DESTINATION: &str =
 /// The same rule, reached through the FILTERS rather than the destination: "a
 /// list of ARNs for rules to replay events to"
 /// (`ReplayDestination$FilterArns`) names rules OF THE DESTINATION BUS, so a
-/// filter naming a rule of another bus — or no rule at all — would take the
-/// replay off that bus, which is the same thing this operation does not permit.
-/// It names the member that is wrong, and carries none of the request's values.
+/// filter naming a rule of another bus would take the replay off that bus, which
+/// is the same thing this operation does not permit. It names the member that is
+/// wrong, and carries none of the request's values. A filter naming a rule that
+/// exists NOWHERE is a different answer — a missing rule, reported as this
+/// service reports one ([`crate::state::no_such_rule`]).
 const CROSS_BUS_REPLAY_REFUSAL_FILTER: &str = "Parameter Destination.FilterArns is not valid. \
                                               Reason: Rule must be on the destination event bus.";
+
+/// What a destination filter that is not a rule ARN at all is refused with.
+///
+/// "A list of ARNs for rules to replay events to"
+/// (`ReplayDestination$FilterArns`, whose member is a 1..1600 string the model
+/// constrains no further): the member holds ARNs OF RULES, so a bare rule name —
+/// or any other text that names no rule ([`crate::state::rule_named_by_arn`]) — fails
+/// the member's own requirement. The refusal names the member and states that
+/// requirement, and carries none of the request's values.
+const FILTER_ARNS_MUST_BE_RULE_ARNS: &str =
+    "Parameter Destination.FilterArns is not valid. Reason: Must contain rules ARNs.";
+
+/// What a destination filter naming a rule an Amazon Web Services service
+/// manages is refused with.
+///
+/// "If this is a managed rule, created by an Amazon Web Services service on your
+/// behalf ..." (`Rule$ManagedBy`): such a rule belongs to the service that
+/// provisioned it — the rule serving an archive among them
+/// ([`crate::state::archive_rule`]) — so a replay may not be routed through one,
+/// which would deliver the replayed events through a rule the client never
+/// authored and cannot change. The refusal names the member and the condition,
+/// and carries none of the request's values.
+const SERVICE_RULE_REPLAY_REFUSAL_FILTER: &str =
+    "Parameter Destination.FilterArns is not valid. Reason: Must not be service rule.";
 
 /// A wire time stamp as the instant an archived event's own time is compared
 /// against, or `None` for one outside the range this emulator's clock type holds.

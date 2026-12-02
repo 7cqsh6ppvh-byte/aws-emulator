@@ -28,8 +28,9 @@
 //!   operation's contract makes them exclusive;
 //! * a replay never leaves the event bus its events were archived from: a
 //!   `Destination.Arn` naming another bus and a `Destination.FilterArns` naming a
-//!   rule that is not on the destination bus are each refused with AWS's sentence
-//!   for that member, so the wording is asserted and not only the code.
+//!   rule that is on another bus are each refused with AWS's sentence for that
+//!   member, while a filter naming a rule that exists nowhere is the missing rule
+//!   it is, so the wording is asserted and not only the code.
 //!
 //! Each table spans the class rather than one case: the rows differ along which
 //! filter narrows the listing and what it selects, which members an update
@@ -884,29 +885,36 @@ async fn start_replay_refuses_leaving_the_event_bus_the_events_were_archived_fro
     );
 
     let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now()).secs();
-    // (case, the Destination, the sentence it is refused with)
-    let rows: [(&str, Value, &str); 3] = [
+    // (case, the Destination, the error code and the sentence it is refused with)
+    let rows: [(&str, Value, &str, String); 3] = [
         (
             "a destination that is not the bus the events were archived from",
             json!({ "Arn": other }),
+            "ValidationException",
             "Parameter Destination.Arn is not valid. Reason: Cross event bus replay is not \
-             permitted.",
+             permitted."
+                .to_string(),
         ),
         (
             "a filter naming a rule of another bus",
             json!({ "Arn": source, "FilterArns": [other_rule] }),
+            "ValidationException",
             "Parameter Destination.FilterArns is not valid. Reason: Rule must be on the \
-             destination event bus.",
+             destination event bus."
+                .to_string(),
         ),
         (
+            // A rule ARN naming a rule nobody put names a rule that does not
+            // exist, which this service reports as a missing rule wherever one
+            // is resolved.
             "a filter naming no rule at all",
             json!({ "Arn": source, "FilterArns": [absent_rule] }),
-            "Parameter Destination.FilterArns is not valid. Reason: Rule must be on the \
-             destination event bus.",
+            "ResourceNotFoundException",
+            state::no_such_rule("source-bus", "nobody-put-this"),
         ),
     ];
 
-    for (index, (case, destination, expected)) in rows.into_iter().enumerate() {
+    for (index, (case, destination, code, expected)) in rows.into_iter().enumerate() {
         let (status, body) = events(
             &router,
             "StartReplay",
@@ -925,8 +933,8 @@ async fn start_replay_refuses_leaving_the_event_bus_the_events_were_archived_fro
         );
         assert_eq!(
             error_code(&body),
-            "ValidationException",
-            "case {case:?}: expected a ValidationException, got {body}"
+            code,
+            "case {case:?}: expected a {code}, got {body}"
         );
         assert_eq!(
             error_message(&body),

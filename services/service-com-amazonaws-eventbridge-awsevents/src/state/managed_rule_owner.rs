@@ -67,6 +67,36 @@ pub fn owned_by_the_caller(rule: &super::RuleRecord, provisioning: Option<&str>)
     }
 }
 
+/// The `ManagedBy` a rule THIS service provisions for one of its own resources reports: this
+/// service's own principal, named in the zone the emulator serving the call may announce a
+/// name of its own in.
+///
+/// "If this is a managed rule, created by an Amazon Web Services service on your behalf, this
+/// field displays the principal name of the service that created the rule"
+/// (`Rule$ManagedBy`) — and the service that created it is the one a client reaches HERE, so
+/// the principal is this service's own name ([`super::ARN_NAMESPACE`]) under the zone this
+/// emulator announces in ([`::service_common::data_plane_addressing`]'s one reading of that
+/// question, the same one every address this service publishes is built from). A principal
+/// under the domain Amazon Web Services publishes its own under names a service of that
+/// infrastructure rather than anything this environment serves, which is why the value is
+/// read off where the call arrived instead of being written out as a constant.
+///
+/// Settled when the rule comes into being and STORED on it, because `ManagedBy` states who
+/// created the rule — a fact about that call — rather than where a later reader is.
+#[must_use]
+pub fn provisioning_principal(
+    parts: &::http::request::Parts,
+    served_base: &str,
+) -> String {
+    let authority = ::service_common::data_plane_addressing::announced_emulator_authority(
+        parts,
+        served_base,
+    );
+    let zone =
+        ::service_common::data_plane_addressing::announced_zone_of_authority(&authority);
+    format!("{}.{zone}", super::ARN_NAMESPACE)
+}
+
 /// The shared directory of the cross-service calls another service is making as its own
 /// service principal, in the one shared engine: written by that service, read here.
 fn in_flight_service_principal_calls<Eng: Send + Sync + 'static>(
