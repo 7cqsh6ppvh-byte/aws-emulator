@@ -21,10 +21,11 @@
 //! and the two families here are the two answers:
 //!
 //! * an origin access control's identifier comes from the namespace its kind SHARES with the
-//!   distributions and the origin access identities, so neither the letter a value opens with
-//!   nor the width of its body says which of them issued it: those routes read the ALPHABET and
-//!   nothing more, and report every identifier of it they cannot resolve as the control that is
-//!   ABSENT;
+//!   distributions and the origin access identities, so nothing in the way a value is WRITTEN
+//!   says which of them issued it — neither the letter it opens with, nor the width of its body,
+//!   nor its alphabet: those routes read no form at all and let the RECORDS decide, reporting
+//!   the identifier they cannot READ for a value this account really holds a record of another
+//!   kind under, and the control that is ABSENT for every other identifier they cannot resolve;
 //! * a field-level encryption configuration's and a profile's identifiers come from namespaces
 //!   of their OWN (`C` and `P`), so those routes read the NAMESPACE LETTER too, at the ISSUED
 //!   width: a value written exactly the way an identifier is ISSUED — that alphabet at that
@@ -132,8 +133,8 @@ impl Route {
     /// has one of its own — asserted against the identifiers the creates in [`live`] really
     /// answered with. An origin access control has none of its own: its kind shares [`
     /// ISSUED_NAMESPACES`]'s `E` with the distributions and the origin access identities, so the
-    /// letter says nothing about which of them issued the identifier, and its routes read the
-    /// ALPHABET alone.
+    /// letter says nothing about which of them issued the identifier, and its routes read no
+    /// form of the value at all.
     fn own_namespace(self) -> Option<char> {
         match self {
             Self::OriginAccessControl | Self::OriginAccessControlConfig => None,
@@ -145,11 +146,11 @@ impl Route {
     /// The sentence this route owes `id` when nothing of its kind answers to it.
     ///
     /// How much of the value a route reads is the resource kind's own recorded contract. The
-    /// origin access control's routes read the ALPHABET and nothing more, because its identifiers
-    /// come from the namespace its kind SHARES with the distributions: a value written outside
-    /// the characters CloudFront writes an identifier in is no identifier of that mint at all and
-    /// is unreadable to them, while every value of the alphabet is carried through to the store,
-    /// so the record it holds none under is reported ABSENT. The field-level
+    /// origin access control's routes read NO form of it, because its identifiers come from the
+    /// namespace its kind SHARES with the distributions: what decides the sentence there is
+    /// whether this account really HOLDS a record of another kind under the value (`held`), in
+    /// which case the value names that record and is unreadable to them, while every other
+    /// identifier they cannot resolve is the control reported ABSENT. The field-level
     /// encryption routes read the ISSUED WIDTH and the NAMESPACE LETTER instead: a value of the
     /// alphabet written WIDER than an identifier of their mint is issued is longer than any
     /// identifier of the kind, and a value written
@@ -159,15 +160,11 @@ impl Route {
     /// issued width under the kind's own letter or a letter no kind of this service issues one
     /// under, and a value written outside that alphabet altogether, which claims no namespace of
     /// this mint for the route to read, are each carried through to the store.
-    fn expected(self, id: &str) -> &'static str {
+    fn expected(self, id: &str, held: bool) -> &'static str {
         let Some(own) = self.own_namespace() else {
-            // The shared-namespace family reads the alphabet alone, so a value outside it — a
-            // UUID, a lower-cased identifier, a word — is the identifier it cannot read.
-            return if in_the_identifier_alphabet(id) {
-                self.absent()
-            } else {
-                UNREADABLE_IDENTIFIER
-            };
+            // The shared-namespace family reads no form, so only a value this account really
+            // holds another kind's record under is the identifier it cannot read.
+            return if held { UNREADABLE_IDENTIFIER } else { self.absent() };
         };
         if !in_the_identifier_alphabet(id) {
             return self.absent();
@@ -424,12 +421,17 @@ async fn an_identifier_of_another_kind_earns_the_sentence_its_route_can_read() {
             if serves_it {
                 continue;
             }
+            // Whether this account really holds a record of ANOTHER kind under the value: the
+            // four identifiers the creates above handed back are the rows that do.
+            let held = [&live.control, &live.distribution, &live.config, &live.profile]
+                .into_iter()
+                .any(|minted| minted == id);
             let answer = route.send(&router, id).await;
             assert_refusal(
                 &answer,
                 &format!("{route:?} with {case} ({id:?})"),
                 route.code(),
-                route.expected(id),
+                route.expected(id, held),
             );
         }
     }

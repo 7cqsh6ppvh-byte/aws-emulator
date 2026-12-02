@@ -3158,19 +3158,20 @@ pub const NO_SUCH_RESPONSE_HEADERS_POLICY_MESSAGE: &str =
     "The specified response headers policy does not exist.";
 
 /// The modelled `NoSuchOriginAccessControl` (HTTP 404) for an origin access control id
-/// the store does not hold, which is what an operation ADDRESSED by such an id answers a
-/// WELL-FORMED one it cannot resolve (`GetOriginAccessControl`,
+/// the store does not hold, which is what an operation ADDRESSED by such an id answers one it
+/// cannot resolve (`GetOriginAccessControl`,
 /// `GetOriginAccessControlConfig`, `UpdateOriginAccessControl`,
 /// `DeleteOriginAccessControl`, through
-/// [`unresolved_origin_access_control_id`], which words the other half).
+/// [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_origin_access_control_id`],
+/// which words the other half).
 ///
 /// `Id` is a plain `string` `@httpLabel` with no `@pattern` and no `@length`
 /// (`smithy_query(query="operation",operation="GetOriginAccessControlConfig")`), so no route
-/// refuses a value for breaking a modelled constraint; what the recorded service does read is
-/// the ALPHABET the value is written in, and a value written in the one an entity identifier is
-/// written in is resolved against the STORE alone — every id of that alphabet the account holds
-/// no control under is the control reported ABSENT, whatever width or namespace letter it
-/// carries, since the four kinds of that namespace share the letter.
+/// refuses a value for breaking a modelled constraint, and the identifiers of this kind come
+/// from the namespace it shares with the distributions, the streaming distributions and the
+/// origin access identities — so nothing in the way a value is written says whether a control
+/// could answer to it, and every id the account holds no control under is the control reported
+/// ABSENT whatever its width, alphabet or namespace letter.
 ///
 /// The sentence is a property of the store rather than of the request, so nothing from
 /// the request belongs in the text.

@@ -30,9 +30,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::distribution_lifecycle::{call, emulator, is_version_token, Answer, API_VERSION};
 use crate::origin_access_control_lifecycle::{create_control, get_control, table, Control};
 
-/// The sentence this route answers a value written in no alphabet CloudFront mints an
-/// identifier in, under the same code and status as the absent control — spelled out here, so a
-/// reworded refusal fails this suite.
+/// The sentence this route answers an `Id` that names a record of another kind, under the same
+/// code and status as the absent control — spelled out here, so a reworded refusal fails this
+/// suite, and asserted never to be the answer to a value that names no record at all.
 const UNREADABLE_IDENTIFIER_MESSAGE: &str = "Id format is invalid";
 
 // ---------------------------------------------------------------------------
@@ -298,10 +298,11 @@ async fn the_config_read_refuses_an_id_no_control_holds() {
 
     // Rows: the retired id, the stored id with its last character changed, the stored id in
     // lower case, a token shaped like no id this service mints, and the control's name
-    // rather than its id. The ALPHABET the value is written in is what decides the sentence:
-    // the two values of the identifier alphabet are resolved against the store and reported as
-    // the control that is absent, while the three written outside it could never have been an
-    // identifier of this mint and are the identifier the route reports it cannot read.
+    // rather than its id. What the RECORDS say is what decides the sentence, and none of these
+    // values names a record of any kind: each is resolved against the store and reported as the
+    // control that is absent, whatever alphabet it is written in. The identifier the route
+    // reports it cannot read is owed to a value that names another kind's record, which
+    // `crate::origin_access_control_identifier_readability` owns.
     let mut flipped: Vec<char> = id.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
@@ -319,17 +320,17 @@ async fn the_config_read_refuses_an_id_no_control_holds() {
         (
             "the stored id in lower case",
             id.to_lowercase(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
         ),
         (
             "a token that is no control id",
             "not-a-control-id".to_string(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
         ),
         (
             "a control name rather than an id",
             present_name.to_string(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
         ),
     ];
 
@@ -350,6 +351,13 @@ async fn the_config_read_refuses_an_id_no_control_holds() {
             answer.root().find_text("Message"),
             Some(expected),
             "case {case}: expected the sentence {expected:?} for {candidate:?}, got {}",
+            answer.raw
+        );
+        assert_ne!(
+            answer.root().find_text("Message"),
+            Some(UNREADABLE_IDENTIFIER_MESSAGE),
+            "case {case}: the read reported an identifier it cannot read for a value that names \
+             no record of any kind, got {}",
             answer.raw
         );
     }

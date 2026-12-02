@@ -45,8 +45,9 @@ use crate::origin_access_control_lifecycle::{
     create_control, get_control, list_controls, page_ids, table, Control,
 };
 
-/// The sentence these routes answer a value written in no alphabet CloudFront mints an
-/// identifier in, under the same code and status as the absent control.
+/// The sentence these routes answer an `Id` that names a record of another kind, under the same
+/// code and status as the absent control — asserted here never to be the answer to a value that
+/// names no record at all.
 const UNREADABLE_IDENTIFIER_MESSAGE: &str = "Id format is invalid";
 
 // ---------------------------------------------------------------------------
@@ -461,11 +462,11 @@ async fn an_id_no_control_holds_is_refused() {
     let (id, etag) = create(&router, &rows[0]).await;
 
     // Ids no control holds: one of the shape this service mints, one of another entity
-    // family's shape, and one that is no entity id at all. The ALPHABET the value is written in
-    // is what decides the sentence — `Id` carries no `@pattern` and no `@length`, so the value
-    // of the alphabet an identifier is minted in is resolved against the store and reported as
-    // the control that is absent, while the two written outside it could never have been an
-    // identifier of this mint and are the identifier the route reports it cannot read.
+    // family's shape, and one that is no entity id at all. What the RECORDS say is what decides
+    // the sentence — `Id` carries no `@pattern` and no `@length`, and none of these values names
+    // a record of any kind, so each of them is resolved against the store and reported as the
+    // control that is absent. The identifier the route reports it cannot read is owed to a value
+    // that names another kind's record (`crate::origin_access_control_identifier_readability`).
     for (case, missing, expected) in [
         (
             "minted-shape",
@@ -475,9 +476,13 @@ async fn an_id_no_control_holds_is_refused() {
         (
             "another-family",
             "cg_1A2B3C4D5E6F7",
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
         ),
-        ("not-an-id", "no-such-control", UNREADABLE_IDENTIFIER_MESSAGE),
+        (
+            "not-an-id",
+            "no-such-control",
+            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
+        ),
     ] {
         for (version_case, if_match) in [("no-if-match", None), ("current-of-another", Some(&etag))]
         {
@@ -501,6 +506,11 @@ async fn an_id_no_control_holds_is_refused() {
             assert_eq!(
                 message, expected,
                 "case {case}/{version_case}: expected {expected:?}, got {message:?}"
+            );
+            assert_ne!(
+                message, UNREADABLE_IDENTIFIER_MESSAGE,
+                "case {case}/{version_case}: the route reported an identifier it cannot read \
+                 for a value that names no record of any kind, got {message:?}"
             );
             assert!(
                 !message.contains(missing),

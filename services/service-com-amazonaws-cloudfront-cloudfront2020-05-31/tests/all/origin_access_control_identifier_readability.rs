@@ -8,27 +8,29 @@
 //! operation="GetOriginAccessControl")` reports `Id` as a required `@httpLabel` on a plain
 //! `string`, with no `@pattern` and no `@length`, and `errors: [AccessDenied,
 //! NoSuchOriginAccessControl]`) answers that one code for every `Id` it cannot resolve, so the
-//! MESSAGE is what tells two conditions apart. What decides it is the ALPHABET the value is
-//! written in, and nothing more: a value written in the one CloudFront writes an entity
-//! identifier in (decimal digits and uppercase letters) is an identifier of that mint, and
-//! WHICH one was ever issued — and for which of the four kinds that share its namespace letter
-//! — is a property of the STORE, so such an `Id` the account holds no control under is the
-//! control reported ABSENT: "The specified origin access control does not exist." A value
-//! written OUTSIDE that alphabet was never an identifier of this mint at all, so the route
-//! reports the identifier it cannot READ ("Id format is invalid"). Both sentences are fixed
-//! text: each echoes nothing of the value submitted.
+//! MESSAGE is what tells two conditions apart. What decides it is what the RECORDS say and
+//! nothing about the way the value is written: the identifiers of this kind come from the
+//! namespace it shares with the distributions, the streaming distributions and the origin
+//! access identities, so neither the letter a value opens with, nor the width of its body, nor
+//! the alphabet it is spelled in says which kind issued it. An `Id` this account really holds a
+//! record of ANOTHER kind under NAMES that record, so no control could ever answer to it and
+//! the route reports the identifier it cannot READ ("Id format is invalid"); every other `Id`
+//! the account holds no control under is the control reported ABSENT: "The specified origin
+//! access control does not exist." Both sentences are fixed text: each echoes nothing of the
+//! value submitted.
 //!
-//! The rows span what the rule generalises over: the minted identifiers of TWO other kinds of
-//! the identifier form a distribution, a streaming distribution, an origin access identity and
-//! an origin access control share (a distribution's and an origin access identity's), a kind
-//! of this service drawn from ANOTHER form (a public key), bodies wider and narrower than the
-//! one this service issues, an unminted namespace letter, a body of digits alone, five values
-//! written in no alphabet CloudFront mints an identifier in (a minted identifier in lower
-//! case, a UUID, a bare word, a caller reference, a domain name), the control's own identifier
-//! with a character changed, an identifier of the shared form that was never minted, and an
-//! identifier this account really issued for a control a delete retired. Every row is driven
-//! through all four operations, and the live resources are read back afterwards to show the
-//! refusals touched nothing.
+//! The rows span what the rule generalises over. On the unreadable side, the really-minted
+//! identifiers of three other kinds this account holds: two of the identifier form a
+//! distribution, a streaming distribution, an origin access identity and an origin access
+//! control share (a distribution's and an origin access identity's), and one of a kind drawn
+//! from another namespace letter (a public key's). On the absent side, values that name no
+//! record at all: bodies wider and narrower than the one this service issues, an unminted
+//! namespace letter, a body of digits alone, five values written in no alphabet CloudFront
+//! mints an identifier in (a minted identifier in lower case, a UUID, a bare word, a caller
+//! reference, a domain name), the control's own identifier with a character changed, an
+//! identifier of the shared form that was never minted, and an identifier this account really
+//! issued for a control a delete retired. Every row is driven through all four operations, and
+//! the live resources are read back afterwards to show the refusals touched nothing.
 //!
 //! The wire harness and the create helpers are the crate's own.
 
@@ -43,8 +45,8 @@ use crate::public_key_lifecycle::{create_key, pem, Key};
 /// from the crate, so a reworded refusal fails this suite.
 const NO_SUCH_CONTROL: &str = "The specified origin access control does not exist.";
 
-/// The sentence a value written in no alphabet CloudFront mints an identifier in earns on the
-/// same routes, under the same code and status — spelled out here for the same reason.
+/// The sentence an `Id` that names a record of ANOTHER kind earns on the same routes, under the
+/// same code and status — spelled out here for the same reason.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// One operation addressed by an origin access control `Id`.
@@ -210,14 +212,9 @@ fn assert_refusal(answer: &Answer, case: &str, message: &str) {
 }
 
 /// The identifiers of ANOTHER resource kind, live in this account: one of each other kind of
-/// the shared identifier form, one of a kind drawn from another form, and values of that
-/// alphabet at widths this service issues no identifier at.
+/// the shared identifier form, and one of a kind drawn from another namespace letter. Each
+/// NAMES that other record, so no control could ever answer to it.
 fn issued_for_another_kind(live: &Live) -> Vec<(String, String)> {
-    let held = &live.control_id;
-    let body = &held[1..];
-    let mut short = held.clone();
-    short.pop();
-
     vec![
         (
             "a distribution's own minted identifier".to_string(),
@@ -231,6 +228,20 @@ fn issued_for_another_kind(live: &Live) -> Vec<(String, String)> {
             "a public key identifier, a kind drawn from another form".to_string(),
             live.public_key_id.clone(),
         ),
+    ]
+}
+
+/// The values written as an identifier of this service's mint that name NO record of any kind:
+/// the widths this service issues none at, a namespace letter it mints none under, and a body of
+/// digits alone. Each is resolved against this kind's own store and reported as the control that
+/// is ABSENT.
+fn names_no_record(live: &Live) -> Vec<(String, String)> {
+    let held = &live.control_id;
+    let body = &held[1..];
+    let mut short = held.clone();
+    short.pop();
+
+    vec![
         ("a body one character short".to_string(), short),
         (
             "a body one character too long".to_string(),
@@ -275,9 +286,8 @@ fn no_resource_answers_to(live: &Live) -> Vec<(String, String)> {
 }
 
 /// The values that are written in no identifier alphabet CloudFront issues one in. No record of
-/// any kind could ever answer to one, so each is the identifier the route reports it cannot
-/// READ rather than a resource it looked for and did not find. The rows vary HOW the alphabet
-/// is broken.
+/// any kind answers to one, so each is the control reported ABSENT: the way a value is written
+/// decides nothing on these routes. The rows vary HOW the alphabet is broken.
 fn outside_the_identifier_alphabet(live: &Live) -> Vec<(String, String)> {
     vec![
         (
@@ -300,12 +310,12 @@ fn outside_the_identifier_alphabet(live: &Live) -> Vec<(String, String)> {
     ]
 }
 
-/// RULE: an identifier this account issued for ANOTHER kind of resource names no origin
-/// access control, and neither does a value of no width or alphabet this service mints one
-/// in: each is resolved against this kind's own store and reported as the control that is
-/// ABSENT.
+/// RULE: an identifier this account really HOLDS a record of another kind under names that
+/// record, so no origin access control could ever answer to it: every route addressed by a
+/// control's `Id` reports the identifier it cannot READ for it, under the same code and status
+/// as the absent control.
 #[tokio::test]
-async fn another_kinds_identifier_is_the_absent_control() {
+async fn another_kinds_held_identifier_is_the_unreadable_identifier() {
     let router = emulator();
     let live = live(&router).await;
 
@@ -317,7 +327,7 @@ async fn another_kinds_identifier_is_the_absent_control() {
             assert_refusal(
                 &answer,
                 &format!("{op:?} with {case} ({id:?})"),
-                NO_SUCH_CONTROL,
+                UNREADABLE_IDENTIFIER,
             );
         }
     }
@@ -331,11 +341,42 @@ async fn another_kinds_identifier_is_the_absent_control() {
     );
 }
 
-/// RULE: a value written in no alphabet CloudFront mints an identifier in names no control and
-/// could never have been one — so the route reports the identifier it cannot READ rather than
-/// the control that is absent, under the same code and status.
+/// RULE: a value written as an identifier of this service's mint that names no record of any
+/// kind — at a width this service issues none at, under a letter it mints none under, or as
+/// digits alone — is resolved against this kind's own store and reported as the control that is
+/// ABSENT.
 #[tokio::test]
-async fn a_value_this_service_issues_no_identifier_in_is_the_unreadable_identifier() {
+async fn a_minted_form_that_names_no_record_is_the_absent_control() {
+    let router = emulator();
+    let live = live(&router).await;
+
+    for op in OPS {
+        for (case, id) in names_no_record(&live) {
+            let answer = op
+                .send(&router, &id, &live.control_document, &live.control_etag)
+                .await;
+            assert_refusal(
+                &answer,
+                &format!("{op:?} with {case} ({id:?})"),
+                NO_SUCH_CONTROL,
+            );
+        }
+    }
+
+    let read = get_control(&router, &live.control_id).await;
+    assert_eq!(
+        read.status, 200,
+        "case the live control: expected it to survive every refusal, got {} with {}",
+        read.status, read.raw
+    );
+}
+
+/// RULE: a value written in no alphabet CloudFront mints an identifier in names no record of
+/// any kind either, so these routes read nothing of its form and report the control that is
+/// ABSENT — never the identifier they cannot read, which is owed to a value that names another
+/// kind's record.
+#[tokio::test]
+async fn a_value_this_service_issues_no_identifier_in_is_the_absent_control() {
     let router = emulator();
     let live = live(&router).await;
 
@@ -347,7 +388,7 @@ async fn a_value_this_service_issues_no_identifier_in_is_the_unreadable_identifi
             assert_refusal(
                 &answer,
                 &format!("{op:?} with {case} ({id:?})"),
-                UNREADABLE_IDENTIFIER,
+                NO_SUCH_CONTROL,
             );
         }
     }
@@ -361,8 +402,9 @@ async fn a_value_this_service_issues_no_identifier_in_is_the_unreadable_identifi
 }
 
 /// RULE, over a value this account really DID issue for a control: an identifier a delete
-/// retired names a control that is no longer there, and so does the live identifier of
-/// another kind of the shared form — both are the control reported ABSENT.
+/// retired names no record at all any more, so it is the control reported ABSENT — while the
+/// live identifier of another kind of the shared form still names that other record and is the
+/// identifier the route cannot read.
 /// Driven through all four operations addressed by an `Id`.
 #[tokio::test]
 async fn a_deleted_controls_own_identifier_is_the_absent_control() {
@@ -402,7 +444,7 @@ async fn a_deleted_controls_own_identifier_is_the_absent_control() {
             (
                 "a live origin access identity's identifier",
                 live.origin_access_identity_id.as_str(),
-                NO_SUCH_CONTROL,
+                UNREADABLE_IDENTIFIER,
             ),
         ] {
             let answer = op

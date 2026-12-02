@@ -143,14 +143,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(stored) = store.origin_access_control(&input.id) else {
             return Err(
                 GetOriginAccessControlErrorModeled::NoSuchOriginAccessControl(
-                    // "The unique identifier of the origin access control": a value written in
-                    // the alphabet CloudFront writes an entity identifier in is resolved
-                    // against the STORE, and one the account holds no control under is the
-                    // control that is absent; a value written outside that alphabet was never
-                    // an identifier of this mint at all, so it is the identifier this route
-                    // reports it cannot read
-                    // ([`crate::state::unresolved_origin_access_control_id`] words both).
-                    crate::state::unresolved_origin_access_control_id(&input.id),
+                    // "The unique identifier of the origin access control": the `Id` is
+                    // resolved against the STORE whatever it is written like, and one the
+                    // account holds no control under is the control that is absent; an `Id`
+                    // this account really holds a record of ANOTHER kind of the same mint
+                    // under names that record instead, so it is the identifier this route
+                    // reports it cannot read (`unresolved_origin_access_control_id` words
+                    // both).
+                    store.unresolved_origin_access_control_id(&input.id),
                 )
                 .into(),
             );

@@ -24,7 +24,11 @@
 //! resource kinds, each answering its own code and its own sentence, because the rule is one
 //! rule rather than each route's own habit. What each kind answers a value written OUTSIDE that
 //! alphabet is its own contract and belongs to the suites that own it
-//! (`distribution_identifier_reads_no_form`, `origin_access_control_identifier_readability`).
+//! (`distribution_identifier_reads_no_form`, `origin_access_control_identifier_readability`),
+//! and so is what each answers an identifier this account really HOLDS a record of another kind
+//! under: the origin access control's routes report that one as the identifier they cannot
+//! read, so the table's crossed-identifier row is driven only through the route whose kind
+//! resolves it against the store.
 //!
 //! The rows span what the rule generalises over: the width this emulator mints at (never
 //! issued), one character short of it, one character past it, far wider than it, a single
@@ -93,6 +97,20 @@ impl Route {
         }
     }
 
+    /// Whether this route reports an identifier this account really holds another kind's record
+    /// under as the identifier it cannot READ rather than as its own resource being absent.
+    ///
+    /// The origin access control's routes read no form of the value and let the records decide
+    /// both answers, so a value that NAMES another kind's record is unreadable to them
+    /// (`origin_access_control_identifier_readability` owns that half); the distribution's
+    /// resolve every identifier of the alphabet against their own store.
+    fn reads_another_kinds_record_as_unreadable(self) -> bool {
+        match self {
+            Self::CreateInvalidation => false,
+            Self::GetOriginAccessControl => true,
+        }
+    }
+
     /// Address `id` through this route. The invalidation carries a well-formed batch under
     /// `reference`, so what the call is answered with is decided by the identifier in its path
     /// and nothing else.
@@ -121,6 +139,11 @@ async fn a_well_formed_absent_identifier_is_the_absent_resource_on_both_routes()
             .into_iter()
             .enumerate()
         {
+            // The crossed identifier of another kind is the one row this route's own kind does
+            // not resolve against its store: its sentence is that kind's own contract.
+            if id == other_kind && route.reads_another_kinds_record_as_unreadable() {
+                continue;
+            }
             let case = format!("{route:?} with {case} ({id:?})");
             assert!(
                 in_the_identifier_alphabet(&id),

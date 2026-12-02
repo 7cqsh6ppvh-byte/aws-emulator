@@ -41,17 +41,20 @@
 //!   and carries every such value through to the store
 //!   ([`anycast_ip_list_id_is_resolvable`]), because the recorded answers of its routes report
 //!   an identifier of either form that no stored list carries as the list that is ABSENT;
-//! * the ORIGIN ACCESS CONTROL reads the ALPHABET and nothing more
-//!   ([`unresolved_origin_access_control_id`]), the way the distribution does and for the same
-//!   reason: its identifiers come from the namespace its kind SHARES with the distributions,
-//!   the streaming distributions and the origin access identities, so neither the letter a
-//!   value opens with nor the width of its body says which of them issued it, while a value
-//!   written outside that alphabet was issued for nothing at all and is the identifier the
-//!   route reports it cannot READ.
+//! * the ORIGIN ACCESS CONTROL reads NO form of the value at all and lets the STORE decide
+//!   both answers
+//!   ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_origin_access_control_id`]):
+//!   its identifiers come from the namespace its kind SHARES with the distributions, the
+//!   streaming distributions and the origin access identities, so neither the letter a value
+//!   opens with, nor the width of its body, nor the alphabet it is written in says which kind
+//!   issued it — only the records say. Every value the account holds no control under is the
+//!   control reported ABSENT, and the identifier the route reports it cannot READ is the value
+//!   this account really holds a record of ANOTHER kind of the same mint under, which therefore
+//!   names that record and could never have named a control.
 //!
 //! The same split, for the kinds whose identifier form IS decided by the value alone, is made
 //! by the free functions beside the refusals they answer with:
-//! [`super::unresolved_distribution_id`], [`unresolved_origin_access_control_id`],
+//! [`super::unresolved_distribution_id`],
 //! [`super::unresolved_key_group_id`], the public key's
 //! and the two field-level encryption records'. A kind whose recorded contract
 //! makes NO such split reads nothing of the value at all and reports the absent resource for
@@ -107,37 +110,69 @@ pub fn unresolved_public_key(id: &str) -> crate::ops::types::NoSuchPublicKey {
     }
 }
 
-/// The modelled `NoSuchOriginAccessControl` (HTTP 404) an operation ADDRESSED by an origin
-/// access control `Id` in its path answers an `Id` it cannot resolve.
-///
-/// These operations model this one not-found code and no argument error
-/// (`smithy_query(query="operation",operation="GetOriginAccessControl,GetOriginAccessControlConfig,UpdateOriginAccessControl,DeleteOriginAccessControl")`
-/// reports `AccessDenied` and `NoSuchOriginAccessControl` as the only errors covering an `Id`
-/// they cannot resolve), so one code and one status cover two conditions and the MESSAGE is
-/// what tells them apart — decided from the value alone, and therefore before the store is
-/// consulted.
-///
-/// What the value has to say for the format refusal to be the answer is the same thing it has
-/// to say on the DISTRIBUTION's routes ([`super::unresolved_distribution_id`]), because the two
-/// kinds are minted in one form: a value written in the alphabet CloudFront writes an entity
-/// identifier in ([`is_entity_id_form`]) is an identifier of that mint, and WHICH one was ever
-/// issued — and for which of the kinds that share the namespace letter — is a property of the
-/// STORE, so such a value the account holds no control under is the control reported ABSENT
-/// ([`no_such_origin_access_control`]). A value written OUTSIDE that alphabet — in lower case,
-/// around a separator, as a UUID, as a word or as a domain name — was never an identifier of
-/// this mint at all, so no record of any kind could answer to it and the route reports the
-/// identifier it cannot READ ([`id_format_invalid_message`]).
-///
-/// Only an identifier that ADDRESSES the operation is judged this way: a control id borne by a
-/// submitted distribution configuration (`Origin$OriginAccessControlId`) addresses nothing
-/// here, so it is resolved against the store alone and refused as that configuration's own
-/// unusable reference ([`invalid_origin_access_control`]).
-pub fn unresolved_origin_access_control_id(id: &str) -> NoSuchOriginAccessControl {
-    if is_entity_id_form(id) {
-        return no_such_origin_access_control();
+impl ComAmazonawsCloudfrontCloudfront20200531State {
+    /// The modelled `NoSuchOriginAccessControl` (HTTP 404) an operation ADDRESSED by an origin
+    /// access control `Id` in its path answers an `Id` it cannot resolve.
+    ///
+    /// These operations model this one not-found code and no argument error
+    /// (`smithy_query(query="operation",operation="GetOriginAccessControl,GetOriginAccessControlConfig,UpdateOriginAccessControl,DeleteOriginAccessControl")`
+    /// reports `AccessDenied` and `NoSuchOriginAccessControl` as the only errors covering an
+    /// `Id` they cannot resolve), so one code and one status cover two conditions and the
+    /// MESSAGE is what tells them apart.
+    ///
+    /// `Id` is a plain `string` `@httpLabel` the model constrains no further — no `@pattern`,
+    /// no `@length` — and the identifiers of this kind come from the namespace it SHARES with
+    /// the distributions, the streaming distributions and the origin access identities, so
+    /// nothing in the way a value is WRITTEN says whether a control could answer to it: not the
+    /// namespace letter it opens with, not the width of its body, not the alphabet or the
+    /// separators it is spelled with, since the widths and alphabets this service mints in are
+    /// one form CloudFront writes an identifier in rather than the only one. These routes
+    /// therefore refuse no form at all and let the RECORDS decide:
+    ///
+    /// * a value this account really holds a record of ANOTHER kind of the same mint under
+    ///   ([`Self::names_another_kinds_minted_record`]) NAMES that record, so no control could
+    ///   ever answer to it and the route reports the identifier it cannot READ
+    ///   ([`id_format_invalid_message`]);
+    /// * EVERY other value the store holds no control under is the control reported ABSENT
+    ///   ([`no_such_origin_access_control`]) — whatever width, alphabet, namespace letter or
+    ///   separator it carries, because WHICH identifier was ever issued, and for which kind, is
+    ///   a property of the store alone.
+    ///
+    /// Only an identifier that ADDRESSES the operation is judged this way: a control id borne by
+    /// a submitted distribution configuration (`Origin$OriginAccessControlId`) addresses nothing
+    /// here, so it is resolved against the store alone and refused as that configuration's own
+    /// unusable reference ([`invalid_origin_access_control`]).
+    ///
+    /// Reporting either condition reads the store and writes nothing.
+    pub fn unresolved_origin_access_control_id(&self, id: &str) -> NoSuchOriginAccessControl {
+        if self.names_another_kinds_minted_record(id) {
+            return NoSuchOriginAccessControl {
+                message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
+            };
+        }
+        no_such_origin_access_control()
     }
-    NoSuchOriginAccessControl {
-        message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
+
+    /// Whether this account really holds a record of a kind OTHER than the origin access
+    /// control under `id`, among the kinds whose identifiers are drawn from the SAME mint a
+    /// control's is — a namespace letter over a body of the identifier alphabet: a distribution,
+    /// a streaming distribution, an origin access identity, a public key, a field-level
+    /// encryption profile and a field-level encryption configuration.
+    ///
+    /// An identifier this service issued names exactly one record, so a route addressed by a
+    /// resource of one kind can tell a value that was issued for a DIFFERENT kind from a value
+    /// that names nothing at all, which is the whole of what separates the two sentences the one
+    /// not-found code carries on the routes whose kind shares its namespace letter. The origin
+    /// access control's own records are deliberately NOT among the kinds read here: a control's
+    /// own identifier resolves through the control's own read.
+    pub fn names_another_kinds_minted_record(&self, id: &str) -> bool {
+        !id.is_empty()
+            && (self.distribution(id).is_some()
+                || self.streaming_distribution(id).is_some()
+                || self.origin_access_identity(id).is_some()
+                || self.public_key(id).is_some()
+                || self.field_level_encryption_profile(id).is_some()
+                || self.field_level_encryption_config(id).is_some())
     }
 }
 

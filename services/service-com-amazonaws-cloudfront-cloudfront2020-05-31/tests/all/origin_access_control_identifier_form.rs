@@ -3,18 +3,18 @@
 //! What an origin access control `Id` that names no control earns on EVERY route addressed by
 //! one, end to end over HTTP.
 //!
-//! The rule under test: a route addressed by a resource identifier answers ONE not-found code
-//! and status for every identifier it cannot resolve, so the MESSAGE is what tells two
-//! conditions apart, and what decides it is the ALPHABET the value is written in and nothing
-//! more. A value written in the alphabet CloudFront writes an entity identifier in (decimal
-//! digits and uppercase ASCII letters) is an identifier of that mint, and WHICH one was ever
-//! issued — and for which of the four kinds that share its namespace letter — is a property of
-//! the STORE, so such a value the account holds no control under is the control reported ABSENT
-//! ("The specified origin access control does not exist."), whatever namespace letter or width
-//! it carries. A value written OUTSIDE that alphabet could never have been an identifier this
-//! service issued for anything, so no lookup can answer it and the route reports the identifier
-//! it cannot READ ("Id format is invalid"). This is the same split the DISTRIBUTION's routes
-//! make, because the two kinds are minted in one form.
+//! The rule under test: a route addressed by an origin access control `Id` reads NO form of the
+//! value before it resolves it against the store, so the FORM the value is written in decides
+//! nothing — every `Id` the account holds no control under is the control reported ABSENT
+//! ("The specified origin access control does not exist."), whatever alphabet, width, namespace
+//! letter or separators it carries. The identifiers of this kind come from the namespace it
+//! SHARES with the distributions, the streaming distributions and the origin access identities,
+//! and the widths and alphabets this service mints in are one form CloudFront writes an
+//! identifier in rather than the only one, so nothing in the way a value is WRITTEN says
+//! whether a control could answer to it: only the records do. The identifier the route reports
+//! it cannot READ ("Id format is invalid") is owed to a value this account really holds a
+//! record of ANOTHER kind under, which `origin_access_control_identifier_readability` owns, so
+//! none of the made-up values below may earn it.
 //!
 //! The model is what leaves the message free: `smithy_query(query="operation",
 //! operation="GetOriginAccessControlConfig,GetOriginAccessControl,UpdateOriginAccessControl,DeleteOriginAccessControl")`
@@ -30,7 +30,7 @@
 //! separators (none, a hyphen, an underscore, a dot, the 8-4-4-4-12 grouping of a UUID) —
 //! beside two values a caller really could confuse for an identifier: a control's own NAME, and
 //! the identifier of a control a delete has retired. Each row is driven through all four
-//! routes; both sentences are fixed text, so every row also asserts the answer echoes nothing
+//! routes; the sentence is fixed text, so every row also asserts the answer echoes nothing
 //! of the value submitted.
 //!
 //! The positive control stands beside them: the control this account really holds is read back
@@ -49,8 +49,9 @@ use crate::origin_access_control_lifecycle::{create_control, get_control, table,
 /// spelled out here rather than taken from the crate, so a reworded refusal fails this suite.
 const NO_SUCH_CONTROL: &str = "The specified origin access control does not exist.";
 
-/// The one sentence they state "this is no identifier I could ever have issued" in, spelled out
-/// here for the same reason.
+/// The sentence these routes state "this `Id` names a record of another kind" in — the answer
+/// this suite asserts is NEVER served to a value that names no record at all, however it is
+/// written. Spelled out here for the same reason.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
 /// The code every one of these routes answers an id it cannot resolve under.
@@ -161,9 +162,10 @@ fn in_the_identifier_alphabet(value: &str) -> bool {
 /// identifier this account really holds, so the rows can vary a real one; `retired` is the
 /// identifier of a control a delete has retired.
 ///
-/// The sentence each row earns is not written out per row: it follows from the rule under test
-/// ([`in_the_identifier_alphabet`]), which is what keeps the table one statement of the rule
-/// rather than a list of recorded answers.
+/// The sentence each row earns is not written out per row: it follows from the rule under test —
+/// none of these values names a record of any kind, so every one of them is the control reported
+/// ABSENT — which is what keeps the table one statement of the rule rather than a list of
+/// recorded answers.
 fn names_no_control(minted: &str, retired: &str) -> Vec<(String, String)> {
     let body = &minted[1..];
     vec![
@@ -251,10 +253,9 @@ fn mixed_case(value: &str) -> String {
 /// Assert one refusal: the status, the code, the sentence the rule owes `id`, and that nothing
 /// of the submitted value reached the wire.
 fn assert_refused(answer: &Answer, case: &str, id: &str) {
-    let expected = match in_the_identifier_alphabet(id) {
-        true => NO_SUCH_CONTROL,
-        false => UNREADABLE_IDENTIFIER,
-    };
+    // Every row of this suite names no record of any kind, so the rule owes all of them the
+    // one sentence that states the control is absent.
+    let expected = NO_SUCH_CONTROL;
     assert_eq!(
         answer.status, 404,
         "case {case}: expected HTTP 404, got {} with {}",
@@ -271,6 +272,11 @@ fn assert_refused(answer: &Answer, case: &str, id: &str) {
     assert_eq!(
         message, expected,
         "case {case}: expected the sentence {expected:?}, got {message:?}"
+    );
+    assert_ne!(
+        message, UNREADABLE_IDENTIFIER,
+        "case {case}: the route reported an identifier it cannot read for a value that simply \
+         names no control, got {message:?}"
     );
     assert!(
         !message.contains(id),
@@ -306,13 +312,12 @@ async fn assert_live_control_reads_back(router: &MultiServiceRouter, live: &Live
     );
 }
 
-/// RULE: every route addressed by an origin access control `Id` answers one code and status for
-/// an id it cannot resolve and states which condition it is in the message — the control that is
-/// ABSENT for a value written in the alphabet an identifier is minted in, whatever namespace
-/// letter or width it carries, and the identifier it cannot READ for a value written outside
-/// that alphabet — and the control the account does hold is untouched.
+/// RULE: every route addressed by an origin access control `Id` resolves the value against the
+/// store whatever form it is written in, so every `Id` that names no record is the control
+/// reported ABSENT — one code, one status and that one sentence — and the control the account
+/// does hold is untouched.
 #[tokio::test]
-async fn an_unresolved_identifier_earns_the_sentence_its_form_decides_on_every_route() {
+async fn an_unresolved_identifier_is_the_absent_control_whatever_form_it_is_written_in() {
     let router = emulator();
     let live = live(&router).await;
 
@@ -342,7 +347,8 @@ async fn an_unresolved_identifier_earns_the_sentence_its_form_decides_on_every_r
         deleted.status, deleted.raw
     );
 
-    // The table spans both halves of the rule, so neither sentence is read back alone.
+    // The table spans the forms the rule generalises over, inside the identifier alphabet and
+    // outside it, so the one sentence is not read back off one form alone.
     let rows = names_no_control(&live.id, &retired);
     assert!(
         rows.iter().any(|(_, id)| in_the_identifier_alphabet(id))
@@ -364,8 +370,9 @@ async fn an_unresolved_identifier_earns_the_sentence_its_form_decides_on_every_r
 }
 
 /// RULE, as the reads it governs: reporting an unresolved control changes nothing, so the same
-/// id earns the same answer however often it is asked for — and an id that names a control until
-/// a delete retires it earns the served configuration first and the absent sentence after.
+/// id earns the same answer however often it is asked for, in either form — and an id that names
+/// a control until a delete retires it earns the served configuration first and the absent
+/// sentence after.
 #[tokio::test]
 async fn reporting_an_unresolved_control_leaves_the_next_caller_the_same_answer() {
     let router = emulator();
@@ -387,7 +394,7 @@ async fn reporting_an_unresolved_control_leaves_the_next_caller_the_same_answer(
 
     // The control this account holds is served at its own identifier until the delete, and
     // reported absent by the same read afterwards — the store, not the form of the id, is what
-    // decides WHICH identifier of the mint's alphabet names a control.
+    // decides which identifier names a control.
     assert_live_control_reads_back(&router, &live, "before the delete").await;
     let deleted = call(
         &router,
