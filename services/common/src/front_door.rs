@@ -47,6 +47,16 @@
 //! sentences in [`crate::validation_message`], so the sentences themselves still cannot
 //! drift per crate.
 //!
+//! # A refusal that is not a code and a message
+//!
+//! A few of these layers state a refused body in a DOCUMENT of their own — the member that
+//! failed, what it carried and what it admits, with no error code and no top-level message
+//! at all — which a code and a message cannot describe. [`FrontDoor::answering`] takes a
+//! [`BodyAnswer`] for that: it is handed the same violations, plus the request and the
+//! operation's input schema, and answers the whole response. Everything else is unchanged —
+//! the rule that places a violation, the walk that finds it, and leaving every class the
+//! answer declines to the layers behind the door.
+//!
 //! # The other half: a value bound to the URI
 //!
 //! A constraint broken by a value the request carries OUTSIDE its body is not a body
@@ -470,6 +480,24 @@ pub fn length_or_enum_body(refused: &[(Violation, SubmittedEcho)]) -> Option<Ref
     })
 }
 
+/// How a front door ANSWERS a body it refused, for a service whose layer states that
+/// refusal in a BODY OF ITS OWN rather than in the protocol's error envelope: a document
+/// with no error code and no top-level message, which a code and a message cannot describe
+/// (so [`BodyWording`] cannot state it).
+///
+/// It is handed every violation the request's BODY broke, each with the value the caller
+/// submitted ([`SubmittedEcho`]) — the framework's own echo of a long value is elided, so an
+/// answer that quotes one needs this — the REQUEST, so an answer that echoes what was sent
+/// reads it there, and the operation's own `INPUT_SCHEMA`, so an answer that names a member
+/// reads its binding off the model rather than from a list of member names. It answers the
+/// whole response, or `None` to leave the request to the layers behind the door, which
+/// refuse it in the service's own modelled wording.
+///
+/// The status, the media type and the body are the answer's own: a layer that renders no
+/// modelled error has no protocol envelope to borrow.
+pub type BodyAnswer =
+    fn(&[(Violation, SubmittedEcho)], &RtRequest, &'static Schema) -> Option<RtResponse>;
+
 /// How ONE operation words a refusal of a value its request carries outside the body (an
 /// `@httpLabel` path segment, an `@httpQuery` parameter).
 ///
@@ -513,6 +541,10 @@ pub struct FrontDoor<O> {
     /// How this service's front door words a refused body, or `None` for the fixed
     /// sentence [`INVALID_REQUEST_BODY`].
     wording: Option<BodyWording>,
+    /// How this service's front door ANSWERS a refused body whole ([`BodyAnswer`]), for a
+    /// layer whose refusal is a body of its own rather than a code and a message. Asked
+    /// ahead of [`Self::wording`], which cannot state such a body.
+    answer: Option<BodyAnswer>,
     /// How THIS operation words a refused value bound to the request URI, or `None` to
     /// leave such a refusal to the layers behind the door.
     uri_wording: Option<UriWording>,
@@ -525,6 +557,7 @@ impl<O> FrontDoor<O> {
         Self {
             operation,
             wording: None,
+            answer: None,
             uri_wording: None,
         }
     }
@@ -535,6 +568,19 @@ impl<O> FrontDoor<O> {
         Self {
             operation,
             wording: Some(wording),
+            answer: None,
+            uri_wording: None,
+        }
+    }
+
+    /// Wrap one operation whose front door answers a refused body with `answer`'s own
+    /// response ([`BodyAnswer`]), for a layer that states such a refusal in a body of its
+    /// own rather than in the protocol's error envelope.
+    pub fn answering(operation: O, answer: BodyAnswer) -> Self {
+        Self {
+            operation,
+            wording: None,
+            answer: Some(answer),
             uri_wording: None,
         }
     }
@@ -605,12 +651,18 @@ impl<O: Operation> FrontDoor<O> {
             .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
         // A door that quotes no value at all reads the cheaper walk: the fixed sentence
         // names neither the member nor the value, so no echo has to be restored.
-        if self.wording.is_none() && self.uri_wording.is_none() {
+        if self.wording.is_none() && self.answer.is_none() && self.uri_wording.is_none() {
             let refused = body_violations::<O>(protocol, req);
             return (!refused.is_empty()).then(|| rejection(svc, req, refused));
         }
         let (body, uri) = violations_by_binding::<O>(protocol, req);
         if !body.is_empty() {
+            // A door that answers the body whole is asked first: its refusal is a document
+            // no code and message can state. `None` leaves the request to the layers behind
+            // the door, as every wording here does.
+            if let Some(answer) = self.answer {
+                return answer(&body, req, O::INPUT_SCHEMA);
+            }
             let violations: Vec<Violation> = match self.wording {
                 // A service that words its own body rejection is asked first, and leaves
                 // the request to the layers behind the door when it has no wording for it.
@@ -748,6 +800,9 @@ pub fn worded_rejection(
 pub struct FrontDoorTable {
     table: smithy_server_runtime::OperationRoutingTable,
     wording: Option<BodyWording>,
+    /// How every door of this table answers a refused body whole ([`BodyAnswer`]), or
+    /// `None` for one that answers a code and a message.
+    answer: Option<BodyAnswer>,
     /// How every door of this table words a refused value the request carries OUTSIDE its
     /// body, or `None` to leave such a refusal to the layers behind the door.
     uri_wording: Option<UriWording>,
@@ -760,6 +815,7 @@ impl FrontDoorTable {
         Self {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: None,
+            answer: None,
             uri_wording: None,
         }
     }
@@ -770,6 +826,20 @@ impl FrontDoorTable {
         Self {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: Some(wording),
+            answer: None,
+            uri_wording: None,
+        }
+    }
+
+    /// An empty table whose doors answer a refused body with `answer`'s own response
+    /// ([`BodyAnswer`]), for a service whose front end states that refusal in a body of its
+    /// own rather than in the protocol's error envelope.
+    #[must_use]
+    pub fn answering(answer: BodyAnswer) -> Self {
+        Self {
+            table: smithy_server_runtime::OperationRoutingTable::new(),
+            wording: None,
+            answer: Some(answer),
             uri_wording: None,
         }
     }
@@ -787,15 +857,17 @@ impl FrontDoorTable {
         Self {
             table: smithy_server_runtime::OperationRoutingTable::new(),
             wording: Some(body),
+            answer: None,
             uri_wording: Some(uri),
         }
     }
 
     /// Serve `operation` behind this table's front door, under its modelled name.
     pub fn serve<O: Operation + ErasedOperation + 'static>(&mut self, operation: O) -> &mut Self {
-        let door = match self.wording {
-            Some(wording) => FrontDoor::worded(operation, wording),
-            None => FrontDoor::new(operation),
+        let door = match (self.wording, self.answer) {
+            (_, Some(answer)) => FrontDoor::answering(operation, answer),
+            (Some(wording), None) => FrontDoor::worded(operation, wording),
+            (None, None) => FrontDoor::new(operation),
         };
         let door = match self.uri_wording {
             Some(wording) => door.wording_uri(wording),

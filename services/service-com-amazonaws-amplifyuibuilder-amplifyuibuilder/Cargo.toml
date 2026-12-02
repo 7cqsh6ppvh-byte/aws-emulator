@@ -8,6 +8,11 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
+# `service-common` carries the shared REST front door: the layer ahead of a service's
+# handlers that validates a request's BODY against the operation's input schema, and the
+# per-operation seam that is the only place that rule can live (see
+# `src/service/request_validation.rs`).
+service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -25,6 +30,10 @@ tracing = { workspace = true }
 # `state::mint_component_id`.
 sha2 = { workspace = true }
 hex = { workspace = true }
+
+[dev-dependencies]
+# Declares one suite module per `tests/all/<name>.rs` for the `tests/all/main.rs` target.
+automod = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

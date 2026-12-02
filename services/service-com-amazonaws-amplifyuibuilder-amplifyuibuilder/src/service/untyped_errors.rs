@@ -45,12 +45,18 @@
 //!   `com.amazonaws.amplifyuibuilder` declares. A request AmplifyUIBuilder cannot read is
 //!   still a request AmplifyUIBuilder refuses, so it is answered the way this service
 //!   refuses: the status and a `message`, with nothing a client's modelled-exception
-//!   classes could match on.
+//!   classes could match on; and
+//! * the marker that same refusal seam names a body-shape rejection with, which there is
+//!   none of any more: a body outside the shape is refused by the layer AHEAD of this
+//!   service ([`crate::service::request_validation`]), in a document that names no error
+//!   type and so has none for this module to remove.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_types::body::SdkBody;
 use serde_json::Value;
-use smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
+use smithy_server_runtime::{
+    BoxFuture, ErasedOperation, OperationContext, OperationRoutingTable, Service,
+};
 
 /// The codes that do NOT name an AmplifyUIBuilder answer, and so keep their name on the
 /// wire: the emulator's own "nobody has written this operation yet" signal, which it
@@ -165,36 +171,47 @@ pub fn untyped(mut resp: RtResponse) -> RtResponse {
     resp
 }
 
-/// The operation the generated routing table names for this request.
-fn modeled_operation<'s>(svc: &'s dyn Service, req: &'s RtRequest) -> Option<&'s dyn ErasedOperation> {
+/// The operation this wrapper serves `req` with: the one its own routing key names, out of
+/// the table of operations served behind the layer that validates a request's BODY
+/// ([`crate::service::request_validation`]).
+fn modeled_operation<'s>(
+    behind: &'s OperationRoutingTable,
+    svc: &'s dyn Service,
+    req: &'s RtRequest,
+) -> Option<&'s dyn ErasedOperation> {
     let key = svc.definition().protocol().routing_key(req).ok()?;
-    svc.definition().routing_table().get(key)
+    behind.get(key)
 }
 
-/// Whether the generated routing table can serve this request — the condition under which
-/// this service claims it for [`UntypedErrorOperation`].
-pub fn routes<Eng: Send + Sync + 'static>(
-    entry: &crate::ServiceDefinition<Eng>,
-    req: &RtRequest,
-) -> bool {
-    entry
-        .protocol()
-        .routing_key(req)
-        .ok()
-        .and_then(|key| entry.routing_table().get(key))
-        .is_some()
-}
-
-/// Serves a modelled operation through the framework exactly as the routing table would,
-/// then strips the error-type discriminator from the response and finishes it through this
-/// service's front door ([`crate::service::front_door`]).
+/// Serves a modelled operation through the framework exactly as the routing table would —
+/// behind the layer that validates the request's BODY — then strips the error-type
+/// discriminator from the response and finishes it through this service's front door
+/// ([`crate::service::front_door`]).
 ///
-/// It stores no operation of its own: the one it delegates to is the one the service's
-/// routing table names for the request, resolved from the `svc` the framework passes into
-/// [`ErasedOperation::run`]. So the framework owns the whole request walk and every status,
-/// message and member it answers with; this wrapper owns only whether the error names its
-/// shape on the wire, and the two headers the front door adds.
-pub struct UntypedErrorOperation;
+/// The operations it holds are the generated table's own, each wrapped in the shared front
+/// door and keyed by the same routing key ([`crate::service::request_validation::table`]).
+/// Everything behind that door is the framework's: it owns the whole request walk and every
+/// status, message and member it answers with; this wrapper owns only whether the error
+/// names its shape on the wire, and the two headers the front door adds.
+pub struct UntypedErrorOperation {
+    behind: OperationRoutingTable,
+}
+
+impl UntypedErrorOperation {
+    /// Build the wrapper over the table of operations it serves.
+    pub fn new(behind: OperationRoutingTable) -> Self {
+        Self { behind }
+    }
+
+    /// Whether this wrapper serves the operation `routing_key` names — the condition under
+    /// which this service claims a request for it
+    /// ([`crate::service::EmulatedService::override_operation`]). A key it does not serve is
+    /// left to the framework's own unroutable-request answer, as a key the generated table
+    /// does not hold is.
+    pub fn serves(&self, routing_key: &str) -> bool {
+        self.behind.get(routing_key).is_some()
+    }
+}
 
 impl ErasedOperation for UntypedErrorOperation {
     fn run<'r>(
@@ -207,10 +224,10 @@ impl ErasedOperation for UntypedErrorOperation {
             // The front door is applied LAST, after the discriminator strip: its `ETag` is
             // a function of the bytes the client receives, so it has to be computed over
             // the final body rather than over one a later step rewrites.
-            let answered = match modeled_operation(svc, req) {
+            let answered = match modeled_operation(&self.behind, svc, req) {
                 Some(op) => untyped(op.run(svc, req, ctx).await),
                 // Unreachable through `Service::override_operation`, which claims a
-                // request only when the routing table holds its key; answered as the
+                // request only when this wrapper serves its key; answered as the
                 // framework answers an unroutable request rather than guessed at.
                 None => svc.definition().routing_error_response(req),
             };

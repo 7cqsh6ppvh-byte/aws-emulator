@@ -39,7 +39,10 @@
 //!   before any handler ran. THIS SERVICE words one here: a request that fails the
 //!   model's own input rules is answered with the exception this service's model
 //!   declares for an invalid input value, so a refusal caught at the boundary and one
-//!   caught in a handler name the same shape. See the inline note on that method.
+//!   caught in a handler name the same shape — except for a request BODY outside the
+//!   value set the model declares for one of its members, which AmplifyUIBuilder's
+//!   fronting layer refuses in its own envelope ahead of the modelled error channel
+//!   ([`request_validation`]). See the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -60,6 +63,7 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub mod front_door;
+pub mod request_validation;
 pub mod untyped_errors;
 
 /// The exception this service's model declares for an input value its own rules refuse:
@@ -84,7 +88,10 @@ const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The wrapper `override_operation` hands back for every routable request,
-    /// built once because that seam returns a reference to it.
+    /// built once because that seam returns a reference to it. It holds the same
+    /// modelled operations the generated table holds, each served behind the layer that
+    /// validates a request's BODY against that operation's own input schema
+    /// ([`request_validation`]).
     untyped: untyped_errors::UntypedErrorOperation,
 }
 
@@ -94,8 +101,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            untyped: untyped_errors::UntypedErrorOperation::new(request_validation::table(&engine)),
             entry: crate::ServiceDefinition::new(engine),
-            untyped: untyped_errors::UntypedErrorOperation,
         }
     }
 }
@@ -123,12 +130,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
         // Every routable request is served through the wrapper: it runs the
-        // operation the generated routing table names — the framework still owns
-        // the whole walk and every status, message and member it answers with —
-        // and then removes the error-type discriminator from whatever it answered
-        // (see [`untyped_errors`]). A request the routing table cannot serve is
-        // left to the framework's own unroutable-request answer.
-        untyped_errors::routes(&self.entry, req).then_some(&self.untyped as _)
+        // operation its own routing key names, served behind the layer that validates
+        // the request's BODY against that operation's input schema
+        // ([`request_validation`]) — the framework still owns the whole walk and every
+        // status, message and member it answers with — and then removes the error-type
+        // discriminator from whatever it answered (see [`untyped_errors`]). NOT a
+        // re-route: the key is the one the generated table's own protocol resolves, and
+        // the wrapper's table is keyed by that same key, so a key this model does not
+        // name resolves to `None` here exactly as it does in the generated table and the
+        // router's routing-error path is unchanged.
+        let routing_key = self.entry.protocol().routing_key(req).ok()?;
+        self.untyped
+            .serves(routing_key)
+            .then_some(&self.untyped as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -139,11 +153,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // A request that fails the model's own input rules is refused for the reason
         // [`INVALID_PARAMETER_EXCEPTION`] is declared for, so it is answered with that
         // shape rather than with the framework's `ValidationException` — a shape this
-        // service's model does not declare. It covers both classes the framework
-        // reports structurally — a required member that was absent, and a value
-        // outside a declared `@length` / `@range` / `@pattern` / enum / uniqueness
-        // bound — because to a caller both are an input parameter this service would
-        // not accept, and this service declares no other 400 for one.
+        // service's model does not declare. It covers the classes the framework reports
+        // structurally — a required member that was absent, and a value outside a
+        // declared `@length` / `@range` / `@pattern` / enum / uniqueness bound — because
+        // to a caller each is an input parameter this service would not accept, and this
+        // service declares no other 400 for one. All but the one class named at the
+        // bottom of this comment, which the layer ahead of this service refuses before a
+        // refusal ever reaches here.
         //
         // This seam is reached only for the refusals the framework can describe
         // structurally, so it is not what makes a refusal leave UNTYPED: a request the
@@ -159,6 +175,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // An authentication refusal is left alone: it is not an input-value failure,
         // and it is answered before this service's response path runs.
+        //
+        // One class of refusal is NOT this service's own and is not reworded here: a
+        // value outside an enum's value set inside the request BODY is refused by the
+        // fronting layer, ahead of the modelled error channel, in a document of its own.
+        // That layer is the front door every operation is served behind
+        // ([`request_validation`]), which is the only place the rule can live: this seam
+        // is handed the violations alone, with no operation, so it cannot tell a body
+        // member from one bound to the URI.
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: INVALID_PARAMETER_EXCEPTION.to_string(),
