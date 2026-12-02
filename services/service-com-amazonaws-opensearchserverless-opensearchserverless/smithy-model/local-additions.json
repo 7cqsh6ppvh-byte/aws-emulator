@@ -1,0 +1,104 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.opensearchserverless#CollectionGroupSummary": {
+      "type": "structure",
+      "members": {
+        "id": { "target": "com.amazonaws.opensearchserverless#CollectionGroupId" },
+        "arn": { "target": "smithy.api#String" },
+        "name": { "target": "com.amazonaws.opensearchserverless#CollectionGroupName" },
+        "numberOfCollections": { "target": "smithy.api#Integer" },
+        "createdDate": { "target": "smithy.api#Long" },
+        "capacityLimits": { "target": "com.amazonaws.opensearchserverless#CollectionGroupCapacityLimits" },
+        "generation": { "target": "com.amazonaws.opensearchserverless#ServerlessGeneration" },
+        "storageConfiguration": { "target": "com.amazonaws.opensearchserverless#CollectionGroupStorageConfiguration" }
+      }
+    },
+    "com.amazonaws.opensearchserverless#CollectionGroupDetail": {
+      "type": "structure",
+      "members": {
+        "id": { "target": "com.amazonaws.opensearchserverless#CollectionGroupId" },
+        "arn": { "target": "smithy.api#String" },
+        "name": { "target": "com.amazonaws.opensearchserverless#CollectionGroupName" },
+        "standbyReplicas": { "target": "com.amazonaws.opensearchserverless#StandbyReplicas" },
+        "description": { "target": "smithy.api#String" },
+        "tags": { "target": "com.amazonaws.opensearchserverless#Tags" },
+        "createdDate": { "target": "smithy.api#Long" },
+        "capacityLimits": { "target": "com.amazonaws.opensearchserverless#CollectionGroupCapacityLimits" },
+        "currentCapacity": { "target": "com.amazonaws.opensearchserverless#CurrentCapacity" },
+        "numberOfCollections": { "target": "smithy.api#Integer" },
+        "generation": { "target": "com.amazonaws.opensearchserverless#ServerlessGeneration" },
+        "storageConfiguration": { "target": "com.amazonaws.opensearchserverless#CollectionGroupStorageConfiguration" }
+      }
+    },
+    "com.amazonaws.opensearchserverless#CreateCollectionGroupDetail": {
+      "type": "structure",
+      "members": {
+        "id": { "target": "com.amazonaws.opensearchserverless#CollectionGroupId" },
+        "arn": { "target": "smithy.api#String" },
+        "name": { "target": "com.amazonaws.opensearchserverless#CollectionGroupName" },
+        "standbyReplicas": { "target": "com.amazonaws.opensearchserverless#StandbyReplicas" },
+        "description": { "target": "smithy.api#String" },
+        "tags": { "target": "com.amazonaws.opensearchserverless#Tags" },
+        "createdDate": { "target": "smithy.api#Long" },
+        "capacityLimits": { "target": "com.amazonaws.opensearchserverless#CollectionGroupCapacityLimits" },
+        "generation": { "target": "com.amazonaws.opensearchserverless#ServerlessGeneration" },
+        "storageConfiguration": { "target": "com.amazonaws.opensearchserverless#CollectionGroupStorageConfiguration" }
+      }
+    },
+    "com.amazonaws.opensearchserverless#CollectionGroupStorageConfiguration": {
+      "type": "structure",
+      "members": {
+        "v2Enabled": { "target": "smithy.api#Boolean" }
+      }
+    },
+    "com.amazonaws.opensearchserverless#CollectionGroupId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 3, "max": 40 },
+        "smithy.api#pattern": "^[a-z0-9]{3,40}$"
+      }
+    },
+    "com.amazonaws.opensearchserverless#CollectionGroupName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 3, "max": 32 },
+        "smithy.api#pattern": "^[a-z][a-z0-9-]+$"
+      }
+    },
+    "com.amazonaws.opensearchserverless#ServerlessGeneration": {
+      "type": "string",
+      "traits": {
+        "smithy.api#enum": [
+          { "name": "CLASSIC", "value": "CLASSIC" },
+          { "name": "NEXTGEN", "value": "NEXTGEN" }
+        ]
+      }
+    },
+    "com.amazonaws.opensearchserverless#StandbyReplicas": {
+      "type": "string",
+      "traits": {
+        "smithy.api#enum": [
+          { "name": "ENABLED", "value": "ENABLED", "documentation": "Standby replicas enabled" },
+          { "name": "DISABLED", "value": "DISABLED", "documentation": "Standby replicas disabled" }
+        ]
+      }
+    },
+    "com.amazonaws.opensearchserverless#Tags": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.opensearchserverless#Tag" },
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 50 }
+      }
+    },
+    "com.amazonaws.opensearchserverless#Tag": {
+      "type": "structure"
+    },
+    "com.amazonaws.opensearchserverless#CollectionGroupCapacityLimits": {
+      "type": "structure"
+    },
+    "com.amazonaws.opensearchserverless#CurrentCapacity": {
+      "type": "structure"
+    }
+  }
+}

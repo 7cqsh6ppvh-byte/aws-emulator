@@ -11,6 +11,13 @@
 //! only to apply the collection transitions the clock had already made due before the
 //! count is taken.
 //!
+//! The `storageConfiguration` object the detail carries is a member AWS answers every
+//! collection-group representation with and the published model snapshot does not declare,
+//! so the shape is generated from the overlay model beside the snapshot (see
+//! `smithy-model/LOCAL-ADDITIONS.md` and
+//! [`crate::ops::types::collection_group_representation_types`]) and its value is read off
+//! the stored group ([`crate::state::CollectionGroupRecord::storage_configuration`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

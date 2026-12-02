@@ -20,6 +20,7 @@ pub mod batch_get_effective_lifecycle_policy_types;
 pub mod batch_get_lifecycle_policy_types;
 pub mod batch_get_vpc_endpoint_types;
 pub mod cancel_ingestion_job_types;
+pub mod collection_group_representation_types;
 pub mod create_access_policy_types;
 pub mod create_collection_group_types;
 pub mod create_collection_types;
@@ -82,6 +83,8 @@ pub use batch_get_lifecycle_policy_types::*;
 pub use batch_get_vpc_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use cancel_ingestion_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use collection_group_representation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_access_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

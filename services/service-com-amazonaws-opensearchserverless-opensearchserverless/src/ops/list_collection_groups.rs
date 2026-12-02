@@ -7,6 +7,21 @@
 //! stored record's own `CollectionGroupSummary`, with `numberOfCollections` counted over
 //! the collections that name the group, exactly as `BatchGetCollectionGroup` counts it.
 //!
+//! ## `storageConfiguration`, a member this service answers with and its model does not declare
+//!
+//! The published model snapshot declares `CollectionGroupSummary` with `id`, `arn`, `name`,
+//! `numberOfCollections`, `createdDate`, `capacityLimits` and `generation`, while the
+//! recorded AWS responses carry a `storageConfiguration` object beside them on every row —
+//! whether the group's data is held on the next-generation storage stack. A schema-driven
+//! serializer cannot emit a member no model declares, so the row's shape is generated from
+//! the small overlay model `smithy-model/local-additions.json`, which restates the
+//! snapshot's members and adds that one (see `smithy-model/LOCAL-ADDITIONS.md` and
+//! [`crate::ops::types::collection_group_representation_types`]); the snapshot is kept
+//! exactly as shipped. The value is read off the stored group like every other member
+//! ([`crate::state::CollectionGroupRecord::storage_configuration`]), so a row of this
+//! listing, a `BatchGetCollectionGroup` read and the create that stored the group all
+//! report one storage stack for one group.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

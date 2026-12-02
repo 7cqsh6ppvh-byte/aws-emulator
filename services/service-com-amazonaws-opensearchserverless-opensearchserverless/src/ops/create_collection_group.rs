@@ -11,6 +11,14 @@
 //! already taken is a `ConflictException`; capacity limits whose floor exceeds the ceiling
 //! the SAME REQUEST named are a `ValidationException`.
 //!
+//! The `storageConfiguration` object the create detail carries is a member AWS answers
+//! every collection-group representation with and the published model snapshot does not
+//! declare, so the shape is generated from the overlay model beside the snapshot (see
+//! `smithy-model/LOCAL-ADDITIONS.md` and
+//! [`crate::ops::types::collection_group_representation_types`]) and its value is read off
+//! the stored group ([`crate::state::CollectionGroupRecord::storage_configuration`]), which
+//! is what makes the create, a later read and a listing row agree on one storage stack.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements

@@ -24,7 +24,7 @@ use crate::ops::types::{
     AccessPolicyDetail, AccessPolicySummary, AccountSettingsDetail, CapacityDetails, CapacityLimits,
     CollectionDetail,
     CollectionErrorDetail, CollectionGroupCapacityLimits, CollectionGroupDetail,
-    CollectionGroupErrorDetail, CollectionGroupSummary,
+    CollectionGroupErrorDetail, CollectionGroupStorageConfiguration, CollectionGroupSummary,
     CollectionSummary,
     CreateCollectionDetail, CreateCollectionGroupDetail, CreateVpcEndpointDetail, CurrentCapacity,
     DeleteCollectionDetail, DeleteVpcEndpointDetail, EffectiveLifecyclePolicyDetail, FipsEndpoints,
@@ -1183,6 +1183,7 @@ impl CollectionGroupRecord {
             created_date: Some(self.created_date),
             capacity_limits: Some(self.capacity_limits.clone()),
             generation: Some(self.generation.clone()),
+            storage_configuration: Some(self.storage_configuration()),
         }
     }
 
@@ -1202,6 +1203,7 @@ impl CollectionGroupRecord {
             current_capacity: self.current_capacity(),
             number_of_collections: Some(number_of_collections),
             generation: Some(self.generation.clone()),
+            storage_configuration: Some(self.storage_configuration()),
         }
     }
 
@@ -1212,9 +1214,10 @@ impl CollectionGroupRecord {
     ///
     /// `CollectionGroupSummary` models `id`, `arn`, `name`, `numberOfCollections`,
     /// `createdDate`, `capacityLimits` and `generation`
-    /// (`smithy_query(query="shape", shape="CollectionGroupSummary")`), so the members
-    /// only a detail carries — `standbyReplicas`, `description`, `tags`,
-    /// `currentCapacity` — are not in it.
+    /// (`smithy_query(query="shape", shape="CollectionGroupSummary")`), plus the
+    /// `storageConfiguration` every collection-group representation carries
+    /// ([`Self::storage_configuration`]), so the members only a detail carries —
+    /// `standbyReplicas`, `description`, `tags`, `currentCapacity` — are not in it.
     pub fn summary(&self, number_of_collections: i32) -> CollectionGroupSummary {
         CollectionGroupSummary {
             id: Some(self.id.clone()),
@@ -1224,6 +1227,23 @@ impl CollectionGroupRecord {
             created_date: Some(self.created_date),
             capacity_limits: Some(self.capacity_limits.clone()),
             generation: Some(self.generation.clone()),
+            storage_configuration: Some(self.storage_configuration()),
+        }
+    }
+
+    /// Where this group's data is held, as every representation of a collection group
+    /// reports it — the create detail, the read detail and the listing row all render it
+    /// from here, so none of them can report a group differently from the others.
+    ///
+    /// `v2Enabled` says whether the group sits on the next-generation storage stack, which
+    /// is what the group's own `ServerlessGeneration` names: a group created as
+    /// [`SERVERLESS_GENERATION_NEXTGEN`] is on it, and one on the generation a create that
+    /// names none leaves it ([`SERVERLESS_GENERATION_CLASSIC`]) is not. Read off the stored
+    /// record, so a group's storage follows the generation it was created with and nothing
+    /// else.
+    pub fn storage_configuration(&self) -> CollectionGroupStorageConfiguration {
+        CollectionGroupStorageConfiguration {
+            v2_enabled: Some(self.generation == SERVERLESS_GENERATION_NEXTGEN),
         }
     }
 
