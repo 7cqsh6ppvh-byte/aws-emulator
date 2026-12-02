@@ -643,7 +643,9 @@ impl WorkflowRun {
     /// Every status change it applies, and every task instance it starts or ends, is
     /// also a line the run owes the log group its workflow configured, queued here as
     /// the change is made ([`run_logs`]): the output a run produces is produced by the
-    /// execution being materialised, so the two cannot come apart.
+    /// execution being materialised, so the two cannot come apart. An attempt that ends
+    /// delivers what its own declared program wrote beside those transition lines, because
+    /// that output is the task-level output the execution produced.
     pub fn settle(&mut self, now: SystemTime) -> bool {
         let mut changed = false;
         while now >= self.next_status_at {
@@ -859,9 +861,12 @@ impl WorkflowRun {
     /// ([`LevelOutcome::Failed`]): the tasks that were waiting on it never run, so they
     /// end `UPSTREAM_FAILED` and no further level is started.
     ///
-    /// Each attempt that ends owes its own stream the outcome it ended with, and each
-    /// attempt that starts names the stream it writes to and owes it the line saying so
-    /// ([`Self::start_declared_tasks`]).
+    /// Each attempt that ends owes its own stream what its declared program WROTE — the
+    /// lines the session performing that program produced
+    /// ([`workflow_execution::PlannedTask::output`]) — and then the outcome it ended with;
+    /// each attempt that starts names the stream it writes to and owes it the line saying
+    /// so ([`Self::start_declared_tasks`]). An attempt a stop CANCELLED ran to neither
+    /// outcome, so it delivers no program output ([`Self::cancel_unfinished_tasks`]).
     fn advance_declared_tasks(&mut self, at: SystemTime) -> LevelOutcome {
         let Some(level) = self.running_level() else {
             return LevelOutcome::Succeeded;
@@ -878,14 +883,21 @@ impl WorkflowRun {
                 break;
             }
         }
-        // The instances of this level, each with the outcome its own task declared,
-        // collected while the plan is borrowed and applied once it is not.
-        let ending: Vec<(String, Option<String>)> = self
+        // The instances of this level, each with the outcome its own task declared and the
+        // lines its declared program wrote, collected while the plan is borrowed and
+        // applied once it is not.
+        let ending: Vec<(String, Option<String>, Vec<String>)> = self
             .execution
             .tasks_at(level)
-            .map(|task| (planned_instance_id(&run_id, task), task.failure.clone()))
+            .map(|task| {
+                (
+                    planned_instance_id(&run_id, task),
+                    task.failure.clone(),
+                    task.output.clone(),
+                )
+            })
             .collect();
-        for (id, failure) in ending {
+        for (id, failure, output) in ending {
             if let Some(instance) = self.task_instances.get_mut(&id) {
                 instance.status = match &failure {
                     Some(_) => TASK_INSTANCE_STATUS_FAILED.to_string(),
@@ -895,6 +907,12 @@ impl WorkflowRun {
                 instance.ended_at = Some(at);
                 instance.modified_at = at;
                 if let Some(stream) = instance.log_stream.clone() {
+                    // This attempt RAN its declared program, so what that program wrote is
+                    // what the attempt wrote: those lines first, in the order the program
+                    // produced them, then the line saying how the attempt ended.
+                    for line in output {
+                        lines.push((stream.clone(), line));
+                    }
                     lines.push((stream, task_finished_message(instance)));
                 }
             }
@@ -4096,8 +4114,15 @@ pub const LOG_GROUP_NAME_MEMBER: &str = "LoggingConfiguration.LogGroupName";
 /// outside them names a group no reader could ever reach. `LogGroupName` targets a bare
 /// `String` with neither `@length` nor `@pattern`
 /// (`smithy_query(query="shape", shape="LoggingConfiguration")`), so the boundary's
-/// constraint walk cannot refuse any of it; the refusal carries the same shape, reason and
-/// `FieldList` a constraint failure does, naming the member at fault.
+/// constraint walk cannot refuse any of it.
+///
+/// What the refusal STATES is the condition it refuses on, in the service's own fixed
+/// sentence ([`INVALID_LOGGING_CONFIGURATION_MESSAGE`]): a logging configuration this
+/// service cannot use is refused as such, not as a member whose declared constraint failed,
+/// which is why the sentence carries nothing of the request — neither the value nor the
+/// member path. It still carries the reason and the `FieldList` entry a client reads the
+/// member at fault from, the way every other service rule over an unconstrained member of
+/// this service does ([`check_engine_version`]).
 ///
 /// Every operation that ACCEPTS the configuration judges it this way, before anything is
 /// written, so a refused request leaves the workflow exactly as it was.
@@ -4111,19 +4136,27 @@ pub fn check_logging_configuration(
     if is_log_group_name(name) {
         return Ok(());
     }
-    let clause = format!(
-        "Value at '{LOG_GROUP_NAME_MEMBER}' failed to satisfy constraint: Member {}",
-        log_group_name_requirement()
-    );
     Err(ValidationException {
-        message: format!("1 validation error detected: {clause}"),
+        message: INVALID_LOGGING_CONFIGURATION_MESSAGE.to_string(),
         reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(vec![ValidationExceptionField {
             name: LOG_GROUP_NAME_MEMBER.to_string(),
-            message: clause,
+            message: format!(
+                "Value at '{LOG_GROUP_NAME_MEMBER}' failed to satisfy constraint: Member {}",
+                log_group_name_requirement()
+            ),
         }]),
     })
 }
+
+/// The sentence a `LoggingConfiguration` this service cannot use is refused with: fixed
+/// text naming the two members of the configuration the service reads, and nothing of the
+/// request.
+///
+/// Recorded behaviour: a `CreateWorkflow` whose `LoggingConfiguration.LogGroupName` carries
+/// a character CloudWatch Logs does not admit in a group name is refused with
+/// `ValidationException` at HTTP 400 and exactly this message.
+pub const INVALID_LOGGING_CONFIGURATION_MESSAGE: &str = "Invalid logGroupName or KmsKeyId";
 
 /// The wire path of the engine-version member a refusal is keyed by.
 pub const ENGINE_VERSION_MEMBER: &str = "EngineVersion";

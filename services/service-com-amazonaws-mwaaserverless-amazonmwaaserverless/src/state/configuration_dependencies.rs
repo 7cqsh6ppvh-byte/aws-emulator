@@ -126,8 +126,7 @@ const ACCESS_DENIED_MESSAGE: &str = "You do not have sufficient permission to pe
 ///
 /// `Bucket` and `ObjectKey` declare no constraint the boundary could check, so this
 /// refusal carries the same envelope, reason and `FieldList` a constraint failure does and
-/// names the member at fault, exactly as the other service rule over an unconstrained
-/// member does ([`crate::state::check_logging_configuration`]). The address itself comes
+/// names the member at fault. The address itself comes
 /// from the request, so a caller sees which location was read.
 fn inaccessible_definition_location(location: &DefinitionS3Location) -> ValidationException {
     let clause = format!(

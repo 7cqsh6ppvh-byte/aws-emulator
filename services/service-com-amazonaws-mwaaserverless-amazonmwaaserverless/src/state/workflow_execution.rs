@@ -35,6 +35,10 @@
 //!   states no outcome, so the task it declares is not failed on that ground: the
 //!   operator's own work against the resources it names is the worker's, not this
 //!   emulator's.
+//! * WHAT each task's execution writes: a task's declared command line is a program, and
+//!   the lines that program wrote are the output the instance executing it delivers to its
+//!   own log stream ([`PlannedTask::output`], [`super::run_logs`]) — the task-level output
+//!   the configured log group holds.
 //! * How LONG each task occupies, and so how long the run is executing: the span a task
 //!   runs for is the one its own declaration states ([`super::declared_runtime`]), and the
 //!   default span for a task that declares none ([`super::TASK_LEVEL_RUNS_FOR`]). The
@@ -102,6 +106,12 @@ pub struct PlannedTask {
     /// `ErrorMessage` can carry). `None` for a task whose declaration states no failing
     /// outcome, which is every task whose declared work this emulator does not perform.
     pub failure: Option<String>,
+    /// What an execution of this task WRITES: the lines its declared program wrote when the
+    /// session performed it ([`super::declared_runtime::declared_program`]), in the order
+    /// it wrote them. They are the output the instance executing this task delivers to its
+    /// own log stream ([`super::run_logs`]). Empty for a task that declares no command, for
+    /// a program that wrote nothing, and for one this session did not perform.
+    pub output: Vec<String>,
 }
 
 /// What a run executes: the plan built from its version's definition.
@@ -283,6 +293,7 @@ fn plan_tasks(declared: &[TaskDeclaration]) -> Result<Vec<PlannedTask>, String> 
                 level: level.unwrap_or_default(),
                 runs_for: declared.runs_for.unwrap_or(super::TASK_LEVEL_RUNS_FOR),
                 failure: declared.failed.then(|| task_failure_reason(task_id)),
+                output: declared.output,
             }
         })
         .collect())

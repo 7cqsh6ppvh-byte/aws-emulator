@@ -33,6 +33,19 @@
 //! something scanned out of the text. The run's own schedule then carries the stated time
 //! on the clock ([`crate::state::WorkflowRun::settle`]).
 //!
+//! The same performance states what the program WROTE. A task's declared command line is a
+//! program, and the standard output of that program is the task's own output — which is
+//! what this service exports to the log group the workflow configured, because logs are
+//! "automatically exported to your specified CloudWatch log group" and capture
+//! "task-level information" (`smithy_query(query="doc", shape="LoggingConfiguration")`).
+//! So the session KEEPS the lines the program wrote
+//! ([`::service_common::posix_shell_session::ShellSession::output`]) and the instance that
+//! executes that task delivers them to its own log stream ([`crate::state::run_logs`]).
+//! Nothing is synthesised: a line is one the session's own utilities produced while
+//! performing the program, and a program this session did not perform wrote nothing. How
+//! many lines one program keeps and how long each may be are this emulator's own bounds
+//! ([`MAX_PROGRAM_OUTPUT_LINES`], [`MAX_PROGRAM_OUTPUT_LINE_BYTES`]).
+//!
 //! A program that states no time — one with no `sleep` in it, or one whose `sleep` the
 //! shell refused — declares no duration, and the run's default span covers it
 //! ([`crate::state::TASK_LEVEL_RUNS_FOR`]). A program is performed one LINE at a time, the
@@ -76,8 +89,20 @@ pub const UNRUNNABLE_STATUS: i32 = -1;
 /// from [`UNRUNNABLE_STATUS`] for the same reason and on the same grounds.
 pub const SYNTAX_ERROR_STATUS: i32 = -2;
 
+/// How many lines of what a declared program WROTE are kept for the task that declares it.
+///
+/// The ceiling is the emulator's own, not a published service limit: the lines are
+/// delivered to the task instance's log stream ([`crate::state::run_logs`]), so what one
+/// caller-supplied program can queue there is bounded. It is set well past the handful of
+/// lines a task's command line writes.
+pub const MAX_PROGRAM_OUTPUT_LINES: usize = 8;
+
+/// How many bytes ONE of those lines may carry. The session cuts a longer line to fit on a
+/// character boundary rather than dropping it, so what the program wrote is still reported.
+pub const MAX_PROGRAM_OUTPUT_LINE_BYTES: usize = 1_024;
+
 /// What a task's declared command line states about the work it performs.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeclaredProgram {
     /// How long the program states it took, and `None` for one that states no time at all.
     pub runs_for: Option<Duration>,
@@ -85,10 +110,14 @@ pub struct DeclaredProgram {
     /// cannot succeed. `false` for a program that succeeded and for one this session did
     /// not perform, which states nothing about the outcome.
     pub failed: bool,
+    /// The lines the program WROTE to standard output, in the order it wrote them: the
+    /// output an execution of this task produces. Empty for a program that wrote nothing,
+    /// and for one this session did not perform, which wrote nothing here either.
+    pub output: Vec<String>,
 }
 
-/// What the program `command` declares: the time it states it took, and whether it
-/// answered failure.
+/// What the program `command` declares: the time it states it took, whether it answered
+/// failure, and the lines it wrote.
 pub fn declared_program(command: &str) -> DeclaredProgram {
     use ::service_common::posix_shell_session::Statuses;
 
@@ -108,8 +137,13 @@ pub fn declared_program(command: &str) -> DeclaredProgram {
                 could_not_run: UNRUNNABLE_STATUS,
                 ..Statuses::default()
             },
-            // Nothing here reads what the program WROTE — a run's output is the lines its
-            // own execution produced (`crate::state::run_logs`) — so no session keeps it.
+            // What the program WRITES is the task's own output, exported to the log group
+            // the workflow configured (`crate::state::run_logs`), so the session keeps it —
+            // under this module's own bounds.
+            output: Some(::service_common::posix_shell_session::OutputLimits {
+                lines: MAX_PROGRAM_OUTPUT_LINES,
+                line_bytes: MAX_PROGRAM_OUTPUT_LINE_BYTES,
+            }),
             ..::service_common::posix_shell_session::SessionConfig::default()
         },
     )
@@ -137,5 +171,8 @@ pub fn declared_program(command: &str) -> DeclaredProgram {
     DeclaredProgram {
         runs_for: (stated > Duration::ZERO).then_some(stated),
         failed: performed && status != Statuses::default().success,
+        // The lines the program wrote, taken from the session that performed it: the output
+        // an execution of this task produces.
+        output: session.into_output(),
     }
 }

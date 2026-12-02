@@ -17,10 +17,11 @@
 //!
 //! What is exported is what this emulator's own orchestration PRODUCED and the store holds:
 //! the run's admission and each status the clock moved it to, and, per task instance, the
-//! attempt starting and the outcome it ended with ([`crate::state::WorkflowRun::settle`]).
-//! Nothing else is invented: what a task's operator does to the resources it names is the
-//! operator's own work against another service, which this emulator does not perform, so no
-//! output is written for it.
+//! attempt starting, what the task's own declared program WROTE while that attempt ran
+//! ([`crate::state::declared_runtime`]) and the outcome it ended with
+//! ([`crate::state::WorkflowRun::settle`]). Nothing else is invented: what a task's
+//! operator does to the resources it names is the operator's own work against another
+//! service, which this emulator does not perform, so no output is written for it.
 //!
 //! ## How it travels
 //!
@@ -63,13 +64,16 @@ pub type LogsState =
 
 /// How many lines ONE run keeps queued for delivery.
 ///
-/// A run's whole execution produces at most two lines per task instance its definition
-/// declared — the attempt starting and the outcome it ended with — plus the handful its own
-/// lifecycle produces, so this holds every line a run can owe and no line of a run is ever
-/// dropped. It is still a ceiling, because a line queued by a store write waits on the run
-/// until a call takes it (the admission of a trigger-fired run waits for the next call that
-/// settles that run), and this is what bounds that wait to a fixed size per run.
-pub const MAX_PENDING_LOG_LINES: usize = 2 * MAX_DECLARED_TASKS + 8;
+/// A run's whole execution produces, per task instance its definition declared, the attempt
+/// starting, the lines that attempt's own declared program wrote
+/// ([`super::declared_runtime::MAX_PROGRAM_OUTPUT_LINES`]) and the outcome it ended with,
+/// plus the handful its own lifecycle produces, so this holds every line a run can owe and
+/// no line of a run is ever dropped. It is still a ceiling, because a line queued by a store
+/// write waits on the run until a call takes it (the admission of a trigger-fired run waits
+/// for the next call that settles that run), and this is what bounds that wait to a fixed
+/// size per run.
+pub const MAX_PENDING_LOG_LINES: usize =
+    (2 + super::declared_runtime::MAX_PROGRAM_OUTPUT_LINES) * MAX_DECLARED_TASKS + 8;
 
 /// ONE line a run owes to the log group its workflow configured: the stream it belongs in,
 /// the instant it describes and the text of it.
