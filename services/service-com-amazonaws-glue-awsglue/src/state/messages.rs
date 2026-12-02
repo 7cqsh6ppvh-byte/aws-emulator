@@ -2518,11 +2518,16 @@ fn data_quality_not_found(resource: &str, id: &str) -> String {
     )
 }
 
-/// A `RunId` that is no data quality run id at all — on any operation that addresses one of
+/// A `RunId` that is no data quality run id at all — on the operations that address ONE of
 /// the service's data quality runs by id, a rule recommendation run
 /// (`GetDataQualityRuleRecommendationRun`, `CancelDataQualityRuleRecommendationRun`) or a
 /// ruleset evaluation run (`GetDataQualityRulesetEvaluationRun`,
-/// `BatchGetDataQualityRulesetEvaluationRun`) alike.
+/// `CancelDataQualityRulesetEvaluationRun`) alike.
+///
+/// NOT the batch read (`BatchGetDataQualityRulesetEvaluationRun`), which refuses an id
+/// outside the grammar with the error class alone and words no message: the recorded refusal
+/// of a `RunIds` the service rejects carries no message member, so the two refusals are not
+/// interchangeable and this wording is stated only where a request addresses a single run.
 ///
 /// RECORDED constant apart from the grammar it quotes, which is the one prefix the store
 /// MINTS a run id with ([`crate::state::DATA_QUALITY_RUN_ID_PREFIX`]) rather than a second
