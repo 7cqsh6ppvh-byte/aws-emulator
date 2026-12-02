@@ -147,6 +147,43 @@ pub async fn settle_due_rollbacks<Eng: Send + Sync + 'static>(
     }
 }
 
+impl StoredStack {
+    /// Record what a LATER PASS of the operation in flight has applied in the services that own
+    /// this stack's resources, so the rollback that operation owes runs against it.
+    ///
+    /// A deployment's walk is not always ONE pass. A resource whose declaration reads a value
+    /// another resource of the same deployment only publishes once that one has been deployed is
+    /// WITHHELD by the walk and deployed by the pass that resumes it
+    /// ([`provisioning::deferred::resume`]) — a group launching from `LatestVersionNumber` of a
+    /// launch template the same update gives a new version to is exactly that shape. The plan the
+    /// deploying handler held states what each resource carried when its OWN walk finished
+    /// ([`StoredStack::hold_rollback_plan`]), so for every withheld resource it names the
+    /// configuration in force BEFORE the operation — and a revert that compares the configuration
+    /// it is putting back against THAT one finds nothing to put back and asks the owning service
+    /// for nothing, leaving the resource carrying the configuration the failed operation applied.
+    ///
+    /// What a rollback has to put back follows from what the operation really applied, whichever
+    /// pass of it applied it, so each pass records its own answers here exactly as it records them
+    /// on the stack ([`StoredStack::record_materialised_resources`]). It touches only the plan the
+    /// operation in flight holds: a rollback already opened has been taken for the caller
+    /// performing it ([`StoredStack::begin_owed_update_rollback`]).
+    pub fn record_applied_by_a_later_pass(&mut self, applied: &[StoredResource]) {
+        let Some(plan) = self.rollback_plan.as_mut() else {
+            return;
+        };
+        for resource in applied {
+            match plan
+                .applied
+                .iter_mut()
+                .find(|held| held.logical_id == resource.logical_id)
+            {
+                Some(held) => *held = resource.clone(),
+                None => plan.applied.push(resource.clone()),
+            }
+        }
+    }
+}
+
 /// What the ROLLBACK of the UPDATE in flight would have to put back in the services that
 /// own the stack's resources, held against the chance that the update fails with no call of
 /// its own to compute it.

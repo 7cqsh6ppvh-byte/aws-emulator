@@ -80,10 +80,33 @@ use super::stack_set_events::TaskSlot;
 /// How many passes one started operation's task makes before leaving the stack to the next
 /// read of it.
 ///
-/// With [`pass_interval`] this is a window of about a minute, which is longer than any
-/// transition this service puts on a stack's clock ([`super::STATUS_TRANSITION_DELAY`]) and
-/// long enough for the waits a template asks for in that window to run out.
-const MAX_PASSES: usize = 24;
+/// The window these passes span has to OUTLAST the operation they carry, or a stack nobody
+/// reads is left part-way through one with transitions nobody materialised — which is the very
+/// thing this module exists to prevent. It is therefore not a round number: the longest
+/// operation this service drives is the one the clock paces a BATCH at a time, a group's
+/// instances replaced under an `UpdatePolicy`'s `AutoScalingRollingUpdate`, where each batch is
+/// held below the group's capacity for the span a watcher of the group reads that pacing at
+/// ([`super::rolling_update::BATCH_REPLACEMENT`]) — so such an operation takes about one of
+/// those spans per batch, and the window is that many of them ([`PACED_BATCHES_CARRIED`]) on
+/// top of the widening start below. It is also longer than any transition this service puts on
+/// a stack's clock ([`super::STATUS_TRANSITION_DELAY`]) and long enough for the waits a
+/// template asks for in that window to run out.
+///
+/// A replacement working through MORE batches than that is left to the next read of the stack,
+/// exactly as a task that could claim no slot leaves it: the hand-off is the same one, and
+/// nothing is decided by it ([`drive`]).
+const MAX_PASSES: usize = LATER_PASSES + PACED_PASSES;
+
+/// How many batches of a paced replacement the window above carries unread.
+///
+/// Chosen: a group of a few instances replaced one at a time, which is the shape the policy is
+/// stated in — "the maximum number of instances that CloudFormation updates" is 1 by default.
+const PACED_BATCHES_CARRIED: u64 = 10;
+
+/// The passes the widest interval needs to span the batches above.
+const PACED_PASSES: usize = (super::rolling_update::BATCH_REPLACEMENT.as_secs()
+    * PACED_BATCHES_CARRIED
+    / WIDEST_PASS_INTERVAL.as_secs()) as usize;
 
 /// How many passes run one transition apart: the span this service puts between a stack's
 /// statuses, so each of those passes runs with the instant it waited for already past rather

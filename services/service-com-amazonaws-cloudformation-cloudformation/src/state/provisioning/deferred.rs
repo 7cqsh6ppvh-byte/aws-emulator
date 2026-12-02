@@ -145,6 +145,12 @@ async fn resume_pass(
                 continue;
             };
             stack.schedule_resource_events(&materialised.transitions);
+            // What this pass applied is also what the ROLLBACK of this operation has to put
+            // back: a resource the operation's own walk WITHHELD is deployed here, and a plan
+            // still naming what that resource carried before this pass would have the
+            // operation's revert ask the owning service for nothing
+            // ([`crate::state::StoredStack::record_applied_by_a_later_pass`]).
+            stack.record_applied_by_a_later_pass(&materialised.resources);
             let records = stack.current_resources().to_vec();
             let merged = merged_records(&records, materialised.resources);
             stack.record_materialised_resources(merged);

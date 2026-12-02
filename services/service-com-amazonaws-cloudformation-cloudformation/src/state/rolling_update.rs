@@ -82,6 +82,24 @@ const DEFAULT_MIN_SUCCESSFUL_INSTANCES_PERCENT: u64 = 100;
 /// default is PT5M."
 const DEFAULT_SIGNALLED_PAUSE_TIME: Duration = Duration::from_secs(300);
 
+/// How often a client WATCHING a deploy LOOKS at the group: the cadence a canary, a health
+/// check or a deployment gate reads `DescribeAutoScalingGroups` on while the stack reports its
+/// update in flight, which is seconds — a client watching a fleet being replaced looks on the
+/// order of ten.
+///
+/// It is not a span this emulator waits: it is the measure [`BATCH_REPLACEMENT`] is sized in,
+/// because what that span has to outlast is the LOOKS of such a client rather than the
+/// sub-second moves the owning service makes.
+const WATCHER_LOOK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// How many looks of such a client one batch is held for.
+///
+/// More than one: a hold that lasts a single look is caught at most once and missed altogether
+/// by a watcher whose looks straddle it, so the floor the policy promises could be neither read
+/// nor relied on — the state would be modelled and unobservable. Several looks is what makes
+/// the dip something a client can both find and watch.
+const WATCHER_LOOKS_PER_BATCH: u64 = 3;
+
 /// How long ONE batch of a replacement takes to bring its replacements up: the span between
 /// the batch's instances leaving service and their replacements being launched.
 ///
@@ -96,15 +114,24 @@ const DEFAULT_SIGNALLED_PAUSE_TIME: Duration = Duration::from_secs(300);
 /// The value is CHOSEN, not an AWS-published figure, and is never slept for: it is stored as
 /// the instant the batch's replacements come due and materialised by whichever pass finds it
 /// past. It is the span this emulator gives a transition the CLOCK — rather than a caller —
-/// brings about, which is what a batch is: the composite of the moves above, longer than any
-/// one of the single lifecycle spans the owning service gives them, so a client polling the
-/// group gets several looks at each batch rather than finding the whole group swapped between
-/// two of them. A replacement of a group therefore takes about one such span per batch. Its
-/// CEILING is the window the batch itself is bounded by ([`RollingUpdate::batch_deadline`]):
+/// brings about, which is what a batch is: the composite of the moves above. What it is sized
+/// by is the only thing that makes such a state honoured rather than merely modelled — the
+/// LOOKS of the client the policy exists for ([`WATCHER_LOOK_INTERVAL`] times
+/// [`WATCHER_LOOKS_PER_BATCH`]), not the sub-second lifecycle spans the owning service gives
+/// the moves inside it: a span of those is over before any watcher of a deploy looks twice, so
+/// the whole replacement would pass between two looks and the pacing would be unreadable. A
+/// replacement of a group therefore takes about one such span per batch.
+///
+/// Its CEILING is the window the batch itself is bounded by ([`RollingUpdate::batch_deadline`]):
 /// the span the policy gives a batch to come through ("`PauseTime` … the amount of time that
 /// CloudFormation should wait for the Auto Scaling group to receive the required number of
-/// signals") has to outlast it, or no batch could ever come through.
-pub const BATCH_REPLACEMENT: Duration = Duration::from_secs(3);
+/// signals") outlasts it by default — PT5M where the policy waits on signals, and this
+/// emulator's own ceiling on a wait for another service of it where it does not. A declaration
+/// that gives a batch LESS than this fails the way AWS fails a batch whose signals did not
+/// arrive in time: "if the `PauseTime` is exceeded before the Auto Scaling group receives the
+/// required number of signals, the update fails".
+pub const BATCH_REPLACEMENT: Duration =
+    Duration::from_secs(WATCHER_LOOK_INTERVAL.as_secs() * WATCHER_LOOKS_PER_BATCH);
 
 /// What one `AutoScalingRollingUpdate` states, with every member a declaration leaves out at
 /// the default that member documents.

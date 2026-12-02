@@ -50,6 +50,8 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_cloudformation_cloudformation::state::rolling_update::BATCH_REPLACEMENT;
+
 use crate::stack_lifecycle::{
     autoscaling, call, create_stack, describe_stack, ec2, member, router, xml_blocks, xml_text,
     xml_texts,
@@ -457,6 +459,16 @@ fn gate_rows() -> Vec<GateRow> {
 /// how fast.
 const SETTLING_WINDOW: Duration = Duration::from_secs(30);
 
+/// How long the one row that UPDATES its group gives that update.
+///
+/// A group whose declaration carries an `AutoScalingRollingUpdate` has its instances replaced a
+/// BATCH at a time, each batch held below the group's capacity for the span a client watching
+/// the group reads that pacing at (`BATCH_REPLACEMENT`), so such an update takes about one of
+/// those spans per batch. This is generous room for every batch of a group of this size on a
+/// loaded host, and still far short of the `PT15M` the declaration gives a batch's signals.
+const PACED_SETTLING_WINDOW: Duration =
+    Duration::from_secs(SETTLING_WINDOW.as_secs() + 4 * BATCH_REPLACEMENT.as_secs());
+
 /// How long a row watches an UNSIGNALLED create for: past the spans the instances take to come
 /// up and the stack's own transition, so a create still in flight is one the wait is holding.
 const HOLDING_WINDOW: Duration = Duration::from_secs(6);
@@ -473,7 +485,19 @@ async fn stack_status(case: &str, router: &MultiServiceRouter, stack: &str) -> S
 
 /// The status the stack settles into, polled exactly as a client waiting on a deploy polls.
 async fn settled_status(case: &str, router: &MultiServiceRouter, stack: &str) -> String {
-    let deadline = Instant::now() + SETTLING_WINDOW;
+    settled_within(case, router, stack, SETTLING_WINDOW).await
+}
+
+/// [`settled_status`], with the room one operation is given stated by the caller: an operation
+/// the clock PACES (a batched replacement of a group's instances) outlasts the window a create
+/// is given, and what either row is about is the status it settles in rather than how fast.
+async fn settled_within(
+    case: &str,
+    router: &MultiServiceRouter,
+    stack: &str,
+    window: Duration,
+) -> String {
+    let deadline = Instant::now() + window;
     loop {
         let status = stack_status(case, router, stack).await;
         if !status.ends_with("_IN_PROGRESS") {
@@ -481,8 +505,8 @@ async fn settled_status(case: &str, router: &MultiServiceRouter, stack: &str) ->
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected the create to reach a terminal status within \
-             {SETTLING_WINDOW:?}, got {status:?}"
+            "case {case:?}: expected the operation to reach a terminal status within \
+             {window:?}, got {status:?}"
         );
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -869,7 +893,11 @@ async fn a_signalled_estate_deploys_and_takes_a_new_launch_template_version() {
         code, 200,
         "case {CASE:?}: expected UpdateStack to be accepted, got {code} {body}"
     );
-    let status = settled_status(CASE, &router, stack).await;
+    // The group's declaration carries an `AutoScalingRollingUpdate`, and the launch template it
+    // launches from is what this update changes: the group's instances are therefore replaced a
+    // BATCH at a time, so the update is given the room a paced replacement of a group of this
+    // size takes rather than the room a create takes.
+    let status = settled_within(CASE, &router, stack, PACED_SETTLING_WINDOW).await;
     assert_eq!(
         status, "UPDATE_COMPLETE",
         "case {CASE:?}: expected the update to complete, got {status:?}; events {:?}",
