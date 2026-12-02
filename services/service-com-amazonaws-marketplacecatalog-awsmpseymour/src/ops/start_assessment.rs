@@ -328,6 +328,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        // "when a ChangeSet is running, all the entities targeted by the
+        // different changes are locked until the change set has completed
+        // (either succeeded, cancelled, or failed)". The lock is held on the
+        // ENTITY, not on starting another change set: an assessment is a run
+        // over the delivery option that entity delivers, which a change set in
+        // flight is still rewriting, so starting one against a locked entity is
+        // refused with the resource-in-use fault this operation models — stated
+        // the way the sibling start states it
+        // (`crate::state::entity_locked`), naming the change set that holds the
+        // lock so the caller can read it back with `DescribeChangeSet`.
+        //
+        // Consulted BEFORE the catalog is read, for the reason the sibling
+        // gives: a running change set holds the ids of the entities it is still
+        // CREATING as well as the ids of the ones it found, so an id it holds
+        // names an entity being worked on, not a missing one.
+        if let Some(holder) = store.locking_change_set(&input.entity_id) {
+            return Err(StartAssessmentErrorModeled::ResourceInUseException(
+                crate::state::entity_locked(&input.entity_id, holder),
+            )
+            .into());
+        }
+
         let Some(entity) = store.entities.get(&input.entity_id) else {
             return Err(StartAssessmentErrorModeled::ResourceNotFoundException(
                 crate::state::entity_not_found(&input.entity_id),
