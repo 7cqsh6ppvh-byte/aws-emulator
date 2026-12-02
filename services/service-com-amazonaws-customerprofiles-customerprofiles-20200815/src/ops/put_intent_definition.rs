@@ -231,13 +231,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.tags,
             ),
         };
+        // A put onto a stored definition is an EDIT, so its reported `LastUpdatedAt` moves
+        // past the one that definition already published; a put that creates the record
+        // reports the instant it was created at.
+        let last_updated_at = held.map_or(now, |held| {
+            crate::state::edited_at(held.last_updated_at, now)
+        });
         let stored = crate::state::StoredIntentDefinition {
             intent_domain: input.intent_domain,
             arn,
             intents: input.intents,
             tags,
             created_at,
-            last_updated_at: now,
+            last_updated_at,
         };
 
         // The response is the record that is being stored, so it is the same definition

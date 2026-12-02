@@ -241,6 +241,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
         let created_at = held.map_or(now, |stored| stored.created_at);
+        // A put onto a held definition is an EDIT, so its reported `LastUpdatedAt` moves
+        // past the one that definition already published; a put that creates the record
+        // reports the instant it was created at.
+        let last_updated_at =
+            held.map_or(now, |stored| crate::state::edited_at(stored.last_updated_at, now));
 
         let stored = crate::state::StoredObjectType {
             name: input.object_type_name.clone(),
@@ -256,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             keys: input.keys,
             tags: input.tags,
             created_at,
-            last_updated_at: now,
+            last_updated_at,
         };
 
         // The response is the record that was just stored, so it is the same definition

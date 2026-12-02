@@ -290,9 +290,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             domain.tags = Some(tags);
         }
 
-        // The domain's own configuration changed, so `LastUpdatedAt` is this call's
-        // instant. `CreatedAt` was generated once, by the create, and never moves.
-        domain.last_updated_at = now;
+        // The domain's own configuration changed, so `LastUpdatedAt` moves to this call's
+        // instant — and past the value the domain already published when the two fall in
+        // the same reported second, so a successful edit is never reported as no edit at
+        // all. `CreatedAt` was generated once, by the create, and never moves.
+        domain.last_updated_at = crate::state::edited_at(domain.last_updated_at, now);
 
         // Answer from the stored record, so the response cannot differ from what a later
         // `GetDomain` reads.

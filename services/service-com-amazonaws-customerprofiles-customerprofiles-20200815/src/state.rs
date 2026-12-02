@@ -2627,10 +2627,16 @@ pub fn progress_percentage(started_at: SystemTime, due_at: SystemTime, now: Syst
 /// sub-second fraction. One definition for the whole service, so no operation reports a
 /// differently shaped number for the same kind of member.
 pub fn to_date_time(instant: SystemTime) -> ::aws_smithy_types::DateTime {
-    let since_epoch = instant
+    ::aws_smithy_types::DateTime::from_secs(as_epoch_seconds(reported_second(instant)))
+}
+
+/// The whole second since the epoch an instant falls in — the one number every
+/// `timestamp` member of this service is reported as, by [`to_date_time`].
+fn reported_second(instant: SystemTime) -> u64 {
+    instant
         .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs(as_epoch_seconds(since_epoch.as_secs()))
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// Whole seconds since the epoch as the wire carries them: a `timestamp` is a signed
@@ -2638,6 +2644,34 @@ pub fn to_date_time(instant: SystemTime) -> ::aws_smithy_types::DateTime {
 /// wrapping into the past.
 fn as_epoch_seconds(seconds: u64) -> i64 {
     i64::try_from(seconds).unwrap_or(i64::MAX)
+}
+
+/// The instant a successful EDIT of a stored record stamps as the time that record was
+/// most recently edited, given the instant the record has already reported for it
+/// (`published`) and the instant of the edit (`now`).
+///
+/// The reported "most recently edited" instant of a record moves FORWARD on every
+/// successful edit: it is what tells a client its write landed, orders two edits and
+/// invalidates a cached copy. Because this service reports a `timestamp` at whole-second
+/// granularity ([`to_date_time`]), the clock alone does not carry that: two edits inside
+/// one second would report the identical number, so the second one would be invisible.
+/// The stamp is therefore the instant of the edit when that already reports later than
+/// what the record published, and otherwise the first instant that does — one reported
+/// tick past the published one.
+///
+/// A record's CREATED instant never goes through here: it is generated once, by the
+/// create, and no edit moves it. One definition for the whole service, so every record
+/// that reports an edit timestamp advances it the same way.
+pub fn edited_at(published: SystemTime, now: SystemTime) -> SystemTime {
+    let published_second = reported_second(published);
+    if reported_second(now) > published_second {
+        return now;
+    }
+    // The first instant that reports a later second than the published one. An instant the
+    // clock cannot represent leaves the stamp where it was, rather than failing the edit.
+    SystemTime::UNIX_EPOCH
+        .checked_add(Duration::from_secs(published_second.saturating_add(1)))
+        .unwrap_or(published)
 }
 
 /// The longest a tag key may be: the `@length` maximum of `TagMap`'s key shape `TagKey`.
