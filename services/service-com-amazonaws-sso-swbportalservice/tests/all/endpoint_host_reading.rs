@@ -14,9 +14,10 @@
 //! Each row therefore states the published name its spelling denotes, which is asserted
 //! against the shared reading itself, and the verdict that name earns, which is asserted
 //! end to end: over a route this model binds (a listing answered out of seeded state) and
-//! over a path it does not bind (which only this service's own endpoint, claimed whole,
-//! answers). Every row is sent in all three forms a request can carry its endpoint in, so
-//! no row can be satisfied by reading only one of them.
+//! over a path it does not bind (which every name but another service's endpoint answers,
+//! with this service's own modelled not-found). Every row is sent in all three forms a
+//! request can carry its endpoint in, so no row can be satisfied by reading only one of
+//! them.
 
 use crate::portal_session::{body_json, body_text, error_code, Portal};
 use bytes::Bytes;
@@ -34,15 +35,20 @@ const ACCOUNT_EMAIL: &str = "production@example.com";
 /// A route this model binds, with every `@required` http-bound parameter present.
 const LISTING_PATH: &str = "/assignment/accounts";
 
-/// A path no `@http` binding of this model names, so no route attributes it.
+/// A path no `@http` binding of this model names, inside the URI path namespace those
+/// bindings publish.
 const UNMODELLED_PATH: &str = "/assignment/nope";
+
+/// What this service answers for such a path when it is the request's claimant: the
+/// modelled not-found (`unbound_path_not_found.rs` pins the whole envelope).
+const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 
 /// What the name a host spelling denotes says about which service answers at it. The same
 /// three verdicts `endpoint_host_claiming.rs` reads hosts by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Names {
-    /// No service at all: the request is attributed by its own modelled signature, and
-    /// nothing else is claimed.
+    /// No service at all: the request is attributed by its own modelled addressing — a
+    /// bound (method, path), or the path namespace the bindings publish.
     NoService,
     /// This service's own published endpoint, claimed WHOLE.
     ThisEndpoint,
@@ -244,10 +250,11 @@ async fn a_modelled_route_is_served_by_the_name_a_spelling_denotes() {
     }
 }
 
-/// RULE (how far the claim reaches): a path no binding names is claimed only on this
-/// service's own endpoint, which is claimed whole — in every spelling of it — while a
-/// name that names no service claims nothing but the routes this model binds, and another
-/// service's endpoint claims nothing at all.
+/// RULE (how far the claim reaches): a path no binding names, inside the namespace this
+/// model publishes, is this service's request on every name that is not another service's
+/// endpoint — its own endpoint, claimed whole in every spelling of it, and a name that
+/// names no service, where the path space attributes it — and another service's endpoint
+/// claims nothing at all.
 #[tokio::test]
 async fn an_unmodelled_path_follows_the_name_a_spelling_denotes() {
     let portal = Portal::new();
@@ -267,10 +274,10 @@ async fn an_unmodelled_path_follows_the_name_a_spelling_denotes() {
                 ))
                 .await;
             let expected = match names {
-                Names::ThisEndpoint => (StatusCode::NOT_IMPLEMENTED, "NotImplemented"),
-                Names::NoService | Names::AnotherEndpoint => {
-                    (StatusCode::NOT_FOUND, "UnknownService")
+                Names::ThisEndpoint | Names::NoService => {
+                    (StatusCode::NOT_FOUND, NOT_FOUND_CODE)
                 }
+                Names::AnotherEndpoint => (StatusCode::NOT_FOUND, "UnknownService"),
             };
             assert_error(&case, &response, expected);
         }

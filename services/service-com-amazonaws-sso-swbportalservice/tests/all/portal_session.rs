@@ -869,13 +869,15 @@ async fn the_portal_claims_both_unsigned_and_signed_requests() {
         body_text(&signed)
     );
 
-    // Row 3: a path this service does not model stays a routing failure — the
-    // missing-parameter wording above is scoped to the routes it does serve.
+    // Row 3: a path this service does not model, but inside the URI path namespace its
+    // bindings publish, is still this service's request: it answers the modelled not-found
+    // rather than the missing-parameter wording above, which is scoped to the routes it
+    // serves (`unbound_path_not_found.rs` pins the whole envelope).
     let unmodeled = portal.get("/assignment/nope", Some("tok-live")).await;
     assert_eq!(
         (unmodeled.status(), error_code(&unmodeled).as_str()),
-        (StatusCode::NOT_IMPLEMENTED, "NotImplemented"),
-        "case unmodeled path: expected the framework's routing answer, got {} {:?}",
+        (StatusCode::NOT_FOUND, "ResourceNotFoundException"),
+        "case unmodeled path: expected this service's modelled not-found, got {} {:?}",
         unmodeled.status(),
         body_text(&unmodeled)
     );

@@ -92,13 +92,16 @@ impl Form {
     }
 
     /// What a request whose path names no binding must be answered with in this form: the
-    /// router's own `UnknownService` where nothing claims it, and — where the host claims
-    /// it for this service — the framework's own routing answer, since a path that is no
-    /// route of this service's gets none of its wording.
-    fn unrecognised(self) -> (StatusCode, &'static str) {
+    /// router's own `UnknownService` where nothing claims it — a path outside the namespace
+    /// this model publishes, on a host that names no service — and this service's own
+    /// modelled not-found wherever the request IS claimed, by its endpoint or by that path
+    /// namespace.
+    fn unrecognised(self, inside_the_namespace: bool) -> (StatusCode, &'static str) {
         match self {
-            Form::Origin | Form::AbsoluteAnonymous => (StatusCode::NOT_FOUND, "UnknownService"),
-            Form::AbsolutePortal => (StatusCode::NOT_IMPLEMENTED, "NotImplemented"),
+            Form::Origin | Form::AbsoluteAnonymous if !inside_the_namespace => {
+                (StatusCode::NOT_FOUND, "UnknownService")
+            }
+            _ => (StatusCode::NOT_FOUND, "ResourceNotFoundException"),
         }
     }
 }
@@ -321,52 +324,71 @@ async fn each_bound_route_is_recognised_in_every_uri_form() {
 /// RULE (the converse half): the path a request names is the path component of its URI
 /// alone and is matched exactly, so a path no binding names is recognised as a route by
 /// neither half — in every URI form, and whether the bound path appears under another
-/// method, under a deeper segment, in another case, or only inside the query string.
+/// method, under a deeper segment, in another case, or only inside the query string. Such a
+/// request is still this service's where its path lies inside the namespace the bindings
+/// publish, and nobody's where it does not.
 #[tokio::test]
 async fn a_path_no_binding_names_is_recognised_as_none_in_every_uri_form() {
     let portal = Portal::new();
     portal.sign_in("tok-live");
 
-    // `(case, method, origin-form path and query)`. Every row carries a live session, so
-    // a 401 or a 400 here would mean a path was taken for a route it is not.
-    let cases: &[(&str, Method, &str)] = &[
-        ("a path no binding names", Method::GET, "/assignment/nope"),
+    // `(case, method, origin-form path and query, whether the path lies inside the URI path
+    // namespace this model publishes)`. Every row carries a live session, so a 401 or a 400
+    // here would mean a path was taken for a route it is not.
+    let cases: &[(&str, Method, &str, bool)] = &[
+        (
+            "a path no binding names",
+            Method::GET,
+            "/assignment/nope",
+            true,
+        ),
         (
             "a bound path under a deeper segment",
             Method::GET,
             "/assignment/accounts/extra",
+            true,
         ),
         (
             "a bound path in another case",
             Method::GET,
             "/Assignment/Accounts",
+            false,
         ),
         (
             "a bound path only inside the query string",
             Method::GET,
             "/assignment/nope?next=/assignment/accounts",
+            true,
         ),
         (
             "a bound path under a method it does not bind",
             Method::POST,
             "/assignment/accounts",
+            true,
         ),
         (
             "another bound path under a method it does not bind",
             Method::GET,
             "/logout",
+            true,
+        ),
+        (
+            "a path under no segment this model publishes",
+            Method::GET,
+            "/accounts",
+            false,
         ),
     ];
 
     for form in FORMS {
-        for (case, method, path_and_query) in cases {
+        for (case, method, path_and_query, inside_the_namespace) in cases {
             let response = portal
                 .dispatch(form.request(method, path_and_query, Some("tok-live")))
                 .await;
             assert_error(
                 &format!("{form:?} / {case}"),
                 &response,
-                form.unrecognised(),
+                form.unrecognised(*inside_the_namespace),
             );
         }
     }

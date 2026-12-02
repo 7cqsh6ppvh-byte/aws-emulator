@@ -46,6 +46,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 mod session_gate;
+mod unbound_path;
 mod unreadable_request;
 
 use session_gate::{PresentedSession, SessionGate};
@@ -201,6 +202,11 @@ type Route = (&'static str, &'static str, &'static [RequiredMember]);
 /// per (route, required member) pair here, so a row that disagrees with the model
 /// fails there, and `tests/all/endpoint_agnostic_routing.rs` carries one row per
 /// route.
+///
+/// The paths here are also where the URI path NAMESPACE this service owns comes from: its
+/// first segments, read off this table rather than restated
+/// ([`unbound_path::addresses_path_namespace`]), so a route added here widens the claim
+/// with it.
 const ROUTES: &[Route] = &[
     ("GET", "/assignment/accounts", &[ACCESS_TOKEN]),
     ("GET", "/assignment/roles", &[ACCESS_TOKEN, ACCOUNT_ID]),
@@ -223,10 +229,11 @@ const ROUTES: &[Route] = &[
 /// (`https://host/assignment/accounts?max_result=1`). Nothing is split by hand here; the
 /// URI type the `http` crate already parses this request into answers it.
 ///
-/// Matching is EXACT on both halves, never a prefix: a path this model does not bind
-/// matches no route (so it stays the router's own `UnknownService`) rather than being
-/// swallowed here. It recognises one of this service's own four literal routes, never
-/// binds a value out of the path.
+/// Matching is EXACT on both halves, never a prefix: it recognises one of this service's
+/// own four literal routes and binds no value out of the path. A path this model does not
+/// bind matches no route here — which is not the same as reaching no service: a path inside
+/// the namespace those routes publish is still this service's request, answered with its
+/// own modelled not-found (see [`unbound_path`]).
 fn matched_route(method: &str, uri: &http::Uri) -> Option<&'static Route> {
     let path = uri.path();
     ROUTES
@@ -261,6 +268,11 @@ fn query_has(uri: &http::Uri, name: &str) -> bool {
 ///
 /// Matching is [`matched_route`]'s, which is also what the refusal wording below reads,
 /// so a request claimed here is a request that seam recognises.
+///
+/// This is the NARROWER half of the claim: a path inside the namespace these routes publish
+/// that names none of them is this service's request too
+/// ([`unbound_path::addresses_path_namespace`]), and the same seam recognises it as the
+/// not-found it is.
 fn serves_route(parts: &http::request::Parts) -> bool {
     matched_route(parts.method.as_str(), &parts.uri).is_some()
 }
@@ -367,13 +379,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // corporate DNS name), which the framework's host-style tier does resolve a
         // routing key from, by taking the host's first label, while that key names no
         // service at all. So such a host can neither attribute the request nor withhold
-        // it, and what attributes it is the one signal left — its own modelled signature,
-        // the method and path of one of this service's four `@http` bindings. Nothing
-        // weaker is claimed: an unmodelled path on such a host reaches no service.
+        // it, and what attributes it is the one signal left — the request's own modelled
+        // ADDRESSING: the method and path of one of this service's four `@http` bindings,
+        // and equally the URI path namespace those bindings publish, which is this
+        // service's path space and no other service's, so a path inside it that binds
+        // nothing is still this service's request and gets this service's own routing
+        // answer (see [`unbound_path`]). Nothing outside that namespace is claimed: a
+        // request addressing some other path space on such a host reaches no service.
         match endpoint_host(parts) {
             Some(host) if is_portal_endpoint(&host) => true,
             Some(host) if names_another_services_endpoint(&host) => false,
-            _ => serves_route(parts),
+            _ => serves_route(parts) || unbound_path::addresses_path_namespace(parts.uri.path()),
         }
     }
 
@@ -463,10 +479,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<aws_smithy_runtime_api::http::Response> {
-        // A request that named no operation but DOES name one of this service's routes
-        // got there by omitting a required, http-bound member: the REST router selects a
-        // route only when every one of them is present.
-        let absent = absent_required_members(req)?;
+        // A request that named no operation and names none of this service's routes
+        // addressed a resource this service does not have: its path is inside the namespace
+        // this service owns — or its endpoint was addressed whole — and no `@http` binding
+        // names that (method, path) pair. It is answered with the model's own not-found,
+        // worded with the URL the request itself carried (see [`unbound_path`]), and
+        // answered BEFORE anything about the caller is read: which resource a request
+        // addresses is resolved ahead of the credential it presents, so a client that
+        // mistypes a path is told that resource does not exist whether or not it presented
+        // a session — and the URL it sent is the only thing such a response states.
+        let Some(absent) = absent_required_members(req) else {
+            return unbound_path::not_found_response(self.entry.protocol(), req);
+        };
+
+        // What is left DOES name one of this service's routes, and got here by omitting a
+        // required, http-bound member: the REST router selects a route only when every one
+        // of them is present.
 
         // AUTHENTICATION FIRST. The portal has no other caller identity: everything it
         // answers comes out of the sign-in session the request's bearer token names, so

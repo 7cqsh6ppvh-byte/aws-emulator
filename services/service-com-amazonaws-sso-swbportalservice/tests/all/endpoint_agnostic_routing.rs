@@ -15,9 +15,10 @@
 //!
 //! The converse half of the same rule is pinned here too: a request that DOES name
 //! another service (a credential scope, an `X-Amz-Target`, or another service's
-//! endpoint host), or that names a (method, path) pair this model does not bind, is NOT
-//! claimed — it stays the router's own `UnknownService`, so nothing is swallowed by
-//! claiming on the path.
+//! endpoint host) is NOT claimed — it stays the router's own `UnknownService`, so nothing
+//! is swallowed by claiming on the path — while a (method, path) pair this model does not
+//! bind, inside the URI path namespace its bindings publish, is this service's request and
+//! answers this service's own modelled not-found (`unbound_path_not_found.rs`).
 
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode};
@@ -293,14 +294,16 @@ fn assert_success(case: &str, response: &Response<Bytes>, expected: Success) {
     }
 }
 
-/// One row of the "not claimed here" table: a request named by its method and path,
-/// the endpoint it is addressed to, and the headers that make it somebody else's.
+/// One row of the "claimed by somebody else, or by nobody" table: a request named by its
+/// method and path, the endpoint it is addressed to, the headers that make it somebody
+/// else's, and the `(status, wire error code)` it must come back with.
 type ForeignRequest = (
     &'static str,
     Method,
     &'static str,
     Option<&'static str>,
     &'static [(&'static str, &'static str)],
+    (StatusCode, &'static str),
 );
 
 /// Assert a response is the modelled 401 for a token that names no usable session.
@@ -483,15 +486,21 @@ async fn concurrent_requests_with_an_unusable_token_are_all_refused() {
     }
 }
 
-/// RULE (the converse half): a request that names ANOTHER service, or a (method, path)
-/// pair this model does not bind, is not claimed here — the router answers its own
-/// `404 UnknownService`.
+/// RULE (the converse half): a request that names ANOTHER service is not claimed here —
+/// the router answers its own `404 UnknownService` — while a (method, path) pair this model
+/// does not bind, inside the path namespace its bindings publish, IS this service's and
+/// answers its own modelled `404 ResourceNotFoundException`.
 #[tokio::test]
-async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
+async fn a_request_for_another_service_or_an_unmodelled_route_is_answered_by_its_owner() {
     let portal = Portal::new();
     portal.sign_in("tok-live");
 
-    // `(case, method, path, host, extra headers)`.
+    /// What the router answers for a request no service claims.
+    const UNKNOWN_SERVICE: (StatusCode, &str) = (StatusCode::NOT_FOUND, "UnknownService");
+    /// What this service answers for a path it claims and no binding names.
+    const NOT_FOUND: (StatusCode, &str) = (StatusCode::NOT_FOUND, "ResourceNotFoundException");
+
+    // `(case, method, path, host, extra headers, expected)`.
     let cases: &[ForeignRequest] = &[
         (
             "a SigV4 credential scope naming another service",
@@ -504,6 +513,7 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
                  Credential=EMULATORAKEXAMPLE/20260101/us-east-1/iam/aws4_request, \
                  SignedHeaders=host, Signature=0",
             )],
+            UNKNOWN_SERVICE,
         ),
         (
             "an X-Amz-Target naming another service",
@@ -511,6 +521,7 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
             "/logout",
             Some("localhost:9297"),
             &[("x-amz-target", "DynamoDB_20120810.GetItem")],
+            UNKNOWN_SERVICE,
         ),
         (
             "another service's endpoint host",
@@ -518,6 +529,7 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
             "/assignment/accounts",
             Some("iam.amazonaws.com"),
             &[],
+            UNKNOWN_SERVICE,
         ),
         (
             "another service's endpoint host in another partition",
@@ -525,6 +537,7 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
             "/assignment/accounts",
             Some("dynamodb.cn-north-1.amazonaws.com.cn"),
             &[],
+            UNKNOWN_SERVICE,
         ),
         (
             "another service's dual-stack endpoint host",
@@ -532,19 +545,29 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
             "/logout",
             Some("lambda.us-east-1.api.aws"),
             &[],
+            UNKNOWN_SERVICE,
         ),
         (
-            // A host that merely STARTS with this endpoint's prefix is not this
-            // endpoint, so it claims no path of its own: it is an ordinary hostname,
-            // served on the routes this model binds (`endpoint_host_claiming.rs`) and
-            // nowhere else — where the real portal endpoint answers its own routing
-            // failure for an unmodelled path, this one reaches no service at all.
+            // A path under no segment this model publishes, on a host that names no
+            // service: nothing attributes it, so it reaches no service at all.
+            "a path outside the namespace this model publishes",
+            Method::GET,
+            "/nope/accounts",
+            Some("localhost:9297"),
+            &[],
+            UNKNOWN_SERVICE,
+        ),
+        (
+            // A host that merely STARTS with this endpoint's prefix is not this endpoint,
+            // so it names no service — and the request is then attributed by the path space
+            // this model publishes, exactly as on any other host that names none.
             "a host that merely starts with this endpoint's prefix, on a path this model \
              does not bind",
             Method::GET,
             "/assignment/nope",
             Some("portal.ssoother.example.com"),
             &[],
+            NOT_FOUND,
         ),
         (
             "a path this model does not bind",
@@ -552,6 +575,7 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
             "/assignment/nope",
             Some("localhost:9297"),
             &[],
+            NOT_FOUND,
         ),
         (
             "a modelled path under a method it does not bind",
@@ -559,6 +583,7 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
             "/logout",
             Some("localhost:9297"),
             &[],
+            NOT_FOUND,
         ),
         (
             "a modelled path under another method it does not bind",
@@ -566,17 +591,20 @@ async fn a_request_for_another_service_or_an_unmodelled_route_is_not_claimed() {
             "/assignment/accounts",
             Some("localhost:9297"),
             &[],
+            NOT_FOUND,
         ),
     ];
 
-    for (case, method, path, host, extra) in cases {
+    for (case, method, path, host, extra, expected) in cases {
         let response = portal
             .dispatch(portal_request(method, path, *host, Some("tok-live"), extra))
             .await;
         assert_eq!(
             (response.status(), error_code(&response).as_str()),
-            (StatusCode::NOT_FOUND, "UnknownService"),
-            "case {case:?}: expected the router's 404 UnknownService, got {} {:?}",
+            (expected.0, expected.1),
+            "case {case:?}: expected {} {}, got {} {:?}",
+            expected.0,
+            expected.1,
             response.status(),
             body_text(&response)
         );

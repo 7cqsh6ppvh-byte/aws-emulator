@@ -12,9 +12,11 @@
 //! operator hostname (a compose service name, a container hostname, a corporate DNS name,
 //! a reverse proxy), whose first label the framework's host-style tier does resolve a
 //! routing key from while naming no service with it. On such a host the request is
-//! attributed by its own modelled signature, so each of the four `@http` bindings answers
-//! its modelled result — including the state change `Logout` exists to make — and a path
-//! no binding names still reaches no service.
+//! attributed by its own modelled addressing — the (method, path) of one of the four
+//! `@http` bindings, or the URI path namespace those bindings publish — so each of the four
+//! answers its modelled result, including the state change `Logout` exists to make, and a
+//! path inside that namespace which no binding names gets this service's own modelled
+//! not-found (`unbound_path_not_found.rs`).
 //!
 //! The host each row carries is the only thing that differs between them: the same
 //! request on the same seeded state is dispatched at every one, so a row can only be
@@ -37,7 +39,8 @@ const ACCOUNT_EMAIL: &str = "production@example.com";
 /// reports them in.
 const ACCOUNT_ROLES: &[&str] = &["AdministratorAccess", "ReadOnly"];
 
-/// A path no `@http` binding of this model names, so no route attributes it.
+/// A path no `@http` binding of this model names, inside the URI path namespace those
+/// bindings publish.
 const UNMODELLED_PATH: &str = "/assignment/nope";
 
 /// What a host says about which service answers at it.
@@ -45,11 +48,12 @@ const UNMODELLED_PATH: &str = "/assignment/nope";
 enum Names {
     /// No service at all: the emulator's own address, an IP literal, no host header, or
     /// an ordinary hostname an operator points a client at. The request is attributed by
-    /// its own modelled signature, and nothing else is claimed.
+    /// its own modelled addressing — a bound (method, path), or the path namespace the
+    /// bindings publish — and nothing outside that namespace is claimed.
     NoService,
     /// This service's own published endpoint — the model's `awsService` endpoint prefix
-    /// (`portal.sso`), alone or followed by a dot. The endpoint is claimed WHOLE, so even
-    /// a path this model does not bind gets this service's own routing answer.
+    /// (`portal.sso`), alone or followed by a dot. The endpoint is claimed WHOLE, so a path
+    /// of any shape gets this service's own routing answer.
     ThisEndpoint,
     /// Another service's published endpoint: a host in one of the zones AWS serves its
     /// endpoints in whose first label is not this endpoint's. Nothing is claimed.
@@ -439,12 +443,12 @@ async fn a_request_presenting_no_session_is_the_modelled_401_wherever_it_is_clai
 }
 
 /// RULE (the converse half): what a host names decides how far the claim reaches. A path
-/// no binding names is claimed only on this service's OWN endpoint — which is claimed
-/// whole, so it answers this service's routing failure there — while a host that names no
-/// service claims nothing but the routes this model binds, and another service's endpoint
-/// claims nothing at all.
+/// no binding names, but inside the URI path namespace this model publishes, is this
+/// service's request on this service's OWN endpoint — claimed whole — and equally on a host
+/// that names no service, where the path space is what attributes it; both answer this
+/// service's own modelled not-found. Only another service's endpoint claims nothing at all.
 #[tokio::test]
-async fn an_unmodelled_path_is_claimed_only_on_this_services_own_endpoint() {
+async fn an_unmodelled_path_in_this_models_namespace_is_claimed_off_another_endpoint() {
     let portal = Portal::new();
     portal.sign_in("tok-live", &[ACCOUNT_ID]);
 
@@ -458,13 +462,14 @@ async fn an_unmodelled_path_is_claimed_only_on_this_services_own_endpoint() {
             ))
             .await;
         let expected = match names {
-            // The endpoint is this service's, so the request reached it and this
-            // service's own routing answer stands.
-            Names::ThisEndpoint => (StatusCode::NOT_IMPLEMENTED, "NotImplemented"),
-            // Nothing attributes the request: no name, and no modelled route.
-            Names::NoService | Names::AnotherEndpoint => {
-                (StatusCode::NOT_FOUND, "UnknownService")
+            // The request is this service's — by its endpoint, or by the path space the
+            // model publishes — so this service's own routing answer stands
+            // (`unbound_path_not_found.rs` pins the whole envelope).
+            Names::ThisEndpoint | Names::NoService => {
+                (StatusCode::NOT_FOUND, "ResourceNotFoundException")
             }
+            // Another service's endpoint: the request is that service's, on any path.
+            Names::AnotherEndpoint => (StatusCode::NOT_FOUND, "UnknownService"),
         };
         assert_error(
             &format!("{endpoint} / an unmodelled path"),
