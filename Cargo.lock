@@ -15216,6 +15216,7 @@ dependencies = [
  "rcgen",
  "roxmltree",
  "serde_json",
+ "service-com-amazonaws-account-account",
  "service-com-amazonaws-acm-certificatemanager",
  "service-com-amazonaws-cloudwatch-graniteserviceversion20100801",
  "service-com-amazonaws-cloudwatchlogs-logs-20140328",

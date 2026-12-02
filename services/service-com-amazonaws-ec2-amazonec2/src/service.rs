@@ -994,7 +994,7 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
         // available to me" from "this Region is empty". It belongs here rather than in
         // any one handler because it is a fact of the ENDPOINT the request reached, not
         // of the operation it named ([`crate::state::region_is_enabled_for_account`]).
-        if let Some(mut response) = region_refusal(ctx) {
+        if let Some(mut response) = region_refusal(&*self.engine, ctx) {
             stamp_envelope(&mut response);
             return response;
         }
@@ -1056,15 +1056,26 @@ impl<Eng: Send + Sync + 'static> FinishedEnvelope<Eng> {
 /// EC2's `AuthFailure` response for a request signed for a Region this account has not
 /// enabled, or `None` when the Region it was signed for is one the account can reach.
 ///
+/// Which Regions this account has enabled is the Account API's own state, read through
+/// [`crate::state::region_is_enabled_for_account`] off the shared engine, so a Region opted
+/// in through that API stops being refused here from the moment its opt-in settles.
+///
 /// The code and the sentence are EC2's own
 /// ([`crate::state::REGION_NOT_ENABLED_MESSAGE`]); the status and the envelope are the
 /// protocol's, taken from the framework's own ec2Query error renderer so this refusal is
 /// rendered exactly like every other pre-dispatch one rather than by a second hand-written
 /// envelope. The violation list it is rendered from is empty, because the refusal is about
 /// the ENDPOINT the request reached and names no member of the request.
-fn region_refusal(ctx: &smithy_server_runtime::OperationContext<'_>) -> Option<RtResponse> {
+fn region_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+) -> Option<RtResponse> {
     let region = crate::state::request_region(ctx.parts());
-    if crate::state::region_is_enabled_for_account(&region) {
+    if crate::state::region_is_enabled_for_account(
+        engine,
+        &region,
+        ::std::time::SystemTime::now(),
+    ) {
         return None;
     }
     let response = smithy_server_runtime::protocol_error_response_with(

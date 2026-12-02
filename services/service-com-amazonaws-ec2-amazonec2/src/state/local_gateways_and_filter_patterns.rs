@@ -315,41 +315,91 @@ pub fn commercial_regions() -> Vec<&'static str> {
     regions_in_partition_of(DEFAULT_REGION)
 }
 
-/// `region`'s opt-in status for the account this emulator serves.
+/// `region`'s opt-in status for the account this emulator serves, as of `at`.
 ///
 /// A Region outside the commercial partition, and a commercial Region of
 /// [`REGIONS_ENABLED_BY_DEFAULT`], needs no opt-in at all. Every OTHER Region requires one
-/// the account has to make, and this emulator holds no account-level opt-in store — EC2 has
-/// no operation that opts a Region in or out (that is the Account API's `EnableRegion`) — so
-/// this account has made NONE of them and every opt-in Region is reported `not-opted-in`.
+/// the account has to MAKE, and the opt-ins an account has made are not this service's
+/// state: the Account API owns them (`EnableRegion`, `DisableRegion`, `GetRegionOptStatus`),
+/// so each is read from that service's store on the shared engine — the same place that API
+/// answers from — rather than from a second copy kept here, exactly as a Recycle Bin
+/// retention rule is read from the service that owns it. A Region enabled through that API
+/// is therefore published `opted-in` from the moment its opt-in settles, and one disabled
+/// again is published `not-opted-in` again.
+///
+/// Only a SETTLED opt-in is an opt-in: an opt-in still in flight, an opt-out in flight and a
+/// Region never opted into are all Regions the account cannot use, so all three are published
+/// `not-opted-in` — `Region$OptInStatus` carries three values ("The possible values are
+/// `opt-in-not-required`, `opted-in`, and `not-opted-in`") and no fourth for a transition.
+/// Which Region carries an opt-in at all is read from that same catalog, so a Region the
+/// Account API turns on for every account is published as needing no opt-in however this
+/// service's own list reads, and a commercial code that catalog does not publish carries no
+/// opt-in anybody could have made.
+///
+/// A READ throughout: the status is settled from the clock by a pure function of the stored
+/// record, so publishing it writes nothing and a later reader of that store sees exactly what
+/// it would have seen.
 ///
 /// That is the same fact [`region_is_enabled_for_account`] gates a request on, so
 /// `DescribeRegions` cannot report a Region as available that a request signed for it would
 /// be refused in: a disabled Region answers nothing through its own endpoint, so calling in
 /// one is not evidence of an opt-in.
-pub fn region_opt_in_status(region: &str) -> &'static str {
+pub fn region_opt_in_status<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    at: SystemTime,
+) -> &'static str {
+    use ::service_com_amazonaws_account_account as account;
+    use account::state::{RegionKind, RegionOptState};
+
     if partition_prefix_of(region).is_some() || REGIONS_ENABLED_BY_DEFAULT.contains(&region) {
-        OPT_IN_NOT_REQUIRED
-    } else {
-        OPT_IN_STATUS_NOT_OPTED_IN
+        return OPT_IN_NOT_REQUIRED;
+    }
+    let kind = match account::state::region_kind(region) {
+        Some(RegionKind::EnabledByDefault) => return OPT_IN_NOT_REQUIRED,
+        Some(kind) => kind,
+        None => return OPT_IN_STATUS_NOT_OPTED_IN,
+    };
+    // LOCKING: this takes the ACCOUNT store's lock, and nothing of this service's own, so it
+    // is asked before a handler takes ours. The work under that lock is one lookup.
+    let settled = account::state::service_state(engine).and_then(|store| {
+        let store = store.lock();
+        store
+            .account(::engine::emulator_account_id())
+            .map(|record| record.region_opt_state(region, kind, at))
+    });
+    match settled {
+        Some(RegionOptState::EnabledByDefault) => OPT_IN_NOT_REQUIRED,
+        Some(RegionOptState::Enabled) => OPT_IN_STATUS_OPTED_IN,
+        // Nothing has opted the Region in — including the case where the status cannot be
+        // read at all (no record for this account, or an engine that is not the shared
+        // in-memory one), which is the status the catalog itself gives such a Region.
+        _ => OPT_IN_STATUS_NOT_OPTED_IN,
     }
 }
 
-/// Whether a request signed for `region` reaches this account's EC2 at all.
+/// Whether a request signed for `region` reaches this account's EC2 at all, as of `at`.
 ///
 /// A Region an account has not enabled serves it nothing: its regional endpoint refuses
 /// every request with `AuthFailure` rather than answering an empty result, which is what
 /// lets a client tell "this Region is not available to me" from "this Region is empty". So
 /// a Region of the catalog whose [`region_opt_in_status`] is `not-opted-in` is closed to
-/// this account.
+/// this account — and a Region the account opted in through the API that owns opt-ins is
+/// open from the moment that opt-in settles, because that is the store the status above is
+/// read from.
 ///
 /// Opt-in is a fact of a REGION, and only a Region the catalog holds ([`is_catalog_region`])
 /// has one: a well-formed code naming no Region at all carries no opt-in status to refuse
 /// on, so it is not closed here — the credential scope is caller-controlled text, and this
 /// gate answers what AWS publishes about Regions rather than reading authorization out of
 /// that text.
-pub fn region_is_enabled_for_account(region: &str) -> bool {
-    !is_catalog_region(region) || region_opt_in_status(region) != OPT_IN_STATUS_NOT_OPTED_IN
+pub fn region_is_enabled_for_account<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    region: &str,
+    at: SystemTime,
+) -> bool {
+    !is_catalog_region(region)
+        || region_opt_in_status(engine, region, at) != OPT_IN_STATUS_NOT_OPTED_IN
 }
 
 /// The sentence EC2 answers `AuthFailure` with for a request signed for a Region the
@@ -438,14 +488,20 @@ impl RegionRecord {
 /// The Regions a request signed for `signed_region` can see, in Region-code order:
 /// every Region of that Region's partition ([`regions_in_partition_of`]), each with its
 /// endpoint — announced in `announced_zone`, the zone this emulator answers in
-/// ([`announced_region_endpoint`]) — and its opt-in status.
+/// ([`announced_region_endpoint`]) — and its opt-in status as of `at`, read through
+/// [`region_opt_in_status`] from the store that OWNS this account's opt-ins.
 ///
 /// A well-formed `signed_region` the catalog does not hold is reported beside them, so a
 /// caller is never told the Region it is calling in does not exist — the same allowance
 /// `GetSpotPlacementScores` makes for the Region a call was signed for. A credential
 /// scope is caller-controlled text, so one that is not shaped like a Region code
 /// ([`region_name_is_well_formed`]) adds nothing.
-pub fn regions_for_request(signed_region: &str, announced_zone: &str) -> Vec<RegionRecord> {
+pub fn regions_for_request<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    signed_region: &str,
+    announced_zone: &str,
+    at: SystemTime,
+) -> Vec<RegionRecord> {
     let mut names: Vec<&str> = regions_in_partition_of(signed_region);
     if region_name_is_well_formed(signed_region) && !names.contains(&signed_region) {
         names.push(signed_region);
@@ -457,7 +513,7 @@ pub fn regions_for_request(signed_region: &str, announced_zone: &str) -> Vec<Reg
             region_name: name.to_string(),
             endpoint: announced_region_endpoint(name, announced_zone),
             published_endpoint: region_endpoint(name),
-            opt_in_status: region_opt_in_status(name),
+            opt_in_status: region_opt_in_status(engine, name, at),
         })
         .collect()
 }

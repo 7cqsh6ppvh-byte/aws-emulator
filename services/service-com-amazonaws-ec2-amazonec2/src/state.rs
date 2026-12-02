@@ -48,9 +48,11 @@
 //! catalog cannot drift from the one `DescribeInstanceTypeOfferings` offers.
 //!
 //! The REGIONS themselves are facts of the account's partition in the same way — no EC2
-//! operation creates a Region, and opting one in or out is the Account API's job — so
-//! [`regions_for_request`] derives them from the Region catalog and the Region the request
-//! was signed for, and `DescribeRegions` writes nothing either.
+//! operation creates a Region — so [`regions_for_request`] derives them from the Region
+//! catalog and the Region the request was signed for, and `DescribeRegions` writes nothing
+//! either. Opting a Region in or out is the Account API's job, and that API's store is where
+//! each Region's opt-in status is read from ([`region_opt_in_status`]), so this service
+//! publishes the opt-in that API recorded rather than a second copy of it.
 //!
 //! ## Resources callers create are stored
 //!

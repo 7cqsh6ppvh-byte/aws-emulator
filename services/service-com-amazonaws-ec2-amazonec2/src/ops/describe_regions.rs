@@ -7,8 +7,9 @@
 //! A Region is a fact of that partition, not a resource a caller creates — no EC2
 //! operation creates a Region, and opting one in or out is the Account API's
 //! `EnableRegion`/`DisableRegion` — so the Regions come from
-//! [`crate::state::regions_for_request`] and this handler writes NOTHING: the describe is
-//! a pure read, and two calls signed for the same Region answer the same Regions.
+//! [`crate::state::regions_for_request`], which reads each Region's opt-in status from the
+//! store that API owns, and this handler writes NOTHING: the describe is a pure read, and
+//! two calls signed for the same Region answer the same Regions.
 //!
 //! What the request chooses is which of those Regions are reported:
 //!
@@ -176,11 +177,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             REGION_FILTERS,
         };
 
-        // This operation reports the Regions of a partition and persists nothing, so it
-        // never reaches the engine on `self` — the same as `DescribeAvailabilityZones`
-        // beside it.
-        let _ = &self.engine;
-
         // "Checks whether you have the required permissions for the action, without
         // actually making the request... If you have the required permissions, the
         // error response is DryRunOperation." Every caller of this emulator holds
@@ -199,7 +195,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // requests with, so an address it cannot reach would send that client out of the
         // emulated environment ([`crate::state::announced_region_endpoint`]).
         let announced_zone = crate::state::announced_endpoint_zone(ctx);
-        let regions = crate::state::regions_for_request(&signed_region, &announced_zone);
+        // Each Region's opt-in status is this ACCOUNT's, held by the service that owns the
+        // opt-in, and a transient opt status settles from the clock there — so the describe
+        // is answered as of now, through the shared engine both services are mounted on.
+        let regions = crate::state::regions_for_request(
+            &*self.engine,
+            &signed_region,
+            &announced_zone,
+            ::std::time::SystemTime::now(),
+        );
 
         // `RegionNames` holds "the names of the Regions", and the model bounds its length
         // nowhere, so the one caller-sized list this request carries is bounded before any

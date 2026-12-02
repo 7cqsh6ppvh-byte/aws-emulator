@@ -102,6 +102,11 @@ form_urlencoded = "1"
 # carrying a fractional part where Rust's own rendering drops it, and the ONE
 # evaluation of IAM policy documents the authorization gate decides a request with.
 service-common = { path = "../common" }
+# Which Regions this account can use is the Account API's own resource: `EnableRegion` and
+# `DisableRegion` write the opt-in and `GetRegionOptStatus` reports it, so the opt-in status
+# this service PUBLISHES (`DescribeRegions`) and gates its regional endpoint on is read from
+# that service's own state accessor rather than from a second copy of the opt-in here.
+service-com-amazonaws-account-account = { workspace = true }
 # The EBS DIRECT APIs and EC2 describe ONE snapshot resource: a snapshot `ebs:StartSnapshot`
 # minted is read back through `ec2:DescribeSnapshots`, so this service reads THAT service's
 # own state accessor rather than keeping a second copy of its snapshots.
