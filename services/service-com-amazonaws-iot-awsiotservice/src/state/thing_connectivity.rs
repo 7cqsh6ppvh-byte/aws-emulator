@@ -83,15 +83,16 @@ pub fn socket_information_enabled(configuration: &ThingIndexingConfiguration) ->
 /// `UpdateIndexingConfiguration` enforces one — and `IndexNotReadyException` stays for an
 /// index that carries the section but not yet its contents.
 ///
-/// The text is the fixed text AWS words this error class with — connectivity indexing is not
-/// enabled on the index, and what the caller is to do about it is update the indexing
-/// configuration — and nothing is added to it beyond that. The one variable part is the index
-/// the read is served from, taken from this service's own state, never a value from any one
-/// call.
+/// The text is the WHOLE fixed text AWS words this error class with — connectivity indexing is
+/// not enabled on the index, and what the caller is to do about it is update the indexing
+/// configuration AND wait for the index to become active, the second half being what tells an
+/// operator that turning the mode on is not enough while the rebuild it starts is unfinished —
+/// and nothing is added to it beyond that. The one variable part is the index the read is
+/// served from, taken from this service's own state, never a value from any one call.
 pub fn connectivity_indexing_disabled_message(index_name: &str) -> String {
     format!(
         "connectivity indexing has not been enabled on {index_name} index. Please update your \
-         indexing configuration."
+         indexing configuration and wait for the index to become active."
     )
 }
 
@@ -295,6 +296,28 @@ mod tests {
                 expected,
                 "case {case:?}: expected socket information enabled == {expected}, got {}",
                 socket_information_enabled(&configuration)
+            );
+        }
+    }
+
+    /// The refusal states the WHOLE instruction of its error class — update the configuration
+    /// and wait for the index to become active — with the index as its one variable part.
+    #[test]
+    fn the_connectivity_refusal_states_the_whole_instruction() {
+        // The index a connectivity read is served from is this service's own
+        // ([`crate::state::THING_INDEX_NAME`]); the rows vary it to show the name is the one
+        // substituted part of a template that is otherwise fixed.
+        for index_name in [crate::state::THING_INDEX_NAME, "AWS_ThingGroups", "idx-1"] {
+            let message = connectivity_indexing_disabled_message(index_name);
+            assert_eq!(
+                message,
+                format!(
+                    "connectivity indexing has not been enabled on {index_name} index. Please \
+                     update your indexing configuration and wait for the index to become \
+                     active."
+                ),
+                "case {index_name:?}: expected the error class's whole fixed text with the \
+                 index substituted, got {message:?}"
             );
         }
     }

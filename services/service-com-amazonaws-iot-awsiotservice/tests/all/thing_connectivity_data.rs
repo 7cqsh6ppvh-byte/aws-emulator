@@ -711,16 +711,16 @@ async fn connectivity_data_needs_an_index_that_carries_it() {
         );
         let message = reply.error_message();
         // The documented fixed text of this error class, with the index the read is served
-        // from as its one variable part: asserted as the sentence it opens with, so the
-        // check is on the refusal AWS words rather than on the whole literal the handler
-        // happens to carry.
-        assert!(
-            message.starts_with(&format!(
-                "connectivity indexing has not been enabled on {THING_INDEX_NAME} index. \
-                 Please update your indexing configuration"
-            )),
-            "case {case:?}: expected the refusal to state the connectivity-indexing \
-             precondition and name the index, got {message:?}"
+        // from as its one variable part: asserted WHOLE, so a sentence that stops short of
+        // the instruction AWS gives — update the configuration and wait for the index to
+        // become active — is a failure rather than a prefix match.
+        let expected = format!(
+            "connectivity indexing has not been enabled on {THING_INDEX_NAME} index. Please \
+             update your indexing configuration and wait for the index to become active."
+        );
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
 
