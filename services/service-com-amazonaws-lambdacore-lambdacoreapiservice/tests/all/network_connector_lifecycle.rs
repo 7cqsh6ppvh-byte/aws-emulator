@@ -11,9 +11,15 @@
 //!
 //! The harness below (router, request helpers, the poll loops) is `pub(crate)` so the
 //! sibling suites drive the emulator the same way rather than keeping a second copy of it.
+//!
+//! No case here is decided by how fast the host runs: a transition this control plane starts
+//! is owed by the CLOCK at the instant the record carries, so a case that has to report a
+//! connector on a named side of one moves that instant
+//! (`lifecycle_convergence::reschedule`), and every wait for a transition is the poll loop
+//! below looking for the CONDITION rather than for a span of the wall clock.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -22,6 +28,12 @@ use service_com_amazonaws_lambdacore_lambdacoreapiservice::state::{
 };
 use service_com_amazonaws_lambdacore_lambdacoreapiservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
+
+/// The one arrangement a case of this suite family makes, kept in the `lifecycle_convergence`
+/// suite so every suite moves a due instant the same way: a transition this control plane
+/// starts is owed by the CLOCK at the instant the record carries, so a case that has to be on
+/// a named side of one moves that instant instead of racing the span between two calls.
+use crate::lifecycle_convergence::{reschedule, ALREADY_DUE, NOT_YET_DUE};
 
 /// The URI prefix every operation of this service is bound under.
 pub(crate) const PREFIX: &str = "/2026-04-04/network-connectors";
@@ -568,13 +580,24 @@ async fn a_created_connector_is_reported_from_what_was_stored() {
     }
 }
 
-/// The create's own answer carries the transient `PENDING` the model documents for it, the
-/// read taken straight after it still reports that provisioning, the documented poll
-/// converges on `ACTIVE`, and every operation that reports the connector then reports the
+/// The create's own answer carries the transient `PENDING` the model documents for it, a read
+/// taken while the clock still owes that provisioning reports the same thing, the documented
+/// poll converges on `ACTIVE`, and every operation that reports the connector then reports the
 /// same `ACTIVE` — the read, the listing and the version listing alike.
+///
+/// WHICH SIDE of the provisioning each half of the case is on is decided by the due instant the
+/// record carries ([`reschedule`]), the way every other case in this suite family decides it:
+/// the transition is owed by the clock at that instant, so holding it open and then letting it
+/// fall due is an arrangement of the record and not a span of the wall clock to get a call in
+/// before. That the emulator's OWN window is still open to the call a client takes straight
+/// after the create is the `provisioning_window_is_open_to_the_next_call` suite's rule, and is
+/// about the length of that window rather than about what a record the clock still owes
+/// reports.
 #[tokio::test]
 async fn a_new_connector_answers_pending_and_converges_on_active() {
-    let router = emulator();
+    const CASE: &str = "a new connector reported through every operation";
+
+    let (router, engine) = emulator_with_engine();
     let created = create(&router, minimal_create("provisioning")).await;
     assert_eq!(
         at(&created.body, "/State"),
@@ -583,15 +606,20 @@ async fn a_new_connector_answers_pending_and_converges_on_active() {
         at(&created.body, "/State")
     );
 
+    // The provisioning the create started is still owed, whatever the host was doing between
+    // the two calls.
+    reschedule(&engine, "provisioning", CASE, SystemTime::now() + NOT_YET_DUE);
     let immediately = get(&router, "provisioning").await;
     assert_eq!(
         at(&immediately.body, "/State"),
         json!("PENDING"),
-        "the read taken straight after the create still reports the provisioning the clock \
-         owes, got {:?}",
+        "a read taken while the clock still owes the provisioning reports it, got {:?}",
         at(&immediately.body, "/State")
     );
 
+    // And now it has fallen due, with no call of any kind bringing it forward: the documented
+    // poll is what finds it, looking for the CONDITION and never for a span.
+    reschedule(&engine, "provisioning", CASE, SystemTime::now() - ALREADY_DUE);
     let settled = provisioned(&router, "provisioning").await;
     assert_eq!(
         at(&settled.body, "/State"),

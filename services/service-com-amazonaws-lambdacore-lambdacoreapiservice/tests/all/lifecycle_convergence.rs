@@ -36,8 +36,11 @@
 //!
 //! The cases below put a transition on either side of its due instant by moving the
 //! instant the record itself carries, so each assertion is decided by the rule
-//! rather than by how fast the host runs; the end-to-end cases arrange nothing at all and
-//! poll for the condition, never for a span. The request helpers are the lifecycle suite's,
+//! rather than by how fast the host runs. An assertion that a transition has NOT been
+//! reached is one of those: whether the record still owes it is what the due instant says,
+//! never how long the host took between two calls. Convergence is always looked for as a
+//! CONDITION and never as a span, and the fully unarranged client loop is
+//! [`a_client_that_polls_get_reaches_active`]. The request helpers are the lifecycle suite's,
 //! so this suite drives the emulator over HTTP exactly as a client does.
 
 use std::sync::Arc;
@@ -216,8 +219,9 @@ async fn poll_get(
 }
 
 /// Look again through `report` until it reports `ACTIVE` — the convergence
-/// `CreateNetworkConnector` documents, over the emulator's own clock and with nothing
-/// arranged. Panics naming `case` when the deadline passes.
+/// `CreateNetworkConnector` documents. The loop looks for the CONDITION, so it holds whether
+/// the provisioning has already fallen due at the instant of the first look or falls due while
+/// it looks. Panics naming `case` when the deadline passes.
 async fn poll_report_until_active(
     router: &MultiServiceRouter,
     report: Report,
@@ -805,11 +809,19 @@ async fn the_calls_a_provisioning_connector_refuses_are_served_once_it_falls_due
     }
 }
 
-/// CONVERGENCE as the documented client experiences it, with NOTHING arranged: the create's
-/// own answer carries the transient, the call a client takes straight after it STILL finds the
+/// CONVERGENCE as the documented client experiences it: the create's own answer carries the
+/// transient, a report taken while the clock still owes the provisioning STILL finds the
 /// connector provisioning — which is what makes `PENDING` a state `GetNetworkConnector`
 /// reports and the refusals stated over that window reachable — and the documented poll
-/// converges on `ACTIVE` inside a client's own look, after which the connector stays there.
+/// converges on `ACTIVE` once it has fallen due, after which the connector stays there.
+///
+/// Each half of a row is put on its side of the provisioning by moving the due instant the
+/// record carries ([`reschedule`]), as every other case here does: the transition is owed by
+/// the clock AT THAT INSTANT, so which value a report carries follows from the record and not
+/// from how fast the host got the next call in. The convergence itself is still looked for as
+/// a CONDITION and never as a span, and the fully unarranged client loop —  create, then poll
+/// `GetNetworkConnector` over the emulator's own clock — is
+/// [`a_client_that_polls_get_reaches_active`].
 ///
 /// The rows span the configuration and `Name` the connector was created from
 /// ([`converging_rows`]), each paired with a different operation to report it through.
@@ -821,16 +833,18 @@ async fn a_client_that_polls_after_the_create_converges_on_active() {
     for (index, (row, name, configuration)) in converging_rows().into_iter().enumerate() {
         let report = EVERY_REPORT[index % EVERY_REPORT.len()];
         let case = format!("{row}, reported through {report:?}");
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let connector = start_provisioning(&router, &case, name, configuration).await;
 
+        reschedule(&engine, &connector.name, &case, SystemTime::now() + NOT_YET_DUE);
         let first = reported_state(&router, report, &connector).await;
         assert_eq!(
             first, "PENDING",
-            "case {case:?}: the call taken straight after the create must still report the \
-             provisioning the clock owes, got {first:?}"
+            "case {case:?}: a report taken while the clock still owes the provisioning must \
+             carry it, got {first:?}"
         );
 
+        reschedule(&engine, &connector.name, &case, SystemTime::now() - ALREADY_DUE);
         poll_report_until_active(&router, report, &connector, &case).await;
         let again = reported_state(&router, report, &connector).await;
         assert_eq!(
