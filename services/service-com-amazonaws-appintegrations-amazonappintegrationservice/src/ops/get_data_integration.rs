@@ -5,15 +5,15 @@
 //! Reports one stored data integration exactly as it is persisted. A pure read: it
 //! never writes, so what a later caller sees is unchanged by it.
 //!
-//! ## Every member this read reports is one the model declares
+//! ## The success carries one member the shipped model does not declare
 //!
 //! The shipped model declares `GetDataIntegrationResponse` without a member for the
 //! KIND of integration (`smithy_query(query="operation",
-//! operation="GetDataIntegration")`), and a schema-driven serializer can only emit a
-//! member the model declares — so this read reports the members below and nothing
-//! else, whatever else the record holds (the classification
-//! [`crate::state::INTEGRATION_TYPE_IMPORT`] the create persists is not reported by
-//! any operation of this model).
+//! operation="GetDataIntegration")`), yet the API reports `IntegrationType` on this
+//! read beside the modelled members — so the shape this operation serializes is
+//! [`super::types::GetDataIntegrationAnswer`], the model's own projection plus that
+//! member (see that type for why), and its value is the classification the record
+//! carries, never a constant written here.
 //!
 //! `Tags` is reported for every integration, as the empty map when it carries none (see
 //! [`crate::state::modeled_tags`]), so a client can tell "no tags" from "not reported".
@@ -161,12 +161,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GetDataIntegration<Eng>
 {
     type Input = GetDataIntegrationInput;
-    type Output = GetDataIntegrationOutput;
+    type Output = GetDataIntegrationAnswer;
     type Error = GetDataIntegrationError;
 
     const NAME: &'static str = "GetDataIntegration";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_DATA_INTEGRATION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::GET_DATA_INTEGRATION_OUTPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        super::types::GET_DATA_INTEGRATION_ANSWER_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -193,17 +194,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
             })?;
 
-        Ok(GetDataIntegrationOutput {
-            arn: Some(record.arn.clone()),
-            id: Some(record.id.clone()),
-            name: Some(record.name.clone()),
-            description: record.description.clone(),
-            kms_key: Some(record.kms_key.clone()),
-            source_uri: record.source_uri.clone(),
-            schedule_configuration: record.schedule_configuration.clone(),
-            tags: Some(record.modeled_tags()),
-            file_configuration: record.file_configuration.clone(),
-            object_configuration: record.object_configuration.clone(),
+        Ok(GetDataIntegrationAnswer {
+            data_integration: GetDataIntegrationOutput {
+                arn: Some(record.arn.clone()),
+                id: Some(record.id.clone()),
+                name: Some(record.name.clone()),
+                description: record.description.clone(),
+                kms_key: Some(record.kms_key.clone()),
+                source_uri: record.source_uri.clone(),
+                schedule_configuration: record.schedule_configuration.clone(),
+                tags: Some(record.modeled_tags()),
+                file_configuration: record.file_configuration.clone(),
+                object_configuration: record.object_configuration.clone(),
+            },
+            // The kind this integration was classified as when it was created, as the
+            // record stores it.
+            integration_type: record.integration_type.clone(),
         })
     }
 }

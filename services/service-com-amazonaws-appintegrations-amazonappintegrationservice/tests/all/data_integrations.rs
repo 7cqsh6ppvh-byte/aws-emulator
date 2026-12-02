@@ -14,6 +14,7 @@
 //! size), and the case the issue recorded is only one row.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_appintegrations_amazonappintegrationservice::state::INTEGRATION_TYPE_IMPORT;
 
 use super::harness::{encode_label, Emulator, Reply, REGION};
 
@@ -223,6 +224,15 @@ async fn a_created_data_integration_is_reported_by_get_and_list_exactly_as_store
             created.status, created.body
         );
         assert_reports_request(&format!("{label} (create)"), &created, &case, &kms_key);
+        // The CREATE reports only what `CreateDataIntegrationResponse` declares
+        // (`smithy_query(query="operation", operation="CreateDataIntegration")`): the
+        // integration kind travels on the read, which is where the API answers it.
+        assert_eq!(
+            created.field("IntegrationType"),
+            None,
+            "case {label:?}: expected the create to report no IntegrationType, got {:?}",
+            created.field("IntegrationType")
+        );
 
         let id = created.string("Id").expect("the create reported an Id");
         let arn = created.string("Arn").expect("the create reported an ARN");
@@ -237,16 +247,15 @@ async fn a_created_data_integration_is_reported_by_get_and_list_exactly_as_store
                 fetched.status, fetched.body
             );
             assert_reports_request(&format!("{label} (get {form})"), &fetched, &case, &kms_key);
-            // A read reports the members the model declares and no others: the kind of
-            // integration this service assigns is persisted, but
-            // `GetDataIntegrationResponse` declares no member for it
-            // (`smithy_query(query="operation", operation="GetDataIntegration")`), so a
-            // schema-driven response carries none.
+            // The read reports the kind of integration this service classified the
+            // resource as. `GetDataIntegrationResponse` declares no member for it
+            // (`smithy_query(query="operation", operation="GetDataIntegration")`), but
+            // the API answers one beside the modelled members, and its value is the one
+            // the record carries — here the kind `CreateDataIntegration` assigns.
             assert_eq!(
-                fetched.field("IntegrationType"),
-                None,
-                "case {label:?} {form}: GetDataIntegrationResponse models no \
-                 IntegrationType, got {:?}",
+                fetched.string("IntegrationType").as_deref(),
+                Some(INTEGRATION_TYPE_IMPORT),
+                "case {label:?} {form}: expected the stored IntegrationType, got {:?}",
                 fetched.field("IntegrationType")
             );
             assert_eq!(
@@ -1158,6 +1167,152 @@ async fn an_s3_source_uri_names_the_bucket_and_nothing_beneath_it() {
             *accepted,
             "case {label:?}: expected ListDataIntegrations to report {name:?} == {accepted}, \
              got {names:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn get_data_integration_reports_the_kind_the_record_stores() {
+    // `GetDataIntegration` answers the integration kind the identified record carries.
+    // The model declares no member for it, so the only thing that decides the value on
+    // the wire is the stored one — and a read that reported a constant instead would
+    // pass against exactly one of the rows below.
+    //
+    // Rows differ along the stored value: the kind `CreateDataIntegration` assigns, and
+    // kinds that differ from it in word, in case and in length. Each is written into the
+    // store the router serves from, because no request member carries the kind.
+    let emulator = Emulator::new();
+    let kms_key = emulator.create_kms_key(REGION).await;
+
+    let rows: Vec<(&str, &str)> = vec![
+        ("the kind the create assigns", INTEGRATION_TYPE_IMPORT),
+        ("another kind entirely", "EXPORT"),
+        ("a kind spelled in lower case", "import"),
+        ("a longer, compound kind", "BIDIRECTIONAL_SYNC"),
+    ];
+
+    for (index, (label, stored_kind)) in rows.iter().enumerate() {
+        let name = format!("kind-case-{index}");
+        let created = create(&emulator, json!({ "Name": name, "KmsKey": kms_key })).await;
+        assert_eq!(
+            created.status, 200,
+            "case {label:?}: expected HTTP 200 from CreateDataIntegration, got {} / {}",
+            created.status, created.body
+        );
+        let id = created.string("Id").expect("the create reported an Id");
+        let arn = created.string("Arn").expect("the create reported an ARN");
+
+        // The create classifies every integration it mints the same way, so a row that
+        // means a different kind puts that kind on the stored record and then reads
+        // every assertion off the wire.
+        {
+            let state = emulator.appintegrations_state();
+            let mut guard = state.lock();
+            let record = guard
+                .data_integrations
+                .get_mut(&id)
+                .unwrap_or_else(|| panic!("case {label:?}: expected {id} to be stored"));
+            assert_eq!(
+                record.integration_type, INTEGRATION_TYPE_IMPORT,
+                "case {label:?}: expected the create to classify the integration as \
+                 {INTEGRATION_TYPE_IMPORT}, got {:?}",
+                record.integration_type
+            );
+            record.integration_type = (*stored_kind).to_string();
+        }
+
+        // Both identifier forms address the same record, so both report the same kind.
+        for (form, identifier) in [("by id", id.clone()), ("by arn", arn.clone())] {
+            let fetched = get(&emulator, &identifier).await;
+            assert_eq!(
+                fetched.status, 200,
+                "case {label:?} {form}: expected HTTP 200 from GetDataIntegration, got {} / {}",
+                fetched.status, fetched.body
+            );
+            assert_eq!(
+                fetched.string("IntegrationType").as_deref(),
+                Some(*stored_kind),
+                "case {label:?} {form}: expected the stored IntegrationType, got {:?}",
+                fetched.field("IntegrationType")
+            );
+            // The member travels beside the modelled ones, which the same read still
+            // reports.
+            assert_eq!(
+                fetched.string("Id").as_deref(),
+                Some(id.as_str()),
+                "case {label:?} {form}: expected the Id the create minted, got {:?}",
+                fetched.field("Id")
+            );
+            assert_eq!(
+                fetched.string("Name").as_deref(),
+                Some(name.as_str()),
+                "case {label:?} {form}: expected the stored Name, got {:?}",
+                fetched.field("Name")
+            );
+        }
+
+        // The kind is a member of the READ: `DataIntegrationSummary` declares Arn, Name
+        // and SourceURI and nothing else (`smithy_query(query="shape",
+        // shape="DataIntegrationSummary")`), so a listing carries no kind at all.
+        let listed = list(&emulator, "").await;
+        let summary = listed
+            .field("DataIntegrations")
+            .and_then(Value::as_array)
+            .and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| entry.get("Arn") == Some(&json!(arn)))
+                    .cloned()
+            })
+            .unwrap_or_else(|| panic!("case {label:?}: expected {arn} in {}", listed.body));
+        assert_eq!(
+            summary.get("IntegrationType"),
+            None,
+            "case {label:?}: expected the summary to carry no IntegrationType, got {summary}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_get_that_finds_no_integration_reports_no_kind() {
+    // The kind rides on a SUCCESS: a `GetDataIntegration` for an identifier that names
+    // no stored record is still the modelled 404, with no response member in sight.
+    let emulator = Emulator::new();
+
+    // Rows differ in identifier form: a well-formed id, an ARN of this service, and a
+    // bare name — none of them stored.
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "an unstored id",
+            "00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        (
+            "an unstored ARN",
+            format!(
+                "arn:aws:app-integrations:{REGION}:{ACCOUNT}:data-integration/\
+                 00000000-0000-4000-8000-000000000001"
+            ),
+        ),
+        ("an unstored name", "never.created".to_string()),
+    ];
+
+    for (label, identifier) in rows {
+        let fetched = get(&emulator, &identifier).await;
+        assert_eq!(
+            fetched.status, 404,
+            "case {label:?}: expected HTTP 404, got {} / {}",
+            fetched.status, fetched.body
+        );
+        assert_eq!(
+            fetched.error_type, "ResourceNotFoundException",
+            "case {label:?}: expected ResourceNotFoundException, got {:?} / {}",
+            fetched.error_type, fetched.body
+        );
+        assert_eq!(
+            fetched.field("IntegrationType"),
+            None,
+            "case {label:?}: expected a refusal to carry no IntegrationType, got {:?}",
+            fetched.field("IntegrationType")
         );
     }
 }

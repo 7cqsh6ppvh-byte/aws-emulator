@@ -494,9 +494,10 @@ pub struct DataIntegrationRecord {
     /// How this service classifies the integration — a value it assigns, not one the
     /// create carries (see [`INTEGRATION_TYPE_IMPORT`]). No `Create`/`Get`/`List`
     /// output of the shipped model declares a member for it
-    /// (`smithy_query(query="operation", operation="GetDataIntegration")`), so no
-    /// operation reports it today; it is persisted because the classification belongs
-    /// to the record rather than to one operation's response.
+    /// (`smithy_query(query="operation", operation="GetDataIntegration")`), yet the API
+    /// reports it on the READ: `GetDataIntegration` answers it from this field (see
+    /// [`crate::ops::types::GetDataIntegrationAnswer`]), so what the read reports is
+    /// whatever the record stores.
     pub integration_type: String,
     pub source_uri: Option<String>,
     pub schedule_configuration: Option<ScheduleConfiguration>,

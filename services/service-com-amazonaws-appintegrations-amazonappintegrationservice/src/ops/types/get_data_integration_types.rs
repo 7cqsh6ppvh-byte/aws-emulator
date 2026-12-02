@@ -32,3 +32,92 @@ pub struct GetDataIntegrationOutput {
     pub object_configuration: Option<std::collections::HashMap<String, std::collections::HashMap<String, Vec<String>>>>,
 }
 
+/// `IntegrationType` — how the service classifies the integration — as a member of
+/// `GetDataIntegration`'s success.
+///
+/// This on-disk model declares NO such member on `GetDataIntegrationResponse`
+/// (`smithy_query(query="operation", operation="GetDataIntegration")`), yet the API
+/// answers one on this read, so the member schema is written here rather than derived
+/// from the model. Its shape id sits in a namespace of its OWN, so it can neither claim
+/// to be modelled nor collide with a member the model may declare later, and its type is
+/// the one every other classification this model reports carries (a string, as
+/// `ApplicationType` is: `smithy_query(query="shape", shape="ApplicationType")`). Its
+/// index is the next one after the model's members, which keep the indices and the order
+/// the model gives them.
+const M_INTEGRATION_TYPE: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.appintegrations.recorded#GetDataIntegrationResponse$IntegrationType",
+        "com.amazonaws.appintegrations.recorded",
+        "IntegrationType",
+    ),
+    ::aws_smithy_schema::ShapeType::String,
+    "IntegrationType",
+    10,
+);
+
+/// The whole success `GetDataIntegration` answers with: every member the model declares
+/// on `GetDataIntegrationResponse`, plus the `IntegrationType` the API reports beside
+/// them.
+///
+/// Written as a pair rather than as one flat structure because
+/// `#[smithy_macros::smithy(shape = ...)]` admits exactly the model's member list — a
+/// Rust field with no member behind it is a compile error — so the modelled projection
+/// keeps its derive (and with it the model's own member schemas, byte for byte) and the
+/// unmodelled member is appended by the serializer below.
+#[derive(Debug, Clone, Default)]
+pub struct GetDataIntegrationAnswer {
+    /// The modelled projection of the data integration.
+    pub data_integration: GetDataIntegrationOutput,
+    /// How the service classifies the integration, as the record stores it.
+    pub integration_type: String,
+}
+
+impl GetDataIntegrationAnswer {
+    /// This answer's output schema: the model's own members, with their own schemas, in
+    /// the model's order, and the recorded member last.
+    ///
+    /// The shape id is `GetDataIntegrationResponse`'s, because this IS that operation's
+    /// output shape as the API answers it.
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.appintegrations#GetDataIntegrationResponse",
+            "com.amazonaws.appintegrations",
+            "GetDataIntegrationResponse",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        &[
+            &GetDataIntegrationOutput::M_ARN,
+            &GetDataIntegrationOutput::M_ID,
+            &GetDataIntegrationOutput::M_NAME,
+            &GetDataIntegrationOutput::M_DESCRIPTION,
+            &GetDataIntegrationOutput::M_KMS_KEY,
+            &GetDataIntegrationOutput::M_SOURCE_URI,
+            &GetDataIntegrationOutput::M_SCHEDULE_CONFIGURATION,
+            &GetDataIntegrationOutput::M_TAGS,
+            &GetDataIntegrationOutput::M_FILE_CONFIGURATION,
+            &GetDataIntegrationOutput::M_OBJECT_CONFIGURATION,
+            &M_INTEGRATION_TYPE,
+        ],
+    );
+}
+
+/// [`GetDataIntegrationAnswer::SCHEMA`] as the operation's output schema.
+pub static GET_DATA_INTEGRATION_ANSWER_SCHEMA: &::aws_smithy_schema::Schema =
+    &GetDataIntegrationAnswer::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GetDataIntegrationAnswer {
+    /// The modelled members exactly as the derive writes them, then the recorded one.
+    ///
+    /// Each member's wire name is taken from the member schema handed to the serializer,
+    /// which is why delegating writes the model's own names and this writes
+    /// `IntegrationType`.
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        self.data_integration.serialize_members(serializer)?;
+        serializer.write_string(&M_INTEGRATION_TYPE, &self.integration_type)?;
+        Ok(())
+    }
+}
+

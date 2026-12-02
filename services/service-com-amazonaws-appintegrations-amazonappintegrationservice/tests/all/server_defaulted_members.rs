@@ -8,8 +8,9 @@
 //! `IframeConfig` reads back as the empty structure, and `ApplicationType` reads back as
 //! the type the service assigned the application. A member the service assigns no
 //! default to (`Description`, `InitializationTimeout`, `ApplicationConfig`,
-//! `AuthConfig`) stays absent until a caller sets it, and a member the model does not
-//! declare on a response is never reported at all.
+//! `AuthConfig`) stays absent until a caller sets it, and a read reports a member the
+//! model does not declare only where the API itself answers one (`IntegrationType` on
+//! `GetDataIntegration`).
 //!
 //! Every assertion goes over the wire through the same [`MultiServiceRouter`] the
 //! production emulator mounts (see `harness.rs`), so a member that is not computed from
@@ -19,6 +20,7 @@
 //! the single recorded create behind the issue is only one row.
 
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_appintegrations_amazonappintegrationservice::state::INTEGRATION_TYPE_IMPORT;
 
 use super::harness::{encode_label, Emulator, Reply, REGION};
 
@@ -427,7 +429,7 @@ fn data_integration_cases() -> Vec<(&'static str, Value)> {
 }
 
 #[tokio::test]
-async fn get_data_integration_reports_an_empty_tag_map_and_only_modelled_members() {
+async fn get_data_integration_reports_an_empty_tag_map_and_the_stored_kind() {
     let emulator = Emulator::new();
     let kms_key = emulator.create_kms_key(REGION).await;
 
@@ -452,15 +454,14 @@ async fn get_data_integration_reports_an_empty_tag_map_and_only_modelled_members
                 "case {label:?} {form}: expected HTTP 200, got {} with body {}",
                 fetched.status, fetched.body
             );
-            // Only the members `GetDataIntegrationResponse` declares are reported:
-            // this service assigns and persists a kind for the integration, and the
-            // model declares no member for it (`smithy_query(query="operation",
-            // operation="GetDataIntegration")`), so none travels on the wire.
+            // Every member this read reports comes from the record: the kind of
+            // integration the service classified this one as is reported beside the
+            // modelled members, with the value the record stores (the kind
+            // `CreateDataIntegration` assigns).
             assert_eq!(
-                fetched.field("IntegrationType"),
-                None,
-                "case {label:?} {form}: GetDataIntegrationResponse models no \
-                 IntegrationType, got {:?}",
+                fetched.string("IntegrationType").as_deref(),
+                Some(INTEGRATION_TYPE_IMPORT),
+                "case {label:?} {form}: expected the stored IntegrationType, got {:?}",
                 fetched.field("IntegrationType")
             );
             let expected_tags = body.get("Tags").cloned().unwrap_or_else(|| json!({}));
