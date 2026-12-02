@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListDataSources
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListDataSources`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListDataSources::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one `DataSourceSummary` per PERSISTED data source of ONE project of a domain,
+//! in the stored map's order, with `@paginated` `nextToken` pages and the
+//! `environmentIdentifier` / `connectionIdentifier` / `type` / `status` / `name` query
+//! filters applied. It is a reporting operation: the only write it makes is materialising
+//! a lifecycle step the clock already owed.
 //!
 //! ## Shape of an operation
 //!
@@ -158,6 +155,18 @@ impl<Eng> ListDataSources<Eng> {
     }
 }
 
+/// The `maxResults` range the model declares for this operation (`@range` min 1, max 50
+/// on `MaxResults`, smithy_query operation="ListDataSources"). A request naming no
+/// `maxResults` gets the top of the range.
+///
+/// A value OUTSIDE the range never reaches this handler — the generated boundary validator
+/// refuses it against the modelled `@range` first — so the clamp below is not a live
+/// defence against `maxResults=0`; it is what lets the page token be computed from
+/// `page_size - 1` without that subtraction ever underflowing.
+const MIN_MAX_RESULTS: usize = 1;
+/// The top of that same range, which is also the page size a request naming none gets.
+const MAX_MAX_RESULTS: usize = 50;
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListDataSources<Eng>
 {
@@ -175,18 +184,145 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListDataSources` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListDataSourcesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListDataSources"))
+        use crate::state::{decode_page_token, encode_page_token, now_ms, ResourceKind};
+        let _ = ctx;
+
+        // `status` targets an enum SHAPE, whose member set the request walk does not
+        // check, so the members the model declares are checked here rather than taken: a
+        // filter no data source can satisfy is bad input, and this operation models
+        // `ValidationException` for exactly that.
+        if let Some(named) = input.status.as_deref() {
+            if !DATA_SOURCE_STATUS_VALUES.contains(&named) {
+                return Err(ListDataSourcesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!(
+                            "status must be one of {}",
+                            DATA_SOURCE_STATUS_VALUES.join(", ")
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListDataSourcesErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        // The only write a reporting operation makes: materialise what the clock already
+        // owed at this instant — the data source whose creation has finished included.
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST, before this handler inspects anything else the
+        // request carries: a DataZone permission is held on a domain, so a caller holds
+        // none on an identifier this store serves no domain for, and the listing is denied
+        // before any pagination token is decoded or any resource looked up.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(ListDataSourcesErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // A token this service never issued satisfies `PaginationToken`'s modelled length,
+        // so it is refused HERE — by the handler, after authorization — and not by the
+        // validation stage.
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token).ok_or_else(|| {
+                ListDataSourcesErrorModeled::ValidationException(ValidationException {
+                    message: "nextToken is not a token this service issued".to_string(),
+                })
+            })?),
+            None => None,
+        };
+        let page_size = input
+            .max_results
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(MAX_MAX_RESULTS)
+            .clamp(MIN_MAX_RESULTS, MAX_MAX_RESULTS);
+
+        // The listing is scoped to a project OF a domain, and `projectIdentifier` is
+        // required: a domain on its way out no longer holds its contents, and a project
+        // this domain has no record of holds no data sources to report, so each miss is
+        // the not-found every operation addressing that resource answers rather than an
+        // empty page.
+        let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
+            ListDataSourcesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: ResourceKind::Domain.not_found_message(),
+            })
+        })?;
+        if !domain.projects.contains_key(&input.project_identifier) {
+            return Err(ListDataSourcesErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Project.not_found_message(),
+                },
+            )
+            .into());
+        }
+
+        // The data sources the request asks for, in the one order the store holds them: by
+        // their own identifier, which a data source is minted with in increasing order, so
+        // a page's token (which carries that identifier) resumes exactly after the data
+        // source this page ended on however the stored map has changed. Every filter the
+        // request carries narrows the result, so a data source is reported only when it
+        // satisfies all of them.
+        let matching: Vec<&crate::state::DataSource> = domain
+            .data_sources
+            .values()
+            .filter(|data_source| data_source.project_id == input.project_identifier)
+            .filter(|data_source| {
+                input
+                    .environment_identifier
+                    .as_deref()
+                    .is_none_or(|named| data_source.environment_id.as_deref() == Some(named))
+            })
+            .filter(|data_source| {
+                input
+                    .connection_identifier
+                    .as_deref()
+                    .is_none_or(|named| data_source.connection_id.as_deref() == Some(named))
+            })
+            .filter(|data_source| {
+                input
+                    .r#type
+                    .as_deref()
+                    .is_none_or(|named| data_source.type_name == named)
+            })
+            .filter(|data_source| {
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|named| data_source.status == named)
+            })
+            .filter(|data_source| {
+                input
+                    .name
+                    .as_deref()
+                    .is_none_or(|named| data_source.name == named)
+            })
+            .filter(|data_source| {
+                resume_after
+                    .as_deref()
+                    .is_none_or(|after| data_source.id.as_str() > after)
+            })
+            .collect();
+
+        let items: Vec<DataSourceSummary> = matching
+            .iter()
+            .take(page_size)
+            .map(|data_source| data_source.summary())
+            .collect();
+        // A token only when a data source is left over, and it names the one this page
+        // ended on, so the next call resumes exactly after it.
+        let next_token = matching
+            .get(page_size)
+            .and(matching.get(page_size - 1))
+            .map(|data_source| encode_page_token(&data_source.id));
+
+        Ok(ListDataSourcesOutput { items, next_token })
     }
 }

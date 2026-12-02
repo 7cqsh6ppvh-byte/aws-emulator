@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDataSource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDataSource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDataSource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records one data source of a PROJECT of a domain: the import of technical metadata the
+//! request describes, in the `CREATING` status the real service accepts one in, with its
+//! `READY` status owed to the clock. What is stored is what the request set, so the
+//! listing (`ListDataSources`) reports back exactly the data sources this operation
+//! persisted.
 //!
 //! ## Shape of an operation
 //!
@@ -210,18 +207,259 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDataSource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDataSourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDataSource"))
+        use crate::state::{
+            caller_region, data_source_configuration_output, now_ms, stored_forms, DataSource,
+            IdempotencyKey, ResourceKind, DATA_SOURCE_SETTLE_MS, DATA_SOURCE_STATUS_CREATING,
+            DOMAIN_STATUS_AVAILABLE, MAX_DATA_SOURCES_PER_DOMAIN,
+        };
+
+        // `enableSetting` targets an enum SHAPE, whose member set the request walk does
+        // not check, so the members the model declares are checked here rather than taken:
+        // a setting no data source can be in is bad input, and this operation models
+        // `ValidationException` for exactly that.
+        if let Some(named) = input.enable_setting.as_deref() {
+            if !ENABLE_SETTING_VALUES.contains(&named) {
+                return Err(CreateDataSourceErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!(
+                            "enableSetting must be one of {}",
+                            ENABLE_SETTING_VALUES.join(", ")
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+        // So does the schedule's `timezone`, the one enum nested in this request's body.
+        if let Some(named) = input
+            .schedule
+            .as_ref()
+            .and_then(|schedule| schedule.timezone.as_deref())
+        {
+            if !TIMEZONE_VALUES.contains(&named) {
+                return Err(CreateDataSourceErrorModeled::ValidationException(
+                    ValidationException {
+                        message: "schedule.timezone must be a timezone this service supports"
+                            .to_string(),
+                    },
+                )
+                .into());
+            }
+        }
+        // The forms every imported asset carries, by the one rule every operation taking a
+        // form list applies: a form name is unique within the list it is named in.
+        let asset_forms = stored_forms(
+            "assetFormsInput",
+            input.asset_forms_input.clone().unwrap_or_default(),
+        )
+        .map_err(|message| {
+            CreateDataSourceErrorModeled::ValidationException(ValidationException { message })
+        })?;
+        // The configuration as it will be REPORTED, resolved before anything is written so
+        // a configuration no response could describe is refused rather than stored.
+        let configuration = match input.configuration.clone() {
+            Some(configuration) => Some(
+                data_source_configuration_output(
+                    configuration,
+                    ::engine::emulator_account_id(),
+                    &caller_region(ctx),
+                )
+                .map_err(|message| {
+                    CreateDataSourceErrorModeled::ValidationException(ValidationException {
+                        message,
+                    })
+                })?,
+            ),
+            None => None,
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateDataSourceErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup — the idempotency replay below
+        // included — rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateDataSourceErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The `@idempotencyToken`: a repeat of the SAME request answers with the data
+        // source the first one created, so a retry never leaves two behind.
+        if let Some(existing) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.idempotent_data_source(&input.domain_identifier, token))
+        {
+            return Ok(data_source_output(existing));
+        }
+
+        // The check above read this same store under this same lock, so the domain is
+        // there; the status it carries is what decides whether it can take a data source.
+        let domain = store.domains.get(&input.domain_identifier).ok_or_else(|| {
+            CreateDataSourceErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store lost the domain mid-request".to_string(),
+            })
+        })?;
+        // A domain still being created, or already being deleted, cannot take one: the
+        // request conflicts with the domain's current state.
+        if domain.status != DOMAIN_STATUS_AVAILABLE {
+            return Err(CreateDataSourceErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "Domain {} is {}, so it cannot accept a data source",
+                        input.domain_identifier, domain.status
+                    ),
+                },
+            )
+            .into());
+        }
+        // A data source publishes into a project OF that domain; a project that is not
+        // there cannot own one.
+        if !domain.projects.contains_key(&input.project_identifier) {
+            return Err(CreateDataSourceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Project.not_found_message(),
+                },
+            )
+            .into());
+        }
+        // The store is bounded, so a create loop cannot grow the emulator's heap without
+        // limit; the refusal is an error the operation already models.
+        if domain.data_sources.len() >= MAX_DATA_SOURCES_PER_DOMAIN {
+            return Err(
+                CreateDataSourceErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this emulator stores at most {MAX_DATA_SOURCES_PER_DOMAIN} data sources in one domain"
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let id = store.mint_id(now);
+        let data_source = DataSource {
+            id: id.clone(),
+            domain_id: input.domain_identifier.clone(),
+            project_id: input.project_identifier.clone(),
+            environment_id: input.environment_identifier.clone(),
+            connection_id: input.connection_identifier.clone(),
+            name: input.name.clone(),
+            description: input.description.clone(),
+            type_name: input.r#type.clone(),
+            configuration,
+            recommendation: input.recommendation.clone(),
+            enable_setting: input.enable_setting.clone(),
+            schedule: input.schedule.clone(),
+            publish_on_import: input.publish_on_import,
+            asset_forms,
+            // Creation is asynchronous: the call answers the status the real service
+            // accepts a data source in, and the clock owes it the settled one.
+            status: DATA_SOURCE_STATUS_CREATING.to_string(),
+            status_due_ms: Some(now + DATA_SOURCE_SETTLE_MS),
+            created_at_ms: now,
+            last_updated_at_ms: now,
+            client_token: input.client_token.clone(),
+        };
+
+        // The domain was proved present above, but the lookup is answered rather than
+        // assumed: the response is built from the record that was actually inserted, so a
+        // 201 can never report a data source this call did not persist.
+        let Some(domain) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(CreateDataSourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!(
+                        "Domain {} is no longer in the DataZone store",
+                        input.domain_identifier
+                    ),
+                },
+            )
+            .into());
+        };
+        // `mint_id` never repeats within one process, so this slot is vacant; were it ever
+        // not, inserting would silently replace a stored data source, so that is refused
+        // loudly instead.
+        if domain.data_sources.contains_key(&id) {
+            return Err(CreateDataSourceErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!("the minted data source id {id} is already in use"),
+                },
+            )
+            .into());
+        }
+        domain.data_sources.insert(id.clone(), data_source);
+        // Read back what was stored rather than indexing into the map: the response is
+        // built from the record this call actually persisted, so a 201 can never report a
+        // data source the store does not hold.
+        let output = match domain.data_sources.get(&id) {
+            Some(stored) => data_source_output(stored),
+            None => {
+                return Err(CreateDataSourceErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: format!("the data source {id} was not stored"),
+                    },
+                )
+                .into())
+            }
+        };
+        // Recorded AFTER the data source is stored: the bound this applies releases a
+        // token whose resource is not in the store.
+        if let Some(token) = input.client_token {
+            store.record_idempotency(
+                IdempotencyKey::data_source(&input.domain_identifier, &token),
+                id,
+                now,
+            );
+        }
+        Ok(output)
+    }
+}
+
+/// The stored data source, as this operation reports it.
+///
+/// Every member is read off the stored record, so the response a retry gets (through the
+/// idempotency token) is the response the first call got, and it describes the same data
+/// source the listing reports.
+///
+/// The last-run members name a RUN of the data source, and no run of one is served yet
+/// (`StartDataSourceRun` is still a scaffold with an issue of its own), so a freshly
+/// created data source has no last run to describe and none of them is reported. Nor is
+/// an `errorMessage`: nothing in this emulator makes a creation fail.
+fn data_source_output(data_source: &crate::state::DataSource) -> CreateDataSourceOutput {
+    CreateDataSourceOutput {
+        id: data_source.id.clone(),
+        status: Some(data_source.status.clone()),
+        r#type: Some(data_source.type_name.clone()),
+        name: data_source.name.clone(),
+        description: data_source.description.clone(),
+        domain_id: data_source.domain_id.clone(),
+        project_id: data_source.project_id.clone(),
+        environment_id: data_source.environment_id.clone(),
+        connection_id: data_source.connection_id.clone(),
+        configuration: data_source.configuration.clone(),
+        recommendation: data_source.recommendation.clone(),
+        enable_setting: data_source.enable_setting.clone(),
+        publish_on_import: data_source.publish_on_import,
+        asset_forms_output: Some(data_source.asset_forms_output()),
+        schedule: data_source.schedule.clone(),
+        last_run_status: None,
+        last_run_at: None,
+        last_run_error_message: None,
+        error_message: None,
+        created_at: Some(data_source.created_at()),
+        updated_at: Some(data_source.updated_at()),
     }
 }

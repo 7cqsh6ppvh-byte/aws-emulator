@@ -80,6 +80,14 @@ pub use time_series::*;
 mod metadata_generation_runs;
 pub use metadata_generation_runs::*;
 
+/// Data sources: the record one import of technical metadata into a project keeps, the
+/// statuses the clock owes it and the view a listing reports it with. A concern of its
+/// own, so it lives in its own module beside this one; everything it declares is
+/// re-exported here, so a handler reaches it as `crate::state::…` like the rest of the
+/// store.
+mod data_sources;
+pub use data_sources::*;
+
 /// The span the emulator takes to finish a domain lifecycle step AWS reports as
 /// in-progress (`CREATING` -> `AVAILABLE`, `DELETING` -> gone).
 ///
@@ -403,6 +411,13 @@ pub struct Domain {
     /// iterates in one stable order and a pagination token can resume from a key.
     /// Bounded by [`MAX_METADATA_GENERATION_RUNS_PER_DOMAIN`].
     pub metadata_generation_runs: BTreeMap<String, MetadataGenerationRun>,
+    /// The data sources created in this domain, keyed by their `DataSourceId` — the
+    /// identifier `GetDataSource` addresses one by, which names no project, so the data
+    /// sources of every project in the domain share one namespace and each record carries
+    /// the project it imports into ([`DataSource::project_id`]). A `BTreeMap` so every
+    /// listing iterates in one stable order and a pagination token can resume from a key.
+    /// Bounded by [`MAX_DATA_SOURCES_PER_DOMAIN`].
+    pub data_sources: BTreeMap<String, DataSource>,
 }
 
 impl Domain {
@@ -2643,6 +2658,7 @@ pub enum IdempotentResource {
     Asset,
     SubscriptionRequest,
     MetadataGenerationRun,
+    DataSource,
 }
 
 /// The key one remembered `@idempotencyToken` is filed under.
@@ -2726,6 +2742,17 @@ impl IdempotencyKey {
     pub fn metadata_generation_run(domain_id: &str, token: &str) -> Self {
         Self {
             kind: IdempotentResource::MetadataGenerationRun,
+            domain_id: domain_id.to_string(),
+            token: token.to_string(),
+        }
+    }
+
+    /// The key a `CreateDataSource` token is filed under, scoped the same way: a data
+    /// source is created IN a domain, so the same token against another domain creates
+    /// that domain's own data source and leaves this record alone.
+    pub fn data_source(domain_id: &str, token: &str) -> Self {
+        Self {
+            kind: IdempotentResource::DataSource,
             domain_id: domain_id.to_string(),
             token: token.to_string(),
         }
@@ -2848,6 +2875,18 @@ impl ComAmazonawsDatazoneDatazoneState {
             .get(&record.resource_id)
     }
 
+    /// The data source a `clientToken` already created in `domain_id`, if it is still
+    /// stored. Scoped to the domain the same way a glossary token is.
+    pub fn idempotent_data_source(&self, domain_id: &str, token: &str) -> Option<&DataSource> {
+        let record = self
+            .idempotency
+            .get(&IdempotencyKey::data_source(domain_id, token))?;
+        self.domains
+            .get(domain_id)?
+            .data_sources
+            .get(&record.resource_id)
+    }
+
     /// Whether a remembered token still resolves to something this store holds. One
     /// lookup per level, because the key carries the owning domain.
     fn record_resolves(&self, key: &IdempotencyKey, record: &IdempotencyRecord) -> bool {
@@ -2883,6 +2922,10 @@ impl ComAmazonawsDatazoneDatazoneState {
                         .contains_key(&record.resource_id)
                 })
             }
+            IdempotentResource::DataSource => self
+                .domains
+                .get(&key.domain_id)
+                .is_some_and(|domain| domain.data_sources.contains_key(&record.resource_id)),
         }
     }
 
@@ -3069,6 +3112,9 @@ impl ComAmazonawsDatazoneDatazoneState {
             // The generation a `StartMetadataGenerationRun` accepted has moved on: the
             // run is generating, or has finished ([`settle_metadata_generation_runs`]).
             settle_metadata_generation_runs(domain, now);
+            // And the data source a `CreateDataSource` accepted has finished being
+            // created ([`settle_data_sources`]).
+            settle_data_sources(domain, now);
         }
         // A token naming a domain that has just disappeared can never be replayed
         // into anything, so it is released with the domain.
