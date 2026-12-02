@@ -25,7 +25,14 @@
 //!   ARN naming none is `WAFNonexistentItemException`; and its `Scope` must be the
 //!   one the protected resource's KIND takes — the global namespace for a resource
 //!   served from the edge, a REGIONAL web ACL for one that serves its traffic in a
-//!   single Region ([`crate::state::ProtectedResourceForm::scope`]).
+//!   single Region ([`crate::state::ProtectedResourceForm::scope`]). A mismatch is
+//!   `WAFInvalidParameterException` either way, and which sentence it carries
+//!   follows from the namespace the web ACL lives in: a web ACL of the Region's own
+//!   namespace belongs to a Region that does not serve an edge-served resource
+//!   ([`crate::state::resource_not_supported_in_region_exception`]), while one of
+//!   the global namespace belongs to no Region, so what is reported is the
+//!   REFERENCE — the same invalid-ARN refusal the malformed ARNs above get
+//!   ([`crate::state::invalid_arn_exception`]).
 //!
 //! ## Shape of an operation
 //!
@@ -304,10 +311,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &id,
                 "WAFInvalidParameterException",
             );
-            return Err(AssociateWebACLErrorModeled::WAFInvalidParameterException(
-                crate::state::resource_not_supported_in_region_exception(),
-            )
-            .into());
+            // Which sentence the refusal carries follows from the NAMESPACE the
+            // named web ACL lives in, as the recorded refusals of both directions
+            // show. A web ACL of the Region's own namespace belongs to one Region
+            // ([`crate::state::namespace_region`]), so a resource kind served from
+            // the edge is one that Region does not serve: the
+            // regional-unavailability sentence
+            // ([`crate::state::resource_not_supported_in_region_exception`]). A web
+            // ACL of the GLOBAL namespace belongs to no Region, so there is no
+            // Region to report it against; what WAF reports instead is the
+            // REFERENCE — an ARN of a namespace this association cannot act in is
+            // one the request cannot use
+            // ([`crate::state::reference_of_another_namespace`]'s reading), so it
+            // carries the same invalid-ARN refusal the malformed-ARN branches above
+            // raise ([`crate::state::invalid_arn_exception`]), with the rejected ARN
+            // as its `Parameter`.
+            let refusal = if scope == crate::state::SCOPE_CLOUDFRONT {
+                crate::state::invalid_arn_exception(&input.web_acl_arn)
+            } else {
+                crate::state::resource_not_supported_in_region_exception()
+            };
+            return Err(AssociateWebACLErrorModeled::WAFInvalidParameterException(refusal).into());
         }
 
         if !state.associate_web_acl(&input.resource_arn, &input.web_acl_arn) {

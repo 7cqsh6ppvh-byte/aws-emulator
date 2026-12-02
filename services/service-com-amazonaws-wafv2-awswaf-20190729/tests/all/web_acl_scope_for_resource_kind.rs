@@ -9,8 +9,8 @@
 //! (`smithy_query(query="doc",shape="CreateWebACLRequest",member="Scope")`), while a
 //! resource that serves its traffic in one Region takes a REGIONAL web ACL — so
 //! `AssociateWebACL` binds the pairs whose scopes match and refuses the others with
-//! `WAFInvalidParameterException` (HTTP 400) and WAF's "the resource is not supported"
-//! sentence, binding nothing.
+//! `WAFInvalidParameterException` (HTTP 400), binding nothing. Which sentence that
+//! refusal carries is [`crate::web_acl_scope_refusal_reason`]'s subject.
 //!
 //! The table spans the class rather than the one recorded pair: every documented
 //! resource form, crossed with BOTH scopes a web ACL can be created in, so each row
@@ -22,11 +22,6 @@ use serde_json::json;
 
 use crate::web_acl_associations::{listed_resources, web_acl_for_resource, PROTECTED_RESOURCES};
 use crate::web_acl_lifecycle::{create_web_acl, Waf};
-
-/// The message WAF's refusal carries when the web ACL's scope does not serve the kind
-/// of resource the request names, as recorded: the whole message is this sentence, with
-/// nothing of the request in it.
-const RESOURCE_NOT_SUPPORTED: &str = "The resource is not supported in current region";
 
 /// The two scopes a web ACL can be created in
 /// (`smithy_query(query="shape",shape="Scope")`).
@@ -90,8 +85,15 @@ async fn a_web_acl_binds_the_resource_kinds_its_scope_serves_and_refuses_the_oth
                     .await;
                 assert_eq!(
                     refusal["message"].as_str(),
-                    Some(RESOURCE_NOT_SUPPORTED),
-                    "case {case:?}: expected WAF's unsupported-resource sentence, got {refusal}"
+                    Some(
+                        crate::web_acl_scope_refusal_reason::scope_refusal_message(
+                            scope,
+                            web_acl_arn,
+                        )
+                        .as_str()
+                    ),
+                    "case {case:?}: expected WAF's refusal sentence for a {scope} web ACL, \
+                     got {refusal}"
                 );
                 let bound = web_acl_for_resource(&waf, resource_arn).await;
                 assert!(
