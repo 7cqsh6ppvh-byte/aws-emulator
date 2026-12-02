@@ -22,25 +22,24 @@
 //!
 //! [`read_content`] is the ONLY source of a document's text, and it never invents one.
 //! The bytes it reads are the request's own inline `Bytes` or the object this emulator's
-//! Amazon S3 holds at the named location ([`s3_source`]), and a document is read only
-//! when those bytes are in a format Amazon Textract processes on the channel they arrived
-//! on ([`DocumentChannel`]):
+//! Amazon S3 holds at the named location ([`s3_source`]), and a document is read when
+//! those bytes are in one of the formats Amazon Textract names for a document —
+//! "PNG, JPEG, PDF, or TIFF format" — whichever channel they arrived on, each channel
+//! holding the document to its own published SIZE ceiling ([`DocumentChannel`]):
 //!
-//! * bytes that are a raster in an accepted format — PNG or JPEG either way, and TIFF
-//!   from an Amazon S3 object, which is the split AWS states for `Document$Bytes` — the
-//!   pixels are decoded and the text recognised off them by [`ocr`], which reports the
+//! * bytes that are a raster in an accepted format — PNG, JPEG or TIFF — the pixels are
+//!   decoded and the text recognised off them by [`ocr`], which reports the
 //!   characters it measured and the confidence it measured them with, and reports nothing
 //!   for ink it could not match to a glyph. A page with no ink is a page with no words,
 //!   answered as such rather than refused;
-//! * bytes that are a PDF document an Amazon S3 object holds — a format Amazon Textract
-//!   names for a document, and one `Document$Bytes` does not carry — the pages are parsed
+//! * bytes that are a PDF document — the pages are parsed
 //!   and each one's text is read out of the text objects the document STATES it with
 //!   ([`pdf`]), so nothing is recognised off pixels: a PDF is not a picture of a page, it
 //!   carries its own characters. A page that shows no text is a page with no words, counted
 //!   as a page of the document all the same;
-//! * bytes no document can be read out of — in no document format at all, in an accepted
-//!   format but truncated or otherwise undecodable, or in a document format the channel
-//!   does not accept — refused as [`Unreadable::UnsupportedFormat`], which the handlers
+//! * bytes no document can be read out of — in no format Amazon Textract names for a
+//!   document, or in one of them but truncated or otherwise undecodable — refused as
+//!   [`Unreadable::UnsupportedFormat`], which the handlers
 //!   answer with the modelled `UnsupportedDocumentException` and the one sentence Amazon
 //!   Textract states that refusal with ([`UNSUPPORTED_DOCUMENT_FORMAT_MESSAGE`]). A PDF
 //!   nothing can be read out of is answered there too — bytes that only open like one, a
@@ -334,6 +333,15 @@ pub const INVALID_TIME_RANGE_MESSAGE: &str = "Request has invalid time range.";
 /// interpolating it would make the refusal a different string on every call.
 pub const INVALID_JOB_ID_MESSAGE: &str = "Request has invalid Job Id";
 
+/// The message Amazon Textract states `IdempotentParameterMismatchException` with, for a
+/// `ClientRequestToken` that was reused with an operation while at least one of the other
+/// input parameters differs from the previous call.
+///
+/// WHOLLY FIXED text for this refusal class: it names neither the token nor the parameter
+/// that differs, and it quotes no `JobId` — the job the token already names is not
+/// disclosed to a call that was refused, and the token is the caller's own.
+pub const IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE: &str = "Request has invalid Client token";
+
 /// The `AdapterVersionStatus` a version reports while its creation is still owed by the
 /// clock.
 ///
@@ -422,27 +430,19 @@ pub struct ComAmazonawsTextractTextractState {
 
 impl ComAmazonawsTextractTextractState {
     /// The job a `ClientRequestToken` slot already names, and whether that job was
-    /// started for the SAME request (same document, same `FeatureTypes`).
+    /// started by the SAME submit.
     ///
     /// One helper for both `Start*` handlers, so their idempotency semantics cannot
     /// drift apart: `Some((job_id, true))` is the idempotent answer, `Some((job_id,
     /// false))` is an `IdempotentParameterMismatchException`, `None` means the token is
-    /// new.
-    pub fn job_for_token(
-        &self,
-        slot: &str,
-        document: &DocumentRef,
-        feature_types: &[String],
-    ) -> Option<(String, bool)> {
+    /// new. Sameness is the whole submit ([`JobSubmission`]) and not the document alone,
+    /// which is the comparison AWS describes for that error — "at least one of the other
+    /// input parameters is different from the previous call to the operation".
+    pub fn job_for_token(&self, slot: &str, submission: &JobSubmission) -> Option<(String, bool)> {
         self.idempotency
             .get(slot)
             .and_then(|job_id| self.jobs.get(job_id))
-            .map(|job| {
-                (
-                    job.job_id.clone(),
-                    job.document == *document && job.feature_types == *feature_types,
-                )
-            })
+            .map(|job| (job.job_id.clone(), job.submission == *submission))
     }
 
     /// The stored content of `key`, if this service has already read that document.
@@ -1104,18 +1104,53 @@ impl JobOutcome {
     }
 }
 
+/// Every input parameter of a `Start*` submit beside its `ClientRequestToken`.
+///
+/// Kept as ONE value so the idempotency comparison is the comparison of the whole submit:
+/// `IdempotentParameterMismatchException` is stated for a token "reused with an operation,
+/// but at least one of the other input parameters is different from the previous call to
+/// the operation", so a member added to a `Start*` input is added here and compared with
+/// the rest rather than being forgotten by a hand-written comparison.
+///
+/// A member an operation does not have stays at its empty value for that operation's
+/// submits — `FeatureTypes` and `QueriesConfig` for a text-detection submit — so two
+/// submits of one operation are never told apart by a member neither of them carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobSubmission {
+    pub document: DocumentRef,
+    pub feature_types: Vec<String>,
+    pub queries_config: Option<QueriesConfig>,
+    pub job_tag: Option<String>,
+    pub notification_channel: Option<NotificationChannel>,
+    pub output_config: Option<OutputConfig>,
+    pub kms_key_id: Option<String>,
+}
+
+impl JobSubmission {
+    /// The submit of a document with no other parameter set: what an operation's handler
+    /// starts from before it fills in the members its own input carries.
+    pub fn of(document: DocumentRef) -> Self {
+        Self {
+            document,
+            feature_types: Vec::new(),
+            queries_config: None,
+            job_tag: None,
+            notification_channel: None,
+            output_config: None,
+            kms_key_id: None,
+        }
+    }
+}
+
 /// An asynchronous Textract job and its stored result.
 #[derive(Debug, Clone)]
 pub struct Job {
     pub job_id: String,
     pub kind: JobKind,
-    pub document: DocumentRef,
-    pub feature_types: Vec<String>,
+    /// The parameters the submit that started this job carried, which a reused
+    /// `ClientRequestToken` is compared against ([`ComAmazonawsTextractTextractState::job_for_token`]).
+    pub submission: JobSubmission,
     pub client_request_token: Option<String>,
-    pub job_tag: Option<String>,
-    pub notification_channel: Option<NotificationChannel>,
-    pub output_config: Option<OutputConfig>,
-    pub kms_key_id: Option<String>,
     /// The terminal state the job settles into.
     pub outcome: JobOutcome,
     /// Why the job failed, for a `Failed` outcome.
@@ -1132,6 +1167,10 @@ pub struct Job {
 }
 
 impl Job {
+    /// The document this job was started for.
+    pub fn document(&self) -> &DocumentRef {
+        &self.submission.document
+    }
     /// The job's status at `now`.
     ///
     /// Derived from the stored due instant rather than from a stored status, so a
@@ -1809,12 +1848,11 @@ pub fn read_content(
             bytes.len()
         )));
     }
-    // A document is read only when its bytes are in a format Amazon Textract processes on
-    // the channel they were submitted on, and the format comes from the bytes' own magic
-    // numbers rather than from anything the request declared about them. A page the
-    // recogniser finds no text on is a page with no words, not a document in an
-    // unsupported format.
-    if let Some(format) = ocr::raster_format(bytes, channel) {
+    // A document is read when its bytes are in a format Amazon Textract processes, and the
+    // format comes from the bytes' own magic numbers rather than from anything the request
+    // declared about them. A page the recogniser finds no text on is a page with no words,
+    // not a document in an unsupported format.
+    if let Some(format) = ocr::raster_format(bytes) {
         let page = ocr::read_raster(bytes, format)?;
         return Ok(DocumentContent {
             pages: bounded(vec![page.text])?,
@@ -1826,29 +1864,24 @@ pub fn read_content(
             }],
         });
     }
-    // A PDF is a document whose characters are STATED rather than drawn, and it is a
-    // document an Amazon S3 OBJECT may hold: the formats the operations name are the formats
-    // of a document at large, while `Document$Bytes` carries "a blob of base64-encoded
-    // document bytes … in PNG or JPEG format" — the same split the raster sniff above holds
-    // a TIFF to. So an object's pages are parsed and each page's text is read out of the
-    // text objects the document carries, with no recogniser in the path and nothing measured
-    // off a page, because no page was drawn.
-    if channel == DocumentChannel::S3Object && pdf::is_pdf(bytes) {
+    // A PDF is a document whose characters are STATED rather than drawn, so its pages are
+    // parsed and each page's text is read out of the text objects the document carries, with
+    // no recogniser in the path and nothing measured off a page, because no page was drawn.
+    if pdf::is_pdf(bytes) {
         return Ok(DocumentContent {
             pages: bounded(pdf::read_pages(bytes)?)?,
             confidence: pdf::STATED_TEXT_CONFIDENCE,
             measured: Vec::new(),
         });
     }
-    // Every other byte string is a document this service reads no page out of, and they
-    // all get the ONE refusal the service states for that: bytes in no document format at
-    // all, and bytes in a document format this channel does not take. WHICH it was is
-    // logged rather than answered: the refusal names neither the format the document was
-    // sent in nor the part of it that could not be read.
+    // Every other byte string is a document this service reads no page out of, and it gets
+    // the ONE refusal the service states for that: bytes in no format Amazon Textract names
+    // for a document. WHAT they declared is logged rather than answered: the refusal names
+    // neither the format the document was sent in nor the part of it that could not be read.
     ::tracing::debug!(
         declared = declared_format(bytes),
         channel = ?channel,
-        "the document is in no format this service reads on the channel it arrived on"
+        "the document is in no format this service reads"
     );
     Err(Unreadable::UnsupportedFormat)
 }
@@ -1871,13 +1904,15 @@ fn declared_format(bytes: &[u8]) -> &'static str {
     "unrecognised"
 }
 
-/// HOW a document was submitted, which decides the formats it may be in.
+/// HOW a document was submitted, which decides the SIZE it may be.
 ///
-/// AWS states the accepted formats per channel: `Document$Bytes` is "a blob of
-/// base64-encoded document bytes … The document bytes must be in PNG or JPEG format",
-/// while a document named as an Amazon S3 object (`Document$S3Object`, or the
-/// `DocumentLocation` of an asynchronous `Start*`) may be in any of the formats the
-/// operations name — "PNG, JPEG, PDF, or TIFF format".
+/// AWS publishes a ceiling per channel — `Document$Bytes` states "the maximum size of a
+/// document that's provided in a blob of bytes", while a document named as an Amazon S3
+/// object (`Document$S3Object`, or the `DocumentLocation` of an asynchronous `Start*`) is
+/// held to the larger published ceiling for an object. The FORMATS are the same either
+/// way: the formats Amazon Textract names for a document of an operation —
+/// `UnsupportedDocumentException`, "Documents for operations can be in PNG, JPEG, PDF, or
+/// TIFF format" — whichever channel the document arrived on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentChannel {
     /// The request's own inline `Document$Bytes`.

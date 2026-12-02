@@ -7,16 +7,16 @@
 //! THE RULE UNDER TEST: a PDF is one of the document formats Amazon Textract processes
 //! (`UnsupportedDocumentException`: "Documents for operations can be in PNG, JPEG, PDF, or
 //! TIFF format"; `DetectDocumentText`: "[t]he input document must be in one of the
-//! following image formats: JPEG, PNG, PDF, or TIFF") and it is a format an Amazon S3
-//! OBJECT may hold, not one `Document$Bytes` carries ("[t]he document bytes must be in PNG
-//! or JPEG format") — the same per-channel split a TIFF is held to. A PDF carries its own
+//! following image formats: JPEG, PNG, PDF, or TIFF"), whichever channel carries it: inline
+//! `Document$Bytes` and an Amazon S3 object carry the same formats and differ only in the
+//! SIZE each is held to. A PDF carries its own
 //! characters: so the text of each of its pages is READ out of the document — not recognised
 //! off pixels, which a PDF has none of — and `DocumentMetadata$Pages` is the number of pages
 //! the document really holds. An asynchronous job over a readable PDF therefore settles
 //! `SUCCEEDED` and reports that document's `PAGE`/`LINE`/`WORD` blocks, while a synchronous
 //! operation, whose documented ceiling is one page, refuses a document of more pages with
 //! `UnsupportedDocumentException`. A PDF nothing can be read out of — bytes that only open
-//! like one — and a PDF on the channel that does not carry the format get that same
+//! like one — gets that same
 //! refusal, since the service draws no distinction between a format it does not process and
 //! a document it cannot read.
 //!
@@ -262,36 +262,65 @@ async fn every_synchronous_path_reads_a_single_page_pdf_an_object_holds() {
     }
 }
 
-/// RULE, the other side of the channel split: `Document$Bytes` carries a document "in PNG or
-/// JPEG format", so a PDF submitted inline is a document on a channel that does not carry
-/// the format and is refused `UnsupportedDocumentException` — whatever the document itself
-/// holds, and by every synchronous path.
+/// RULE, on the inline channel: the formats the two channels carry are the same, so a
+/// single-page PDF submitted as `Document$Bytes` is read by every synchronous path and
+/// answers with the very text the same document answers with out of an Amazon S3 object.
 #[tokio::test]
-async fn a_pdf_submitted_as_inline_bytes_is_refused() {
+async fn every_synchronous_path_reads_a_single_page_pdf_submitted_inline() {
     let router = emulator();
-    given_bucket(&router).await;
 
-    // The rows the OBJECT channel reads: a one-page document of each shape, and a multi-page
-    // one — inline, the answer is the same refusal for all of them.
-    let documents: Vec<(&str, Vec<u8>)> = ONE_PAGE_DOCUMENTS
-        .iter()
-        .map(|row| (row.case, pdf_document(&[row.lines])))
-        .chain(
-            MANY_PAGE_DOCUMENTS
-                .iter()
-                .map(|row| (row.case, pdf_document(row.pages))),
-        )
-        .collect();
+    for row in ONE_PAGE_DOCUMENTS {
+        let bytes = pdf_document(&[row.lines]);
+        let document = json!({ "Bytes": aws_smithy_types::base64::encode(&bytes) });
+        let expected = written_words_on(row.lines);
 
-    for (name, bytes) in documents {
+        for (operation, request) in synchronous_requests(&document) {
+            let case = format!("{} as inline Bytes / {operation}", row.case);
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a single-page PDF must be read on this channel too, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                body["DocumentMetadata"]["Pages"].as_u64(),
+                Some(1),
+                "case {case:?}: one page of a PDF is one page, got {body}"
+            );
+            if operation == "AnalyzeExpense" {
+                // The expense analysis answers with `ExpenseDocuments` rather than
+                // blocks; what it shares with the rows above is the page count.
+                continue;
+            }
+            let blocks = blocks_of(&body);
+            assert_block_graph(&case, &body, &blocks, Some(STATED_TEXT_CONFIDENCE));
+            let words = read_words(&blocks);
+            assert_eq!(
+                words, expected,
+                "case {case:?}: expected the words {expected:?} the document states, got \
+                 {words:?}"
+            );
+        }
+    }
+}
+
+/// RULE, where the inline channel meets the synchronous page ceiling: a document of more
+/// than the one page a synchronous operation processes is refused
+/// `UnsupportedDocumentException` whichever channel carried it.
+#[tokio::test]
+async fn a_synchronous_path_refuses_a_multi_page_pdf_submitted_inline() {
+    let router = emulator();
+
+    for row in MANY_PAGE_DOCUMENTS {
+        let bytes = pdf_document(row.pages);
         let document = json!({ "Bytes": aws_smithy_types::base64::encode(&bytes) });
         for (operation, request) in synchronous_requests(&document) {
-            let case = format!("{name} as inline Bytes / {operation}");
+            let case = format!("{} as inline Bytes / {operation}", row.case);
             let (status, body) = call(&router, operation, &request).await;
             assert_eq!(
                 status, 400,
-                "case {case:?}: a PDF is not a document this channel carries, got {status} \
-                 with {body}"
+                "case {case:?}: a multi-page document must be refused by a synchronous \
+                 operation, got {status} with {body}"
             );
             assert_eq!(
                 error_code(&body),

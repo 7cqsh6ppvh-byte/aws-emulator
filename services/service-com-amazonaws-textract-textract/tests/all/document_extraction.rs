@@ -153,7 +153,7 @@ pub(crate) const TAB_CELLS: usize = 6;
 /// A `Document` of inline `Bytes` this service reads: `text`'s own lines DRAWN onto a
 /// page, encoded as a PNG.
 ///
-/// `Document$Bytes` carries a document "in PNG or JPEG format", so a suite that wants a
+/// A raster is a PICTURE of a page, so a suite that wants a
 /// document holding known text submits that text as PIXELS and the service reads it back
 /// off them. The page is drawn with the same public-domain 8x8 font the recogniser holds
 /// templates for (`crate::raster_documents::render`), so the characters that come back

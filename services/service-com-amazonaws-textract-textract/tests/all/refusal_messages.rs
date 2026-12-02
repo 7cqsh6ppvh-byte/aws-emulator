@@ -140,12 +140,6 @@ async fn a_document_no_page_can_be_read_out_of_is_refused_as_an_unsupported_form
             "a text document",
             bytes_document(INVOICE.as_bytes()),
         ),
-        (
-            // `Document$Bytes` carries a document "in PNG or JPEG format"; a TIFF is one
-            // only an Amazon S3 object may hold.
-            "a whole TIFF, which inline Bytes do not carry",
-            bytes_document(&tiff),
-        ),
     ];
 
     for (name, document) in cases {
@@ -177,7 +171,7 @@ async fn a_document_no_page_can_be_read_out_of_is_refused_as_an_unsupported_form
     // The positive control for the same rule: the WHOLE page those rows were cut from is
     // read, so the refusal is about bytes no page can be read out of and not about the
     // format itself.
-    for format in [ImageFormat::Png, ImageFormat::Jpeg] {
+    for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::Tiff] {
         let (status, body) = call(
             &router,
             "DetectDocumentText",

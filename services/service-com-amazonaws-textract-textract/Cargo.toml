@@ -35,6 +35,15 @@ image = { version = "0.25", default-features = false, features = [
 # Parses the PDF documents Textract accepts — the cross-reference table, the page tree, the
 # fonts and each page's content stream — so a page's text is the text the document states.
 pdf-extract = "0.12"
+# Reads the object graph that parse produced — pinned to the SAME release `pdf-extract`
+# resolves, so both see one document type — to reach each stream as the parser holds it.
+lopdf = "=0.42.0"
+# Inflates one of those streams through a size-bounded reader, so how far a submitted
+# document's compressed streams expand is measured before any page is extracted.
+flate2 = "1"
+# The LZW decode a PDF's other compressed streams are stated with, measured the same
+# bounded way (the implementation the raster decoders in `image` already use).
+weezl = "0.1"
 # Public-domain 8x8 ASCII glyph bitmaps, used as the recogniser's match templates.
 font8x8 = "0.3"
 # Pre-rasterised Noto Sans Mono ASCII glyphs, the recogniser's second family of match
@@ -97,6 +106,9 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs` for the single integration-test target.
 automod = { workspace = true }
+# Writes the LZW-compressed stream of a PDF the expansion suite submits, with the same
+# implementation the service measures one with.
+weezl = "0.1"
 # Writes the PDF documents the PDF suites submit, so what a read path parses is a document a
 # PDF parser opens rather than bytes shaped like one.
 pdf-writer = "0.13"

@@ -8,8 +8,8 @@
 //! Starts an asynchronous text-detection job: the job record (its document, its
 //! derived blocks and the instant its terminal transition falls due) is persisted
 //! under the minted `JobId`, which `GetDocumentTextDetection` reads back. Repeating a
-//! `ClientRequestToken` returns the SAME `JobId`; reusing it for a different document
-//! is an `IdempotentParameterMismatchException`.
+//! `ClientRequestToken` returns the SAME `JobId`; reusing it with a submit that differs in
+//! any other input parameter is an `IdempotentParameterMismatchException`.
 //!
 //! A `DocumentLocation` names an S3 object, which is read from this emulator's own Amazon
 //! S3 over the in-process callback. AWS validates that location at SUBMIT time, so an
@@ -261,29 +261,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .client_request_token
             .as_deref()
             .map(|token| format!("{}:{token}", kind.as_str()));
+        // Every input parameter this submit carries beside its token, which is what a
+        // reused token is compared against: this operation takes no `FeatureTypes` and no
+        // `QueriesConfig`, so those stay empty for every one of its submits.
+        let submission = crate::state::JobSubmission {
+            job_tag: input.job_tag,
+            notification_channel: input.notification_channel,
+            output_config: input.output_config,
+            kms_key_id: input.kms_key_id,
+            ..crate::state::JobSubmission::of(reference.clone())
+        };
 
-        // Idempotency: the same token for the same document answers with the job the
-        // first call created; for a different document it is a mismatch.
+        // Idempotency: the same token for the same submit answers with the job the first
+        // call created; a submit that differs in any other input parameter is a mismatch.
         if let Some(slot) = &slot {
-            let existing = state.lock().job_for_token(slot, &reference, &[]);
-            if let Some((job_id, same_document)) = existing {
-                if same_document {
+            let existing = state.lock().job_for_token(slot, &submission);
+            if let Some((job_id, same_submission)) = existing {
+                if same_submission {
                     return Ok(StartDocumentTextDetectionOutput {
                         job_id: Some(job_id),
                     });
                 }
-                return Err(
-                    StartDocumentTextDetectionErrorModeled::IdempotentParameterMismatchException(
-                        IdempotentParameterMismatchException {
-                            message: Some(format!(
-                                "the ClientRequestToken was already used to start job {job_id} \
-                                 for a different document"
-                            )),
-                            code: None,
-                        },
-                    )
-                    .into(),
-                );
+                return Err(parameter_mismatch());
             }
         }
 
@@ -334,25 +333,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // token may have created the job while this one was reading the document, and
         // the contract is that one token names one job.
         if let Some(slot) = &slot {
-            let existing = store.job_for_token(slot, &reference, &[]);
-            if let Some((job_id, same_document)) = existing {
-                if same_document {
+            let existing = store.job_for_token(slot, &submission);
+            if let Some((job_id, same_submission)) = existing {
+                if same_submission {
                     return Ok(StartDocumentTextDetectionOutput {
                         job_id: Some(job_id),
                     });
                 }
-                return Err(
-                    StartDocumentTextDetectionErrorModeled::IdempotentParameterMismatchException(
-                        IdempotentParameterMismatchException {
-                            message: Some(format!(
-                                "the ClientRequestToken was already used to start job {job_id} \
-                                 for a different document"
-                            )),
-                            code: None,
-                        },
-                    )
-                    .into(),
-                );
+                return Err(parameter_mismatch());
             }
         }
         // The job carries the blocks derived from what was read, so nothing has to be
@@ -362,13 +350,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let job = crate::state::Job {
             job_id: job_id.clone(),
             kind,
-            document: reference,
-            feature_types: Vec::new(),
+            submission,
             client_request_token: input.client_request_token,
-            job_tag: input.job_tag,
-            notification_channel: input.notification_channel,
-            output_config: input.output_config,
-            kms_key_id: input.kms_key_id,
             outcome,
             status_message,
             warnings: Vec::new(),
@@ -400,6 +383,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             job_id: Some(job_id),
         })
     }
+}
+
+/// The modelled answer for a `ClientRequestToken` this operation was already called with,
+/// carrying a submit that differs in one of its other input parameters.
+///
+/// The sentence is the one Amazon Textract states this refusal class with
+/// ([`crate::state::IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`]) and it carries nothing of the
+/// request or of the store: the job the token already names is not disclosed to a call
+/// that was refused.
+fn parameter_mismatch() -> StartDocumentTextDetectionError {
+    StartDocumentTextDetectionErrorModeled::IdempotentParameterMismatchException(
+        IdempotentParameterMismatchException {
+            message: Some(crate::state::IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE.to_string()),
+            code: None,
+        },
+    )
+    .into()
 }
 
 /// The modelled answer for a document this operation cannot take on, which it refuses at

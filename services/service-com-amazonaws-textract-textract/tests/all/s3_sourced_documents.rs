@@ -351,24 +351,10 @@ async fn every_synchronous_path_reads_the_object_amazon_s3_holds() {
 
             // One document, read ONE way: the same bytes submitted inline report the same
             // text (the block ids differ, because they are derived from the document's own
-            // identity — an object's location, or the digest of the inline bytes). A TIFF
-            // is where the two channels part: `Document$Bytes` carries a document "in PNG
-            // or JPEG format", so the same bytes inline are refused as a document format
-            // that channel does not take.
+            // identity — an object's location, or the digest of the inline bytes). The two
+            // channels carry the same formats, a TIFF included, and part only on the SIZE
+            // each is held to (`each_document_source_is_held_to_the_ceiling_documented_for_it`).
             let (status, inline_body) = call(&router, operation, &from_bytes).await;
-            if staged.format == ImageFormat::Tiff {
-                assert_eq!(
-                    status, 400,
-                    "case {case:?}: a TIFF inline is not a document Document$Bytes carries, \
-                     got {status} with {inline_body}"
-                );
-                assert_eq!(
-                    error_code(&inline_body),
-                    "UnsupportedDocumentException",
-                    "case {case:?}: expected UnsupportedDocumentException, got {inline_body}"
-                );
-                continue;
-            }
             assert_eq!(
                 status, 200,
                 "case {case:?}: the same bytes inline must be read too, got {status} with \
@@ -540,8 +526,8 @@ async fn an_asynchronous_job_over_a_readable_object_succeeds_with_its_blocks() {
 
     // Two staged objects, so the rows differ along what the OBJECT holds as well as which
     // family reads it: a rendered page of labelled lines, and a page whose columns are the
-    // table the TABLES feature reports — the second encoded as a TIFF, a document format
-    // only an Amazon S3 object carries. Both arrive the same way, as the body of a
+    // table the TABLES feature reports — the second encoded as a TIFF, so the rows differ
+    // along the format too. Both arrive the same way, as the body of a
     // `PutObject`.
     let rendered = vec!["SIMPARITY LEDGER", "Account Number: 48213"];
     let page = render(&rendered, paper());

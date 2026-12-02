@@ -2,8 +2,8 @@
 
 //! The text of a PDF document, read out of the document's own pages.
 //!
-//! A PDF is one of the formats Amazon Textract names for a document named as an Amazon S3
-//! object (`UnsupportedDocumentException`: "Documents for operations can be in PNG, JPEG,
+//! A PDF is one of the formats Amazon Textract names for a document
+//! (`UnsupportedDocumentException`: "Documents for operations can be in PNG, JPEG,
 //! PDF, or TIFF format"), and unlike a raster it is not a picture of a page: the characters
 //! of a text-bearing PDF are STATED by the document, in the text objects of each page's
 //! content stream, together with the font that maps the codes it shows to characters. So a
@@ -36,7 +36,8 @@
 //! therefore applied before or WHILE the caller's bytes are expanded, never only afterwards:
 //!
 //! * the document is admitted only inside the published ceiling for the channel it arrived
-//!   on (`super::MAX_S3_DOCUMENT_BYTES`), checked in `super::read_content` before these
+//!   on (`super::MAX_S3_DOCUMENT_BYTES` for an object, `super::MAX_INLINE_DOCUMENT_BYTES`
+//!   for inline bytes), checked in `super::read_content` before these
 //!   bytes reach this module;
 //! * the parse runs on a THREAD OF ITS OWN, with a stack of its own ([`PARSE_STACK_BYTES`])
 //!   and a hard wall-clock stop: the request waits [`PARSE_TIME_BUDGET`] for it and no
@@ -46,6 +47,10 @@
 //!   costs one slot and never a thread every other caller needs;
 //! * the page tree is read before any content stream is decoded, and a document of more
 //!   pages than `super::MAX_DOCUMENT_PAGES` is refused there;
+//! * how far the document's own streams EXPAND is then measured, against
+//!   [`expansion::MAX_INFLATED_STREAM_BYTES`] and without performing the expansion, so a
+//!   document whose compressed streams would inflate past that budget is refused before the
+//!   parser allocates one of them ([`expansion`]);
 //! * the pages are then extracted ONE AT A TIME into [`Extracted`], a sink that holds the
 //!   whole document's text to [`MAX_PDF_TEXT_BYTES`] and refuses to take more: the refusal
 //!   travels back through the extractor's own writer, so a document that would expand past
@@ -74,6 +79,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::Unreadable;
+
+/// How far a submitted document's own streams may expand, and the measurement of it that
+/// bounds what a parse of one can allocate.
+pub mod expansion;
 
 /// The bytes every PDF document starts with (`%PDF-`, the PDF file header).
 ///
@@ -323,6 +332,10 @@ fn extract(bytes: &[u8], deadline: Instant) -> Result<Vec<String>, Unreadable> {
             super::MAX_DOCUMENT_PAGES
         )));
     }
+    // What the pages will COST to decode, measured before the first of them is extracted: a
+    // content stream is inflated in one piece by the extractor below, so the budget on that
+    // expansion is applied here rather than to the text it finally yields.
+    expansion::within_expansion_budget(&document, deadline)?;
 
     let mut pages: Vec<String> = Vec::with_capacity(numbered.len());
     let mut sink = Extracted::new(deadline);

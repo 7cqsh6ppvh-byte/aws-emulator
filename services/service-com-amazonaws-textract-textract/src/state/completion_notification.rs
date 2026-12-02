@@ -130,14 +130,14 @@ impl CompletionStatus {
     /// ARN carries no Region identifier; it is already narrowed to a value shaped like one
     /// ([`super::request_region`]).
     pub fn of(job: &Job, request_region: &str) -> Option<Self> {
-        let channel = job.notification_channel.as_ref()?;
-        let object = job.document.s3.as_ref()?;
+        let channel = job.submission.notification_channel.as_ref()?;
+        let object = job.document().s3.as_ref()?;
         Some(Self {
             region: topic_region(&channel.sns_topic_arn, request_region),
             topic_arn: channel.sns_topic_arn.clone(),
             job_id: job.job_id.clone(),
             api: job.kind.start_api(),
-            job_tag: job.job_tag.clone(),
+            job_tag: job.submission.job_tag.clone(),
             status: job.outcome.as_job_status(),
             bucket: object.bucket.clone(),
             object_name: object.name.clone(),

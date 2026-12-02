@@ -3,19 +3,19 @@
 //! WHICH DOCUMENTS Amazon Textract reads, end to end over the wire (`awsJson1_1`,
 //! `POST /` with `X-Amz-Target: Textract.<Operation>`).
 //!
-//! THE RULE UNDER TEST: a document is read only when its bytes are in one of the formats
-//! the service processes on the channel they arrived on, and that format is decided on
-//! the bytes themselves rather than on anything the request declared about them. AWS
-//! states the formats per channel: `Document$Bytes` is "a blob of base64-encoded document
-//! bytes … The document bytes must be in PNG or JPEG format", while
-//! `UnsupportedDocumentException` documents the formats of a document at large —
-//! "Documents for operations can be in PNG, JPEG, PDF, or TIFF format" — which is what an
-//! Amazon S3 object may hold. Every other byte string is a document no page can be read
+//! THE RULE UNDER TEST: a document is read when its bytes are in one of the formats the
+//! service processes, and that format is decided on the bytes themselves rather than on
+//! anything the request declared about them. The formats are the ones
+//! `UnsupportedDocumentException` documents for a document of an operation — "Documents
+//! for operations can be in PNG, JPEG, PDF, or TIFF format" — whichever channel the
+//! document arrived on: inline `Document$Bytes` and an Amazon S3 object carry the same
+//! formats and differ only in the SIZE each is held to (`crate::s3_sourced_documents`).
+//! Every other byte string is a document no page can be read
 //! out of, and is refused with `UnsupportedDocumentException` (HTTP 400) and the one
 //! sentence the service states for that class, by every path that reads a document.
 //!
-//! The table spans what the rule generalises over: the FORMAT the bytes declare (the two
-//! accepted inline, the one accepted only from an object, two formats it does not process
+//! The table spans what the rule generalises over: the FORMAT the bytes declare (the three
+//! raster formats it names, two formats it does not process
 //! at all, characters, and bytes that declare no format), the CHANNEL the document arrived
 //! on, and the operation that read it. The PDF row carries bytes that only OPEN like a PDF:
 //! Textract accepts the format and this service reads a readable PDF's own text
@@ -42,14 +42,13 @@ const TERMINAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60
 /// How long one poll waits before asking again.
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
 
-/// One row of the format table: the bytes, and which channel carries them.
+/// One row of the format table: the bytes, and whether a document can be read out of them.
 struct FormatCase {
     name: &'static str,
     bytes: Vec<u8>,
-    /// Whether inline `Document$Bytes` carry a document in this format.
-    inline_read: bool,
-    /// Whether an Amazon S3 object may hold a document in this format.
-    object_read: bool,
+    /// Whether a document in this format is read — on EITHER channel, since the formats a
+    /// channel carries are the same.
+    read: bool,
 }
 
 /// A page of real pixels, encoded in `format`.
@@ -72,22 +71,19 @@ fn format_cases() -> Vec<FormatCase> {
         FormatCase {
             name: "a PNG",
             bytes: png.clone(),
-            inline_read: true,
-            object_read: true,
+            read: true,
         },
         FormatCase {
             name: "a JPEG",
             bytes: page(ImageFormat::Jpeg),
-            inline_read: true,
-            object_read: true,
+            read: true,
         },
         FormatCase {
-            // A TIFF is a document format the service names, and not one inline bytes
-            // carry.
+            // A TIFF is one of the document formats the service names, so it is read
+            // whichever channel carried it.
             name: "a TIFF",
             bytes: page(ImageFormat::Tiff),
-            inline_read: false,
-            object_read: true,
+            read: true,
         },
         FormatCase {
             // Bytes that only OPEN like a PDF: no cross-reference table, no page tree, so
@@ -95,8 +91,7 @@ fn format_cases() -> Vec<FormatCase> {
             // `crate::pdf_documents`).
             name: "a PDF no page can be parsed out of",
             bytes: b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n%%EOF\n".to_vec(),
-            inline_read: false,
-            object_read: false,
+            read: false,
         },
         FormatCase {
             // A real raster format, and not one the service names.
@@ -105,37 +100,32 @@ fn format_cases() -> Vec<FormatCase> {
                      !\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\
                      \x02\x02D\x01\x00;"
                 .to_vec(),
-            inline_read: false,
-            object_read: false,
+            read: false,
         },
         FormatCase {
             // Netpbm's P1 is a raster whose container is printable text, so it is a
             // format declared by its own magic number rather than by what it holds.
             name: "a Netpbm bitmap",
             bytes: b"P1\n2 2\n0 1\n1 0\n".to_vec(),
-            inline_read: false,
-            object_read: false,
+            read: false,
         },
         FormatCase {
             // Characters are not one of the document formats the service processes.
             name: "a text document",
             bytes: b"Invoice Number: INV-2048\nTotal Due: 17.25\n".to_vec(),
-            inline_read: false,
-            object_read: false,
+            read: false,
         },
         FormatCase {
             name: "bytes that declare no format at all",
             bytes: vec![0x00, 0x01, 0x02, 0xFF, 0xFE, 0x7F],
-            inline_read: false,
-            object_read: false,
+            read: false,
         },
         FormatCase {
             // An accepted format whose stream is cut: a document no page can be read out
             // of, which gets the same answer as a format the service does not process.
             name: "a PNG truncated mid-stream",
             bytes: png[..64].to_vec(),
-            inline_read: false,
-            object_read: false,
+            read: false,
         },
     ]
 }
@@ -157,7 +147,7 @@ fn synchronous_requests(document: &Value) -> Vec<(&'static str, Value)> {
 }
 
 #[tokio::test]
-async fn a_document_is_read_only_in_a_format_the_channel_it_arrived_on_carries() {
+async fn a_document_is_read_in_every_format_the_service_names_whichever_channel_carried_it() {
     let router = emulator();
     given_bucket(&router).await;
 
@@ -166,23 +156,22 @@ async fn a_document_is_read_only_in_a_format_the_channel_it_arrived_on_carries()
         // the body of an object staged with `PutObject`.
         let key = format!("document-{index}");
         given_object(&router, &key, &case.bytes).await;
-        let channels: Vec<(&str, Value, bool)> = vec![
+        let channels: Vec<(&str, Value)> = vec![
             (
                 "inline Bytes",
                 json!({ "Bytes": aws_smithy_types::base64::encode(&case.bytes) }),
-                case.inline_read,
             ),
-            ("an S3 object", s3_document(&key), case.object_read),
+            ("an S3 object", s3_document(&key)),
         ];
 
-        for (channel, document, must_be_read) in channels {
+        for (channel, document) in channels {
             for (operation, request) in synchronous_requests(&document) {
                 let name = format!("{} on {channel} / {operation}", case.name);
                 let (status, body) = call(&router, operation, &request).await;
-                if must_be_read {
+                if case.read {
                     assert_eq!(
                         status, 200,
-                        "case {name:?}: a document in a format this channel carries must be \
+                        "case {name:?}: a document in a format the service names must be \
                          read, got {status} with {body}"
                     );
                     assert_eq!(
@@ -194,7 +183,7 @@ async fn a_document_is_read_only_in_a_format_the_channel_it_arrived_on_carries()
                 }
                 assert_eq!(
                     status, 400,
-                    "case {name:?}: a document in a format this channel does not carry must \
+                    "case {name:?}: a document no page can be read out of must \
                      be refused, got {status} with {body}"
                 );
                 assert_eq!(

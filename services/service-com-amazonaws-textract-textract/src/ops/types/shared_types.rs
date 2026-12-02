@@ -27,13 +27,13 @@ pub struct S3Object {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.textract#QueriesConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct QueriesConfig {
     pub queries: Vec<Query>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.textract#Query")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Query {
     pub text: String,
     pub alias: Option<String>,
@@ -308,7 +308,7 @@ pub struct AdapterVersionDatasetConfig {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.textract#OutputConfig")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct OutputConfig {
     pub s3_bucket: String,
     pub s3_prefix: Option<String>,
@@ -454,7 +454,7 @@ pub struct DocumentLocation {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.textract#NotificationChannel")]
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NotificationChannel {
     pub sns_topic_arn: String,
     pub role_arn: String,

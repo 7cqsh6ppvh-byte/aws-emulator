@@ -623,19 +623,15 @@ fn percentage(score_total: f32, score_count: usize) -> f32 {
     }
 }
 
-/// `Some(format)` when these bytes are a raster document format Textract reads on the
-/// channel they were submitted on.
+/// `Some(format)` when these bytes are a raster document format Textract reads.
 ///
-/// The format comes from the bytes' own magic numbers, never from a declared name. Which
-/// formats a channel accepts is AWS's own split (see [`super::DocumentChannel`]): PNG and
-/// JPEG are read whichever way the document arrived, while a TIFF is a document only an
-/// Amazon S3 object may hold — `Document$Bytes` takes PNG and JPEG alone.
-pub fn raster_format(bytes: &[u8], channel: super::DocumentChannel) -> Option<ImageFormat> {
+/// The format comes from the bytes' own magic numbers, never from a declared name, and the
+/// formats are the ones Amazon Textract names for a document of an operation — PNG, JPEG
+/// and TIFF of the raster containers — whichever channel the document arrived on (see
+/// [`super::DocumentChannel`]).
+pub fn raster_format(bytes: &[u8]) -> Option<ImageFormat> {
     match image::guess_format(bytes) {
-        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg)) => Some(format),
-        Ok(ImageFormat::Tiff) if channel == super::DocumentChannel::S3Object => {
-            Some(ImageFormat::Tiff)
-        }
+        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Tiff)) => Some(format),
         _ => None,
     }
 }

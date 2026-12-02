@@ -329,8 +329,8 @@ fn geometry_cases() -> Vec<GeometryCase> {
                 margin: 10,
                 ..Paper::plain()
             },
-            // `Document$Bytes` carries "PNG or JPEG format"; a TIFF is a document only an
-            // Amazon S3 object may hold, and `crate::s3_sourced_documents` reads one.
+            // One raster container per row; `crate::s3_sourced_documents` and
+            // `crate::document_formats` cover the others.
             format: ImageFormat::Jpeg,
             operation: "DetectDocumentText",
             features: Vec::new(),
