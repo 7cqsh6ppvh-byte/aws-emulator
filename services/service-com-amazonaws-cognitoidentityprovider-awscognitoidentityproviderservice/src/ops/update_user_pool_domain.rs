@@ -275,6 +275,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A submitted `Routing` names the Region its `Failover` would send
+        // traffic to, and only a Region the pool is SERVING requests in could
+        // take it ([`crate::state::UserPool::domain_routing_defect`]). Asked of
+        // the POOL, so it is asked before the kind of domain the name resolved to
+        // is looked at: the Region a failover names is wrong for this pool
+        // whichever of its domains the request is about, and the refusal has to
+        // name that Region rather than report the domain's kind.
+        if let Some(routing) = &input.routing {
+            if let Some(defect) = pool.domain_routing_defect(routing, now) {
+                return Err(invalid_parameter(defect));
+            }
+        }
+
         // `CustomDomainConfig` "specifies an SSL certificate for the managed
         // login hosted webserver" and routing is a custom-domain configuration
         // too (`CreateUserPoolDomain.Routing`: "currently only supported for

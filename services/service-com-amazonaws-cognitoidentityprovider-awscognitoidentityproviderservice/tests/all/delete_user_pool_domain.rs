@@ -20,13 +20,12 @@
 //! custom-domain rows name dotless domain strings.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use cognito_idp::state::DOMAIN_ACTIVATION_SPAN;
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 /// A request's SigV4 credential scope is what routes it to this service. The
@@ -34,11 +33,6 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/us-east-1/cognito-idp/aws4_request, \
      SignedHeaders=host;x-amz-date, Signature=0000";
-
-/// Long enough that the clock has made a created domain's activation due, so a
-/// row can delete a domain that has reached `ACTIVE`.
-const PAST_THE_ACTIVATION: Duration =
-    DOMAIN_ACTIVATION_SPAN.saturating_add(Duration::from_millis(250));
 
 /// An ACM certificate ARN, which is what makes a request a CUSTOM domain
 /// (`CreateUserPoolDomain.CustomDomainConfig`).
@@ -122,6 +116,38 @@ async fn assert_domain_is_gone(router: &MultiServiceRouter, label: &str, domain:
     );
 }
 
+/// How long a wait for a domain to reach `ACTIVE` may take before this suite calls
+/// it stuck. Generous: the span the emulator owes that transition is far shorter,
+/// and only the CONDITION decides when a wait ends — the budget is here so a
+/// stalled activation fails instead of hanging.
+const ACTIVATION_BUDGET: Duration = Duration::from_secs(60);
+
+/// How long a wait pauses before looking again.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// Look again until `DescribeUserPoolDomain` reports `domain` `ACTIVE`. The wait
+/// ends on the CONDITION the clock owes rather than on a duration, so no row's
+/// outcome depends on how fast the host runs.
+async fn wait_until_active(router: &MultiServiceRouter, case: &str, domain: &str) {
+    let deadline = Instant::now() + ACTIVATION_BUDGET;
+    loop {
+        let read = ok(
+            router,
+            "DescribeUserPoolDomain",
+            &json!({ "Domain": domain }),
+        )
+        .await;
+        if read["DomainDescription"]["Status"] == json!("ACTIVE") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the domain {domain:?} never reached ACTIVE, last saw {read}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
 /// Create a pool and return its minted `UserPoolId`.
 async fn pool(router: &MultiServiceRouter, name: &str) -> String {
     let created = ok(router, "CreateUserPool", &json!({ "PoolName": name })).await;
@@ -129,6 +155,54 @@ async fn pool(router: &MultiServiceRouter, name: &str) -> String {
         .as_str()
         .expect("a minted pool id")
         .to_string()
+}
+
+/// A `KeyConfiguration.KmsKeyArn`-shaped ARN standing for the multi-Region
+/// customer-managed key a pool has to hold to be replicated at all ("you must use
+/// a multi-region key to enable multi-region replication for a user pool",
+/// `smithy_query(query="doc",shape="KeyConfigurationType",member="KeyType")`).
+const MULTI_REGION_KEY_ARN: &str = "arn:aws:kms:us-east-1:123456789012:key/multi-region-example";
+
+/// Create a pool that holds an ACTIVE replica in `region`, and return its minted
+/// `UserPoolId`.
+///
+/// That is the standing a pool has to be in for a domain of its own to carry a
+/// failover to `region`: a `Routing.Failover` names the Region traffic moves to,
+/// and only a Region the pool reports a replica `ACTIVE` in can take it.
+async fn pool_with_active_replica(
+    router: &MultiServiceRouter,
+    name: &str,
+    region: &str,
+) -> String {
+    let created = ok(
+        router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": name,
+            "KeyConfiguration": {
+                "KeyType": "CUSTOMER_MANAGED_KEY",
+                "KmsKeyArn": MULTI_REGION_KEY_ARN,
+            },
+        }),
+    )
+    .await;
+    let user_pool_id = created["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string();
+    ok(
+        router,
+        "CreateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": region }),
+    )
+    .await;
+    ok(
+        router,
+        "UpdateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": region, "Status": "ACTIVE" }),
+    )
+    .await;
+    user_pool_id
 }
 
 /// One row of the delete table. The rows differ along what the rule generalises
@@ -172,6 +246,13 @@ impl DeleteCase {
     /// members reported it.
     fn is_custom(&self) -> bool {
         self.custom_domain_config.is_some()
+    }
+
+    /// The Region this row's `Routing.Failover` names, if the row submits one:
+    /// the Region its pool has to be ACTIVE in for the configuration to be
+    /// stored.
+    fn failover_region(&self) -> Option<&str> {
+        self.routing.as_ref()?["Failover"]["SecondaryRegion"].as_str()
     }
 }
 
@@ -250,8 +331,14 @@ async fn a_deleted_domain_is_gone_from_the_pool_and_from_the_store() {
     for case in delete_cases() {
         let label = case.case;
         // Each row gets its own pool: a pool holds at most one prefix domain and
-        // at most one custom domain.
-        let user_pool_id = pool(&router, &format!("delete-pool-{}", case.domain)).await;
+        // at most one custom domain. A row that submits a failover gets a pool
+        // that is ACTIVE in the Region that failover names, which is what lets
+        // the configuration be stored at all.
+        let pool_name = format!("delete-pool-{}", case.domain);
+        let user_pool_id = match case.failover_region() {
+            Some(region) => pool_with_active_replica(&router, &pool_name, region).await,
+            None => pool(&router, &pool_name).await,
+        };
         ok(
             &router,
             "CreateUserPoolDomain",
@@ -267,7 +354,7 @@ async fn a_deleted_domain_is_gone_from_the_pool_and_from_the_store() {
         )
         .await;
         if case.wait_for_active {
-            tokio::time::sleep(PAST_THE_ACTIVATION).await;
+            wait_until_active(&router, label, &case.domain).await;
         }
 
         let deleted = ok(

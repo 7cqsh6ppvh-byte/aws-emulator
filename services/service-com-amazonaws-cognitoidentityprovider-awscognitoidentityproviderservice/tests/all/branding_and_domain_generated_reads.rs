@@ -28,22 +28,47 @@
 //! value it actually saw.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
-
 use crate::managed_login_branding::{
     asset, call, client, ok, pool, router, CATEGORIES, COLOR_MODES, EXTENSIONS,
 };
-use cognito_idp::state::DOMAIN_ACTIVATION_SPAN;
 
-/// Long enough that the clock owes a domain with provisioning to do its move to
-/// `ACTIVE`.
-const PAST_THE_ACTIVATION: Duration =
-    DOMAIN_ACTIVATION_SPAN.saturating_add(Duration::from_millis(250));
+/// How long a wait for a domain to reach `ACTIVE` may take before this suite calls
+/// it stuck. Generous: the span the emulator owes that transition is far shorter,
+/// and only the CONDITION decides when a wait ends — the budget is here so a
+/// stalled activation fails instead of hanging.
+const ACTIVATION_BUDGET: Duration = Duration::from_secs(60);
+
+/// How long a wait pauses before looking again.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
+/// Look again until `DescribeUserPoolDomain` reports `domain` `ACTIVE`, and return
+/// that description. The wait ends on the CONDITION the clock owes rather than on
+/// a duration, so no row's outcome depends on how fast the host runs.
+async fn wait_until_active(router: &MultiServiceRouter, case: &str, domain: &str) -> Value {
+    let deadline = Instant::now() + ACTIVATION_BUDGET;
+    loop {
+        let read = ok(
+            router,
+            "DescribeUserPoolDomain",
+            &json!({ "Domain": domain }),
+        )
+        .await;
+        let described = read["DomainDescription"].clone();
+        if described["Status"] == json!("ACTIVE") {
+            return described;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the domain {domain:?} never reached ACTIVE, last saw {read}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
 
 /// An ACM certificate ARN in the Region `CreateUserPoolDomain` names for a
 /// custom domain ("you must provide an SSL certificate in the US East (N.
@@ -62,6 +87,54 @@ const BUCKET_LENGTH: (usize, usize) = (3, 1024);
 /// The modelled length maximum of `AssetListType`
 /// (`smithy_query(query="operation",operation="CreateManagedLoginBranding")`).
 const MAX_ASSETS: usize = 40;
+
+/// A `KeyConfiguration.KmsKeyArn`-shaped ARN standing for the multi-Region
+/// customer-managed key a pool has to hold to be replicated at all ("you must use
+/// a multi-region key to enable multi-region replication for a user pool",
+/// `smithy_query(query="doc",shape="KeyConfigurationType",member="KeyType")`).
+const MULTI_REGION_KEY_ARN: &str = "arn:aws:kms:us-east-1:123456789012:key/multi-region-example";
+
+/// Create a pool that holds an ACTIVE replica in `region`, and return its minted
+/// `UserPoolId`.
+///
+/// That is the standing a pool has to be in for a domain of its own to carry a
+/// failover to `region`: a `Routing.Failover` names the Region traffic moves to,
+/// and only a Region the pool reports a replica `ACTIVE` in can take it.
+async fn pool_with_active_replica(
+    router: &MultiServiceRouter,
+    name: &str,
+    region: &str,
+) -> String {
+    let created = ok(
+        router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": name,
+            "KeyConfiguration": {
+                "KeyType": "CUSTOMER_MANAGED_KEY",
+                "KmsKeyArn": MULTI_REGION_KEY_ARN,
+            },
+        }),
+    )
+    .await;
+    let user_pool_id = created["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string();
+    ok(
+        router,
+        "CreateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": region }),
+    )
+    .await;
+    ok(
+        router,
+        "UpdateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": region, "Status": "ACTIVE" }),
+    )
+    .await;
+    user_pool_id
+}
 
 /// Create a style for a fresh pool and app client from `create`, and answer the
 /// pool id, the app client id and the created style.
@@ -508,6 +581,13 @@ impl DomainCase {
     fn is_custom(&self) -> bool {
         self.custom_domain_config.is_some()
     }
+
+    /// The Region this row's `Routing.Failover` names, if the row submits one:
+    /// the Region its pool has to be ACTIVE in for the configuration to be
+    /// stored.
+    fn failover_region(&self) -> Option<&str> {
+        self.routing.as_ref()?["Failover"]["SecondaryRegion"].as_str()
+    }
 }
 
 /// The table. The rows differ along what the rule generalises over: the kind of
@@ -578,8 +658,14 @@ async fn every_hosted_domain_reports_the_values_the_service_generates_for_it() {
     for (index, case) in domain_cases().into_iter().enumerate() {
         let label = case.case;
         // A pool per row: a pool holds at most one prefix and at most one custom
-        // domain.
-        let user_pool_id = pool(&router, &format!("generated-domain-{index}")).await;
+        // domain. A row that submits a failover gets a pool that is ACTIVE in the
+        // Region that failover names, which is what lets the configuration be
+        // stored at all.
+        let pool_name = format!("generated-domain-{index}");
+        let user_pool_id = match case.failover_region() {
+            Some(region) => pool_with_active_replica(&router, &pool_name, region).await,
+            None => pool(&router, &pool_name).await,
+        };
         ok(
             &router,
             "CreateUserPoolDomain",
@@ -651,19 +737,8 @@ async fn every_hosted_domain_reports_the_values_the_service_generates_for_it() {
             "case {label:?}: a read must answer the stored values, got {again}"
         );
 
-        tokio::time::sleep(PAST_THE_ACTIVATION).await;
-        let settled = ok(
-            &router,
-            "DescribeUserPoolDomain",
-            &json!({ "Domain": case.domain }),
-        )
-        .await;
-        let settled = &settled["DomainDescription"];
-        assert_eq!(
-            settled["Status"],
-            json!("ACTIVE"),
-            "case {label:?}: a domain is ACTIVE once the clock owes it, got {settled}"
-        );
+        let settled = wait_until_active(&router, label, &case.domain).await;
+        let settled = &settled;
         for member in ["S3Bucket", "CloudFrontDistribution", "Version"] {
             assert_eq!(
                 settled[member], description[member],

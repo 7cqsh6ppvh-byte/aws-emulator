@@ -23,7 +23,7 @@
 //! custom-domain rows name dotless domain strings.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Map, Value};
@@ -42,6 +42,15 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
 const PAST_THE_ACTIVATION: Duration =
     DOMAIN_ACTIVATION_SPAN.saturating_add(Duration::from_millis(250));
 
+/// How long a wait for a domain to reach `ACTIVE` may take before this suite calls
+/// it stuck. Generous: the span the emulator owes that transition is far shorter,
+/// and only the CONDITION decides when a wait ends — the budget is here so a
+/// stalled activation fails instead of hanging.
+const ACTIVATION_BUDGET: Duration = Duration::from_secs(60);
+
+/// How long a wait pauses before looking again.
+const LOOK_AGAIN: Duration = Duration::from_millis(20);
+
 /// An ACM certificate ARN in the Region a custom domain needs one from ("ACM
 /// certificates for custom domains must be in the US East (N. Virginia) Amazon
 /// Web Services Region").
@@ -58,6 +67,17 @@ const RENEWED_CERTIFICATE: &str =
 /// configuration is STORED and rendered back rather than rewritten.
 const US_WEST_2_CERTIFICATE: &str =
     "arn:aws:acm:us-west-2:000000000000:certificate/66666666-7777-8888-9999-aaaaaaaaaaaa";
+
+/// The Region these requests are signed for, so the Region every pool this suite
+/// creates lives in — the one holding its PRIMARY replica, which
+/// `ListUserPoolReplicas` reports `ACTIVE`.
+const PRIMARY_REGION: &str = "us-east-1";
+
+/// A `KeyConfiguration.KmsKeyArn`-shaped ARN standing for the multi-Region
+/// customer-managed key a pool has to hold to be replicated at all ("you must use
+/// a multi-region key to enable multi-region replication for a user pool",
+/// `smithy_query(query="doc",shape="KeyConfigurationType",member="KeyType")`).
+const MULTI_REGION_KEY_ARN: &str = "arn:aws:kms:us-east-1:123456789012:key/multi-region-example";
 
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
@@ -135,6 +155,48 @@ async fn pool(router: &MultiServiceRouter, name: &str) -> String {
     pool_in_tier(router, name, None).await
 }
 
+/// Create a pool that holds an ACTIVE replica in `region`, and return its minted
+/// `UserPoolId`.
+///
+/// That is the standing a pool has to be in for a domain of its own to fail over
+/// to `region`: a `Routing.Failover` names the Region traffic moves to, and only
+/// a Region the pool reports a replica `ACTIVE` in can take it.
+async fn pool_with_active_replica(
+    router: &MultiServiceRouter,
+    name: &str,
+    region: &str,
+) -> String {
+    let created = ok(
+        router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": name,
+            "KeyConfiguration": {
+                "KeyType": "CUSTOMER_MANAGED_KEY",
+                "KmsKeyArn": MULTI_REGION_KEY_ARN,
+            },
+        }),
+    )
+    .await;
+    let user_pool_id = created["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string();
+    ok(
+        router,
+        "CreateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": region }),
+    )
+    .await;
+    ok(
+        router,
+        "UpdateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": region, "Status": "ACTIVE" }),
+    )
+    .await;
+    user_pool_id
+}
+
 /// `DescribeUserPoolDomain`'s description of the stored domain, which is keyed by
 /// the domain string alone.
 async fn describe(router: &MultiServiceRouter, domain: &str) -> Value {
@@ -145,6 +207,24 @@ async fn describe(router: &MultiServiceRouter, domain: &str) -> Value {
     )
     .await;
     read["DomainDescription"].clone()
+}
+
+/// Look again until `DescribeUserPoolDomain` reports `domain` `ACTIVE`, and return
+/// that description. The wait ends on the CONDITION the clock owes rather than on a
+/// duration, so no caller of it depends on how fast the host runs.
+async fn wait_until_active(router: &MultiServiceRouter, case: &str, domain: &str) -> Value {
+    let deadline = Instant::now() + ACTIVATION_BUDGET;
+    loop {
+        let described = describe(router, domain).await;
+        if described["Status"] == json!("ACTIVE") {
+            return described;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the domain {domain:?} never reached ACTIVE, last saw {described}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
 
 /// The request `members` plus the pool and domain every `UpdateUserPoolDomain`
@@ -183,6 +263,9 @@ struct UpdateCase {
     /// Whether the request changes the stored configuration, which is what puts
     /// the domain back into `UPDATING`.
     changed: bool,
+    /// The Region this row's `Routing.Failover` names, where the row's pool is
+    /// given an ACTIVE replica first; `None` for a row that submits no routing.
+    failover_region: Option<&'static str>,
 }
 
 impl UpdateCase {
@@ -234,6 +317,7 @@ fn update_cases() -> Vec<UpdateCase> {
             expected_config: None,
             expected_routing: None,
             changed: true,
+            failover_region: None,
         },
         UpdateCase {
             case: "a prefix domain moved from managed login back to hosted UI (classic)",
@@ -245,6 +329,7 @@ fn update_cases() -> Vec<UpdateCase> {
             expected_config: None,
             expected_routing: None,
             changed: true,
+            failover_region: None,
         },
         UpdateCase {
             case: "a prefix domain set to the branding version it already carries",
@@ -256,6 +341,7 @@ fn update_cases() -> Vec<UpdateCase> {
             expected_config: None,
             expected_routing: None,
             changed: false,
+            failover_region: None,
         },
         UpdateCase {
             case: "a prefix domain with no updatable member in the request",
@@ -267,6 +353,7 @@ fn update_cases() -> Vec<UpdateCase> {
             expected_config: None,
             expected_routing: None,
             changed: false,
+            failover_region: None,
         },
         UpdateCase {
             case: "a custom domain given a renewed certificate",
@@ -278,6 +365,7 @@ fn update_cases() -> Vec<UpdateCase> {
             expected_config: Some(json!({ "CertificateArn": RENEWED_CERTIFICATE })),
             expected_routing: None,
             changed: true,
+            failover_region: None,
         },
         UpdateCase {
             case: "a custom domain moved to the strictest security policy",
@@ -300,6 +388,7 @@ fn update_cases() -> Vec<UpdateCase> {
             })),
             expected_routing: None,
             changed: true,
+            failover_region: None,
         },
         UpdateCase {
             case: "a custom domain given a failover routing configuration alone",
@@ -317,6 +406,7 @@ fn update_cases() -> Vec<UpdateCase> {
                 "abcdef01-2345-6789-abcd-ef0123456789",
             )),
             changed: true,
+            failover_region: Some("us-west-2"),
         },
         UpdateCase {
             case: "a custom domain whose branding alone changes keeps its certificate",
@@ -328,6 +418,7 @@ fn update_cases() -> Vec<UpdateCase> {
             expected_config: Some(policy_cert.clone()),
             expected_routing: None,
             changed: true,
+            failover_region: None,
         },
         UpdateCase {
             case: "a custom domain given every updatable member at once",
@@ -352,6 +443,7 @@ fn update_cases() -> Vec<UpdateCase> {
                 "11111111-2222-3333-4444-555555555555",
             )),
             changed: true,
+            failover_region: Some("eu-west-1"),
         },
         UpdateCase {
             case: "a custom domain given a certificate ARN in another Region, stored as submitted",
@@ -363,6 +455,7 @@ fn update_cases() -> Vec<UpdateCase> {
             expected_config: Some(json!({ "CertificateArn": US_WEST_2_CERTIFICATE })),
             expected_routing: None,
             changed: true,
+            failover_region: None,
         },
         UpdateCase {
             case: "a custom domain whose routing is replaced with another secondary Region",
@@ -378,6 +471,7 @@ fn update_cases() -> Vec<UpdateCase> {
             // id is inside the constraint and is stored as submitted.
             expected_routing: Some(failover("ap-southeast-2", "")),
             changed: true,
+            failover_region: Some("ap-southeast-2"),
         },
     ]
 }
@@ -389,8 +483,14 @@ async fn an_updated_domain_renders_the_members_the_request_set_and_keeps_the_res
     for case in update_cases() {
         let label = case.case;
         // Each row gets its own pool: a pool holds at most one prefix domain and
-        // at most one custom domain.
-        let user_pool_id = pool(&router, &format!("update-pool-{}", case.domain)).await;
+        // at most one custom domain. A row whose update submits a failover gets a
+        // pool that is ACTIVE in the Region that failover names, which is what
+        // lets the configuration be stored at all.
+        let pool_name = format!("update-pool-{}", case.domain);
+        let user_pool_id = match case.failover_region {
+            Some(region) => pool_with_active_replica(&router, &pool_name, region).await,
+            None => pool(&router, &pool_name).await,
+        };
         let created = ok(
             &router,
             "CreateUserPoolDomain",
@@ -402,13 +502,7 @@ async fn an_updated_domain_renders_the_members_the_request_set_and_keeps_the_res
 
         // The domain is left to reach `ACTIVE` first, so what the update does to
         // the status is what this row observes.
-        tokio::time::sleep(PAST_THE_ACTIVATION).await;
-        let before = describe(&router, case.domain).await;
-        assert_eq!(
-            before["Status"],
-            json!("ACTIVE"),
-            "case {label:?}: the created domain must be ACTIVE before the update, got {before}"
-        );
+        let before = wait_until_active(&router, label, case.domain).await;
 
         let body = update_body(&user_pool_id, case.domain, &case.update);
         let updated = ok(&router, "UpdateUserPoolDomain", &body).await;
@@ -582,11 +676,14 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
     .await;
     // Taken once every domain has reached `ACTIVE`, so the snapshot a refused
     // update is compared against is not one the clock itself moves.
-    tokio::time::sleep(PAST_THE_ACTIVATION).await;
-    let before_prefix = describe(&router, "refusal-prefix").await;
-    let before_custom = describe(&router, "refusal-custom").await;
+    let before_prefix = wait_until_active(&router, "the prefix domain", "refusal-prefix").await;
+    let before_custom = wait_until_active(&router, "the custom domain", "refusal-custom").await;
 
-    let routing = failover("us-west-2", "abcdef01-2345-6789-abcd-ef0123456789");
+    // The Region this failover names is the pool's OWN, which holds its primary
+    // replica and which the pool is therefore ACTIVE in: the row below is about
+    // the KIND of domain routing may be set on, so the Region it names must not
+    // be what refuses it.
+    let routing = failover(PRIMARY_REGION, "abcdef01-2345-6789-abcd-ef0123456789");
     // (case, the request, the status and error code it must answer)
     for (label, body, expected) in [
         (

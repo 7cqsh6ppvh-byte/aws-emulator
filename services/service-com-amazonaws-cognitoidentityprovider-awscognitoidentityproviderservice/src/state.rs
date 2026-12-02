@@ -115,6 +115,10 @@ mod missing_parameter;
 /// The NAME a user pool's hosted domain may take: the two forms a `Domain` value has, and
 /// which of them each request is held to.
 mod domain_name;
+/// WHERE a user pool's hosted domain may send its traffic: the Regions a `Routing`
+/// configuration may name, and the sentence a configuration naming another Region is
+/// refused with.
+mod domain_routing;
 /// The four fixed authentication context class reference levels a user pool
 /// reports, and the name each one carries for a pool that overrides none.
 mod acr_levels;
@@ -132,6 +136,7 @@ pub use dcr_configuration::*;
 pub use device_auth::*;
 pub use device_records::*;
 pub use domain_name::*;
+pub use domain_routing::*;
 pub use feature_plan::*;
 pub use attributes::*;
 pub use challenge_dispatch::*;

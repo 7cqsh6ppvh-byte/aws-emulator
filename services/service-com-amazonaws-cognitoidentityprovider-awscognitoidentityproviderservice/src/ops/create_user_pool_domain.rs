@@ -250,6 +250,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // therefore accepts the certificate ARN the model admits and invents
         // nothing about it.
 
+        // A submitted `Routing` names the Region its `Failover` would send
+        // traffic to, and only a Region the pool is SERVING requests in could
+        // take it ([`crate::state::UserPool::domain_routing_defect`]). Asked of
+        // the POOL — the same question `UpdateUserPoolDomain` asks of a
+        // configuration submitted later — and before the kind of domain the
+        // request asks for is looked at, so the refusal names the Region that
+        // cannot take the traffic.
+        if let Some(routing) = &input.routing {
+            let Some(pool) = guard.pool(&input.user_pool_id) else {
+                return Err(user_pool_not_found(&input.user_pool_id));
+            };
+            if let Some(defect) = pool.domain_routing_defect(routing, now) {
+                return Err(invalid_parameter(defect));
+            }
+        }
+
         // "The routing configuration is currently only supported for custom
         // domains" (`CreateUserPoolDomain.Routing`).
         if input.routing.is_some() && input.custom_domain_config.is_none() {

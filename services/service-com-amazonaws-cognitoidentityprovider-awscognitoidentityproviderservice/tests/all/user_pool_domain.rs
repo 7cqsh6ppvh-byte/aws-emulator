@@ -118,6 +118,54 @@ async fn pool(router: &MultiServiceRouter, name: &str) -> String {
     pool_in_tier(router, name, None).await
 }
 
+/// A `KeyConfiguration.KmsKeyArn`-shaped ARN standing for the multi-Region
+/// customer-managed key a pool has to hold to be replicated at all ("you must use
+/// a multi-region key to enable multi-region replication for a user pool",
+/// `smithy_query(query="doc",shape="KeyConfigurationType",member="KeyType")`).
+const MULTI_REGION_KEY_ARN: &str = "arn:aws:kms:us-east-1:123456789012:key/multi-region-example";
+
+/// Create a pool that holds an ACTIVE replica in `region`, and return its minted
+/// `UserPoolId`.
+///
+/// That is the standing a pool has to be in for a domain of its own to carry a
+/// failover to `region`: a `Routing.Failover` names the Region traffic moves to,
+/// and only a Region the pool reports a replica `ACTIVE` in can take it.
+async fn pool_with_active_replica(
+    router: &MultiServiceRouter,
+    name: &str,
+    region: &str,
+) -> String {
+    let created = ok(
+        router,
+        "CreateUserPool",
+        &json!({
+            "PoolName": name,
+            "KeyConfiguration": {
+                "KeyType": "CUSTOMER_MANAGED_KEY",
+                "KmsKeyArn": MULTI_REGION_KEY_ARN,
+            },
+        }),
+    )
+    .await;
+    let user_pool_id = created["UserPool"]["Id"]
+        .as_str()
+        .expect("a minted pool id")
+        .to_string();
+    ok(
+        router,
+        "CreateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": region }),
+    )
+    .await;
+    ok(
+        router,
+        "UpdateUserPoolReplica",
+        &json!({ "UserPoolId": user_pool_id, "RegionName": region, "Status": "ACTIVE" }),
+    )
+    .await;
+    user_pool_id
+}
+
 /// Create a pool on `tier` (its `UserPoolTier`, one of the modelled
 /// `UserPoolTierType` values) and return its minted `UserPoolId`.
 async fn pool_in_tier(router: &MultiServiceRouter, name: &str, tier: Option<&str>) -> String {
@@ -174,6 +222,13 @@ impl DomainCase {
     /// set, else the hosted UI (classic) version `1`.
     fn expected_version(&self) -> i32 {
         self.managed_login_version.unwrap_or(1)
+    }
+
+    /// The Region this row's `Routing.Failover` names, if the row submits one:
+    /// the Region its pool has to be ACTIVE in for the configuration to be
+    /// stored.
+    fn failover_region(&self) -> Option<&str> {
+        self.routing.as_ref()?["Failover"]["SecondaryRegion"].as_str()
     }
 }
 
@@ -275,8 +330,14 @@ async fn a_created_domain_round_trips_through_stored_state() {
     for case in domain_cases() {
         let label = case.case;
         // Each row gets its own pool: a pool holds at most one prefix domain
-        // and at most one custom domain.
-        let user_pool_id = pool(&router, &format!("domain-pool-{}", case.domain)).await;
+        // and at most one custom domain. A row that submits a failover gets a
+        // pool that is ACTIVE in the Region that failover names, which is what
+        // lets the configuration be stored at all.
+        let pool_name = format!("domain-pool-{}", case.domain);
+        let user_pool_id = match case.failover_region() {
+            Some(region) => pool_with_active_replica(&router, &pool_name, region).await,
+            None => pool(&router, &pool_name).await,
+        };
         let created = ok(
             &router,
             "CreateUserPoolDomain",
@@ -588,13 +649,17 @@ async fn a_request_the_documented_rules_forbid_is_refused() {
             (400, "FeatureUnavailableInTierException"),
         ),
         (
+            // The Region named is the pool's OWN, which holds its primary
+            // replica and which the pool is therefore ACTIVE in, so what this
+            // row measures is the KIND of domain routing may be set on rather
+            // than the Region the failover names.
             "routing without a custom domain configuration",
             json!({
                 "UserPoolId": user_pool_id,
                 "Domain": "prefix-routing",
                 "Routing": {
                     "Failover": {
-                        "SecondaryRegion": "us-west-2",
+                        "SecondaryRegion": "us-east-1",
                         "PrimaryRoute53HealthCheckId": "abcdef01-2345-6789-abcd-ef0123456789",
                     },
                 },
