@@ -90,7 +90,12 @@ const TREAT_MISSING: &str = "missing";
 /// The depth members a client reads a queue's own emptiness off
 /// (`GetQueueAttributes$AttributeNames`): what is waiting, what has been handed to a receiver and
 /// what is held back for its delay.
-const DEPTH_ATTRIBUTES: [&str; 3] = [
+///
+/// `pub(crate)` with [`depths`] below, so the sibling suite that drives this same granted/withheld
+/// fan-out over a series NOTHING publishes
+/// (`ecs_insights_absent_series_alarm_reaches_only_its_granted_queue.rs`) reads a queue's own
+/// emptiness through one implementation rather than a second copy.
+pub(crate) const DEPTH_ATTRIBUTES: [&str; 3] = [
     "ApproximateNumberOfMessages",
     "ApproximateNumberOfMessagesNotVisible",
     "ApproximateNumberOfMessagesDelayed",
@@ -282,7 +287,11 @@ async fn reported_state(router: &MultiServiceRouter, case: &str, alarm: &str) ->
 ///
 /// A member the queue does not report at all is a FAILURE here rather than a zero, so no
 /// assertion below can pass on a count nothing answered.
-async fn depths(router: &MultiServiceRouter, case: &str, url: &str) -> Vec<(&'static str, u64)> {
+pub(crate) async fn depths(
+    router: &MultiServiceRouter,
+    case: &str,
+    url: &str,
+) -> Vec<(&'static str, u64)> {
     let attributes = sqs(
         router,
         case,

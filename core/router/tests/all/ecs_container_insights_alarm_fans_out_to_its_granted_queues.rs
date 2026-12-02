@@ -278,7 +278,17 @@ async fn answered(
 }
 
 /// One Amazon ECS call (`awsJson1_1`).
-async fn ecs(router: &MultiServiceRouter, case: &str, operation: &str, body: &Value) -> Value {
+///
+/// `pub(crate)` with the queue helpers below, so the sibling suite that drives this same
+/// granted/withheld fan-out over a Container Insights series NOTHING publishes
+/// (`ecs_insights_absent_series_alarm_reaches_only_its_granted_queue.rs`) reaches one copy of the
+/// Amazon ECS door rather than keeping a second.
+pub(crate) async fn ecs(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> Value {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
