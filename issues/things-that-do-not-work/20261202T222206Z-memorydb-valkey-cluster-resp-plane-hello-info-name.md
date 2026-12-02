@@ -1,0 +1,76 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: memorydb.valkey-cluster-serves-acl-enforced-resp-over-tls-and-runs-its-lifecycle
+Issue-Shape-Id: com.amazonaws.memorydb#AmazonMemoryDB
+Issue-Key: memorydb.valkey-cluster-serves-acl-enforced-resp-over-tls-and-runs-its-lifecycle|run#15|AssertionError|assert not bad, f"{len(bad)} of {len(want)} probes differ: {bad!r}"
+Issue-Commit: c35b65b286fe904d66f26041b46650b7ca009e4e
+
+# memorydb Valkey cluster RESP plane: HELLO/INFO name the engine "valkey" instead of MemoryDB's "redis" (and omit valkey_version), ACL WHOAMI is unknown, and key-permission refusals use Redis-OSS wording (3 causes)
+
+> _Note: this issue was identified against the code base at commit `c35b65b286fe904d66f26041b46650b7ca009e4e`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+CreateCluster
+
+## Description
+Replaying simparity-behavioral-aws-v1 against this checkout left 6 checks mismatched. Five are marked OWNED by already-filed issues and are skipped. The one surviving failure is `memorydb.valkey-cluster-serves-acl-enforced-resp-over-tls-and-runs-its-lifecycle` under `### memorydb`, which now gets past the point where it was previously blocked and grades 26 probes of a live Valkey cluster: 15 of them differ. This issue bundles the THREE net-new root causes the replay output exposes.
+
+Context on related open issues (none of them covers these causes; this check is not marked owned): `20261201T011708Z-memorydb-resp-data-plane-sorted-set-hash-and.md` covers missing sorted-set/hash/INCRBYFLOAT commands, container-subcommand arity wording and SET NX+XX on the *redis*/*valkey* data plane; `20261127T124349Z-memorydb-the-clusterendpoint-address-an-available-cluster-announces.md` covers an unreachable ClusterEndpoint — here the endpoint was reachable, TLS came up and every probe got a reply, so the causes below are about what the engine *says*, not about reaching it.
+
+Cause 1 of 3: a Valkey cluster names itself "valkey" in the RESP handshake and exposes no valkey_version, where MemoryDB names itself "redis" and exposes valkey_version.
+  AWS: the RESP data plane is not in the Smithy model — `com.amazonaws.memorydb#AmazonMemoryDB` models only the control plane and `Cluster$ClusterEndpoint` is just `Endpoint{Address,Port}` ("The cluster's configuration endpoint"), with `Cluster$Engine` ("The name of the engine used by the cluster") and `Cluster$EngineVersion` as plain strings — so: recorded behavior only. On a cluster created with Engine="valkey", the recording shows `HELLO 2` answering a map whose `server` field is the bulk string `redis` and whose `mode` is `cluster`, whose `version` field starts with the cluster's EngineVersion, and `INFO server` carrying a `valkey_version:` line that also starts with the cluster's EngineVersion. That is MemoryDB-specific: its Valkey engine keeps naming itself `redis` in HELLO's `server` field (unlike community Valkey), and INFO's `valkey_version` line is the only place the engine family shows on the wire. The companion redis-engine check records the mirror image (HELLO server `redis`, no valkey_version), so the two lines together are what distinguishes the families.
+  Emulator: HELLO's `server` is `valkey` and INFO carries no `valkey_version` matching EngineVersion — probe "the engine names itself" reads `{'server': '$valkey', 'mode': '$cluster', 'version matches EngineVersion': True, 'valkey_version matches EngineVersion': False}` against expected `{'server': '$redis', 'mode': '$cluster', 'version matches EngineVersion': True, 'valkey_version matches EngineVersion': True}`. `mode` and `version` are right; only the engine-family identity is wrong, and it is inverted relative to AWS: AWS reports `redis` in HELLO and reveals Valkey in INFO, the emulator reports `valkey` in HELLO and reveals nothing in INFO.
+  Why: every client library and ops tool fingerprints the engine from exactly these two fields. A library that keys feature gating off HELLO's `server` sees a server family AWS never announces and may enable or refuse command sets accordingly; code that checks INFO's `valkey_version` to detect a Valkey cluster concludes the cluster is not Valkey even though the control plane says Engine="valkey". Both directions are wrong against the same cluster.
+  Fix: the memorydb data-plane engine's handshake/introspection replies in the memorydb service crate — the HELLO reply builder (emit `redis` as `server` regardless of the cluster's configured engine) and the INFO `server` section builder (add the `valkey_version` line, derived from the cluster's EngineVersion, for valkey-engine clusters and keep it absent for redis-engine ones).
+  Traces: memorydb.valkey-cluster-serves-acl-enforced-resp-over-tls-and-runs-its-lifecycle, probe "the engine names itself".
+
+Cause 2 of 3: the ACL container command is not implemented, so ACL WHOAMI is refused as an unknown command instead of returning the authenticated user name.
+  AWS: recorded behavior only (data plane, not modelled). After a successful `AUTH <user> <password>` against an ACL-enabled MemoryDB cluster, `ACL WHOAMI` replies with a bulk string holding the name of the currently authenticated user (the recording expects `$<the ACL user's name>`, i.e. the user from the request's AUTH, not a literal). ACL is a container command the engine implements; it is never answered with "unknown command".
+  Emulator: `ACL WHOAMI` answers `-ERR unknown command 'ACL', with args beginning with: 'WHOAMI' ` — the generic unknown-command error (fixed text `unknown command '` … `', with args beginning with: `, with the command token and arguments echoed from the request). In the probe "wrong password, disabled user, unknown user, then the right one" every AUTH/NOAUTH/WRONGPASS reply around it matched (`-WRONGPASS invalid username-password pair or user is disabled.`, `-NOAUTH Authentication required.`, `+OK`, `0`, `+OK`); only the WHOAMI slot diverges. The probe "restricted commands, then supported ones", which ends with `ACL WHOAMI` followed by `PING`, is also in the differing set.
+  Why: ACL WHOAMI is the standard way a client confirms which identity a multiplexed/pooled connection is actually authenticated as after a re-AUTH. Against this emulator that confirmation fails hard, so connection-identity assertions, ACL-aware pool implementations and operator debugging all break on a cluster whose ACL enforcement otherwise works. An "unknown command" reply also reads as a capability signal, so a client concludes the engine has no ACL support at all.
+  Fix: the data-plane engine's command dispatch table in the memorydb service crate — register `ACL` as a container command and implement at least `WHOAMI` (returning the session's authenticated user name from the connection's auth state), routing unknown ACL subcommands to the container-command unknown-subcommand error rather than leaving the whole command unregistered.
+  Traces: memorydb.valkey-cluster-serves-acl-enforced-resp-over-tls-and-runs-its-lifecycle, probes "wrong password, disabled user, unknown user, then the right one" and "restricted commands, then supported ones".
+
+Cause 3 of 3: a key-pattern (NOPERM) refusal is worded in Redis-OSS style, echoing the user name and the offending key, instead of MemoryDB's fixed short message.
+  AWS: recorded behavior only. When an ACL user whose AccessString restricts key patterns (e.g. `~app:*`) touches a key outside its pattern, MemoryDB refuses the command with exactly `-NOPERM No permissions to access a key` — the whole text is fixed: no user name, no key name, no command name appears in it. The same recording shows that *command*-category refusals DO name the user and command (`-NOPERM User <user> has no permissions to run the '<command>' command`), so the two NOPERM classes are worded differently and only the key class is fixed-text.
+  Emulator: both key refusals in the probe "a ~app:* user is refused keys outside its pattern" come back as `-NOPERM User <user> has no permissions to access one of the keys used as arguments: <key>` (the Redis OSS 7 wording, with the user name and the rejected key interpolated). Seen `['+OK', '+OK', '-NOPERM User <keys-user> has no permissions to access one of the keys used as arguments: other:<sfx>:out', '-NOPERM User <keys-user> has no permissions to access one of the keys used as arguments: other:<sfx>:out', '$in']` vs expected `['+OK', '+OK', '-NOPERM No permissions to access a key', '-NOPERM No permissions to access a key', '$in']`. The enforcement decision is right (both the out-of-pattern SET and GET are refused, the in-pattern GET succeeds); only the message text diverges.
+  Why: the error message is a requirement. Clients classify ACL failures by matching the message after the `NOPERM` prefix, and the two classes (key-pattern vs command-category) must stay distinguishable in the way AWS words them. Against this emulator a key refusal carries a message AWS never sends — and one that leaks the user name and the key into the reply, so a client's error-matching, log redaction and retry/fallback logic all see something they cannot see in production.
+  Fix: the error formatting of the data-plane engine's ACL key-pattern check in the memorydb service crate — emit the fixed `NOPERM No permissions to access a key` for a key-pattern denial, keeping the existing user/command-interpolated form only for command-category denials.
+  Traces: memorydb.valkey-cluster-serves-acl-enforced-resp-over-tls-and-runs-its-lifecycle, probe "a ~app:* user is refused keys outside its pattern".
+
+Note for the fixer on scope: the check reports `15 of 26 probes differ` and the suite report truncates the assertion detail partway through the fourth entry, so only the probe labels above (plus "restricted commands, then supported ones", whose seen value was cut off) are visible in this run's output. The remaining differing probe labels are not readable here and are NOT separately described — re-replay this check after fixing the three causes above; it only passes when all 26 probes agree, and any residual probes must be traced from the fresh assertion output.
+
+## Evidence
+Behavioral suite run against the emulator built from this checkout: 19/25 passed (76.0%), 6 mismatched, 0 errored, 0 skipped, 0 unloadable, bootstrap_signal false. Per-service: memorydb 18/22 (4 failed), cloudformation__memorydb 0/2 (2 failed), cloudformation__ec2__memorydb 1/1 (100%).
+
+Skipped as already filed: both cloudformation__memorydb checks (OWNED by 20261109T115509Z-cloudformation-memorydb-an-aws-memorydb-user-provisioned-by.md), memorydb.redis-oss-cluster-identifies-as-redis-over-the-wire and memorydb.string-commands-honour-set-options-expiry-and-type-errors (OWNED by 20261201T011708Z-memorydb-resp-data-plane-sorted-set-hash-and.md), and memorydb.subnet-group-update-replaces-subnet-set (OWNED by 20261201T011708Z-memorydb-updatesubnetgroup-with-no-modifications-is-accepted-with.md).
+
+Surviving failure — memorydb.valkey-cluster-serves-acl-enforced-resp-over-tls-and-runs-its-lifecycle, check line 1028:
+  assert not bad, f"{len(bad)} of {len(want)} probes differ: {bad!r}"
+  -> AssertionError: 15 of 26 probes differ:
+     'the engine names itself':
+        seen     {'server': '$valkey', 'mode': '$cluster', 'version matches EngineVersion': True, 'valkey_version matches EngineVersion': False}
+        expected {'server': '$redis',  'mode': '$cluster', 'version matches EngineVersion': True, 'valkey_version matches EngineVersion': True}
+     'wrong password, disabled user, unknown user, then the right one':
+        seen     ['-WRONGPASS invalid username-password pair or user is disabled.', '-NOAUTH Authentication required.', '-WRONGPASS ...', '-NOAUTH ...', '-WRONGPASS ...', '+OK', "-ERR unknown command 'ACL', with args beginning with: 'WHOAMI' ", 0, '+OK']
+        expected [... same five refusals ..., '+OK', '$<acl-user-name>', 0, '+OK']
+     'a ~app:* user is refused keys outside its pattern':
+        seen     ['+OK', '+OK', '-NOPERM User <keys-user> has no permissions to access one of the keys used as arguments: other:<sfx>:out', '<same again>', '$in']
+        expected ['+OK', '+OK', '-NOPERM No permissions to access a key', '-NOPERM No permissions to access a key', '$in']
+     'restricted commands, then supported ones': present in the differing set; its seen value is cut off by the report's detail truncation.
+     (11 further differing probe labels are not readable in this run's output.)
+
+The cluster, ACL, user names, key suffixes and the `{...}` hash tag in the above are per-run values generated by the check (ctx.unique_name); the requirement is the message/field text, not those values.
+
+Model: com.amazonaws.memorydb#AmazonMemoryDB (2021-01-01) models only the control plane. `Cluster` carries `Engine` ("The name of the engine used by the cluster"), `EngineVersion`, `TLSEnabled`, `ACLName` and `ClusterEndpoint: Endpoint{Address,Port}`; there is no shape for RESP commands, HELLO/INFO fields or NOPERM wording, so all three causes above are cited as recorded behavior.
+
+## Steps to Reproduce
+1. Clone the repo and boot the emulator built from this checkout (memorydb is bootstrapped; bootstrap_signal is false).
+2. CreateSubnetGroup(SubnetGroupName=<n>, SubnetIds=[<two subnets in the test VPC>]).
+3. Create the ACL users the check uses: a full user (AccessString "on ~* &* +@all"), a read-only user ("on ~* +@read"), a key-restricted user ("on ~app:* +@all"), and a disabled user ("off ..."), each with AuthenticationMode={"Type":"password","Passwords":[<secret>]}; CreateACL(ACLName=<n>, UserNames=[...]) and poll until Status=="active".
+4. CreateCluster(ClusterName=<n>, NodeType="db.t4g.medium", Engine="valkey", EngineVersion=<the check's pinned version>, NumShards=1, NumReplicasPerShard=0, ACLName=<n>, SubnetGroupName=<n>, TLSEnabled=True); poll DescribeClusters until Status=="available" and read ClusterEndpoint.Address/.Port.
+5. From inside the cluster's VPC open a TLS RESP2 connection to that address/port and, for cause 1, send `AUTH <full-user> <password>` then `HELLO 2` and `INFO server`: HELLO's `server` field must be the bulk string `redis` (not `valkey`), `mode` must be `cluster`, and INFO's `valkey_version` line must be present and start with the cluster's EngineVersion.
+6. For cause 2, on a fresh connection send `AUTH <full-user> <wrong>`, `PING`, `AUTH <disabled-user> <password>`, `PING`, `AUTH <unknown-user> <password>`, `AUTH <full-user> <password>`, then `ACL WHOAMI`: it must reply with the bulk string `<full-user>`, not `-ERR unknown command 'ACL', ...`.
+7. For cause 3, on a fresh connection `AUTH <keys-user> <password>`, `SET app:<sfx>:in in` (+OK), then `SET other:<sfx>:out out` and `GET other:<sfx>:out`: each must be refused with exactly `-NOPERM No permissions to access a key`, with no user name or key name in the message; `GET app:<sfx>:in` must still return `$in`.
+8. Re-replay memorydb.valkey-cluster-serves-acl-enforced-resp-over-tls-and-runs-its-lifecycle; all 26 probes must agree (see the scope note in the description about the probes the report truncated).
