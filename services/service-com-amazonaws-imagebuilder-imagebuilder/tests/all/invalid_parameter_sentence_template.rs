@@ -9,24 +9,26 @@
 //! the structure a client depends on: the parameter a refusal names is recoverable from the
 //! sentence, by the same reading for every refusal.
 //!
-//! The rule under test: a refusal of a parameter's value opens with the fixed sentence `The
-//! value supplied for parameter '<member>' is not valid.`, whose only variable part is the
+//! The rule under test: a refusal this service states in its shared parameter-value sentence
+//! opens with the fixed text `The value supplied for parameter '<member>' is not valid.`,
+//! whose only variable part is the
 //! input member the refused value arrived in, SINGLE-QUOTED and taken from the request, and
 //! continues with the requirement that value had to satisfy. So a client that splits the
 //! quoted member out of a refusal it has never seen before recovers the parameter that was
 //! rejected — whatever established the value is not one the service admits, whichever
-//! operation carried it, and whichever member it rode in.
+//! operation carried it, and whichever member it rode in. (The one class worded in AWS's own
+//! template instead — a parameter naming an instance profile the account has to already hold
+//! — is asserted in `tests/all/absent_instance_profile_refusal.rs`.)
 //!
-//! The rows span exactly that: a lookup against the service that owns the named resource (on
-//! a create and on an update), a modelled `@pattern`, a parse of a document the request
-//! carried, and an opaque page token — in four different members, including members the
-//! instance-profile case never touches.
+//! The rows span exactly that: a reading of a workflow document the request carried, a
+//! modelled `@pattern` (on a create and on an update), a parse of a policy document, and an
+//! opaque page token — in four different members.
 
 use serde_json::{json, Value};
 
 use super::parameter_value_refusal_wording::{
-    call, configuration_arn, emulator, stage_iam, ABSENT_PROFILE, ACCOUNT, BUILD_DOCUMENT,
-    HELD_PROFILE, INVALID_PARAMETER_VALUE, REGION,
+    call, configuration_arn, emulator, stage_iam, ACCOUNT, BUILD_DOCUMENT, HELD_PROFILE,
+    INVALID_PARAMETER_VALUE, REGION, UNREADABLE_WORKFLOW_DOCUMENT,
 };
 
 /// The fixed opening of the sentence, up to the member it quotes.
@@ -49,29 +51,33 @@ struct Row {
 }
 
 /// The rows: one per thing that establishes a value is not one this service admits, each in a
-/// different operation and, but for the two carriers of one member, a different member.
+/// different operation and a different member.
 fn rows() -> Vec<Row> {
     vec![
         Row {
-            // A lookup against IAM, which owns the resource the value names.
-            case: "an instance profile this account holds none of, on a create",
+            // A reading of the document the request carried: a workflow document's steps are
+            // validated at create.
+            case: "a workflow document whose step breaks what its fields admit",
             method: "PUT",
-            uri: "/CreateInfrastructureConfiguration",
+            uri: "/CreateWorkflow",
             body: Some(json!({
-                "name": "template-absent-profile-config",
-                "instanceProfileName": ABSENT_PROFILE,
+                "name": "template-probe-workflow",
+                "semanticVersion": "1.0.0",
+                "type": "TEST",
                 "clientToken": "ttok-0001",
+                "data": UNREADABLE_WORKFLOW_DOCUMENT,
             })),
-            member: "instanceProfileName",
+            member: "data",
         },
         Row {
-            // The SAME class from a second operation: one template, not one per handler.
-            case: "an instance profile this account holds none of, on an update",
+            // The SAME class from a second operation, in another member: one template, not
+            // one per handler.
+            case: "a profile name a modelled pattern does not admit, on an update",
             method: "PUT",
             uri: "/UpdateInfrastructureConfiguration",
             body: Some(json!({
                 "infrastructureConfigurationArn": configuration_arn(UPDATED_CONFIGURATION),
-                "instanceProfileName": ABSENT_PROFILE,
+                "instanceProfileName": "not a profile name",
                 "clientToken": "ttok-0002",
             })),
             member: "instanceProfileName",

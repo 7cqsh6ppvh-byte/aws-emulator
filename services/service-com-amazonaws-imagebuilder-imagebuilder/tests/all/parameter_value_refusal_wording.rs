@@ -12,18 +12,21 @@
 //! The rule under test: a value this service cannot accept for a parameter is refused HTTP
 //! 400 `InvalidParameterValueException` stating the parameter as the API addresses it and the
 //! requirement its value had to satisfy, with the value itself withheld — whether a modelled
-//! constraint, a lookup of the resource the value names, a parse of the document it carries,
-//! or the opaqueness of a token this service issues is what established the value is not
-//! admitted. The sentence is ONE sentence — `The value supplied for parameter '<member>' is
-//! not valid. <requirement>` — for every class the recordings show it for, which is a
-//! modelled constraint, a name resolved against another service's resource, a parse and a
-//! page token this service did not issue. The
+//! constraint, a parse of the document it carries, or the opaqueness of a token this service
+//! issues is what established the value is not admitted. The sentence is ONE sentence — `The
+//! value supplied for parameter '<member>' is not valid. <requirement>` — for every class the
+//! recordings show it for, which is a modelled constraint, a parse and a page token this
+//! service did not issue. One class does NOT take it: a parameter naming an instance profile
+//! the account has to already hold is refused in AWS's own wording for that class
+//! (`Invalid parameter value for <member>: …`), which `tests/all/absent_instance_profile_refusal.rs`
+//! asserts. The
 //! refusal names the request it answers in the body's `requestId`, and nothing of the store
 //! changes.
 //!
 //! `tests/all/parameter_value_refusals.rs` spans the modelled-constraint classes; the rows
 //! here span what the rule generalises over BESIDE them: what established the value is not
-//! admitted (a model constraint, an IAM lookup, a JSON parse, an opaque page token), which
+//! admitted (a model constraint, a reading of a document the request carried, a JSON parse,
+//! an opaque page token), which
 //! operation carried it (a create, an update, a policy write, two listings), and which
 //! member it rode in.
 //!
@@ -205,9 +208,9 @@ pub(crate) fn configuration_arn(name: &str) -> String {
     format!("arn:aws:imagebuilder:{REGION}:{ACCOUNT}:infrastructure-configuration/{name}")
 }
 
-/// The sentence this service states for `parameter`, whatever established the value is not
-/// admitted — a modelled constraint, a lookup against the service that owns the resource the
-/// value names, a parse, or a token this service did not issue
+/// The sentence this service states for `parameter` for the classes it words this way,
+/// whatever established the value is not admitted — a modelled constraint, a reading of a
+/// document the request carried, a parse, or a token this service did not issue
 /// (`service_common::validation_message::parameter_value_mismatch`).
 fn constraint_message(parameter: &str, requirement: &str) -> String {
     format!("The value supplied for parameter '{parameter}' is not valid. {requirement}")
@@ -235,12 +238,9 @@ fn is_request_id(id: &str) -> bool {
 /// `@pattern ^[\w+=,.@-]+$`, so the model admits it and the IAM lookup is what places it.
 pub(crate) const ABSENT_PROFILE: &str = "ImageBuilderProfileThatWasNeverCreated";
 
-/// The requirement clause stated for an instance profile this account holds none of.
-pub(crate) fn absent_profile_requirement() -> String {
-    "The provided instance profile does not exist. Please specify a different instance \
-     profile and try again."
-        .to_string()
-}
+/// A workflow document whose only step names a failure mode no documentation admits, so the
+/// reading of the document is what establishes the value is not one this service accepts.
+pub(crate) const UNREADABLE_WORKFLOW_DOCUMENT: &str = "name: WordingProbe\nschemaVersion: 1.0\nsteps:\n  - name: OnlyStep\n    action: WaitForAction\n    onFailure: Shrug\n";
 
 /// The rows: one per thing that establishes a value is not one this service admits.
 fn rows() -> Vec<Row> {
@@ -264,29 +264,38 @@ fn rows() -> Vec<Row> {
             ),
         },
         Row {
-            // An IAM lookup: the model admits the name, and this account holds no profile
-            // under it.
-            case: "an instance profile this account holds none of, on a create",
+            // A reading of the document the request carried: a workflow document's steps are
+            // validated at create, and this one's step names a mode no documentation admits.
+            case: "a workflow document whose step breaks what its fields admit",
             method: "PUT",
-            uri: "/CreateInfrastructureConfiguration",
+            uri: "/CreateWorkflow",
             body: Some(json!({
-                "name": "absent-profile-wording-config",
-                "instanceProfileName": ABSENT_PROFILE,
+                "name": "wording-probe-workflow",
+                "semanticVersion": "1.0.0",
+                "type": "BUILD",
                 "clientToken": "wtok-0002",
+                "data": UNREADABLE_WORKFLOW_DOCUMENT,
             })),
-            message: constraint_message("instanceProfileName", &absent_profile_requirement()),
+            message: constraint_message(
+                "data",
+                "YAML parse error: data.steps[0].onFailure must be one of ['Abort', 'Continue']",
+            ),
         },
         Row {
-            // The SAME refusal from a second operation: one sentence, not one per handler.
-            case: "an instance profile this account holds none of, on an update",
+            // The same class from an UPDATE, in the member the instance-profile rows carry:
+            // a value the member's own `@pattern ^[\w+=,.@-]+$` does not admit.
+            case: "a profile name a modelled pattern does not admit, on an update",
             method: "PUT",
             uri: "/UpdateInfrastructureConfiguration",
             body: Some(json!({
                 "infrastructureConfigurationArn": configuration_arn(UPDATED_CONFIGURATION),
-                "instanceProfileName": ABSENT_PROFILE,
+                "instanceProfileName": "not a profile name",
                 "clientToken": "wtok-0003",
             })),
-            message: constraint_message("instanceProfileName", &absent_profile_requirement()),
+            message: constraint_message(
+                "instanceProfileName",
+                r"instanceProfileName must match pattern ^[\w+=,.@-]+$",
+            ),
         },
         Row {
             // A parse: a resource policy is a JSON document, and this one is not.

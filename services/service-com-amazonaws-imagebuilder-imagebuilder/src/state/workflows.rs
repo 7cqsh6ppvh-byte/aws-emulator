@@ -55,6 +55,37 @@ const WORKFLOW_PARAMETERS_KEY: &str = "parameters";
 /// The document key a workflow document lists the steps it defines under.
 const WORKFLOW_STEPS_KEY: &str = "steps";
 
+/// The keys one declared workflow STEP carries that this service reads a requirement of:
+/// the action the step runs, the mode it takes when that action fails, and the longest it
+/// may take.
+const STEP_ACTION_KEY: &str = "action";
+const STEP_ON_FAILURE_KEY: &str = "onFailure";
+const STEP_TIMEOUT_SECONDS_KEY: &str = "timeoutSeconds";
+
+/// The modes a step's `onFailure` may name, in the order the workflow-document reference
+/// lists them (AWS EC2 Image Builder user guide, workflow document step fields: `onFailure`
+/// — "Abort" ends the workflow, "Continue" runs the remaining steps).
+const STEP_ON_FAILURE_MODES: [&str; 2] = ["Abort", "Continue"];
+
+/// The longest a step whose action waits for an external action may wait: seven days, in
+/// seconds (AWS EC2 Image Builder user guide, workflow step actions: a `WaitForAction`
+/// step's `timeoutSeconds` maximum is seven days).
+const WAIT_FOR_ACTION_TIMEOUT_MAXIMUM_SECONDS: i64 = 604_800;
+
+/// The step action whose wait that maximum bounds, as a workflow document spells it.
+const WAIT_FOR_ACTION: &str = "WaitForAction";
+
+/// The longest a step of each action may take, for every action whose own maximum the
+/// documentation states. An action this table does not carry states no maximum of its own,
+/// so a step of it is not bounded here — the bound is the ACTION's, not one number every
+/// step shares.
+const STEP_TIMEOUT_MAXIMUM_SECONDS: &[(&str, i64)] =
+    &[(WAIT_FOR_ACTION, WAIT_FOR_ACTION_TIMEOUT_MAXIMUM_SECONDS)];
+
+/// How this service states a finding its reading of a workflow document made about the
+/// document's own body, ahead of the finding itself.
+const DOCUMENT_FINDING_PREFIX: &str = "YAML parse error: ";
+
 /// The keys one declared workflow parameter carries. A workflow document names each
 /// parameter under its own `name` key — unlike a component document, which lists a
 /// parameter as a single-key mapping of its name to its details.
@@ -344,10 +375,18 @@ impl ComAmazonawsImagebuilderImagebuilderState {
 /// ([`super::guard_document_nesting`]).
 ///
 /// What is READ from it is the parameters it declares, which is what a read of the workflow
-/// reports. Nothing else is required of its body: a workflow document's steps are the work
-/// a workflow RUN performs, and this service stores the document whole, so the document is
-/// accepted as long as it is one YAML mapping.
-pub fn parse_workflow_document(data: &str) -> Result<Option<Vec<WorkflowParameterDetail>>, String> {
+/// reports. What is REQUIRED of its body is that every step it defines carries values the
+/// documented step fields admit ([`workflow_step_findings`]), since Image Builder "validates
+/// the workflow document steps" of a create (the `type` member's own documentation) and a
+/// document it refuses leaves no workflow behind.
+///
+/// `member` is the member the document ARRIVED in — `data` for an inline document, `uri` for
+/// one fetched from the object store — because a finding about a step addresses the field it
+/// is about by its path from that member.
+pub fn parse_workflow_document(
+    member: &str,
+    data: &str,
+) -> Result<Option<Vec<WorkflowParameterDetail>>, String> {
     if super::guard_document_nesting(data).is_none() {
         return Err("The workflow document nests too deeply.".to_string());
     }
@@ -368,7 +407,95 @@ pub fn parse_workflow_document(data: &str) -> Result<Option<Vec<WorkflowParamete
             "The workflow document must be a YAML mapping of document keys to values.".to_string(),
         );
     };
+    if let Some(finding) = workflow_step_findings(member, map) {
+        return Err(finding);
+    }
     Ok(declared_workflow_parameters(map))
+}
+
+/// What is wrong with the steps `document` defines, as the clause a refusal states, and
+/// `None` when every step carries values the documented step fields admit.
+///
+/// The rule is the one a workflow document's steps are read against: a step field's value
+/// has to be one its own documentation admits — `onFailure` one of the modes
+/// ([`STEP_ON_FAILURE_MODES`]), `timeoutSeconds` no greater than the maximum the step's
+/// ACTION states ([`STEP_TIMEOUT_MAXIMUM_SECONDS`]) — and a field a step does not carry
+/// states nothing to check. The clause addresses the field by its path from the member the
+/// document arrived in, with the step at its ZERO-based index on `steps`, which is how the
+/// API addresses an element of a collection
+/// (`service_common::validation_message::api_parameter_path`), and states the requirement in
+/// the same clause every other refused value of this service states its requirement in, so
+/// the wording does not drift between the things that establish a value is not admitted.
+///
+/// The first finding is the one stated: a refusal states the requirement the document broke,
+/// and the reading stops at the step that broke it.
+fn workflow_step_findings(member: &str, document: &::yaml_rust2::yaml::Hash) -> Option<String> {
+    let steps = super::mapping_get(document, WORKFLOW_STEPS_KEY)?.as_vec()?;
+    steps
+        .iter()
+        .enumerate()
+        .find_map(|(index, step)| step_finding(member, index, step.as_hash()?))
+}
+
+/// What is wrong with the step at `index`, as the clause a refusal states.
+fn step_finding(member: &str, index: usize, step: &::yaml_rust2::yaml::Hash) -> Option<String> {
+    let field = |name: &str| format!("{member}.{WORKFLOW_STEPS_KEY}[{index}].{name}");
+
+    if let Some(mode) = super::mapping_get(step, STEP_ON_FAILURE_KEY).and_then(super::scalar_string)
+    {
+        if !STEP_ON_FAILURE_MODES.contains(&mode.as_str()) {
+            let modes: Vec<String> = STEP_ON_FAILURE_MODES
+                .iter()
+                .map(|mode| (*mode).to_string())
+                .collect();
+            return Some(document_finding(
+                &::service_common::validation_message::must_be_one_of(
+                    &field(STEP_ON_FAILURE_KEY),
+                    &modes,
+                ),
+            ));
+        }
+    }
+
+    let timeout = super::mapping_get(step, STEP_TIMEOUT_SECONDS_KEY).and_then(timeout_seconds);
+    if let (Some(seconds), Some(maximum)) = (timeout, step_timeout_maximum(step)) {
+        if seconds > maximum {
+            return Some(document_finding(
+                &::service_common::validation_message::must_be_at_most(
+                    &field(STEP_TIMEOUT_SECONDS_KEY),
+                    &maximum.to_string(),
+                ),
+            ));
+        }
+    }
+
+    None
+}
+
+/// The longest the step may take, for a step whose action states a maximum of its own, and
+/// `None` for a step naming no action or an action with no stated maximum.
+fn step_timeout_maximum(step: &::yaml_rust2::yaml::Hash) -> Option<i64> {
+    let action = super::mapping_get(step, STEP_ACTION_KEY).and_then(super::scalar_string)?;
+    STEP_TIMEOUT_MAXIMUM_SECONDS
+        .iter()
+        .find(|(named, _)| *named == action.as_str())
+        .map(|(_, maximum)| *maximum)
+}
+
+/// The seconds a `timeoutSeconds` node carries: a YAML integer, or a scalar whose text is
+/// one. `None` for a node that states no whole number of seconds, which is not a bound this
+/// reader can compare.
+fn timeout_seconds(value: &::yaml_rust2::Yaml) -> Option<i64> {
+    match value {
+        ::yaml_rust2::Yaml::Integer(seconds) => Some(*seconds),
+        other => super::scalar_string(other)?.trim().parse::<i64>().ok(),
+    }
+}
+
+/// One finding about a workflow document's own body, as the clause a refusal states: the
+/// reading that made it, then the requirement the document broke.
+fn document_finding(requirement: &str) -> String {
+    format!("{DOCUMENT_FINDING_PREFIX}{requirement}")
 }
 
 /// The parameters a workflow document declares, each as the modelled
@@ -568,6 +695,30 @@ impl WorkflowRecord {
         }
     }
 
+    /// This record as the modelled `WorkflowSummary` a listing of BUILD VERSIONS reports.
+    ///
+    /// A build-version entry stands for one build, so it reports that build's own ARN — the
+    /// one the create minted, build number included (the modelled `WorkflowSummary`'s `arn`
+    /// pattern ends in `/[0-9]+`) — and everything else this build carries, which is what
+    /// `GetWorkflow` reports for it. `state` stays empty for the same reason a read's does:
+    /// the modelled `WorkflowState` carries only `DEPRECATED`, and this build is not
+    /// deprecated.
+    #[must_use]
+    pub fn build_summary(&self) -> crate::ops::types::WorkflowSummary {
+        crate::ops::types::WorkflowSummary {
+            arn: Some(self.arn.clone()),
+            name: Some(self.name.clone()),
+            version: Some(self.version.clone()),
+            description: self.description.clone(),
+            change_description: self.change_description.clone(),
+            r#type: Some(self.workflow_type.clone()),
+            owner: Some(self.owner.clone()),
+            state: None,
+            date_created: Some(self.date_created.clone()),
+            tags: Some(reported_tags(self.tags.as_ref())),
+        }
+    }
+
     /// The value of the member `filter_name` filters on, or `None` when this record reports
     /// none. See [`WORKFLOW_FILTER_NAMES`].
     #[must_use]
@@ -616,6 +767,61 @@ pub fn workflow_query_fingerprint(
         super::text(Some(owner.unwrap_or(super::OWNERSHIP_SELF))),
         super::filter_list(filters)
     )
+}
+
+/// The operation a workflow BUILD VERSION listing's page token is issued for. See
+/// [`super::LIST_COMPONENT_BUILD_VERSIONS_OPERATION`].
+pub const LIST_WORKFLOW_BUILD_VERSIONS_OPERATION: &str = "ListWorkflowBuildVersions";
+
+/// A deterministic rendering of which build versions one `ListWorkflowBuildVersions` request
+/// asked for, so a token issued for one query is refused for another.
+///
+/// `maxResults` is deliberately NOT part of it, for the reason
+/// [`super::image_recipe_query_fingerprint`] states.
+#[must_use]
+pub fn workflow_build_version_query_fingerprint(workflow_version_arn: Option<&str>) -> String {
+    format!("workflowVersionArn={};", super::text(workflow_version_arn))
+}
+
+impl ComAmazonawsImagebuilderImagebuilderState {
+    /// Every stored build version of `request_region` the reference `workflow_version_arn`
+    /// reaches, in the one order this store holds them in — keyed by the build version ARN,
+    /// so a page token's position in the listing is stable.
+    ///
+    /// `None` for a reference this service cannot read as a workflow ARN or that names
+    /// another Region: such a value reaches no workflow of this Region, which is not the same
+    /// as reaching every one of them. A request naming NO reference lists the build versions
+    /// of every workflow of the Region ("If you don't specify an ARN, the response lists build
+    /// versions for all of the workflows in your account" — the member's own documentation),
+    /// which is `Some` over an empty filter.
+    #[must_use]
+    pub fn workflow_build_versions<'store>(
+        &'store self,
+        workflow_version_arn: Option<&str>,
+        request_region: &str,
+    ) -> Option<Vec<&'store WorkflowRecord>> {
+        let reference = match workflow_version_arn {
+            None => None,
+            Some(value) => {
+                let parsed = WorkflowReference::parse(value)?;
+                if parsed.region != request_region {
+                    return None;
+                }
+                Some(parsed)
+            }
+        };
+        Some(
+            self.workflows
+                .values()
+                .filter(|record| record.region == request_region)
+                .filter(|record| {
+                    reference
+                        .as_ref()
+                        .is_none_or(|reference| reference.matches(record))
+                })
+                .collect(),
+        )
+    }
 }
 
 #[cfg(test)]
@@ -722,7 +928,7 @@ mod tests {
                         type: boolean\n    default: false\n    description: whether to wait\n  \
                         - name: message\n    type: string\n  - type: string\n  - name: noType\n\
                         steps:\n  - name: s\n    action: ExecuteBash\n";
-        let parameters = parse_workflow_document(document)
+        let parameters = parse_workflow_document(WORKFLOW_DATA_MEMBER, document)
             .expect("a workflow document")
             .expect("the declared parameters");
         let named: Vec<(&str, &str)> = parameters
@@ -750,10 +956,131 @@ mod tests {
             ("an alias", "a: &x 1\nb: *x\n", false),
         ];
         for (case, document, expected) in rows {
-            let actual = parse_workflow_document(document).is_ok();
+            let actual = parse_workflow_document(WORKFLOW_DATA_MEMBER, document).is_ok();
             assert_eq!(
                 actual, *expected,
                 "case {case:?}: expected accepted={expected:?}, got {actual:?}"
+            );
+        }
+    }
+
+    /// One step, carrying `fields` as written, in a document that is otherwise a workflow.
+    fn document_with_step(fields: &str) -> String {
+        format!("name: probe\nschemaVersion: 1.0\nsteps:\n  - name: OnlyStep\n{fields}")
+    }
+
+    /// RULE: a step field's value has to be one its own documentation admits, and the clause
+    /// a refused document earns addresses the field by its path from the member the document
+    /// arrived in, with the step at its zero-based index.
+    #[test]
+    fn a_workflow_documents_steps_are_read_against_what_their_fields_admit() {
+        // (case, the step's fields, the clause the document earns, or None when admitted)
+        let rows: &[(&str, &str, Option<&str>)] = &[
+            (
+                "the first documented failure mode",
+                "    action: WaitForAction\n    onFailure: Abort\n",
+                None,
+            ),
+            (
+                "the second documented failure mode",
+                "    action: WaitForAction\n    onFailure: Continue\n",
+                None,
+            ),
+            (
+                "a mode no documentation names",
+                "    action: WaitForAction\n    onFailure: Shrug\n",
+                Some(
+                    "YAML parse error: data.steps[0].onFailure must be one of ['Abort', \
+                     'Continue']",
+                ),
+            ),
+            (
+                "a documented mode in another case, which is another value",
+                "    action: WaitForAction\n    onFailure: abort\n",
+                Some(
+                    "YAML parse error: data.steps[0].onFailure must be one of ['Abort', \
+                     'Continue']",
+                ),
+            ),
+            (
+                "an empty mode",
+                "    action: WaitForAction\n    onFailure: \"\"\n",
+                Some(
+                    "YAML parse error: data.steps[0].onFailure must be one of ['Abort', \
+                     'Continue']",
+                ),
+            ),
+            (
+                "a step carrying no failure mode at all",
+                "    action: WaitForAction\n",
+                None,
+            ),
+            (
+                "a wait at the documented maximum",
+                "    action: WaitForAction\n    onFailure: Abort\n    timeoutSeconds: 604800\n",
+                None,
+            ),
+            (
+                "a wait one second past it",
+                "    action: WaitForAction\n    onFailure: Abort\n    timeoutSeconds: 604801\n",
+                Some(
+                    "YAML parse error: data.steps[0].timeoutSeconds must be smaller than or \
+                     equal to 604800",
+                ),
+            ),
+            (
+                "a wait of one second",
+                "    action: WaitForAction\n    timeoutSeconds: 1\n",
+                None,
+            ),
+            (
+                "a wait quoted as text, which is the same number of seconds",
+                "    action: WaitForAction\n    timeoutSeconds: \"604801\"\n",
+                Some(
+                    "YAML parse error: data.steps[0].timeoutSeconds must be smaller than or \
+                     equal to 604800",
+                ),
+            ),
+            (
+                "a timeout on an action that states no maximum of its own",
+                "    action: ExecuteComponents\n    timeoutSeconds: 604801\n",
+                None,
+            ),
+        ];
+        for (case, fields, expected) in rows {
+            let actual = parse_workflow_document(WORKFLOW_DATA_MEMBER, &document_with_step(fields))
+                .err();
+            assert_eq!(
+                actual.as_deref(),
+                *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // The step's INDEX and the MEMBER the document arrived in are the variable parts of
+        // the path: the offending step is addressed where it sits, from whichever member
+        // carried the document.
+        let steps = "name: probe\nschemaVersion: 1.0\nsteps:\n  - name: First\n    \
+                     action: WaitForAction\n    onFailure: Abort\n  - name: Second\n    \
+                     action: WaitForAction\n    onFailure: Continue\n  - name: Third\n    \
+                     action: WaitForAction\n    onFailure: Shrug\n";
+        for (case, member, expected) in [
+            (
+                "the third step of an inline document",
+                WORKFLOW_DATA_MEMBER,
+                "YAML parse error: data.steps[2].onFailure must be one of ['Abort', 'Continue']",
+            ),
+            (
+                "the third step of a document fetched from the object store",
+                WORKFLOW_URI_MEMBER,
+                "YAML parse error: uri.steps[2].onFailure must be one of ['Abort', 'Continue']",
+            ),
+        ] {
+            let actual = parse_workflow_document(member, steps).err();
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

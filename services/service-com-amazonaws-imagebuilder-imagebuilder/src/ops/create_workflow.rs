@@ -356,10 +356,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The document itself, read the same way whichever member carried it: what a read
-        // of this workflow reports as its parameters is derived from it here, and a document
-        // this service cannot accept is an invalid value of THAT member.
+        // of this workflow reports as its parameters is derived from it here, the steps it
+        // defines are validated against what the documented step fields admit, and a
+        // document this service cannot accept is an invalid value of THAT member — so
+        // nothing is minted for it.
         let parameters =
-            crate::state::parse_workflow_document(&document_text).map_err(|why| {
+            crate::state::parse_workflow_document(document_member, &document_text).map_err(|why| {
                 invalid_value(crate::state::workflow_document_message(
                     document_member,
                     &why,
