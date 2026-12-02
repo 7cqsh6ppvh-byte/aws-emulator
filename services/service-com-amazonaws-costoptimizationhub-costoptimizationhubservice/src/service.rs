@@ -105,13 +105,67 @@
 //! traits are kept off the schema (`skip_validation`) and the operation checks
 //! it through [`out_of_range`] or [`not_in_enum`], so the refusal is worded
 //! exactly as the boundary walk would word it.
+//!
+//! # Every call is authorized, and every call is audited
+//!
+//! Two things hold for every request this service serves, so neither is written per
+//! handler and neither can be forgotten when an operation is edited:
+//!
+//! - IAM decides the call before the service looks at what the request named
+//!   ([`authorization`]), so a caller whose identity-based policies do not grant the
+//!   action is answered this service's `AccessDeniedException` and the call reaches no
+//!   handler;
+//! - the call is recorded as a management event of the account
+//!   ([`management_events`]), where CloudTrail's `LookupEvents` reports it — the call the
+//!   gate refused included, under the authorization layer's own code, while a failure a
+//!   HANDLER answered is recorded as the dispatched call it was.
+//!
+//! Both are wired where the operations are built ([`management_events::audited_table`]),
+//! which is the routing table this service's definition answers with, so no request can
+//! be served by a path that skips either.
+//!
+//! # Naming the request a response answers
+//!
+//! Every response this service sends names the request it answered, in the response
+//! header this protocol reports that id in — a success, a modelled error and a refusal
+//! alike, each under a freshly minted id of its own. It is a property of the RESPONSE and
+//! not of any modelled shape: no output or error shape of this model declares it, so no
+//! handler can set it, and the framework's awsJson renderers do not write it. A client
+//! reads it as the id of the call it made, which is what lets that call be named in a
+//! support case or joined to the audit record of it — the record carries that same value
+//! as its `requestID`.
+//!
+//! That rule is not stated here: `service_common` owns it for every emulated service, and
+//! this file only chooses the report this protocol takes (the header alone — awsJson has
+//! no envelope element for the id, and this service's error bodies carry no member for it)
+//! and wires it at the two layers every response of this service passes through:
+//!
+//! * the audit recorder each operation is served behind, which names the request on
+//!   whatever that operation answered — a success, a modelled error, the scaffold's 501 and
+//!   the structured refusal [`InModelledEnvelope`] words — and records that same id;
+//! * [`RequestIdEnvelopeDefinition::header_only`], the definition wrapper
+//!   [`Service::definition`] hands back, which covers a response NO operation produced: a
+//!   routing failure, a transport failure detected up front, and a pre-dispatch
+//!   authentication refusal.
+//!
+//! Nothing else about a response changes: the status, the other headers and every byte of
+//! the body stay as the renderer wrote them.
+
+/// Whether IAM lets a request perform the action it names, decided for every call this
+/// front door serves.
+pub mod authorization;
+
+/// The record CloudTrail reports for every call this front door serves.
+pub mod management_events;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::SerdeError;
 use aws_smithy_schema_server::constraints;
+use service_common::audited_operation::AuditedDefinition;
+use service_common::query_error_envelope::RequestIdEnvelopeDefinition;
 use smithy_server_runtime::{
-    http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, OperationContext,
-    OperationRoutingTable, Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
+    http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
+    OperationContext, Refusal, Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
 use std::sync::Arc;
 
@@ -149,30 +203,10 @@ const COLLECTION_STEP: &str = "member";
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
-    /// The same modelled operations the generated table holds, each wrapped in
-    /// [`InModelledEnvelope`] so a request refused before its handler runs is
-    /// answered in this service's structured `ValidationException`. Keyed by the
-    /// routing key the protocol resolves — the key the generated table uses — and
-    /// built from the SAME shared engine, so a wrapped operation reads and writes
-    /// the one store.
-    in_modelled_envelope: OperationRoutingTable,
-}
-
-/// Wire one `crate::ops::<module>::<Operation>` per line into `table`, each wrapped in
-/// [`InModelledEnvelope`] and keyed by its operation shape name — the routing key
-/// `ServerHttpProtocol::routing_key` resolves and the generated table is keyed by.
-macro_rules! wrap_operations {
-    ($table:expr, $engine:expr, $($module:ident :: $operation:ident),+ $(,)?) => {
-        $(
-            $table.add_operation(
-                stringify!($operation),
-                ::std::boxed::Box::new(InModelledEnvelope::new(
-                    crate::ops::$module::$operation::new(::std::sync::Arc::clone(&$engine)),
-                )) as ::std::boxed::Box<dyn ErasedOperation>,
-            );
-        )+
-    };
+    /// The generated entry, routing through this service's AUDITED operations and with its
+    /// framework-level error renderers wrapped so a response NO operation produced still
+    /// names the request it answers (see the module docs).
+    entry: RequestIdEnvelopeDefinition<AuditedDefinition<crate::ServiceDefinition<Eng>>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -180,26 +214,17 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
-        // Every operation of the service, not only the ones a recording exercised:
-        // the refusal a modelled constraint owes is the same refusal whichever
-        // operation declared the member, and each of these eight lists
-        // `ValidationException`.
-        let mut in_modelled_envelope = OperationRoutingTable::new();
-        wrap_operations!(
-            in_modelled_envelope,
-            engine,
-            get_preferences::GetPreferences,
-            get_recommendation::GetRecommendation,
-            list_efficiency_metrics::ListEfficiencyMetrics,
-            list_enrollment_statuses::ListEnrollmentStatuses,
-            list_recommendation_summaries::ListRecommendationSummaries,
-            list_recommendations::ListRecommendations,
-            update_enrollment_status::UpdateEnrollmentStatus,
-            update_preferences::UpdatePreferences,
-        );
+        // Every operation of the service is served through the audited table, each one
+        // behind this service's authorization gate and its structured-refusal envelope
+        // (see [`management_events::audited_table`]) — so the decision IAM takes, the
+        // refusal a modelled constraint owes and the record a call leaves are the same for
+        // all eight.
+        let audited = management_events::audited_table(&engine);
         Self {
-            entry: crate::ServiceDefinition::new(engine),
-            in_modelled_envelope,
+            entry: RequestIdEnvelopeDefinition::header_only(AuditedDefinition::new(
+                crate::ServiceDefinition::new(engine),
+                audited,
+            )),
         }
     }
 }
@@ -692,9 +717,13 @@ fn unanchored(pattern: &str) -> &str {
 
 impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn definition(&self) -> &dyn smithy_server_runtime::ErasedServiceDefinition {
-        // The model-derived half of this service — identity, protocol, routing
-        // table, and the default error renderers — lives in the generated entry.
-        // The router reads it through this one accessor. Do not edit the entry.
+        // The model-derived half of this service — identity, protocol and the default
+        // error renderers — lives in the generated entry. The router reads it through
+        // this one accessor. Do not edit the entry: what is handed back is the shared
+        // `RequestIdEnvelopeDefinition` over the shared `AuditedDefinition`, which reads
+        // identity and protocol straight off that entry, routes through this service's
+        // audited operations, and names the request on the answers no operation produced
+        // (see the module docs).
         &self.entry
     }
 
@@ -712,16 +741,32 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // NOT a re-route: the key is the one the generated table's own protocol
-        // resolves, and the operation it names is the one served — wrapped in
-        // `InModelledEnvelope` so a request refused for a modelled constraint is
-        // answered in this service's structured `ValidationException` rather than
-        // in the framework's pre-dispatch envelope, which can carry no `reason`
-        // and no `fields`. A key the model does not name resolves to `None` here
-        // exactly as it does in the generated table, so the router's
-        // routing-error path is unchanged.
-        let key = self.entry.protocol().routing_key(req).ok()?;
-        self.in_modelled_envelope.get(key)
+        // Nothing to re-route: the routing table this service's definition answers with
+        // is the AUDITED one ([`management_events::audited_table`]), whose keys are the
+        // modelled operation names the generated table's are and whose operations are
+        // this service's own — each one authorized, recorded, and wrapped in
+        // `InModelledEnvelope` so a request refused for a modelled constraint is answered
+        // in this service's structured `ValidationException` rather than in the
+        // framework's pre-dispatch envelope, which can carry no `reason` and no `fields`.
+        // So the router resolves every request through that table and a key the model
+        // does not name stays its routing failure.
+        let _ = req;
+        None
+    }
+
+    fn override_routing_error(
+        &self,
+        req: &aws_smithy_runtime_api::http::Request,
+    ) -> Option<aws_smithy_runtime_api::http::Response> {
+        // The router calls this when a request reached this service but named no
+        // modeled operation — neither `override_operation` nor the routing table
+        // resolved it. Returning `None` renders the protocol-correct default for this
+        // service's envelope through the shared `RequestIdEnvelopeDefinition`, which names
+        // the request that failure answers; for this service's `awsJson1_0` that default is
+        // the framework's 501 `NotImplemented` for a target the model does not name.
+        // Return `Some(resp)` to word that routing failure in your own envelope instead.
+        let _ = req;
+        None
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -733,20 +778,6 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // and the constraint in prose, which is strictly more than a summary
         // pointing at a `fields` list this path cannot build.
         let _ = refusal;
-        None
-    }
-
-    fn override_routing_error(
-        &self,
-        req: &aws_smithy_runtime_api::http::Request,
-    ) -> Option<aws_smithy_runtime_api::http::Response> {
-        // The router calls this when a request reached this service but named no
-        // modeled operation — neither `override_operation` nor the generated
-        // routing table resolved it. Returning `None` renders the protocol-correct
-        // default for this service's envelope (query -> 400 InvalidAction text/xml,
-        // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
-        // word that routing failure in your own envelope instead.
-        let _ = req;
         None
     }
 

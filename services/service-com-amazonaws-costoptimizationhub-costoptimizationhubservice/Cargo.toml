@@ -26,6 +26,23 @@ hex = { workspace = true }
 # Digests the identity of the list a `nextToken` was issued for, so the token carries which
 # list it names without carrying the request that minted it.
 sha2 = { workspace = true }
+# `service-common` carries three shared halves of this front door: the request id every
+# response names the request it answers by (`query_error_envelope`), the management-event
+# log CloudTrail reports a served call from (`audited_operation`, `management_events`), and
+# the ONE evaluation of IAM policy documents the authorization decision rests on
+# (`iam_authorization`, `iam_role`).
+service-common = { path = "../common" }
+# The account's IDENTITY-BASED POLICY documents and permissions boundaries: the
+# authorization decision every request to this service is judged by
+# (`src/service/authorization.rs`) reads them through IAM's own accessors, so a document
+# `iam:PutRolePolicy` wrote decides the next call. No cycle: that crate depends on no
+# service crate.
+service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
+# The session registry in that same shared engine, which is where `sts:GetCallerIdentity`
+# answers from: that decision resolves the principal a request's credential speaks for
+# through STS's OWN resolution rather than guessing it. No cycle: that crate does not
+# depend on this one.
+service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 # The account's AWS Compute Optimizer opt-in, which that service owns and its
 # `UpdateEnrollmentStatus` writes: the precondition of every read of this service whose
 # figures are derived from Compute Optimizer's analysis.
@@ -35,6 +52,9 @@ service-com-amazonaws-computeoptimizer-computeoptimizerservice = { workspace = t
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`, so a suite is a
+# file and nothing lists it.
+automod = { workspace = true }
 hex = { workspace = true }
 
 [lints]
