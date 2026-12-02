@@ -47,7 +47,7 @@ use crate::wire::{self, param, Param};
 
 /// The Region every call here is signed for — and the Region an Amazon S3 `CreateBucket` with
 /// no `CreateBucketConfiguration` places a bucket in.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The IAM role a CloudWatch Logs flow log publishes under: "This parameter is required if the
 /// destination type is cloud-watch-logs" (`CreateFlowLogsRequest$DeliverLogsPermissionArn`).
@@ -59,7 +59,7 @@ const STREAM_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/firehose-delivery"
 
 /// A bucket Amazon S3 really holds, and the bucket the held delivery stream delivers to.
 const HELD_BUCKET: &str = "ec2-flow-logs-held.2026";
-const STREAM_SINK_BUCKET: &str = "ec2-flow-logs-firehose-sink";
+pub(crate) const STREAM_SINK_BUCKET: &str = "ec2-flow-logs-firehose-sink";
 
 /// A bucket Amazon S3 held and then let go, so a destination that resolved once stops
 /// resolving.
@@ -88,12 +88,12 @@ const UNSUCCESSFUL_CODE: &str = "400";
 
 /// EC2 and the three services that own a flow-log destination, over ONE shared engine, exactly
 /// as the assembled router mounts them.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signature verification is the emulator's own concern and is exercised elsewhere;
@@ -124,7 +124,7 @@ impl Emulator {
     }
 
     /// One of EC2's own ec2Query actions.
-    async fn ec2_call(&self, action: &str, params: &[Param]) -> (u16, String) {
+    pub(crate) async fn ec2_call(&self, action: &str, params: &[Param]) -> (u16, String) {
         call(&self.router, REGION, action, params).await
     }
 
@@ -158,7 +158,7 @@ impl Emulator {
 
     /// One VPC of the account, through EC2's own `CreateVpc` — the resource a flow log
     /// monitors has to be one this account holds.
-    async fn given_vpc(&self, cidr_block: &str) -> String {
+    pub(crate) async fn given_vpc(&self, cidr_block: &str) -> String {
         let (status, body) = self
             .ec2_call("CreateVpc", &[param("CidrBlock", cidr_block)])
             .await;
@@ -172,7 +172,7 @@ impl Emulator {
 
     /// Create a bucket through Amazon S3's own (REST) wire, path style and with no
     /// `CreateBucketConfiguration`: an absent `LocationConstraint` places it in [`REGION`].
-    async fn given_bucket(&self, name: &str) {
+    pub(crate) async fn given_bucket(&self, name: &str) {
         let (status, payload) = self.bucket_request("PUT", name).await;
         assert_eq!(
             status, 200,
@@ -206,7 +206,7 @@ impl Emulator {
     }
 
     /// One delivery stream of the account, through Amazon Data Firehose's own wire.
-    async fn given_delivery_stream(&self, name: &str) {
+    pub(crate) async fn given_delivery_stream(&self, name: &str) {
         let (status, payload) = self
             .json_rpc(
                 "firehose",

@@ -402,7 +402,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             attachment_id: attachment_id.clone(),
             name: input.name.clone(),
             content_disposition: input.content_disposition.clone(),
-            uploaded_at: now,
+            // The instant this attachment reports for itself, which a reader compares with
+            // the `urlExpiry` beside it ([`crate::state::SignedDataPlaneUrl::instant_of`]).
+            uploaded_at: signed.instant_of(now),
             url: signed.url,
             url_expiry: signed.expires_at,
             body: file,

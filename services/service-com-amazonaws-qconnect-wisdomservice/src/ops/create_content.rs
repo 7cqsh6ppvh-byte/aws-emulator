@@ -341,6 +341,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        // The instant this content reports for itself, which a reader compares with the
+        // `urlExpiry` beside it ([`crate::state::SignedDataPlaneUrl::instant_of`]).
+        let created_at = signed.instant_of(now);
         let stored = store.insert_content(crate::state::Content {
             content_arn: crate::state::content_arn(&region, &knowledge_base_id, &content_id),
             content_id: content_id.clone(),
@@ -365,14 +368,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // no bytes, which is an empty asset rather than a refusal: what the caller PUT
             // is what the content holds.
             body: upload.body.clone().unwrap_or_default(),
-            created_at: now,
+            created_at,
             // Nothing has modified the record yet, so its last-written instant is the
             // instant the create wrote it.
-            modified_at: now,
+            modified_at: created_at,
             // The create answers `CREATE_IN_PROGRESS`, so the move to `ACTIVE` is a
             // transition the CLOCK owes: the instant it falls due is stored and nothing
             // sleeps for it.
-            active_at: now + crate::state::CONTENT_ACTIVATION_DELAY,
+            active_at: created_at + crate::state::CONTENT_ACTIVATION_DELAY,
         });
         if !stored {
             // The knowledge base holds as many contents as this emulator keeps, or the

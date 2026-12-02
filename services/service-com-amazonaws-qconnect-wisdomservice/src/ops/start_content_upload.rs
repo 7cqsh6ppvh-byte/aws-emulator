@@ -277,6 +277,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+        let started_at = signed.instant_of(now);
         let stored = store.insert_content_upload(crate::state::ContentUpload {
             upload_id: upload_id.clone(),
             knowledge_base_id,
@@ -284,7 +285,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             url: signed.url,
             url_expiry: signed.expires_at,
             headers_to_include,
-            started_at: now,
+            // The instant this upload reports for itself, read off the signature its URL
+            // carries ([`crate::state::SignedDataPlaneUrl::instant_of`]).
+            started_at,
             // No bytes yet: they arrive when something follows the URL.
             body: None,
             received_at: None,

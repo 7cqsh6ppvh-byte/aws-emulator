@@ -274,6 +274,17 @@ const BUCKET_VERSIONING_BLOCK: &str = "BucketVersioningConfiguration";
 /// `GetBucketEncryption` answer.
 const BUCKET_ENCRYPTION_BLOCK: &str = "ServerSideEncryptionConfiguration";
 
+/// The Region whose endpoint a bucket LISTING is read through to learn the bucket's creation
+/// date ([`observed_s3_buckets`]).
+///
+/// `ListBuckets` reports a bucket's `CreationDate` through this Region's endpoint — the one a
+/// request that names no Region reaches — while every other Region's endpoint reports the
+/// instant that Region's record of the bucket was last written, so a bucket configuration
+/// written through a regional endpoint moves the date that endpoint reports. A configuration
+/// item records the bucket's creation date, which is one instant whatever is written to the
+/// bucket afterwards, so the listing behind it is read where that date is reported.
+const BUCKET_CREATION_DATE_ENDPOINT_REGION: &str = "us-east-1";
+
 /// `S3_BUCKET_VERSIONING_ENABLED` — "Checks if versioning is enabled for your S3
 /// buckets": COMPLIANT exactly while the bucket's versioning configuration is
 /// `Enabled`, which the recorder records in the [`BUCKET_VERSIONING_BLOCK`] block from
@@ -1409,9 +1420,17 @@ async fn observed_s3_buckets(
     only: Option<&BTreeSet<String>>,
 ) -> Option<Vec<DiscoveredResourceEntry>> {
     let client = s3_client(callback, region);
+    let listing_client = s3_client(callback, BUCKET_CREATION_DATE_ENDPOINT_REGION);
     // "Limits the response to buckets that are located in the specified Amazon Web
     // Services Region" (`ListBucketsRequest$BucketRegion`): a configuration recorder
-    // records the resources of ONE Region, the one its own account and Region stand for.
+    // records the resources of ONE Region, the one its own account and Region stand for —
+    // which the LISTING names as that parameter, not as the endpoint it is read through.
+    // The endpoint is the one that reports a bucket's creation date
+    // ([`BUCKET_CREATION_DATE_ENDPOINT_REGION`]), because that date is the one member of the
+    // recorded configuration document the listing answers for: read through this recorder's
+    // own Region instead, the date would move every time a bucket configuration was written,
+    // and each move would be recorded as a further state of a bucket that was never created
+    // again.
     //
     // The listing is PAGED (`ListBucketsOutput$ContinuationToken`: "a token that you can
     // use in a subsequent request to fetch the next page"), and a pass follows the token
@@ -1423,7 +1442,7 @@ async fn observed_s3_buckets(
     let mut continuation_token: Option<String> = None;
     let mut read_in_full = false;
     for _ in 0..MAX_BUCKET_PAGES {
-        let page = match client
+        let page = match listing_client
             .list_buckets()
             .bucket_region(region)
             .set_continuation_token(continuation_token.clone())
