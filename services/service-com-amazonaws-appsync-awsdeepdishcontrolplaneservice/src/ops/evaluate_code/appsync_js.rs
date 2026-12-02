@@ -1848,6 +1848,9 @@ const INVOKER_SOURCE: &str = r#"
 /// it.
 /// Nothing else is offered, so code reaching for a helper this emulator does not implement
 /// fails loudly rather than silently doing nothing.
+///
+/// The DynamoDB helper module re-exports the update `operations` this library publishes rather
+/// than stating a second copy of them ([`dynamodb_module`]).
 const UTILS_MODULE_SOURCE: &str = r#"
 const hostLog = __appsyncLog;
 const hostAppendError = __appsyncAppendError;
@@ -1921,6 +1924,23 @@ const marshaller = function (name) {
         return answered.value;
     };
 };
+// A member of this library the code calls that this runtime does not publish: the call is
+// made as if it were a helper, so what it raises is the TypeError an engine raises for a call
+// of something that is not a function — NAMING the path the code wrote, which is the only
+// thing that says which helper is missing. A member that IS published is handed back
+// untouched.
+const published = function (path, members) {
+    return new Proxy(members, {
+        get: function (held, name) {
+            if (typeof name === "symbol" || name in held) {
+                return held[name];
+            }
+            return function () {
+                throw new TypeError(path + "." + String(name) + " is not a function");
+            };
+        },
+    });
+};
 const dynamodb = { fromS3ObjectJson: marshaller("fromS3ObjectJson") };[
     "toDynamoDB",
     "toString",
@@ -1941,6 +1961,30 @@ const dynamodb = { fromS3ObjectJson: marshaller("fromS3ObjectJson") };[
     dynamodb[name] = marshaller(name);
     dynamodb[name + "Json"] = marshaller(name + "Json");
 });
+// What an UPDATE does to ONE attribute, which this library publishes beside the marshalling
+// helpers: each value STATES the change rather than performing it, so it is a value the update
+// it sits in carries, and the host reads it back under the member it is marked with and writes
+// the clause that performs it
+// (`crate::service::graphql_api::dynamodb::helpers::expressions`).
+const ddbOperation = function (name) {
+    return function () {
+        return {
+            __appsyncDdbOperation: name,
+            arguments: Array.prototype.slice.call(arguments),
+        };
+    };
+};
+dynamodb.operations = {
+    add: ddbOperation("add"),
+    append: ddbOperation("append"),
+    prepend: ddbOperation("prepend"),
+    decrement: ddbOperation("decrement"),
+    increment: ddbOperation("increment"),
+    replace: ddbOperation("replace"),
+    updateListItem: ddbOperation("updateListItem"),
+    remove: ddbOperation("remove"),
+};
+const dynamodbHelpers = published("util.dynamodb", dynamodb);
 // One helper of the service's own `$util` library, called by the PATH that names it: the
 // library is the HOST's (`crate::service::graphql_api::mapping_template::utilities`), so a
 // resolver written in this runtime and a VELOCITY template reach one definition of each
@@ -1987,7 +2031,7 @@ const namespace = function (name, members) {
     members.forEach(function (member) {
         built[member] = helper(name, member);
     });
-    return built;
+    return published("util." + name, built);
 };
 // The TRANSFORM family answers the `{expression, expressionNames, expressionValues}` document
 // a DynamoDB request object's own `filter` (or `condition`) member carries, as the JSON TEXT
@@ -1997,9 +2041,9 @@ const transform = namespace("transform", [
     "toDynamoDBFilterExpression",
     "toDynamoDBConditionExpression",
 ]);
-export const util = {
+export const util = published("util", {
     error: raise,
-    dynamodb: dynamodb,
+    dynamodb: dynamodbHelpers,
     appendError: function (message, errorType, data, errorInfo) {
         hostAppendError(JSON.stringify(appendedEntry(message, errorType, data, errorInfo)));
     },
@@ -2042,7 +2086,7 @@ export const util = {
     ]),
     http: namespace("http", ["copyHeaders", "addResponseHeader", "addResponseHeaders"]),
     transform: transform,
-};
+});
 // The helpers `util` carries itself rather than under a family of its own, each the same one
 // reading of it.
 [

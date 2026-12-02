@@ -2533,12 +2533,33 @@ impl Execution<'_> {
                 // Carried as a RAISED failure, so the step's own `ctx.error` states the type
                 // the refusal is of and an error of the field reports it as its `errorType`.
                 // A refusal that carries a VALUE beside its sentence — the row an unresolved
-                // conflict reports as the server holds it — carries it on as the error's own
-                // `data`.
+                // conflict reports as the server holds it, the reasons a cancelled transaction
+                // was cancelled for — carries it on as the error's own `data`.
+                //
+                // WHICH class a refusal of the REQUEST OBJECT is reported under follows the
+                // half that produced that object: one a MAPPING TEMPLATE rendered is a failure
+                // of that template, so it is classified as one
+                // ([`MAPPING_TEMPLATE_ERROR_TYPE`]); one a request FUNCTION returned is a
+                // failure of the resolver's own code and keeps the class every calling data
+                // source of this endpoint states for that
+                // ([`super::data_source_role::REQUEST_FAULT_ERROR_TYPE`]). A refusal the
+                // called service ANSWERED is neither, and is reported as that service worded
+                // it whichever half asked for it.
                 Err(refused) => DataSourceOutcome::Answered(Failure::Raised(Box::new(Raised {
                     message: refused.message,
-                    error_type: Some(refused.error_type),
-                    data: refused.data,
+                    error_type: Some(
+                        if refused.error_type == super::data_source_role::REQUEST_FAULT_ERROR_TYPE
+                            && step
+                                .templates
+                                .as_ref()
+                                .is_some_and(|templates| templates.request.is_some())
+                        {
+                            MAPPING_TEMPLATE_ERROR_TYPE.to_string()
+                        } else {
+                            refused.error_type
+                        },
+                    ),
+                    data: refused.data.map(|carried| *carried),
                     ..Raised::default()
                 }))),
             },

@@ -24,7 +24,7 @@ use ::std::collections::BTreeMap;
 use ::serde_json::{Map as JsonMap, Value as Json};
 
 use crate::service::graphql_api::mapping_template::utilities::dynamodb::{
-    attribute_value, LIST, NUMBER,
+    attribute_value, BINARY_SET, LIST, NUMBER, NUMBER_SET, STRING_SET,
 };
 use crate::service::graphql_api::mapping_template::weigh;
 
@@ -193,13 +193,42 @@ fn clause_of(
                 format!("{path}[{index}] = {}", parameters.value(&operand(0))?),
             )
         }
-        // `ADD` adds a number to a number and an element to a set; `REMOVE` drops the
-        // attribute itself.
-        "add" => ("ADD", format!("{path} {}", parameters.value(&operand(0))?)),
+        // `ADD` adds a number to a number and an element to a set, which are the two types
+        // that action is defined over ("The ADD action supports only number and set data
+        // types", Amazon DynamoDB's update-expression reference). A value of any other type
+        // is no operand of it, so what the operation does with such a value is to store it —
+        // beside whatever else the item carries, which is what SET does to one attribute.
+        "add" => {
+            let added = operand(0);
+            let value = parameters.value(&added)?;
+            if added_to(&added) {
+                ("ADD", format!("{path} {value}"))
+            } else {
+                ("SET", format!("{path} = {value}"))
+            }
+        }
         "remove" => ("REMOVE", path.to_string()),
         other => return Err(format!("{NO_SUCH_OPERATION}{other}")),
     };
     Ok(clause)
+}
+
+/// Whether DynamoDB's `ADD` is defined over this operand: a number, or a set of numbers,
+/// strings or binary values — "the ADD action supports only number and set data types".
+///
+/// The operand is what the operation was CALLED with, so it is a plain value — a number
+/// states a number — unless the caller marshalled it itself, in which case its own attribute
+/// type says what it is.
+fn added_to(operand: &Json) -> bool {
+    if operand.is_number() {
+        return true;
+    }
+    operand.as_object().is_some_and(|members| {
+        members.len() == 1
+            && members
+                .keys()
+                .any(|kind| matches!(kind.as_str(), NUMBER | NUMBER_SET | STRING_SET | BINARY_SET))
+    })
 }
 
 /// The number an increment and a decrement count from where the item carries no such attribute,
@@ -890,9 +919,20 @@ mod tests {
                 "SET #n0[1] = :v0",
             ),
             (
-                "an add",
+                "an add of a number, which DynamoDB's own ADD sums",
                 json!({"votes": operation("add", json!([1]))}),
                 "ADD #n0 :v0",
+            ),
+            (
+                "an add of a number set, whose elements that same action adds",
+                json!({"seen": operation("add", json!([{"NS": [1, 2]}]))}),
+                "ADD #n0 :v0",
+            ),
+            (
+                "an add of a map, which that action is not defined over, so the value is \
+                 stored beside the item's other attributes",
+                json!({"badge": operation("add", json!([{"tier": "silver"}]))}),
+                "SET #n0 = :v0",
             ),
             (
                 "a removal",

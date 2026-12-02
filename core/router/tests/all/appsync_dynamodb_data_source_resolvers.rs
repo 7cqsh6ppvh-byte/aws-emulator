@@ -826,15 +826,30 @@ async fn a_dynamodb_data_source_resolver_calls_the_table_for_each_operation() {
                 "case {:?}: expected no errors, got {answered}",
                 row.case
             ),
-            Some((error_type, message)) => assert_eq!(
-                (
-                    answered["errors"][0]["errorType"].as_str(),
-                    answered["errors"][0]["message"].as_str(),
-                ),
-                (Some(error_type), Some(message)),
-                "case {:?}: expected the error the table answered, got {answered}",
-                row.case
-            ),
+            // A refusal the called service ANSWERED is relayed with the sentence that service
+            // worded it and the envelope the SDK layer that relayed the call states around a
+            // failed one, which is where a client reads WHICH service refused and with what
+            // status — so the sentence is the head of the message rather than the whole of it.
+            Some((error_type, message)) => {
+                let reported = answered["errors"][0]["message"]
+                    .as_str()
+                    .unwrap_or_default();
+                assert_eq!(
+                    (
+                        answered["errors"][0]["errorType"].as_str(),
+                        reported.split(" (Service: ").next(),
+                    ),
+                    (Some(error_type), Some(message)),
+                    "case {:?}: expected the error the table answered, got {answered}",
+                    row.case
+                );
+                assert!(
+                    reported.contains(" (Service: DynamoDb, Status Code: 400, Request ID: ")
+                        && reported.ends_with(") (SDK Attempt Count: 1)"),
+                    "case {:?}: expected the relayed call's own envelope, got {answered}",
+                    row.case
+                );
+            }
         }
         if let Some((id, expected)) = &row.held {
             let stored = held(&router, id).await;

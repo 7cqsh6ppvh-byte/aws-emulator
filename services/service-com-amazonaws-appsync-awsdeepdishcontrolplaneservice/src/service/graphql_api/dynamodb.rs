@@ -65,6 +65,7 @@ use super::PlaneContext;
 pub mod conditional;
 pub mod delta_sync;
 pub mod helpers;
+pub mod transact;
 pub mod versioned;
 
 /// The `AMAZON_DYNAMODB` data source a step resolves against, as the step's own record
@@ -108,11 +109,12 @@ pub struct Configured<'a> {
 /// step's response half is handed, or what the step did not resolve with — a [`Refused`],
 /// whose type is what the step's own `ctx.error.type` carries.
 ///
-/// A BATCH request is bounded BEFORE any of the per-table work is done: the call is built
-/// first ([`Call::wire_request`], which refuses a batch past the limit of the one DynamoDB
-/// call it is made as — [`MAX_BATCH_WRITE_REQUESTS`], [`MAX_BATCH_GET_KEYS`]), so neither the
-/// permission weighing below nor the hop itself can be multiplied by a table or entry count
-/// the request chose.
+/// A BATCH or TRANSACTIONAL request is bounded BEFORE any of the per-entry work is done: the
+/// call is built first ([`Call::wire_request`], which refuses a transaction past the number of
+/// actions one such call carries and a batch past the tables one carries), and the permissions
+/// below are weighed over the DISTINCT actions and tables the request names rather than over
+/// its entries — so neither the weighing nor the hop can be multiplied by an entry count the
+/// request chose.
 pub async fn answered(
     context: &PlaneContext,
     source: &Configured<'_>,
@@ -132,11 +134,21 @@ pub async fn answered(
         .and_then(Json::as_str)
         .unwrap_or_default();
     let Some(call) = Call::named(operation) else {
-        return Err(Refused::request(format!(
-            "{ONE_OF_THE_OPERATIONS} {}, and this request names {operation:?}.",
-            Call::SERVED.join(", ")
-        )));
+        // A request stating no operation at all has left that field out; one naming a value
+        // this data source does not serve has named an operation it cannot make. The two are
+        // different faults of the request object, so each is refused as the one it is.
+        return Err(Refused::request(if operation.trim().is_empty() {
+            value_not_found(&[OPERATION_MEMBER])
+        } else {
+            unsupported_operation(operation)
+        }));
     };
+    // A delta SYNC reads the CHANGES the writes of a VERSIONED data source stamp onto its rows
+    // ([`versioned::LAST_CHANGED_AT_ATTRIBUTE`]), so a data source that keeps no versions keeps
+    // no changes to read: the operation is not one IT serves, whatever the request states.
+    if call == Call::Sync && !source.versioned {
+        return Err(Refused::request(unsupported_operation(operation)));
+    }
     let region = source
         .table_region
         .map(str::trim)
@@ -162,13 +174,13 @@ pub async fn answered(
             message: refusal,
             error_type: super::data_source_role::UNAUTHORIZED_ERROR_TYPE.to_string(),
             data: None,
+            document: None,
         });
     }
     // The permissions are weighed BEFORE the hop: a call they do not admit reads and writes
     // nothing, which is what lets a denied read leave the item it addressed untouched. A
     // BATCH call addresses the tables its own request names, so each of them is weighed.
-    let action = call.action();
-    for named in call.tables(table, requested) {
+    for (action, named) in call.weighed(table, requested) {
         let resource = ::engine::emulator_arn(
             ARN_SERVICE,
             region,
@@ -179,6 +191,7 @@ pub async fn answered(
                 message: refusal,
                 error_type: answered_error_type(ACCESS_DENIED_EXCEPTION),
                 data: None,
+                document: None,
             });
         }
     }
@@ -219,8 +232,30 @@ pub async fn answered(
     if call == Call::Sync {
         delta_sync::synced(source, table, requested, &mut body);
     }
-    let answer = called(context, region, call.target(), &body).await?;
-    let mut result = call.read_answer(&body, &answer);
+    let answer = match called(context, region, call.target(), &body).await {
+        Ok(answer) => answer,
+        Err(refusal) => {
+            // A TRANSACTION the called service CANCELLED reports one reason per entry beside
+            // its sentence, and those reasons are what a response half reads to tell which
+            // entry stopped the transaction ([`transact::cancelled`]): they are carried on as
+            // the value the refusal reports, which is the step's own `ctx.result`.
+            if call.transacts() {
+                let document = refusal
+                    .document
+                    .as_deref()
+                    .cloned()
+                    .unwrap_or(Json::Null);
+                if let Some(carried) = transact::cancelled(call, &document) {
+                    return Err(Refused {
+                        data: Some(Box::new(carried)),
+                        ..refusal
+                    });
+                }
+            }
+            return Err(refusal);
+        }
+    };
+    let mut result = call.read_answer(requested, &body, &answer);
     // The cursor a SELECTION reports is the opaque token that continues it, never the key the
     // table answered as the one it stopped at ([`continued`]); no other call reports one.
     if call.selects() {
@@ -276,7 +311,7 @@ async fn write_made(
     } else {
         called(context, region, call.target(), &body)
             .await
-            .map(|answered| call.read_answer(&body, &answered))
+            .map(|answered| call.read_answer(requested, &body, &answered))
     };
     match made {
         Ok(result) => Ok(result),
@@ -348,38 +383,54 @@ enum Call {
     BatchGetItem,
     BatchPutItem,
     BatchDeleteItem,
+    TransactGetItems,
+    TransactWriteItems,
 }
 
 impl Call {
-    /// The operations this data source serves, as a refusal names them.
-    const SERVED: &'static [&'static str] = &[
-        "GetItem",
-        "PutItem",
-        "UpdateItem",
-        "DeleteItem",
-        "Query",
-        "Scan",
-        "Sync",
-        "BatchGetItem",
-        "BatchPutItem",
-        "BatchDeleteItem",
-    ];
-
     /// The call `operation` names, or `None` for a value this data source does not serve.
     fn named(operation: &str) -> Option<Self> {
         match operation {
-            "GetItem" => Some(Self::GetItem),
-            "PutItem" => Some(Self::PutItem),
-            "UpdateItem" => Some(Self::UpdateItem),
-            "DeleteItem" => Some(Self::DeleteItem),
-            "Query" => Some(Self::Query),
-            "Scan" => Some(Self::Scan),
-            "Sync" => Some(Self::Sync),
-            "BatchGetItem" => Some(Self::BatchGetItem),
-            "BatchPutItem" => Some(Self::BatchPutItem),
-            "BatchDeleteItem" => Some(Self::BatchDeleteItem),
+            GET_ITEM_OPERATION => Some(Self::GetItem),
+            PUT_ITEM_OPERATION => Some(Self::PutItem),
+            UPDATE_ITEM_OPERATION => Some(Self::UpdateItem),
+            DELETE_ITEM_OPERATION => Some(Self::DeleteItem),
+            QUERY_OPERATION => Some(Self::Query),
+            SCAN_OPERATION => Some(Self::Scan),
+            SYNC_OPERATION => Some(Self::Sync),
+            BATCH_GET_ITEM_OPERATION => Some(Self::BatchGetItem),
+            BATCH_PUT_ITEM_OPERATION => Some(Self::BatchPutItem),
+            BATCH_DELETE_ITEM_OPERATION => Some(Self::BatchDeleteItem),
+            TRANSACT_GET_ITEMS_OPERATION => Some(Self::TransactGetItems),
+            TRANSACT_WRITE_ITEMS_OPERATION => Some(Self::TransactWriteItems),
             _ => None,
         }
+    }
+
+    /// The name a request object NAMES this call by, which is also how a refusal about the
+    /// request names the operation it was made for.
+    fn named_as(self) -> &'static str {
+        match self {
+            Self::GetItem => GET_ITEM_OPERATION,
+            Self::PutItem => PUT_ITEM_OPERATION,
+            Self::UpdateItem => UPDATE_ITEM_OPERATION,
+            Self::DeleteItem => DELETE_ITEM_OPERATION,
+            Self::Query => QUERY_OPERATION,
+            Self::Scan => SCAN_OPERATION,
+            Self::Sync => SYNC_OPERATION,
+            Self::BatchGetItem => BATCH_GET_ITEM_OPERATION,
+            Self::BatchPutItem => BATCH_PUT_ITEM_OPERATION,
+            Self::BatchDeleteItem => BATCH_DELETE_ITEM_OPERATION,
+            Self::TransactGetItems => TRANSACT_GET_ITEMS_OPERATION,
+            Self::TransactWriteItems => TRANSACT_WRITE_ITEMS_OPERATION,
+        }
+    }
+
+    /// Whether this call is the ONE DynamoDB transaction over the actions its request's own
+    /// `transactItems` states ([`transact`]), rather than a call about the table the data
+    /// source was configured with.
+    fn transacts(self) -> bool {
+        matches!(self, Self::TransactGetItems | Self::TransactWriteItems)
     }
 
     /// Whether this call answers a PAGE of a selection rather than items it addressed: the three
@@ -418,6 +469,8 @@ impl Call {
             Self::Scan | Self::Sync => "Scan",
             Self::BatchGetItem => "BatchGetItem",
             Self::BatchPutItem | Self::BatchDeleteItem => "BatchWriteItem",
+            Self::TransactGetItems => TRANSACT_GET_ITEMS_OPERATION,
+            Self::TransactWriteItems => TRANSACT_WRITE_ITEMS_OPERATION,
         }
     }
 
@@ -433,12 +486,36 @@ impl Call {
     /// Each one is a table the permissions in force have to admit the call on, because each is
     /// a table the call reads or writes.
     fn tables(self, configured: &str, requested: &Json) -> Vec<String> {
+        if self.transacts() {
+            return transact::weighed(self, requested)
+                .into_iter()
+                .map(|(_, table)| table)
+                .collect();
+        }
         if !self.is_batch() {
             return vec![configured.to_string()];
         }
-        batch_tables(requested)
+        batch_tables(requested, self)
             .map(|tables| tables.into_iter().map(|(name, _)| name).collect())
             .unwrap_or_default()
+    }
+
+    /// What the permissions in force are weighed over: the IAM action this call performs and
+    /// the table it performs it on, one pair per table it addresses.
+    ///
+    /// A TRANSACTION performs a DIFFERENT action per entry — a put, an update, a delete or a
+    /// check — on the table that entry names, so each pair is that entry's own
+    /// ([`transact::weighed`]); every other call performs one action on every table it
+    /// addresses.
+    fn weighed(self, configured: &str, requested: &Json) -> Vec<(String, String)> {
+        if self.transacts() {
+            return transact::weighed(self, requested);
+        }
+        let action = self.action();
+        self.tables(configured, requested)
+            .into_iter()
+            .map(|table| (action.clone(), table))
+            .collect()
     }
 
     /// The request this call is made with, as DynamoDB's own input carries it, or the sentence
@@ -454,28 +531,35 @@ impl Call {
         // table at all; every other call is made against the configured one.
         if !self.is_batch() {
             input.insert(TABLE_NAME_INPUT.to_string(), Json::String(table.to_string()));
+        } else if requested.get(CONDITION_MEMBER).is_some() {
+            // No batched call holds over a CONDITION: each of its entries is carried out on
+            // its own, so a request stating one states an element the operation does not take
+            // rather than a guard anything would be held to.
+            return Err(unsupported_element(&[CONDITION_MEMBER]).into());
         }
         match self {
             Self::GetItem => {
-                input.insert(KEY_INPUT.to_string(), object(requested, KEY_MEMBER)?);
+                input.insert(KEY_INPUT.to_string(), addressed_key(requested, self)?);
                 carry_bool(&mut input, requested, CONSISTENT_READ_MEMBER, CONSISTENT_READ_INPUT)?;
-                let projection = expression(requested, PROJECTION_MEMBER)?;
+                let projection = held_expression(requested, PROJECTION_MEMBER)?;
                 projection.carry(&mut input, PROJECTION_EXPRESSION_INPUT);
             }
             Self::PutItem => {
                 // The item PUT is the key the request addresses plus the values it carries,
                 // which is the one item AppSync's `PutItem` request describes.
-                input.insert(ITEM_INPUT.to_string(), written_item(requested)?);
-                expression(requested, CONDITION_MEMBER)?.carry(&mut input, CONDITION_EXPRESSION_INPUT);
+                input.insert(ITEM_INPUT.to_string(), written_item(requested, self.named_as())?);
+                held_expression(requested, CONDITION_MEMBER)?
+                    .carry(&mut input, CONDITION_EXPRESSION_INPUT);
             }
             Self::UpdateItem => {
-                input.insert(KEY_INPUT.to_string(), object(requested, KEY_MEMBER)?);
+                input.insert(KEY_INPUT.to_string(), addressed_key(requested, self)?);
                 let update = expression(requested, UPDATE_MEMBER)?;
                 if update.expression.is_none() {
-                    return Err(format!("{AN_UPDATE_STATES} {UPDATE_MEMBER}.{EXPRESSION_MEMBER}.").into());
+                    return Err(requires_an_update(self.named_as()).into());
                 }
                 update.carry(&mut input, UPDATE_EXPRESSION_INPUT);
-                expression(requested, CONDITION_MEMBER)?.carry(&mut input, CONDITION_EXPRESSION_INPUT);
+                held_expression(requested, CONDITION_MEMBER)?
+                    .carry(&mut input, CONDITION_EXPRESSION_INPUT);
                 // The result of an update is the item as it now stands, so the call asks for
                 // the new values.
                 input.insert(
@@ -484,8 +568,9 @@ impl Call {
                 );
             }
             Self::DeleteItem => {
-                input.insert(KEY_INPUT.to_string(), object(requested, KEY_MEMBER)?);
-                expression(requested, CONDITION_MEMBER)?.carry(&mut input, CONDITION_EXPRESSION_INPUT);
+                input.insert(KEY_INPUT.to_string(), addressed_key(requested, self)?);
+                held_expression(requested, CONDITION_MEMBER)?
+                    .carry(&mut input, CONDITION_EXPRESSION_INPUT);
                 // The result of a delete is the item as it was, so the call asks for the old
                 // values.
                 input.insert(
@@ -496,16 +581,30 @@ impl Call {
             Self::Query => {
                 let query = expression(requested, QUERY_MEMBER)?;
                 if query.expression.is_none() {
-                    return Err(format!("{A_QUERY_STATES} {QUERY_MEMBER}.{EXPRESSION_MEMBER}.").into());
+                    return Err(value_not_found(&[QUERY_MEMBER, EXPRESSION_MEMBER]).into());
                 }
                 query.carry(&mut input, KEY_CONDITION_EXPRESSION_INPUT);
-                expression(requested, FILTER_MEMBER)?.carry(&mut input, FILTER_EXPRESSION_INPUT);
+                held_expression(requested, FILTER_MEMBER)?
+                    .carry(&mut input, FILTER_EXPRESSION_INPUT);
                 carry_selection(&mut input, requested)?;
                 carry_bool(&mut input, requested, SCAN_INDEX_FORWARD_MEMBER, SCAN_INDEX_FORWARD_INPUT)?;
             }
             Self::Scan => {
-                expression(requested, FILTER_MEMBER)?.carry(&mut input, FILTER_EXPRESSION_INPUT);
+                held_expression(requested, FILTER_MEMBER)?
+                    .carry(&mut input, FILTER_EXPRESSION_INPUT);
                 carry_selection(&mut input, requested)?;
+                // A PARALLEL scan is one segment of a whole: which segment it reads has no
+                // meaning without how many there are, and how many there are has none without
+                // which one this call reads, so a request stating one of the two alone is
+                // refused rather than read as a scan of the whole table.
+                let segment = stated(requested, SEGMENT_MEMBER).is_some();
+                let total = stated(requested, TOTAL_SEGMENTS_MEMBER).is_some();
+                if segment && !total {
+                    return Err(SEGMENT_WITHOUT_TOTAL_SEGMENTS.to_string().into());
+                }
+                if total && !segment {
+                    return Err(TOTAL_SEGMENTS_WITHOUT_SEGMENT.to_string().into());
+                }
                 carry_number(&mut input, requested, SEGMENT_MEMBER, SEGMENT_INPUT)?;
                 carry_number(&mut input, requested, TOTAL_SEGMENTS_MEMBER, TOTAL_SEGMENTS_INPUT)?;
             }
@@ -517,7 +616,7 @@ impl Call {
             // which is how a client observes a removal. A request stating no such moment asks
             // for the whole table, which is the sync a client makes when it holds nothing yet.
             Self::Sync => {
-                let mut selection = expression(requested, FILTER_MEMBER)?;
+                let mut selection = held_expression(requested, FILTER_MEMBER)?;
                 if let Some(since) = changed_since(requested)? {
                     let name = format!("#{}Since", versioned::PLACEHOLDER_PREFIX);
                     let placeholder = format!(":{}Since", versioned::PLACEHOLDER_PREFIX);
@@ -540,12 +639,11 @@ impl Call {
             }
             // Both write batches are one `BatchWriteItem` over the write requests the tables
             // the request names carry: a put request per item written, a delete request per
-            // key removed. How MANY writes one such call may carry is bounded before any of
-            // them is built ([`MAX_BATCH_WRITE_REQUESTS`]).
+            // key removed. How many one such call may carry is the called service's own bound,
+            // so a batch past it is refused by THAT service rather than here.
             Self::BatchPutItem | Self::BatchDeleteItem => {
                 let mut request_items = JsonMap::new();
-                let mut carried: usize = 0;
-                for (name, stated) in batch_tables(requested)? {
+                for (name, stated) in batch_tables(requested, self)? {
                     let Json::Array(entries) = stated else {
                         return Err(
                             format!("{A_BATCH_TABLE_IS_A_LIST} {TABLES_MEMBER}.{name}.").into(),
@@ -555,14 +653,6 @@ impl Call {
                         return Err(
                             format!("{A_BATCH_TABLE_IS_NOT_EMPTY} {TABLES_MEMBER}.{name}.").into(),
                         );
-                    }
-                    carried = carried.saturating_add(entries.len());
-                    if carried > MAX_BATCH_WRITE_REQUESTS {
-                        return Err(format!(
-                            "{A_WRITE_BATCH_CARRIES} {MAX_BATCH_WRITE_REQUESTS} \
-                             {ITEMS_OR_KEYS_IN_ALL}"
-                        )
-                        .into());
                     }
                     let writes: Vec<Json> = entries
                         .iter()
@@ -578,28 +668,18 @@ impl Call {
                 input.insert(REQUEST_ITEMS_INPUT.to_string(), Json::Object(request_items));
             }
             // The read batch is one `BatchGetItem` over the keys each table the request names
-            // states, with that table's own read flag and projection. How many keys one such
-            // call may read is bounded before any of them is carried
-            // ([`MAX_BATCH_GET_KEYS`]).
+            // states, with that table's own read flag and projection — and nothing else: a
+            // batched read holds over no condition, so an entry stating one states an element
+            // this operation does not take.
             Self::BatchGetItem => {
                 let mut request_items = JsonMap::new();
-                let mut carried: usize = 0;
-                for (name, stated) in batch_tables(requested)? {
+                for (name, stated) in batch_tables(requested, self)? {
                     let keys = match stated.get(KEYS_MEMBER) {
                         Some(Json::Array(keys)) if !keys.is_empty() => keys.clone(),
-                        _ => {
-                            return Err(format!(
-                                "{A_BATCH_GET_STATES} {TABLES_MEMBER}.{name}.{KEYS_MEMBER}."
-                            )
-                            .into())
-                        }
+                        _ => return Err(value_not_found(&[TABLES_MEMBER, &name, KEYS_MEMBER]).into()),
                     };
-                    carried = carried.saturating_add(keys.len());
-                    if carried > MAX_BATCH_GET_KEYS {
-                        return Err(format!(
-                            "{A_READ_BATCH_CARRIES} {MAX_BATCH_GET_KEYS} {ITEMS_OR_KEYS_IN_ALL}"
-                        )
-                        .into());
+                    if stated.get(CONDITION_MEMBER).is_some() {
+                        return Err(unsupported_element(&[CONDITION_MEMBER]).into());
                     }
                     let mut per_table = JsonMap::new();
                     per_table.insert(KEYS_INPUT.to_string(), Json::Array(keys));
@@ -609,11 +689,19 @@ impl Call {
                         CONSISTENT_READ_MEMBER,
                         CONSISTENT_READ_INPUT,
                     )?;
-                    expression(&stated, PROJECTION_MEMBER)?
+                    held_expression(&stated, PROJECTION_MEMBER)?
                         .carry(&mut per_table, PROJECTION_EXPRESSION_INPUT);
                     request_items.insert(name, Json::Object(per_table));
                 }
                 input.insert(REQUEST_ITEMS_INPUT.to_string(), Json::Object(request_items));
+            }
+            // A TRANSACTION carries the actions its own `transactItems` states, each against
+            // the table that entry names ([`transact`]).
+            Self::TransactGetItems => {
+                return Ok(wire_values(&transact::get_request(requested)?))
+            }
+            Self::TransactWriteItems => {
+                return Ok(wire_values(&transact::write_request(requested)?))
             }
         }
         Ok(wire_values(&Json::Object(input)))
@@ -628,15 +716,18 @@ impl Call {
     ///
     /// A delta SYNC answers the page it read too, and the moment that sync STARTED beside it,
     /// which is stamped on by [`answered`] because it is read BEFORE the page.
-    fn read_answer(self, requested: &Json, answered: &Json) -> Json {
+    ///
+    /// `requested` is the resolver's own request object and `built` the DynamoDB input made
+    /// from it: what a call that answers no values of its own came to is read off the one it
+    /// carried — the item a put wrote, the keys a transaction addressed — rather than off the
+    /// answer.
+    fn read_answer(self, requested: &Json, built: &Json, answered: &Json) -> Json {
         match self {
             Self::GetItem => plain_member(answered, ITEM_OUTPUT),
             // What a put came to is the item it wrote, which the request itself describes: the
             // call is answered the values it REPLACED, and the item now in the table is the
             // one it carried.
-            Self::PutItem => requested
-                .get(ITEM_INPUT)
-                .map_or(Json::Null, plain_value),
+            Self::PutItem => built.get(ITEM_INPUT).map_or(Json::Null, plain_value),
             Self::UpdateItem | Self::DeleteItem => plain_member(answered, ATTRIBUTES_OUTPUT),
             Self::Query | Self::Scan => {
                 let mut page = read_page(answered);
@@ -654,13 +745,13 @@ impl Call {
             // request itself describes: `BatchWriteItem` answers only what it did NOT carry
             // out, which is reported beside it under the member that batch states it in.
             Self::BatchPutItem => batch_answer(
-                requested,
+                built,
                 answered,
                 |write| write.get(PUT_REQUEST_INPUT).and_then(|put| put.get(ITEM_INPUT)),
                 UNPROCESSED_ITEMS_MEMBER,
             ),
             Self::BatchDeleteItem => batch_answer(
-                requested,
+                built,
                 answered,
                 |write| {
                     write
@@ -671,7 +762,12 @@ impl Call {
             ),
             // What a read batch came to is ONE SLOT PER KEY IT ASKED FOR, per table, beside
             // the keys it did not get to ([`read_batch_answer`]).
-            Self::BatchGetItem => read_batch_answer(requested, answered),
+            Self::BatchGetItem => read_batch_answer(built, answered),
+            // What a TRANSACTION came to is one slot per entry its request stated: the item
+            // each entry of a read answered, and the keys the entries of a write addressed
+            // ([`transact`]).
+            Self::TransactGetItems => transact::get_result(answered),
+            Self::TransactWriteItems => transact::write_result(requested),
         }
     }
 }
@@ -937,22 +1033,29 @@ fn per_table(stated: Option<&Json>, read: impl Fn(&Json) -> Vec<Json>) -> Json {
 /// "`tables`: the tables to … in" is where every batch operation of this data source states
 /// what it addresses, so a request that names none addresses no table and is refused before
 /// any call is built.
-fn batch_tables(requested: &Json) -> Result<Vec<(String, Json)>, String> {
+fn batch_tables(requested: &Json, call: Call) -> Result<Vec<(String, Json)>, Refused> {
     match requested.get(TABLES_MEMBER) {
+        Some(Json::Object(tables)) if tables.len() > MAX_BATCH_TABLES => {
+            Err(too_many_elements(REQUEST_ITEMS_INPUT, MAX_BATCH_TABLES))
+        }
         Some(Json::Object(tables)) if !tables.is_empty() => Ok(tables
             .iter()
             .map(|(name, stated)| (name.clone(), stated.clone()))
             .collect()),
         Some(Json::Object(_)) | None | Some(Json::Null) => {
-            Err(format!("{A_BATCH_STATES} {TABLES_MEMBER}."))
+            Err(requires_tables(call.named_as()).into())
         }
-        Some(_) => Err(format!("{A_MEMBER_IS_A_MAP} {TABLES_MEMBER}.")),
+        Some(_) => Err(format!("{A_MEMBER_IS_A_MAP} {TABLES_MEMBER}.").into()),
     }
 }
 
 /// The item a `PutItem` request writes: the key it addresses and the values it carries, which
 /// is one map.
-fn written_item(requested: &Json) -> Result<Json, String> {
+///
+/// The KEY is what such a request has to state — it is the one item the write addresses — and
+/// the values beside it are optional, so a request carrying a key alone writes the item that
+/// key is.
+fn written_item(requested: &Json, operation: &str) -> Result<Json, String> {
     let mut item = JsonMap::new();
     for member in [KEY_MEMBER, ATTRIBUTE_VALUES_MEMBER] {
         match requested.get(member) {
@@ -963,8 +1066,12 @@ fn written_item(requested: &Json) -> Result<Json, String> {
             Some(_) => return Err(format!("{A_MEMBER_IS_A_MAP} {member}.")),
         }
     }
-    if item.is_empty() {
-        return Err(format!("{A_PUT_STATES} {ATTRIBUTE_VALUES_MEMBER}."));
+    if requested
+        .get(KEY_MEMBER)
+        .and_then(Json::as_object)
+        .is_none_or(JsonMap::is_empty)
+    {
+        return Err(requires_a_key(operation));
     }
     Ok(Json::Object(item))
 }
@@ -1067,6 +1174,11 @@ fn merged(input: &mut JsonMap<String, Json>, member: &str, contributed: JsonMap<
 
 /// The expression object `member` of `requested` carries, or the sentence it is refused with.
 /// A member the request does not state contributes nothing.
+///
+/// Every value such an object parameterises its expression by is an ATTRIBUTE VALUE — the one
+/// representation DynamoDB holds a value in — so a placeholder carrying a plain value instead
+/// is refused by the placeholder it was stated at rather than sent as a value the call cannot
+/// carry.
 fn expression(requested: &Json, member: &str) -> Result<Expression, String> {
     let held = match requested.get(member) {
         None | Some(Json::Null) => return Ok(Expression::default()),
@@ -1085,11 +1197,68 @@ fn expression(requested: &Json, member: &str) -> Result<Expression, String> {
         Some(Json::String(text)) => Some(text.clone()),
         Some(_) => return Err(format!("{AN_EXPRESSION_IS_TEXT} {member}.{EXPRESSION_MEMBER}.")),
     };
+    let values = map(EXPRESSION_VALUES_MEMBER)?;
+    for (placeholder, value) in &values {
+        if !value.is_object() {
+            return Err(expected_an_object(
+                &[member, EXPRESSION_VALUES_MEMBER, placeholder],
+                value,
+            ));
+        }
+    }
     Ok(Expression {
         expression,
         names: map(EXPRESSION_NAMES_MEMBER)?,
-        values: map(EXPRESSION_VALUES_MEMBER)?,
+        values,
     })
+}
+
+/// The same expression object, where a member the request STATED has to state the expression it
+/// holds over: a `projection`, a `filter` or a `condition` carrying none holds over nothing, so
+/// the request is refused rather than read as one stating no predicate at all — which would
+/// read, write or report more than the resolver asked for.
+///
+/// A `condition` of a write through a VERSIONED data source states the attributes a comparison
+/// leaves out and the consistency it is read at instead of an expression
+/// ([`conditional::absorbed`]), which is a condition about the item's own version rather than a
+/// predicate: a condition carrying one of those members states something, and is read as it
+/// stands.
+fn held_expression(requested: &Json, member: &str) -> Result<Expression, String> {
+    let read = expression(requested, member)?;
+    let stated_at_all = requested
+        .get(member)
+        .is_some_and(|held| held.as_object().is_some_and(|members| !members.is_empty()));
+    let holds_otherwise = CONDITION_WITHOUT_AN_EXPRESSION.iter().any(|beside| {
+        requested
+            .get(member)
+            .and_then(|held| held.get(*beside))
+            .is_some_and(|held| !held.is_null())
+    });
+    if read.expression.is_none() && stated_at_all && !holds_otherwise {
+        return Err(value_not_found(&[member, EXPRESSION_MEMBER]));
+    }
+    Ok(read)
+}
+
+/// The members a `condition` may state INSTEAD of an expression, which are the ones a write of
+/// a versioned data source holds its own comparison over ([`conditional`]).
+const CONDITION_WITHOUT_AN_EXPRESSION: &[&str] =
+    &["equalsIgnore", CONSISTENT_READ_MEMBER, "conflictHandler"];
+
+/// What `member` of `requested` states, or `None` for a member it does not state at all — a
+/// member stated as `null` among them.
+fn stated<'a>(requested: &'a Json, member: &str) -> Option<&'a Json> {
+    requested.get(member).filter(|held| !held.is_null())
+}
+
+/// The key one operation addresses, as the call's own input carries it, or the sentence a
+/// request addressing no item is refused with.
+fn addressed_key(requested: &Json, call: Call) -> Result<Json, String> {
+    match requested.get(KEY_MEMBER) {
+        Some(Json::Object(members)) if !members.is_empty() => Ok(Json::Object(members.clone())),
+        Some(Json::Object(_)) | None | Some(Json::Null) => Err(requires_a_key(call.named_as())),
+        Some(_) => Err(format!("{A_MEMBER_IS_A_MAP} {KEY_MEMBER}.")),
+    }
 }
 
 /// The object `member` of `requested` carries, which an operation addressing one item needs.
@@ -1097,7 +1266,7 @@ fn object(requested: &Json, member: &str) -> Result<Json, String> {
     match requested.get(member) {
         Some(Json::Object(members)) if !members.is_empty() => Ok(Json::Object(members.clone())),
         Some(Json::Object(_)) | None | Some(Json::Null) => {
-            Err(format!("{AN_OPERATION_STATES} {member}."))
+            Err(value_not_found(&[member]))
         }
         Some(_) => Err(format!("{A_MEMBER_IS_A_MAP} {member}.")),
     }
@@ -1292,11 +1461,19 @@ async fn called(
         return Ok(document);
     }
     // What the OWNING service answered about the call, which is what a client of this field
-    // has to act on: the error class and the sentence DynamoDB stated.
+    // has to act on: the error class and the sentence DynamoDB stated, inside the envelope the
+    // SDK layer that relayed the call states around a failed one — which service answered,
+    // with what status, under which request id and after how many attempts
+    // ([`::service_common::relayed_refusal`]). A client recovers the status and the service
+    // from that envelope, so a relayed sentence carries it exactly as AWS's own does.
     Err(Refused {
-        message: answered_message(&document),
+        message: ::service_common::relayed_refusal::relayed_refusal_message(
+            &answered_message(&document),
+            ::service_common::relayed_refusal::RelayedCall::once(RELAYED_SERVICE, status),
+        ),
         error_type: answered_error_type(&answered_code(&document)),
         data: None,
+        document: Some(Box::new(document)),
     })
 }
 
@@ -1339,8 +1516,17 @@ pub struct Refused {
     /// What the refusal carries BESIDE its sentence, where the refusal is one AppSync reports a
     /// value with: the row as the server holds it, which is what the error of an unresolved
     /// conflict carries so the caller can build the write it retries with
-    /// ([`versioned::written`]). `None` for every refusal that reports no value of its own.
-    pub data: Option<Json>,
+    /// ([`versioned::written`]), and the reasons a CANCELLED transaction was cancelled for
+    /// ([`transact::cancelled`]). `None` for every refusal that reports no value of its own.
+    ///
+    /// BOXED, with the document below: a refusal travels as the `Err` of every reading of a
+    /// call, so what it costs to carry one is paid by every one of those results.
+    pub data: Option<Box<Json>>,
+    /// The refusal DOCUMENT the called service answered, where it answered one: a reading of
+    /// the call needing more of that refusal than its sentence — the per-entry reasons a
+    /// CANCELLED transaction carries ([`transact::cancelled`]) — reads it off this rather than
+    /// out of the message. `None` for a refusal no service answered.
+    pub document: Option<Box<Json>>,
 }
 
 impl Refused {
@@ -1351,6 +1537,7 @@ impl Refused {
             message,
             error_type: REQUEST_ERROR_TYPE.to_string(),
             data: None,
+            document: None,
         }
     }
 
@@ -1364,6 +1551,7 @@ impl Refused {
             message: crate::state::INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
             error_type: ILLEGAL_ARGUMENT_ERROR_TYPE.to_string(),
             data: None,
+            document: None,
         }
     }
 
@@ -1375,6 +1563,7 @@ impl Refused {
             message: reason.to_string(),
             error_type: answered_error_type(BASE_EXCEPTION),
             data: None,
+            document: None,
         }
     }
 }
@@ -1410,12 +1599,13 @@ fn answered_error_type(code: &str) -> String {
 /// The errors Amazon DynamoDB DECLARES for the operations an `AMAZON_DYNAMODB` data source
 /// serves, each of which a client raises under its own name.
 ///
-/// Source: the `errors` of `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query` and
-/// `Scan` in that service's model
-/// (`smithy_query(query="operation",operation="GetItem,PutItem,UpdateItem,DeleteItem,Query,Scan",
+/// Source: the `errors` of `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`,
+/// `TransactGetItems` and `TransactWriteItems` in that service's model
+/// (`smithy_query(query="operation",operation="GetItem,PutItem,UpdateItem,DeleteItem,Query,Scan,TransactGetItems,TransactWriteItems",
 /// model_path="services/service-com-amazonaws-dynamodb-dynamodb-20120810/smithy-model/com-amazonaws-dynamodb-dynamodb-20120810.json")`).
 const MODELLED_ERRORS: &[&str] = &[
     "ConditionalCheckFailedException",
+    "IdempotentParameterMismatchException",
     "InternalServerError",
     "InvalidEndpointException",
     "ItemCollectionSizeLimitExceededException",
@@ -1424,7 +1614,9 @@ const MODELLED_ERRORS: &[&str] = &[
     "RequestLimitExceeded",
     "ResourceNotFoundException",
     "ThrottlingException",
+    "TransactionCanceledException",
     "TransactionConflictException",
+    "TransactionInProgressException",
 ];
 
 /// The class a client raises for an answer the called service's model declares no error for:
@@ -1455,7 +1647,6 @@ const SERVED_STATUS: u16 = 200;
 /// The members of the request object this data source is handed.
 const OPERATION_MEMBER: &str = "operation";
 const KEY_MEMBER: &str = "key";
-const ATTRIBUTE_VALUES_MEMBER: &str = "attributeValues";
 const UPDATE_MEMBER: &str = "update";
 const CONDITION_MEMBER: &str = "condition";
 const QUERY_MEMBER: &str = "query";
@@ -1501,6 +1692,185 @@ const KEYS_MEMBER: &str = "keys";
 const DATA_MEMBER: &str = "data";
 const UNPROCESSED_ITEMS_MEMBER: &str = "unprocessedItems";
 const UNPROCESSED_KEYS_MEMBER: &str = "unprocessedKeys";
+
+/// The `operation` a request object names each call this data source serves by, which is also
+/// the name a refusal about the request states the operation by.
+const GET_ITEM_OPERATION: &str = "GetItem";
+const PUT_ITEM_OPERATION: &str = "PutItem";
+const UPDATE_ITEM_OPERATION: &str = "UpdateItem";
+const DELETE_ITEM_OPERATION: &str = "DeleteItem";
+const QUERY_OPERATION: &str = "Query";
+const SCAN_OPERATION: &str = "Scan";
+const SYNC_OPERATION: &str = "Sync";
+const BATCH_GET_ITEM_OPERATION: &str = "BatchGetItem";
+const BATCH_PUT_ITEM_OPERATION: &str = "BatchPutItem";
+const BATCH_DELETE_ITEM_OPERATION: &str = "BatchDeleteItem";
+const TRANSACT_GET_ITEMS_OPERATION: &str = "TransactGetItems";
+const TRANSACT_WRITE_ITEMS_OPERATION: &str = "TransactWriteItems";
+
+/// The values of the item a `PutItem` request writes beside the key it addresses.
+const ATTRIBUTE_VALUES_MEMBER: &str = "attributeValues";
+
+/// One field of the request object as a refusal about the request NAMES it: the path syntax
+/// AppSync states a field by in those sentences, `$` then one bracketed segment per step down
+/// into the object (`$[operation]`, `$[condition][expressionValues][:id]`).
+fn field_path(segments: &[&str]) -> String {
+    let mut path = String::from("$");
+    for segment in segments {
+        path.push('[');
+        path.push_str(segment);
+        path.push(']');
+    }
+    path
+}
+
+/// How a request object LEAVING OUT a field the operation it names takes is refused.
+fn value_not_found(segments: &[&str]) -> String {
+    format!("Value for field '{}' not found.", field_path(segments))
+}
+
+/// How an `operation` naming a call this data source does not serve is refused, and how an
+/// entry of a transaction naming an action no transaction performs is.
+fn unsupported_operation(named: &str) -> String {
+    format!("Unsupported operation '{named}'.")
+}
+
+/// How a request object carrying a field the operation it names does NOT take is refused — a
+/// condition on an entry of a batch among them, which no batched call holds over.
+fn unsupported_element(segments: &[&str]) -> String {
+    format!("Unsupported element '{}'.", field_path(segments))
+}
+
+/// How an operation addressing ONE item whose request states no key is refused, named by the
+/// operation that needed it.
+fn requires_a_key(operation: &str) -> String {
+    format!("{operation} requires a key to be provided.")
+}
+
+/// How a BATCH operation whose request names no table is refused, named the same way.
+fn requires_tables(operation: &str) -> String {
+    format!("{operation} requires DynamoDB tables to be provided.")
+}
+
+/// How one ENTRY of a transaction naming no table is refused: such an entry addresses one
+/// table of its own, so the refusal names the action that entry performs.
+fn requires_a_table(performed: &str) -> String {
+    format!("{performed} requires a DynamoDB table to be provided.")
+}
+
+/// How one ENTRY of a transaction addressing no item is refused.
+///
+/// The recorded refusal carries NO full stop ("TransactDeleteItem requires a key to be
+/// provided"), unlike every sibling sentence here; it is the service's own wording for this
+/// one fault, so it is written as answered rather than tidied to match the others.
+fn transact_requires_a_key(performed: &str) -> String {
+    format!("{performed} requires a key to be provided")
+}
+
+/// How an entry whose action is held to a CONDITION it does not state is refused — the check,
+/// which performs nothing but that condition.
+fn requires_a_condition(performed: &str) -> String {
+    format!("{performed} requires a condition to be provided.")
+}
+
+/// How an UPDATE stating no expression is refused, whether it stands alone or inside a
+/// transaction: an update makes the changes its expression states, so one stating none makes
+/// no change at all.
+fn requires_an_update(operation: &str) -> String {
+    format!("{operation} requires an update expression to be provided.")
+}
+
+/// How a TRANSACTION whose request states no action at all is refused.
+fn requires_transact_items(operation: &str, entry: &str) -> String {
+    format!("{operation} requires at least one {entry} to be provided.")
+}
+
+/// How a value that has to be an ATTRIBUTE VALUE but is a plain one is refused: the field it
+/// was stated at, and the JSON type that was carried there instead.
+fn expected_an_object(segments: &[&str], carried: &Json) -> String {
+    format!(
+        "Expected JSON object for attribute value '{}' but got '{}' instead.",
+        field_path(segments),
+        json_type_name(carried)
+    )
+}
+
+/// The JSON type of a value, as a refusal about it names that type.
+fn json_type_name(carried: &Json) -> &'static str {
+    match carried {
+        Json::Null => "NULL",
+        Json::Bool(_) => "BOOLEAN",
+        Json::Number(_) => "NUMBER",
+        Json::String(_) => "STRING",
+        Json::Array(_) => "ARRAY",
+        Json::Object(_) => "OBJECT",
+    }
+}
+
+/// How a PARALLEL scan stating one of the two members a segment needs without the other is
+/// refused: which segment is read has no meaning without how many there are, and neither has
+/// the count without the segment.
+const SEGMENT_WITHOUT_TOTAL_SEGMENTS: &str = "If Segment is provided, TotalSegments must be provided";
+const TOTAL_SEGMENTS_WITHOUT_SEGMENT: &str = "If TotalSegments is provided, Segment must be provided";
+
+/// The name the SDK layer that relayed a DynamoDB call reports that service by in the envelope
+/// around a failed call ([`::service_common::relayed_refusal`]).
+const RELAYED_SERVICE: &str = "DynamoDb";
+
+/// How many TABLES one batch call may address, which is the limit of the map its own input
+/// carries them in: `BatchGetItem`'s and `BatchWriteItem`'s `RequestItems` are `@length 1..100`
+/// and `1..25` respectively in the called service's model, and the smaller of the two bounds
+/// the map either batch is built from. A request naming more addresses more tables than one
+/// call can carry, and is refused BEFORE the permissions of any of them are weighed — which is
+/// what keeps that weighing bounded by the call rather than by a count the request chose. How
+/// many ITEMS or KEYS each table carries is the called service's own bound, refused by that
+/// service with its own sentence.
+const MAX_BATCH_TABLES: usize = 25;
+
+/// How many ACTIONS one transaction may carry: "TransactWriteItems is a synchronous write
+/// operation that groups up to 100 action requests", which is also the `@length` maximum of
+/// both operations' `TransactItems` in the called service's model. Refused before any action is
+/// built, for the same reason.
+const MAX_TRANSACT_ACTIONS: usize = 100;
+
+/// How a list longer than the number of elements one call carries is refused: the CONSTRAINT it
+/// broke, worded by the one renderer of that sentence in this tree
+/// (`aws_smithy_schema_server`'s own violation rendering inside the envelope
+/// `service_common::validation_message` states around it), reported as the refusal of the
+/// service whose bound it is.
+///
+/// The bound belongs to the CALLED service — it is the `@length` maximum of that call's own
+/// input — so the refusal is the one that service answers for it: its base exception, its
+/// sentence, and the envelope the SDK layer states around a failed call ([`called`]). It is
+/// asked HERE, before any entry is built or any permission weighed, because that is what keeps
+/// the work this layer does bounded by the call rather than by a count the request chose.
+fn too_many_elements(member: &str, max: usize) -> Refused {
+    let clause = ::aws_smithy_schema_server::Violation {
+        path: member.to_string(),
+        kind: ::aws_smithy_schema_server::ViolationKind::MaxLength(
+            i64::try_from(max).unwrap_or(i64::MAX),
+        ),
+        value: None,
+        sensitive: true,
+    }
+    .message();
+    let stated =
+        ::service_common::validation_message::envelope_over(::std::slice::from_ref(&clause))
+            .unwrap_or(clause);
+    Refused {
+        message: ::service_common::relayed_refusal::relayed_refusal_message(
+            &stated,
+            ::service_common::relayed_refusal::RelayedCall::once(RELAYED_SERVICE, REFUSED_STATUS),
+        ),
+        error_type: answered_error_type(BASE_EXCEPTION),
+        data: None,
+        document: None,
+    }
+}
+
+/// The status the called service answers a request it refused on its own input with, which is
+/// the `httpError` its request-validation class carries.
+const REFUSED_STATUS: u16 = 400;
 
 /// The members of the result a selection answers with.
 const ITEMS_MEMBER: &str = "items";
@@ -1579,39 +1949,17 @@ const ILLEGAL_ARGUMENT_ERROR_TYPE: &str = "IllegalArgument";
 
 /// The sentences a step that did not resolve states.
 ///
-/// AppSync publishes no wording for a request its own data source cannot act on, so these are
-/// this emulator's own sentences, written as [`super::event_bridge`]'s are: each names the rule
-/// the request broke and ends in the member of the request object a client has to correct.
-/// Nothing of one request's own values is written into them.
+/// A request this data source cannot act on is refused in AppSync's OWN wording for that
+/// fault ([`value_not_found`] and its siblings), so the sentences here are the few faults
+/// those do not word: a data source configured with no table at all, a value carried at the
+/// wrong JSON type, and a call this emulator could not place. Each names the rule the request
+/// broke and ends in the member of the request object a client has to correct; nothing of one
+/// request's own values is written into them.
 const NO_TABLE: &str = "No table is configured for the AMAZON_DYNAMODB data source";
-const ONE_OF_THE_OPERATIONS: &str = "An AMAZON_DYNAMODB data source serves the operations";
-const AN_OPERATION_STATES: &str = "This AMAZON_DYNAMODB operation states the item it addresses in";
-const A_PUT_STATES: &str = "A PutItem request states the values of the item it writes in";
-const AN_UPDATE_STATES: &str = "An UpdateItem request states the update it makes in";
-const A_QUERY_STATES: &str = "A Query request states the key condition it selects by in";
-const A_BATCH_STATES: &str = "A batch request states the tables it addresses in";
 const A_BATCH_TABLE_IS_A_LIST: &str =
     "A write batch states the items or keys of each table it addresses as a list in";
 const A_BATCH_TABLE_IS_NOT_EMPTY: &str =
     "A batch addresses at least one item of every table it names, and none is stated in";
-const A_BATCH_GET_STATES: &str = "A BatchGetItem request states the keys it reads in";
-const A_WRITE_BATCH_CARRIES: &str = "A write batch carries at most";
-const A_READ_BATCH_CARRIES: &str = "A BatchGetItem request reads at most";
-const ITEMS_OR_KEYS_IN_ALL: &str = "items across the tables it addresses.";
-
-/// How many writes one write batch may carry, across every table it names.
-///
-/// The limit of the ONE call it is made as: "a single call to `BatchWriteItem` can transmit up
-/// to 16MB of data over the network, consisting of up to 25 item put or delete operations"
-/// (Amazon DynamoDB's `BatchWriteItem`). It is also what bounds the work ONE GraphQL request
-/// can ask of this data source: the permissions of every table named are weighed before the
-/// call is made, so a request past this limit is refused before any of that is done.
-const MAX_BATCH_WRITE_REQUESTS: usize = 25;
-
-/// How many keys one read batch may read, across every table it names: "a single operation can
-/// retrieve up to 16 MB of data, which can contain as many as 100 items"
-/// (Amazon DynamoDB's `BatchGetItem`). Bounds the same work for the same reason.
-const MAX_BATCH_GET_KEYS: usize = 100;
 const A_MEMBER_IS_A_MAP: &str =
     "This member of an AMAZON_DYNAMODB request is a JSON object, which is not what is carried \
      at";
@@ -1867,23 +2215,112 @@ mod tests {
             (
                 "a GetItem with no key",
                 json!({"operation": "GetItem"}),
-                "key",
+                "GetItem requires a key to be provided.",
             ),
             (
-                "a PutItem with nothing to write",
-                json!({"operation": "PutItem"}),
-                "attributeValues",
+                "a PutItem addressing no item",
+                json!({"operation": "PutItem", "attributeValues": {"n": {"N": 1}}}),
+                "PutItem requires a key to be provided.",
             ),
             (
                 "an UpdateItem with no update expression",
                 json!({"operation": "UpdateItem", "key": {"id": {"S": "A-1"}}}),
-                "update.expression",
+                "UpdateItem requires an update expression to be provided.",
             ),
             (
                 "a Query with no key condition",
                 json!({"operation": "Query"}),
-                "query.expression",
+                "Value for field '$[query][expression]' not found.",
             ),
+            (
+                "a Scan whose filter states no expression",
+                json!({"operation": "Scan", "filter": {"expressionValues": {}}}),
+                "Value for field '$[filter][expression]' not found.",
+            ),
+            (
+                "a GetItem whose projection states no expression",
+                json!({
+                    "operation": "GetItem",
+                    "key": {"id": {"S": "A-1"}},
+                    "projection": {"expressionNames": {"#n": "n"}},
+                }),
+                "Value for field '$[projection][expression]' not found.",
+            ),
+            (
+                "a PutItem whose condition states no expression",
+                json!({
+                    "operation": "PutItem",
+                    "key": {"id": {"S": "A-1"}},
+                    "condition": {"expressionValues": {":n": {"N": 1}}},
+                }),
+                "Value for field '$[condition][expression]' not found.",
+            ),
+            (
+                "a condition parameterised by a value that is no attribute value",
+                json!({
+                    "operation": "PutItem",
+                    "key": {"id": {"S": "A-1"}},
+                    "condition": {
+                        "expression": "#n = :n",
+                        "expressionValues": {":n": "plain"},
+                    },
+                }),
+                "Expected JSON object for attribute value '$[condition][expressionValues][:n]' \
+                 but got 'STRING' instead.",
+            ),
+            (
+                "a parallel Scan naming a segment but not how many there are",
+                json!({"operation": "Scan", "segment": 0}),
+                "If Segment is provided, TotalSegments must be provided",
+            ),
+            (
+                "a parallel Scan naming how many segments there are but not which one",
+                json!({"operation": "Scan", "totalSegments": 2}),
+                "If TotalSegments is provided, Segment must be provided",
+            ),
+            (
+                "a BatchGetItem naming no table",
+                json!({"operation": "BatchGetItem"}),
+                "BatchGetItem requires DynamoDB tables to be provided.",
+            ),
+            (
+                "a BatchPutItem naming no table",
+                json!({"operation": "BatchPutItem"}),
+                "BatchPutItem requires DynamoDB tables to be provided.",
+            ),
+            (
+                "a BatchGetItem entry holding over a condition",
+                json!({"operation": "BatchGetItem", "tables": {"items": {
+                    "keys": [{"id": {"S": "A-1"}}],
+                    "condition": {"expression": "attribute_exists(id)"},
+                }}}),
+                "Unsupported element '$[condition]'.",
+            ),
+        ];
+        for (case, requested, expected) in rows {
+            let operation = requested
+                .get(OPERATION_MEMBER)
+                .and_then(Json::as_str)
+                .expect("the case names an operation");
+            let call = Call::named(operation)
+                .unwrap_or_else(|| panic!("case {case:?}: {operation} must be served"));
+            let refused = call.wire_request("items", requested);
+            let refusal = refused
+                .as_ref()
+                .err()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a refusal, got {refused:?}"));
+            assert_eq!(
+                refusal.message, *expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+            assert_eq!(
+                refusal.error_type, REQUEST_ERROR_TYPE,
+                "case {case:?}: expected the class of a definition this data source cannot act \
+                 on, got {refusal:?}"
+            );
+        }
+        // The members whose VALUE is of the wrong JSON type are refused by that member too.
+        let mistyped: &[(&str, Json, &str)] = &[
             (
                 "a Scan whose filter is not an object",
                 json!({"operation": "Scan", "filter": "attribute_exists(id)"}),
@@ -1905,7 +2342,7 @@ mod tests {
                 "consistentRead",
             ),
         ];
-        for (case, requested, member) in rows {
+        for (case, requested, member) in mistyped {
             let operation = requested
                 .get(OPERATION_MEMBER)
                 .and_then(Json::as_str)
@@ -1921,18 +2358,29 @@ mod tests {
                 refusal.message.ends_with(&format!("{member}.")),
                 "case {case:?}: expected a refusal naming {member}, got {refusal:?}"
             );
-            assert_eq!(
-                refusal.error_type, REQUEST_ERROR_TYPE,
-                "case {case:?}: expected the class of a definition this data source cannot act \
-                 on, got {refusal:?}"
-            );
         }
-        // And an operation no DynamoDB data source serves is refused too, naming the ones it
-        // does.
+        // And an operation no DynamoDB data source serves is refused as the operation it
+        // named, while the two TRANSACTIONS are operations it does serve.
         assert!(
-            Call::named("TransactWriteItems").is_none(),
+            Call::named("putItem").is_none(),
             "case an operation this data source does not serve: expected no call"
         );
+        assert_eq!(
+            unsupported_operation("putItem"),
+            "Unsupported operation 'putItem'.",
+            "case a mis-cased operation name: expected AppSync's own sentence"
+        );
+        assert_eq!(
+            value_not_found(&[OPERATION_MEMBER]),
+            "Value for field '$[operation]' not found.",
+            "case a request naming no operation: expected AppSync's own sentence"
+        );
+        for transaction in ["TransactGetItems", "TransactWriteItems"] {
+            assert!(
+                Call::named(transaction).is_some(),
+                "case {transaction:?}: expected a call this data source serves"
+            );
+        }
     }
 
     /// RULE: a selection carrying a pagination token this endpoint did not mint is refused as
@@ -2030,7 +2478,7 @@ mod tests {
         // What it came to is the items it carried, per table, beside what was not processed —
         // which is stated for every table the REQUEST named, the empty list where the call got
         // to all of that table's writes.
-        let read = put.read_answer(&built, &json!({}));
+        let read = put.read_answer(&Json::Null, &built, &json!({}));
         assert_eq!(
             read,
             json!({
@@ -2082,6 +2530,7 @@ mod tests {
         // One slot per key ASKED FOR, in the request's own order: the table answered an item
         // for the second of the two keys only, and the other table's one key was not got to.
         let read = get.read_answer(
+            &Json::Null,
             &built,
             &json!({
                 "Responses": {"items": [{"id": {"S": "A-2"}, "value": {"N": "7"}}], "others": []},
@@ -2117,17 +2566,18 @@ mod tests {
         );
         let refused = put.wire_request("items", &json!({"operation": "BatchPutItem"}));
         assert!(
-            refused.is_err_and(|refusal| refusal.message.ends_with("tables.")),
-            "a batch naming no table must be refused by that member"
+            refused.is_err_and(|refusal| refusal.message
+                == "BatchPutItem requires DynamoDB tables to be provided."),
+            "a batch naming no table must be refused as AppSync words it"
         );
     }
 
-    /// RULE: a batch is bounded by the limit of the ONE DynamoDB call it is made as, counted
-    /// ACROSS the tables it names, and it addresses at least one item of every table it names
-    /// — so neither the permissions weighed per table nor the call itself can be multiplied by
-    /// a count the request chose.
+    /// RULE: how many items one batch may carry is the CALLED service's own bound, so a batch
+    /// past it is built and refused by that service — with that service's own sentence — while
+    /// a batch naming a table it addresses nothing of is refused here, because such a request
+    /// states no work for a table it named.
     #[test]
-    fn a_batch_past_the_limit_of_its_own_call_is_refused_before_any_of_it_is_weighed() {
+    fn a_batch_past_the_limit_of_its_own_call_is_left_to_the_service_that_bounds_it() {
         let items = |count: usize| -> Json {
             Json::Array(
                 (0..count)
@@ -2145,40 +2595,42 @@ mod tests {
                 .expect("BatchGetItem must be served")
                 .wire_request("items", &json!({"tables": tables}))
         };
-        // The rows sit at each published bound, one past it, and one past it ACROSS two
-        // tables, beside the table that addresses nothing.
-        assert!(
-            write(json!({"items": items(MAX_BATCH_WRITE_REQUESTS)})).is_ok(),
-            "a write batch at the limit must build"
-        );
-        assert!(
-            write(json!({"items": items(MAX_BATCH_WRITE_REQUESTS + 1)})).is_err(),
-            "a write batch one past the limit must be refused"
-        );
-        assert!(
-            write(json!({
-                "items": items(MAX_BATCH_WRITE_REQUESTS),
-                "others": items(1),
-            }))
-            .is_err(),
-            "a write batch past the limit across two tables must be refused"
-        );
+        // The rows sit at the bound each call publishes, one past it, and one past it ACROSS
+        // two tables: every one of them is a call to make, because the bound belongs to the
+        // service that serves it.
+        let keys = |count: usize| json!({"keys": items(count)});
+        let rows: &[(&str, bool, Json)] = &[
+            ("a write batch at the documented bound", true, json!({"items": items(25)})),
+            ("a write batch one past it", true, json!({"items": items(26)})),
+            (
+                "a write batch past it across two tables",
+                true,
+                json!({"items": items(25), "others": items(1)}),
+            ),
+            ("a read batch at the documented bound", false, json!({"items": keys(100)})),
+            ("a read batch one past it", false, json!({"items": keys(101)})),
+            (
+                "a read batch past it across two tables",
+                false,
+                json!({"items": keys(100), "others": keys(1)}),
+            ),
+        ];
+        for (case, writes, tables) in rows {
+            let built = if *writes {
+                write(tables.clone())
+            } else {
+                read(tables.clone())
+            };
+            assert!(
+                built.is_ok(),
+                "case {case:?}: expected the call to be made, got {built:?}"
+            );
+        }
+        // A table a batch names but addresses nothing of states no work at all, so it is
+        // refused by that member.
         assert!(
             write(json!({"items": []})).is_err(),
             "a write batch naming a table it addresses nothing of must be refused"
-        );
-        let keys = |count: usize| json!({"keys": items(count)});
-        assert!(
-            read(json!({"items": keys(MAX_BATCH_GET_KEYS)})).is_ok(),
-            "a read batch at the limit must build"
-        );
-        assert!(
-            read(json!({"items": keys(MAX_BATCH_GET_KEYS + 1)})).is_err(),
-            "a read batch one past the limit must be refused"
-        );
-        assert!(
-            read(json!({"items": keys(MAX_BATCH_GET_KEYS), "others": keys(1)})).is_err(),
-            "a read batch past the limit across two tables must be refused"
         );
         assert!(
             read(json!({"items": keys(0)})).is_err(),
@@ -2217,19 +2669,24 @@ mod tests {
     /// single-item operation, `null` where there was none, and the page for a selection.
     #[test]
     fn the_result_is_what_the_call_answered() {
-        let read = Call::GetItem.read_answer(&Json::Null, &json!({"Item": {"id": {"S": "A-1"}}}));
+        let read = Call::GetItem.read_answer(
+            &Json::Null,
+            &Json::Null,
+            &json!({"Item": {"id": {"S": "A-1"}}}),
+        );
         assert_eq!(
             read,
             json!({"id": "A-1"}),
             "case an item that is there: expected the item, got {read}"
         );
-        let missing = Call::GetItem.read_answer(&Json::Null, &json!({}));
+        let missing = Call::GetItem.read_answer(&Json::Null, &Json::Null, &json!({}));
         assert_eq!(
             missing,
             Json::Null,
             "case an item that is not there: expected null, got {missing}"
         );
         let page = Call::Query.read_answer(
+            &Json::Null,
             &Json::Null,
             &json!({
                 "Items": [{"id": {"S": "A-1"}}],
@@ -2257,6 +2714,7 @@ mod tests {
         );
         let read_to_the_end = Call::Query.read_answer(
             &Json::Null,
+            &Json::Null,
             &json!({"Items": [{"id": {"S": "A-1"}}], "ScannedCount": 1}),
         );
         assert_eq!(
@@ -2265,6 +2723,7 @@ mod tests {
             "case a selection read to its end: expected no cursor, got {read_to_the_end}"
         );
         let written = Call::PutItem.read_answer(
+            &Json::Null,
             &json!({"TableName": "items", "Item": {"id": {"S": "A-1"}, "n": {"N": "2"}}}),
             &json!({}),
         );
@@ -2276,6 +2735,7 @@ mod tests {
         // A delta sync's page is the rows it read and the cursor that continues them, read the
         // same way a selection's is.
         let synced = Call::Sync.read_answer(
+            &Json::Null,
             &Json::Null,
             &json!({
                 "Items": [

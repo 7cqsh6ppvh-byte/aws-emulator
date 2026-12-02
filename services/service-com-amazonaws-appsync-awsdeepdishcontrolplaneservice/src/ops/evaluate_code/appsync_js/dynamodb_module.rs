@@ -20,7 +20,10 @@
 //!   the attribute value DynamoDB holds it as;
 //! * `operations` — what an update does to ONE attribute (add to it, append to or prepend to
 //!   the list it holds, count it up or down, replace it, write one element of it, drop it),
-//!   each a value the `update` helper reads back out of the update it is handed.
+//!   each a value the `update` helper reads back out of the update it is handed. They are the
+//!   very values the `util` library publishes under `util.dynamodb.operations` ([`super`]), so
+//!   an update written through this module and one written through that library state one
+//!   change.
 
 /// The specifier an `import` of this module names.
 pub(super) const DYNAMODB_UTILS_MODULE: &str = "@aws-appsync/utils/dynamodb";
@@ -34,6 +37,7 @@ pub(super) const DDB_HOST_FUNCTION: &str = "__appsyncDdb";
 /// a request object that cannot be built is an error of the resolver's own code and the field
 /// reports it.
 pub(super) const DYNAMODB_UTILS_MODULE_SOURCE: &str = r#"
+import { util } from '@aws-appsync/utils';
 const hostDdb = __appsyncDdb;
 const called = function (helper, args) {
     const answered = JSON.parse(hostDdb(helper, JSON.stringify(args)));
@@ -55,27 +59,10 @@ export const query = builder("query");
 export const scan = builder("scan");
 export const sync = builder("sync");
 // Each `operations.*` value STATES what an update does to one attribute, so it is a value the
-// update it sits in carries rather than a call of its own: the host reads it back under the
-// member it is marked with (`crate::service::graphql_api::dynamodb::helpers`) and writes the
-// clause that performs it.
-const operation = function (name) {
-    return function () {
-        return {
-            __appsyncDdbOperation: name,
-            arguments: Array.prototype.slice.call(arguments),
-        };
-    };
-};
-export const operations = {
-    add: operation("add"),
-    append: operation("append"),
-    prepend: operation("prepend"),
-    decrement: operation("decrement"),
-    increment: operation("increment"),
-    replace: operation("replace"),
-    updateListItem: operation("updateListItem"),
-    remove: operation("remove"),
-};
+// update it sits in carries rather than a call of its own. They are the `util` library's own
+// ([`super::UTILS_MODULE_SOURCE`]), re-exported here under the name a resolver imports them by:
+// one definition of each change, whichever of the two a resolver reaches for.
+export const operations = util.dynamodb.operations;
 export default { get, put, remove, update, query, scan, sync, operations };
 "#;
 
@@ -97,13 +84,14 @@ mod tests {
                 "case the {helper:?} helper: expected the module to export it as {exported:?}"
             );
         }
-        for member in [helpers::OPERATION_MARKER, helpers::OPERATION_ARGUMENTS] {
-            assert!(
-                DYNAMODB_UTILS_MODULE_SOURCE.contains(member),
-                "case the {member:?} member of an update operation: expected the module to \
-                 state it"
-            );
-        }
+        // The operations this module exports ARE the `util` library's own, so an update
+        // written through either states one change, and the members one such value is marked
+        // with are stated once, where that library publishes them.
+        assert!(
+            DYNAMODB_UTILS_MODULE_SOURCE
+                .contains("export const operations = util.dynamodb.operations;"),
+            "case the operations of this module: expected them to be the library's own"
+        );
         // And the host function every helper calls is the one the sandbox installs under that
         // name, so renaming the constant cannot leave the module calling a name nothing binds.
         assert!(

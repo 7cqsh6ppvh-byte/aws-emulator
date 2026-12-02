@@ -575,7 +575,13 @@ fn variable_type(value: &Value) -> &'static str {
     }
 }
 
-/// The `errors` a result reports, as the `(errorType, message)` pairs its entries state.
+/// The `errors` a result reports, as the `(errorType, sentence)` pairs its entries state.
+///
+/// A refusal the CALLED service answered is relayed with that service's own sentence followed by
+/// the envelope naming the call it came from — `(Service: …, Status Code: …, Request ID: …)
+/// (SDK Attempt Count: …)` — whose request id belongs to that one call and so is a value of the
+/// run. A row therefore states the SENTENCE, and the envelope is asserted on its own
+/// ([`relayed_envelopes`]).
 fn reported(answered: &Value) -> Vec<(String, String)> {
     answered["errors"]
         .as_array()
@@ -585,13 +591,48 @@ fn reported(answered: &Value) -> Vec<(String, String)> {
                 .map(|entry| {
                     (
                         entry["errorType"].as_str().unwrap_or_default().to_string(),
-                        entry["message"].as_str().unwrap_or_default().to_string(),
+                        sentence(entry["message"].as_str().unwrap_or_default()),
                     )
                 })
                 .collect()
         })
         .unwrap_or_default()
 }
+
+/// The sentence one error states, without the envelope a relayed refusal carries after it.
+fn sentence(message: &str) -> String {
+    message
+        .split_once(RELAYED_ENVELOPE_OPENING)
+        .map_or(message, |(stated, _)| stated)
+        .to_string()
+}
+
+/// Whether every error the CALLED service answered carries the envelope naming the call it came
+/// from: which service answered, with what status, under which request id and after how many
+/// attempts — the detail a client recovers the HTTP status and the upstream service from.
+fn relayed_envelopes(answered: &Value) -> bool {
+    answered["errors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            entry["errorType"]
+                .as_str()
+                .is_some_and(|class| class.starts_with(ANSWERED_ERROR_TYPE_PREFIX))
+        })
+        .all(|entry| {
+            let message = entry["message"].as_str().unwrap_or_default();
+            message.contains(RELAYED_ENVELOPE_OPENING)
+                && message.ends_with(") (SDK Attempt Count: 1)")
+        })
+}
+
+/// The clause the relayed envelope opens with, which is where the called service's own sentence
+/// ends.
+const RELAYED_ENVELOPE_OPENING: &str = " (Service: DynamoDb, Status Code: 400, Request ID: ";
+
+/// The prefix the `errorType` of a refusal the CALLED service answered carries.
+const ANSWERED_ERROR_TYPE_PREFIX: &str = "DynamoDB:";
 
 /// One attribute of a row the TABLE holds, as the plain value it carries — so an expectation is
 /// written as a client reads it rather than in the attribute values DynamoDB holds it in.
@@ -795,6 +836,11 @@ async fn a_failed_condition_is_decided_by_the_handler_the_request_object_named()
             expected,
             "case {case:?}: expected the field to report {expected:?}, got {answered}"
         );
+        assert!(
+            relayed_envelopes(&answered),
+            "case {case:?}: a refusal the table answered states the envelope naming the call it \
+             came from, got {answered}"
+        );
         let carried = answered_members(&answered, row.field, &row.answered);
         assert_eq!(
             carried, row.answered,
@@ -896,6 +942,11 @@ async fn a_resolution_answered_for_a_delete_is_a_malformed_handler_answer() {
             reported(&answered),
             expected,
             "case {case:?}: expected the field to report {expected:?}, got {answered}"
+        );
+        assert!(
+            relayed_envelopes(&answered),
+            "case {case:?}: a refusal the table answered states the envelope naming the call it \
+             came from, got {answered}"
         );
         let item = held(&router, &id).await;
         let kept = stored_members(item.as_ref(), &row.stored);

@@ -903,6 +903,7 @@ async fn handled(
             message: MALFORMED_DECISION_MESSAGE.to_string(),
             error_type: MALFORMED_DECISION_ERROR_TYPE.to_string(),
             data: None,
+            document: None,
         }),
         // The row the handler composed is a PLAIN value, as the rows it was shown were, so it is
         // held as the attribute values DynamoDB holds a row as. An answer that resolves the
@@ -982,6 +983,7 @@ pub(super) async fn invoked(
                 message: unreached.reason(),
                 error_type: HANDLER_NOT_INVOKED_ERROR_TYPE.to_string(),
                 data: None,
+                document: None,
             })
         }
     };
@@ -991,6 +993,7 @@ pub(super) async fn invoked(
             message,
             error_type: class,
             data: None,
+            document: None,
         });
     }
     Ok(ran.value())
@@ -1051,7 +1054,8 @@ fn rejected(held: &Json) -> Refused {
     Refused {
         message: CONFLICT_REJECTED_MESSAGE.to_string(),
         error_type: CONFLICT_UNHANDLED_ERROR_TYPE.to_string(),
-        data: Some(plain_value(held)),
+        data: Some(Box::new(plain_value(held))),
+        document: None,
     }
 }
 
