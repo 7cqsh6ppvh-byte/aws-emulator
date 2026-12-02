@@ -664,10 +664,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // during a stack creation": an assertion that does not hold for the values in force
         // is not a bad request — it fails the create this call opens, which then rolls back,
         // and so does a directive the declared transform cannot apply where it stands.
-        let deployment_failure = crate::state::template_validation::deployment_failure(
+        //
+        // WHICH stage refused it comes back with the reason, in ONE evaluation of the
+        // caller-sized document: the Serverless macro's refusal is a failure of performing a
+        // macro over the document, which is reported where the template-processing stage's
+        // failures are ([`refused_by_processing`]), and the two others are CloudFormation's own
+        // refusals of the deployment.
+        let refusal = crate::state::template_validation::deployment_refusal(
             &template_body,
             &parameter_values,
         );
+        let refused_by_the_macro = refusal
+            .as_ref()
+            .is_some_and(|refusal| refusal.by_the_macro);
+        let deployment_failure = refusal.map(|refusal| refusal.reason);
         // "AWS-specific parameter types […] help ensure that the values are valid": a
         // parameter whose declared `Type` is one of them carries the identifier of an
         // EXISTING resource of this account and Region, so each such value is resolved
@@ -826,7 +836,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // document the stack would have deployed, so its failure is reported on the
         // stack's own event
         // ([`crate::state::StoredStack::fail_transition_on_template`]).
-        let refused_by_processing = processing_failure.is_some();
+        //
+        // PERFORMING a macro over the document is part of that stage, whether the macro is one
+        // a client registered or the Serverless one this service performs itself, so a macro
+        // that FAILED on the document is reported there too: the document the stack would have
+        // deployed was never produced, and no resource of the stack was ever asked for, so the
+        // stack's own event is the one report a client polling the operation has. A directive
+        // CLOUDFORMATION itself refuses where it stands is not that failure — no macro was
+        // asked — and is reported by the rollback it owes, as every other refusal of a
+        // deployment is.
+        let refused_by_processing = processing_failure.is_some() || refused_by_the_macro;
         let transform_failure = processing_failure
             // A `Rules` assertion the values in force do not satisfy, or a directive the
             // declared transform cannot apply where it stands, fails this create the same

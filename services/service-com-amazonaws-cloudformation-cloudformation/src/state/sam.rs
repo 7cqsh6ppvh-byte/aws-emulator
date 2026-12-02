@@ -216,6 +216,20 @@ const WEBSOCKET_STAGE_PASSTHROUGH: &[&str] = &[
 /// ([`connector`]) and this emulator leaves as declared.
 const CONNECTOR: &str = "AWS::Serverless::Connector";
 
+/// The `Events` entry a REST API ROUTE is declared as, the member it names the api that route
+/// belongs to with, and the `Globals` section that api's properties are stated once for every
+/// api of its type in.
+pub(super) const API_EVENT: &str = "Api";
+pub(super) const REST_API_ID_PROPERTY: &str = "RestApiId";
+pub(super) const API_GLOBALS_SECTION: &str = "Api";
+
+/// What an API route IS: the two members an `Api` (or `HttpApi`) event states its route with.
+pub(super) const EVENT_PATH_PROPERTY: &str = "Path";
+pub(super) const EVENT_METHOD_PROPERTY: &str = "Method";
+
+/// The section a function declares the event sources that trigger it in.
+pub(super) const EVENTS_PROPERTY: &str = "Events";
+
 /// The logical id of the REST API the transform synthesizes for the `Api` events that name
 /// no `RestApiId` ("AWS SAM creates … an implicit API with the logical ID
 /// `ServerlessRestApi`").
@@ -840,10 +854,10 @@ fn api_events(
 ) -> Vec<ApiEvent> {
     let mut events = Vec::new();
     for (function, properties) in functions {
-        for (event, declaration) in object(properties.get("Events")) {
+        for (event, declaration) in object(properties.get(EVENTS_PROPERTY)) {
             let kind = declaration.get("Type").and_then(Value::as_str);
             let rest = match kind {
-                Some("Api") => true,
+                Some(API_EVENT) => true,
                 Some("HttpApi") => false,
                 _ => continue,
             };
@@ -852,13 +866,17 @@ fn api_events(
             // and an `HttpApi` event may state `Path`/`Method` or neither (it then answers
             // every route of the API, which is not a route this expansion can write).
             let (Some(path), Some(method)) = (
-                event_properties.get("Path").and_then(Value::as_str),
-                event_properties.get("Method").and_then(Value::as_str),
+                event_properties
+                    .get(EVENT_PATH_PROPERTY)
+                    .and_then(Value::as_str),
+                event_properties
+                    .get(EVENT_METHOD_PROPERTY)
+                    .and_then(Value::as_str),
             ) else {
                 continue;
             };
             let declared_api = event_properties
-                .get(if rest { "RestApiId" } else { "ApiId" })
+                .get(if rest { REST_API_ID_PROPERTY } else { "ApiId" })
                 .and_then(referenced_logical_id);
             let implicit = declared_api.is_none();
             let api = declared_api.unwrap_or_else(|| {

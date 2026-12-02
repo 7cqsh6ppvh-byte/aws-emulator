@@ -1395,9 +1395,46 @@ const RULES: &str = "Rules";
 /// operation it opened in the service's failure state, which for a create is followed by the
 /// rollback that create's `OnFailure` asks for.
 pub fn deployment_failure(body: &str, parameters: &BTreeMap<String, String>) -> Option<String> {
-    for_each_placement_failure(body)
-        .or_else(|| super::sam::transform_failure(body))
-        .or_else(|| rules_failure(body, parameters))
+    deployment_refusal(body, parameters).map(|refusal| refusal.reason)
+}
+
+/// The same verdict with WHICH of the three stages reached it, for a caller that reports a
+/// failure differently per stage: the Serverless MACRO's refusal is a failure of PERFORMING a
+/// macro over the document, so the operation that read it reports the macro's diagnostic where
+/// that stage's failures are reported ([`super::StoredStack::fail_transition_on_template`]),
+/// while a directive CloudFormation itself refuses where it stands, and an assertion over the
+/// parameter values, are its own refusals of the deployment.
+///
+/// One evaluation answers both, so the flag and the reason can never come from different
+/// stages, and the caller-sized document is read once.
+pub fn deployment_refusal(
+    body: &str,
+    parameters: &BTreeMap<String, String>,
+) -> Option<DeploymentRefusal> {
+    if let Some(reason) = for_each_placement_failure(body) {
+        return Some(DeploymentRefusal {
+            reason,
+            by_the_macro: false,
+        });
+    }
+    if let Some(reason) = super::sam::transform_failure(body) {
+        return Some(DeploymentRefusal {
+            reason,
+            by_the_macro: true,
+        });
+    }
+    rules_failure(body, parameters).map(|reason| DeploymentRefusal {
+        reason,
+        by_the_macro: false,
+    })
+}
+
+/// Why a deployment cannot be carried out: the failure it records, and whether the MACRO is
+/// what refused the document ([`deployment_refusal`]).
+#[derive(Debug, Clone)]
+pub struct DeploymentRefusal {
+    pub reason: String,
+    pub by_the_macro: bool,
 }
 
 /// `Some(reason)` for an `Fn::ForEach` the declared transform cannot apply where it stands.

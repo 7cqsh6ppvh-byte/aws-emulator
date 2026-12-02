@@ -35,9 +35,10 @@
 //! no handler to run, an `Events` entry naming no event source type (on the two types that
 //! take one), a `SimpleTable` whose stated primary key says nothing about its type, an
 //! API whose `Auth` states an authorizer that could never authorize a request or a default
-//! authorizer the api does not declare, and a CONNECTOR asking for a permission the profile of
-//! the pair it runs between does not publish ([`super::connector`]). Everything else a
-//! declaration carries is expanded as written and judged where it lands — by the service that
+//! authorizer the api does not declare, an `Api` EVENT whose `Auth` names an authorization the
+//! api it is routed through does not provide, and a CONNECTOR asking for a permission the
+//! profile of the pair it runs between does not publish ([`super::connector`]). Everything else
+//! a declaration carries is expanded as written and judged where it lands — by the service that
 //! owns the resource the expansion produced, which is where the real macro leaves it too: the
 //! code a function runs, the definition a state machine runs and the members one `Events` entry
 //! states are all judged by the resource each becomes, so a declaration missing one of them is
@@ -111,7 +112,8 @@ const ZIP_NEEDS_RUNTIME_AND_HANDLER: &str =
 const PRIMARY_KEY_TYPE_REQUIRED: &str = "Property 'PrimaryKey.Type' is required.";
 
 /// How a value the validator reports no event type for is spelled in its diagnostic — an
-/// `Events` entry that states none at all.
+/// `Events` entry that states none at all, and equally a member of an event's declaration a
+/// diagnostic names that the entry states nothing for ([`stated_member`]).
 const NO_EVENT_TYPE: &str = "None";
 
 /// The event source types an `Events` entry may name, as the AWS SAM "Event source types"
@@ -213,7 +215,8 @@ fn unrecognised_types(resources: &Map<String, Value>) -> Vec<String> {
 /// carries.
 ///
 /// A declaration judged against OTHER declarations of the same document — a connector, whose
-/// ends are resources of it — is handed the whole `Resources` section for that reason.
+/// ends are resources of it, and a function or state machine, whose `Api` events are routed
+/// through apis of it — is handed the whole `Resources` section for that reason.
 fn fault_in(
     declaration: &Value,
     globals: &Value,
@@ -226,11 +229,11 @@ fn fault_in(
         return Some(fault);
     }
     match declared {
-        FUNCTION => function_fault(&merged(
-            globals.get("Function"),
-            declaration.get("Properties"),
-            0,
-        )),
+        FUNCTION => function_fault(
+            &merged(globals.get("Function"), declaration.get("Properties"), 0),
+            globals,
+            resources,
+        ),
         API => api_fault(&merged(
             globals.get("Api"),
             declaration.get("Properties"),
@@ -247,7 +250,9 @@ fn fault_in(
         // this type, so its own declaration is the whole of what it states.
         STATE_MACHINE => {
             let properties = declaration.get("Properties").cloned().unwrap_or(Value::Null);
-            policies_fault(&properties).or_else(|| events_fault(&properties))
+            policies_fault(&properties)
+                .or_else(|| events_fault(&properties))
+                .or_else(|| event_authorization_fault(&properties, globals, resources))
         }
         // A connector is judged on the permissions the profile of the pair it runs between
         // publishes, which is the one thing about it the macro cannot expand past
@@ -261,11 +266,17 @@ fn fault_in(
 ///
 /// The order is the validator's own: the function itself is built first — which is where its
 /// package type, runtime and handler are judged — then the role its `Policies` grant, then the
-/// resources its events are expanded into.
-fn function_fault(properties: &Value) -> Option<String> {
+/// resources its events are expanded into, which is where an event is judged by what it states
+/// about the ROUTE it becomes ([`event_authorization_fault`]).
+fn function_fault(
+    properties: &Value,
+    globals: &Value,
+    resources: &Map<String, Value>,
+) -> Option<String> {
     package_fault(properties)
         .or_else(|| policies_fault(properties))
         .or_else(|| events_fault(properties))
+        .or_else(|| event_authorization_fault(properties, globals, resources))
 }
 
 /// `Some(detail)` for a function whose code is a deployment package and that states no runtime
@@ -352,7 +363,7 @@ fn names_a_policy_template(members: &Map<String, Value>) -> bool {
 /// entry by the id the declaration gives it and reporting the type it did state — the entry
 /// is the macro's input, and an event it cannot place is one it can expand nothing for.
 fn events_fault(properties: &Value) -> Option<String> {
-    object(properties.get("Events"))
+    object(properties.get(EVENTS_PROPERTY))
         .iter()
         .find(|(_, declaration)| {
             !declaration
@@ -370,6 +381,128 @@ fn events_fault(properties: &Value) -> Option<String> {
                  for key Type. Event Type is: {stated}."
             )
         })
+}
+
+/// `Some(detail)` for the FIRST `Api` event of a declaration whose own `Auth` names an
+/// authorization the api it is routed through does not provide, naming the event by the id the
+/// declaration gives it as every other event fault is named.
+///
+/// The rule is the one the macro resolves an event's authorization under: an event's
+/// `Auth.Authorizer` is the authorization of the METHOD it becomes, and the only authorizations
+/// an api provides are the sentinel that states none, the caller's own SigV4 credential — both
+/// of which every api provides without declaring anything — and the authorizers declared under
+/// its own `Auth.Authorizers`. A name that is none of those belongs to no authorizer that could
+/// ever be created, so the method would deploy under whatever authorization the import then
+/// resolved the requirement to rather than the one the event asked for, and the macro refuses
+/// the document instead.
+///
+/// The api is read as the EXPANSION reads it ([`routed_api_auth`]), so an event is judged
+/// against the authorizers of the api its route really lands on.
+fn event_authorization_fault(
+    properties: &Value,
+    globals: &Value,
+    resources: &Map<String, Value>,
+) -> Option<String> {
+    object(properties.get(EVENTS_PROPERTY))
+        .iter()
+        .find_map(|(event, declaration)| {
+            event_authorizer_fault(declaration, globals, resources)
+                .map(|detail| format!("Event with id [{event}] is invalid. {detail}"))
+        })
+}
+
+/// What ONE event is invalid for on that rule, or `None` for an event it does not reach: an
+/// event of another source type, one whose `Auth` names no authorizer at all (the api's default
+/// covers that method), one naming an authorization every api provides, and one whose api this
+/// validator cannot read.
+fn event_authorizer_fault(
+    declaration: &Value,
+    globals: &Value,
+    resources: &Map<String, Value>,
+) -> Option<String> {
+    if resource_type(declaration) != Some(API_EVENT) {
+        return None;
+    }
+    let event_properties = object(declaration.get("Properties"));
+    let authorizer = object(event_properties.get(auth::AUTH_PROPERTY))
+        .get(auth::EVENT_AUTHORIZER)
+        .and_then(Value::as_str)?
+        .to_string();
+    // The two authorizations an api provides by being one: the sentinel that states no
+    // authorization, and the caller's own credential — neither is an authorizer a declaration
+    // has to declare ([`auth`]).
+    if matches!(authorizer.as_str(), auth::NO_AUTHORIZER | auth::AWS_IAM) {
+        return None;
+    }
+    let auth = routed_api_auth(&event_properties, globals, resources)?;
+    let authorizers = object(auth.get(auth::AUTHORIZERS));
+    if authorizers.contains_key(&authorizer) {
+        return None;
+    }
+    let route = format!(
+        "on API method [{}] for path [{}]",
+        stated_member(&event_properties, EVENT_METHOD_PROPERTY),
+        stated_member(&event_properties, EVENT_PATH_PROPERTY)
+    );
+    // An api that declares no authorizer at all could not resolve ANY named requirement, which
+    // is what the validator reports it as; one that declares some reports the name it does not
+    // hold against them.
+    Some(match authorizers.is_empty() {
+        true => format!(
+            "Unable to set Authorizer [{authorizer}] {route} because the related API does not \
+             define any Authorizers."
+        ),
+        false => format!(
+            "Unable to set Authorizer [{authorizer}] {route} because it wasn't defined in the \
+             API's Authorizers."
+        ),
+    })
+}
+
+/// The `Auth` the api one `Api` event is routed through states, or `None` for an event whose
+/// api this validator cannot read: one routed through a resource the document does not declare,
+/// or through an api of a type whose authorization is not the macro's to resolve.
+///
+/// The api is the one the EXPANSION routes the event through ([`super::api_events`]): the
+/// declaration its `RestApiId` names, or — for an event naming none — the api the macro
+/// synthesizes, which is declared by nothing and so states what the `Globals` section states
+/// for every api of its type ([`super::implicit_api_properties`]). The declaration is read with
+/// that same section resolved into it, exactly as the expansion reads it.
+fn routed_api_auth(
+    event_properties: &Map<String, Value>,
+    globals: &Value,
+    resources: &Map<String, Value>,
+) -> Option<Value> {
+    let global = globals.get(API_GLOBALS_SECTION);
+    let properties = match event_properties
+        .get(REST_API_ID_PROPERTY)
+        .and_then(referenced_logical_id)
+    {
+        None => merged(global, None, 0),
+        Some(logical_id) => {
+            let declaration = resources.get(&logical_id)?;
+            if resource_type(declaration) != Some(API) {
+                return None;
+            }
+            merged(global, declaration.get("Properties"), 0)
+        }
+    };
+    Some(
+        properties
+            .get(auth::AUTH_PROPERTY)
+            .cloned()
+            .unwrap_or(Value::Null),
+    )
+}
+
+/// One member of an event's declaration as the diagnostic names it: the value it states, or
+/// the way an absent one is spelled ([`NO_EVENT_TYPE`]).
+fn stated_member(event_properties: &Map<String, Value>, member: &str) -> String {
+    event_properties
+        .get(member)
+        .and_then(Value::as_str)
+        .unwrap_or(NO_EVENT_TYPE)
+        .to_string()
 }
 
 /// What one `AWS::Serverless::Api` declaration is invalid for.
