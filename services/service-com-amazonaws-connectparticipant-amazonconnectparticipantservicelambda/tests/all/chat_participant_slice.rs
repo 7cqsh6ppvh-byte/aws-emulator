@@ -129,28 +129,9 @@ async fn post(
     bearer: Option<&str>,
     body: &Value,
 ) -> (u16, Value) {
-    let mut request = http::Request::builder()
-        .method("POST")
-        .uri(format!("https://{HOST}{path}"))
-        .header("host", HOST)
-        .header("content-type", "application/json")
-        .header("authorization", AUTHORIZATION);
-    if let Some(bearer) = bearer {
-        request = request.header("x-amz-bearer", bearer);
-    }
-    let request = request
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("serialize the request body"),
-        ))
-        .expect("build the request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let bytes = response.into_body();
-    let decoded = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-    };
+    // The request is built in ONE place ([`post_envelope`]); a case that reads the answer's
+    // headers as well calls that directly.
+    let (status, _, decoded) = post_envelope(router, path, bearer, body).await;
     (status, decoded)
 }
 
@@ -3734,6 +3715,299 @@ async fn an_overlong_client_token_is_refused_as_a_request_body_this_service_cann
             INVALID_REQUEST_EXCEPTION,
             "case {case:?}: a token at the bound is a body this service reads, got \
              {document:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// The whole envelope one refusal is classified from: its status, the shape named in the
+// `x-amzn-errortype` response header, and its text.
+// ---------------------------------------------------------------------------------------
+
+/// POST `path` carrying `bearer`, answering the status, the `x-amzn-errortype` response
+/// header and the decoded body.
+///
+/// The one place a request of this suite is built: [`post`] answers the status and the body
+/// alone, which is all most cases read, and a case that classifies a refusal the way a
+/// client does reads the header here too.
+async fn post_envelope(
+    router: &MultiServiceRouter,
+    path: &str,
+    bearer: Option<&str>,
+    body: &Value,
+) -> (u16, Option<String>, Value) {
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(format!("https://{HOST}{path}"))
+        .header("host", HOST)
+        .header("content-type", "application/json")
+        .header("authorization", AUTHORIZATION);
+    if let Some(bearer) = bearer {
+        request = request.header("x-amz-bearer", bearer);
+    }
+    let request = request
+        .body(Bytes::from(
+            serde_json::to_vec(body).expect("serialize the request body"),
+        ))
+        .expect("build the request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let error_type = response
+        .headers()
+        .get("x-amzn-errortype")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let bytes = response.into_body();
+    let document = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+    (status, error_type, document)
+}
+
+/// One refused call and the whole envelope it must be answered with.
+#[derive(Debug)]
+struct EnvelopeRow {
+    /// What the assertions name this row.
+    case: String,
+    /// The operation's path.
+    path: &'static str,
+    /// The `X-Amz-Bearer` credential the call carries.
+    bearer: String,
+    /// The request body.
+    body: Value,
+    /// The status the class renders under.
+    status: u16,
+    /// The error code the answer names, in the header and in the document.
+    code: &'static str,
+    /// The text the document reports, when the class words one fixed sentence.
+    text: Option<&'static str>,
+}
+
+/// RULE: a refused call is answered with the modelled status of the error class that
+/// refused it, that class named in the `x-amzn-errortype` response header, and the
+/// failure's text in the lowercase `message` member — so a client can classify and
+/// explain the refusal without parsing anything else; a served call names no class in that
+/// header at all.
+///
+/// The header is restJson1's own error discriminator
+/// (`smithy_query(query="service_info")` reports this service's protocol as
+/// `aws.protocols#restJson1`), and each class's status is the `httpError` its shape
+/// declares: `AccessDeniedException` 403, `ValidationException` 400
+/// (`smithy_query(query="shape",shape="AccessDeniedException,ValidationException")`).
+///
+/// The rows differ along what the rule generalises over: which operation answered, which
+/// credential of this service failed (a participant token, a connection token), how it
+/// failed (never issued, shaped like one this service mints, retired by a disconnect), the
+/// class and status it was refused with, and which layer rendered the refusal — a handler
+/// returning a modelled error, the framework's own pre-handler constraint boundary, or the
+/// frontend that reads the request body and answers a code this model does not declare.
+#[tokio::test]
+async fn every_refusal_names_its_class_in_the_errortype_header_and_explains_itself() {
+    /// The fixed sentence a credential that authenticates nobody is refused with.
+    const ACCESS_DENIED: &str = "Access denied";
+    /// The fixed sentence a participant token no started chat registered is refused with.
+    const PARTICIPANT_TOKEN_DENIED: &str = "User is not authorized to access this resource \
+                                            with an explicit deny in an identity-based policy";
+    /// The fixed sentence a request for connection information of no kind is refused with.
+    const MISSING_CONNECTION_TYPE: &str =
+        "Failed to create participant connection due to missing connection type";
+
+    let harness = router();
+    let live = connect(&harness, "participant-token-envelope").await;
+
+    // A connection token this service DID mint, retired by the disconnect of the
+    // participant it named: a credential that stopped authenticating rather than one that
+    // never did.
+    let retired = connect(&harness, "participant-token-envelope-retired").await;
+    let (status, document) = post(
+        &harness,
+        "/participant/disconnect",
+        Some(&retired),
+        &json!({"ClientToken": "envelope-disconnect"}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case \"retiring a connection token\": got {document:?}"
+    );
+
+    let mut rows = Vec::new();
+    // A participant token, on the one operation that carries one: never issued, and a
+    // registered one whose request asks for connection information of no kind.
+    for (label, participant_token) in [
+        ("never issued", "bogus-participant-token".to_string()),
+        (
+            "shaped like one this service mints",
+            "00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        ("a single character", "x".to_string()),
+        ("at the modelled maximum length", "t".repeat(1000)),
+    ] {
+        rows.push(EnvelopeRow {
+            case: format!("CreateParticipantConnection with a participant token {label}"),
+            path: "/participant/connection",
+            bearer: participant_token,
+            body: json!({"Type": ["CONNECTION_CREDENTIALS"]}),
+            status: 403,
+            code: "AccessDeniedException",
+            text: Some(PARTICIPANT_TOKEN_DENIED),
+        });
+    }
+    rows.push(EnvelopeRow {
+        case: "CreateParticipantConnection asking for no connection type".to_string(),
+        path: "/participant/connection",
+        bearer: "participant-token-envelope".to_string(),
+        body: json!({"Type": []}),
+        status: 400,
+        code: "ValidationException",
+        text: Some(MISSING_CONNECTION_TYPE),
+    });
+    // A connection token, on each operation that carries one, in each of the two ways it
+    // can fail to name a connected participant.
+    for (label, idempotency_key, connection_token) in [
+        (
+            "this service never minted",
+            "8f1c9d2e-5b64-4a71-9f03-0c2a6d8e1b47",
+            "bogus-connection-token".to_string(),
+        ),
+        (
+            "retired by a disconnect",
+            "b7e40a19-2c83-4d56-8af1-3e9d0c7b5612",
+            retired.clone(),
+        ),
+    ] {
+        for (operation, path, body) in [
+            (
+                "SendMessage",
+                "/participant/message",
+                json!({"ContentType": "text/plain", "Content": "hello"}),
+            ),
+            (
+                "SendEvent",
+                "/participant/event",
+                json!({"ContentType": "application/vnd.amazonaws.connect.event.typing"}),
+            ),
+            ("GetTranscript", "/participant/transcript", json!({})),
+            ("DisconnectParticipant", "/participant/disconnect", json!({})),
+            (
+                "StartAttachmentUpload",
+                "/participant/start-attachment-upload",
+                // An opaque idempotency key, as a client mints one: the row is about the
+                // credential, so nothing of the refusal may turn on this member's form.
+                json!({
+                    "ContentType": "text/plain",
+                    "AttachmentSizeInBytes": 11,
+                    "AttachmentName": "notes.txt",
+                    "ClientToken": idempotency_key,
+                }),
+            ),
+        ] {
+            rows.push(EnvelopeRow {
+                case: format!("{operation} with a connection token {label}"),
+                path,
+                bearer: connection_token.clone(),
+                body,
+                status: 403,
+                code: "AccessDeniedException",
+                text: Some(ACCESS_DENIED),
+            });
+        }
+    }
+    // The framework's own pre-handler boundary: `Content` below the length the model
+    // declares. The class and status are the model's; the sentence is the layer's that
+    // refused, so only its presence is this rule's business.
+    rows.push(EnvelopeRow {
+        case: "SendMessage with Content below its modelled length".to_string(),
+        path: "/participant/message",
+        bearer: live.clone(),
+        body: json!({"ContentType": "text/plain", "Content": ""}),
+        status: 400,
+        code: "ValidationException",
+        text: None,
+    });
+    // And the frontend that reads the request body, whose code this model does not declare:
+    // the header names whatever code the refusal renders under.
+    rows.push(EnvelopeRow {
+        case: "SendMessage with a ClientToken past its modelled maximum".to_string(),
+        path: "/participant/message",
+        bearer: live.clone(),
+        body: json!({
+            "ContentType": "text/plain",
+            "Content": "hello",
+            "ClientToken": "c".repeat(501),
+        }),
+        status: 400,
+        code: "InvalidRequestException",
+        text: None,
+    });
+
+    for row in &rows {
+        let EnvelopeRow {
+            case,
+            path,
+            bearer,
+            body,
+            status,
+            code,
+            text,
+        } = row;
+        let (answered, header, document) = post_envelope(&harness, path, Some(bearer), body).await;
+        assert_eq!(
+            answered, *status,
+            "case {case:?}: expected status {status}, got {answered} and {document:?}"
+        );
+        assert_eq!(
+            header.as_deref(),
+            Some(*code),
+            "case {case:?}: expected the header x-amzn-errortype to name {code:?}, got \
+             {header:?} and {document:?}"
+        );
+        assert_eq!(
+            error_type(&document),
+            *code,
+            "case {case:?}: expected the document to name {code:?}, got {document:?}"
+        );
+        let reported = document.get("message").and_then(Value::as_str);
+        match text {
+            Some(expected) => assert_eq!(
+                reported,
+                Some(*expected),
+                "case {case:?}: expected the member \"message\" to be {expected:?}, got \
+                 {document:?}"
+            ),
+            None => assert!(
+                reported.is_some_and(|sentence| !sentence.is_empty()),
+                "case {case:?}: expected a non-empty \"message\", got {document:?}"
+            ),
+        }
+    }
+
+    // A SERVED call names no class in that header: the discriminator is the refusal's.
+    for (case, path, bearer, body) in [
+        (
+            "a connected participant sending a message",
+            "/participant/message",
+            live.clone(),
+            json!({"ContentType": "text/plain", "Content": "served"}),
+        ),
+        (
+            "a registered participant token connecting",
+            "/participant/connection",
+            "participant-token-envelope".to_string(),
+            json!({"Type": ["CONNECTION_CREDENTIALS"]}),
+        ),
+    ] {
+        let (answered, header, document) =
+            post_envelope(&harness, path, Some(&bearer), &body).await;
+        assert_eq!(
+            answered, 200,
+            "case {case:?}: expected status 200, got {answered} and {document:?}"
+        );
+        assert_eq!(
+            header, None,
+            "case {case:?}: a served call names no error class, got {header:?}"
         );
     }
 }
