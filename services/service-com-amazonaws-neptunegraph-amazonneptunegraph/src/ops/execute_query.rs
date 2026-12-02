@@ -30,11 +30,18 @@
 //! (`crate::state::evaluate_query`): a text whose clauses only read the graph is lexed,
 //! parsed and evaluated by the `cypher-parser` crate through the trait
 //! `crate::state::StoredGraph` implements over the stored data, and a text carrying an
-//! updating clause (`CREATE`, `MERGE`, `SET`, `REMOVE`, `[DETACH] DELETE`) or binding its
-//! data through `$name` parameters is evaluated by the engine that covers those
-//! (`crate::state::open_cypher_updates`), which commits what it wrote under the store's
-//! guard. A text NEITHER can read is refused with the position it could not be read at
-//! and the constructs the grammar could have continued it with there.
+//! updating clause (`CREATE`, `MERGE`, `SET`, `REMOVE`, `[DETACH] DELETE`), binding its
+//! data through `$name` parameters, or naming a built-in function that engine's own
+//! function table has no entry for, is evaluated by the engine that covers those
+//! (`crate::state::open_cypher_updates`), which commits what a WRITE wrote under the
+//! store's guard. A text NEITHER can read is refused with the position it could not be
+//! read at and the constructs the grammar could have continued it with there.
+//!
+//! A run neither engine could carry to COMPLETION within the work one evaluation may
+//! spend here has refused nothing: those bounds are this emulator's own, so the query is
+//! still the in-flight query it was admitted as and is answered with the fact that ends
+//! it — the cancel that stops it, a write that overtook it, or its own deadline
+//! ([`unfinished_query`]).
 //!
 //! ## Shape of an operation
 //!
@@ -366,10 +373,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let text = input.query_string.clone();
+        // The instant the data this query was ADMITTED on was last written: the baseline a
+        // write that lands while the query is still in flight is measured against
+        // ([`unfinished_query`]).
+        let admitted_on = data.statistics_computed_at;
         let (answered, evaluating) = ::tokio::sync::oneshot::channel();
         let evaluation_state = state.clone();
         let evaluated_graph = graph_id.clone();
         let evaluated_query = query_id.clone();
+        // The handle the RUN is stopped through is also the handle this request watches a
+        // cancel on, for the one case where the evaluation has already stopped and the
+        // query is still in flight ([`unfinished_query`]).
+        let waiting_on = cancellation.clone();
         let worker = ::std::thread::Builder::new()
             .stack_size(crate::state::QUERY_STACK_BYTES)
             .spawn(move || {
@@ -386,7 +401,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // due. Reported by the THREAD that did the work rather than by the
                 // request that was waiting for it, so a query whose caller has gone away
                 // still stops being an in-flight query of its graph.
-                {
+                //
+                // A run this emulator stopped before it had answered is NOT over
+                // (`crate::state::QueryFailure::is_unfinished`): nothing about the
+                // request has been decided, so the query keeps the span it was admitted
+                // under and the request ends the record when it answers
+                // ([`unfinished_query`]). Such a record is still bounded by its own
+                // timeout, so a caller that goes away does not leave it in flight.
+                if !matches!(&run, Err(refused) if refused.is_unfinished()) {
                     let (mut store, now) = crate::state::locked_store_now(&evaluation_state);
                     if let Some(query) =
                         store.live_query_mut(&evaluated_graph, &evaluated_query, now)
@@ -417,6 +439,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let payload = match ::tokio::time::timeout(timeout, evaluating).await {
             Ok(Ok(Ok(payload))) => payload,
+            // The evaluation stopped at a bound of this EMULATOR'S on what one run may
+            // spend, so it decided nothing about the request: the query is still the
+            // in-flight query it was admitted as, and it is answered with the fact that
+            // ends it rather than with a limit of a service that has none.
+            Ok(Ok(Err(refused))) if refused.is_unfinished() => {
+                return Err(unfinished_query(
+                    &state,
+                    &graph_id,
+                    &query_id,
+                    &input.query_string,
+                    admitted_on,
+                    deadline,
+                    &waiting_on,
+                )
+                .await);
+            }
             Ok(Ok(Err(refused))) => {
                 return Err(query_refusal(refused).into());
             }
@@ -435,8 +473,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Err(_elapsed) => {
                 return Err(ExecuteQueryErrorModeled::UnprocessableException(
                     UnprocessableException {
-                        message: "the query did not complete within the time it was given"
-                            .to_string(),
+                        message: crate::state::QUERY_TIMEOUT_MESSAGE.to_string(),
                         reason: QUERY_TIMEOUT_REASON.to_string(),
                     },
                 )
@@ -497,13 +534,16 @@ const QUERY_CANCELLED_REASON: &str = "QUERY_CANCELLED";
 ///   no grammar for is refused as the unsupported operation it is rather than as a text
 ///   that does not parse — a well-formed query this endpoint does not run is not a
 ///   malformed one;
-/// * a query the evaluation could not finish is NOT about the request's form: the
-///   request was served and what it asked for did not fit the span or the work one query
-///   is given, which is the condition the model's `UnprocessableException` (422)
-///   describes — the span under its own `QUERY_TIMEOUT` reason, the work and a result
-///   past the rows this service answers with under the one that names an internal limit.
-///   Each is reported rather than truncated, so no caller reads a short result as a
-///   complete one;
+/// * a query that did not finish within the SPAN it was given is reported under the
+///   model's `UnprocessableException` (422) and its own `QUERY_TIMEOUT` reason, which is
+///   the condition that describes: the request was served and what it asked for did not
+///   fit the span. A result past the rows this service answers with, and data a write
+///   would have left past what a graph here holds, are reported under the reason that
+///   names an internal limit — the capacity of this emulator, which is what that reason
+///   is for. Each is reported rather than truncated, so no caller reads a short result as
+///   a complete one, and a run this emulator stopped at a bound of its own on the work
+///   one evaluation may spend is NEITHER: it is held in flight to its deadline
+///   ([`unfinished_query`]) and answered with the fact that ends it;
 /// * a query a `CancelQuery` request STOPPED answers no results either: the caller is
 ///   told the run it was waiting on was cancelled, under the modelled reason the model
 ///   keeps for exactly that — a statement about this query rather than about the
@@ -587,19 +627,19 @@ fn query_refusal(refused: crate::state::QueryFailure) -> ExecuteQueryErrorModele
         }
         crate::state::QueryFailure::Stopped(crate::state::Stopped::TimedOut) => {
             ExecuteQueryErrorModeled::UnprocessableException(UnprocessableException {
-                message: "the query did not complete within the time it was given"
-                    .to_string(),
+                message: crate::state::QUERY_TIMEOUT_MESSAGE.to_string(),
                 reason: QUERY_TIMEOUT_REASON.to_string(),
             })
         }
-        crate::state::QueryFailure::Stopped(crate::state::Stopped::Exhausted) => {
+        // A run this emulator stopped before it had answered is answered with the span it
+        // did not finish within: the operation holds such a query in flight to its
+        // deadline ([`unfinished_query`]), so every path that reaches this arm has one
+        // whose span is over.
+        crate::state::QueryFailure::Unfinished
+        | crate::state::QueryFailure::Stopped(crate::state::Stopped::Exhausted) => {
             ExecuteQueryErrorModeled::UnprocessableException(UnprocessableException {
-                message: format!(
-                    "the query asks for more of the graph than this emulator reads for \
-                     one query, which is at most {} elements",
-                    crate::state::MAX_QUERY_WORK_UNITS
-                ),
-                reason: INTERNAL_LIMIT_REASON.to_string(),
+                message: crate::state::QUERY_TIMEOUT_MESSAGE.to_string(),
+                reason: QUERY_TIMEOUT_REASON.to_string(),
             })
         }
         crate::state::QueryFailure::Stopped(crate::state::Stopped::Cancelled) => {
@@ -608,5 +648,106 @@ fn query_refusal(refused: crate::state::QueryFailure) -> ExecuteQueryErrorModele
                 reason: Some(QUERY_CANCELLED_REASON.to_string()),
             })
         }
+    }
+}
+
+/// How often a request waiting out the span of a run that did not finish looks again.
+///
+/// It waits for the CONDITION that ends the query — a cancel, a committed write that
+/// overtook it, or its deadline — rather than for a span, so the interval only bounds how
+/// soon it notices: short enough that a caller is answered promptly and long enough that
+/// the wait costs the store one lookup per interval.
+const UNFINISHED_RUN_POLL: ::std::time::Duration = ::std::time::Duration::from_millis(20);
+
+/// Answer a query whose RUN did not finish: the refusal the fact that ends it states.
+///
+/// A run this emulator stopped at a bound of its own on the work or the intermediate
+/// values one evaluation may spend has decided nothing about the request — it is not a
+/// capacity of the service, which is what the modelled internal-limit reason is for, and
+/// it is nothing the request said. The query is therefore still the in-flight query it
+/// was admitted as: it keeps the span the request asked for
+/// (`queryTimeoutMilliseconds`, clamped by `crate::state::query_run_timeout`), the
+/// operations that report a graph's queries keep reporting it, and `CancelQuery` can
+/// still stop it. What ends it is whichever of these comes first:
+///
+/// * the CANCEL a `CancelQuery` request signals on the record, which stops the query and
+///   is answered as the cancelled query it is;
+/// * for a query that was going to WRITE, another query's write COMMITTED on the same
+///   graph: this run committed nothing, so the write that did is now the committed one
+///   and this transaction is rolled back and refused as the concurrent modification it is
+///   (`crate::state::concurrent_modification_conflict`). `admitted_on` is the instant the
+///   data this query was admitted on was last written, so a write landing after it is one
+///   this query's own run never contained. A read is overtaken by nothing: it is answered
+///   from the data it was admitted on;
+/// * the DEADLINE, which is the span the query did not finish within.
+///
+/// Nothing is spent on the host while it waits: the evaluation has already stopped and
+/// released its permit, so this is a wait on the store and the clock.
+async fn unfinished_query(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsNeptunegraphAmazonneptunegraphState>,
+    graph_id: &str,
+    query_id: &str,
+    query: &str,
+    admitted_on: ::std::time::SystemTime,
+    deadline: ::std::time::Instant,
+    cancellation: &crate::state::QueryCancellation,
+) -> ExecuteQueryError {
+    // Whether this query was going to change the graph, read from a real parse of its
+    // text (`crate::state::updates_the_graph`): only a write can be overtaken by one.
+    let writes = crate::state::updates_the_graph(query);
+    loop {
+        if cancellation.is_signalled() {
+            end_run(state, graph_id, query_id);
+            return query_refusal(crate::state::QueryFailure::Stopped(
+                crate::state::Stopped::Cancelled,
+            ))
+            .into();
+        }
+        if writes {
+            let (mut store, now) = crate::state::locked_store_now(state);
+            let committed_at = store
+                .graphs
+                .get(graph_id)
+                .map(|graph| graph.data.statistics_computed_at);
+            // A graph that is GONE was not written to by another query, so it is not an
+            // overtaking: the query simply runs out its span against a graph nothing can
+            // commit to any more.
+            if committed_at.is_some() && committed_at != Some(admitted_on) {
+                let transactions = store.begin_rollback(now);
+                if let Some(record) = store.live_query_mut(graph_id, query_id, now) {
+                    record.end_run(now);
+                }
+                drop(store);
+                return ExecuteQueryErrorModeled::ConflictException(
+                    crate::state::concurrent_modification_conflict(transactions),
+                )
+                .into();
+            }
+        }
+        let left = deadline.saturating_duration_since(::std::time::Instant::now());
+        if left.is_zero() {
+            end_run(state, graph_id, query_id);
+            return query_refusal(crate::state::QueryFailure::Stopped(
+                crate::state::Stopped::TimedOut,
+            ))
+            .into();
+        }
+        ::tokio::time::sleep(left.min(UNFINISHED_RUN_POLL)).await;
+    }
+}
+
+/// The run this request was holding in flight is over: the end of its record falls due.
+///
+/// The counterpart of the end the EVALUATION reports for a run that finished: a run this
+/// emulator stopped before it had answered is held in flight by the request
+/// ([`unfinished_query`]), so the request is what ends it.
+fn end_run(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsNeptunegraphAmazonneptunegraphState>,
+    graph_id: &str,
+    query_id: &str,
+) {
+    let (mut store, now) = crate::state::locked_store_now(state);
+    if let Some(record) = store.live_query_mut(graph_id, query_id, now) {
+        record.end_run(now);
     }
 }

@@ -1864,6 +1864,14 @@ pub struct ComAmazonawsNeptunegraphAmazonneptunegraphState {
     pub vpc_endpoint_id_counter: u64,
     /// Feeds the query-id generator, so ids are unique within a store.
     pub query_id_counter: u64,
+    /// When each transaction this service is currently rolling back is done rolling
+    /// back: one entry per query whose write was overtaken by a committed one and
+    /// refused for it ([`Self::begin_rollback`]). The count of the entries the clock has
+    /// not made due yet is the one value the conflict's own sentence carries
+    /// (`crate::state::concurrent_modification_conflict`), so it is read from here
+    /// rather than stated as a constant. Entries leave the list as the clock makes their
+    /// rollback due, so it holds exactly the transactions still rolling back.
+    pub rolling_back: Vec<Instant>,
 }
 
 impl ComAmazonawsNeptunegraphAmazonneptunegraphState {
@@ -2980,12 +2988,25 @@ pub const IMPORT_CANCELLED_REASON: &str =
 /// The sentence the caller of a query that was stopped by a `CancelQuery` request is
 /// answered with: the run it was waiting on did not finish, and why.
 ///
-/// This service's own wording, worded like the `statusReason` of cancelled work
-/// elsewhere in it ([`IMPORT_CANCELLED_REASON`]) so a caller reads one grammar for "the
-/// request that stopped this": no recording of a cancelled query's own answer is
-/// available to take a sentence from, and the condition is reported under the modelled
-/// `reason` the model keeps for a cancelled query.
-pub const QUERY_CANCELLED_MESSAGE: &str = "The query was cancelled by a CancelQuery request.";
+/// ENTIRELY fixed text — the service states what happened to the operation and nothing
+/// about the request or the store — and reported under the modelled `reason` the model
+/// keeps for a cancelled query (`QUERY_CANCELLED`,
+/// `smithy_query(query="shape",shape="ValidationExceptionReason")`). Its half of the pair
+/// is [`QUERY_TIMEOUT_MESSAGE`]: the two sentences are how a client tells a cancelled
+/// query from one that ran out of its span, so each is the service's own wording for its
+/// own condition and neither interpolates anything.
+pub const QUERY_CANCELLED_MESSAGE: &str = "Operation terminated (cancelled by user)";
+
+/// The sentence the caller of a query that did not finish within the span it was given is
+/// answered with — the other half of [`QUERY_CANCELLED_MESSAGE`]'s pair, reported under
+/// the modelled `UnprocessableException` reason for exactly that (`QUERY_TIMEOUT`,
+/// `smithy_query(query="shape",shape="UnprocessableExceptionReason")`).
+///
+/// Fixed text as well: the span is the one the request itself asked for
+/// (`queryTimeoutMilliseconds`) or the one a graph's queries run under
+/// ([`DEFAULT_QUERY_TIMEOUT`]), so the caller already holds it and the sentence states
+/// only that the operation was terminated and what ended it.
+pub const QUERY_TIMEOUT_MESSAGE: &str = "Operation terminated (deadline exceeded)";
 
 /// The most export tasks one store holds.
 ///
@@ -4794,6 +4815,7 @@ mod import_load;
 mod open_cypher;
 mod open_cypher_updates;
 mod query_authorization;
+mod query_conflicts;
 
 pub use endpoint_network::*;
 pub use graph_compute::*;
@@ -4802,3 +4824,4 @@ pub use import_load::*;
 pub use open_cypher::*;
 pub use open_cypher_updates::*;
 pub use query_authorization::*;
+pub use query_conflicts::*;

@@ -485,6 +485,16 @@ pub enum QueryFailure {
     /// The run, or the data it would have left behind, is past a ceiling this emulator
     /// holds: the sentence states which.
     OverLimit(String),
+    /// The run did not FINISH: this emulator stopped the evaluation before it had
+    /// answered, because the work or the intermediate values it was building passed what
+    /// one run may spend HERE — a bound of this emulator's own rather than anything the
+    /// request said or any capacity of the service.
+    ///
+    /// So nothing has been decided about the request: the query is still the in-flight
+    /// query it was admitted as, and what ends it is a fact about the run rather than
+    /// about this bound — the cancel that stops it, a write that overtook it, or the
+    /// deadline it did not finish within ([`Self::is_unfinished`]).
+    Unfinished,
     /// The run could not be carried out at all — a failure of this service rather than
     /// anything the request said.
     Interrupted(String),
@@ -510,6 +520,21 @@ impl QueryFailure {
             }
             ::cypher_parser::CypherError::Execution { message } => Self::Rejected(message),
         }
+    }
+
+    /// Whether the run this failure reports simply did not FINISH, so the service has
+    /// refused nothing yet.
+    ///
+    /// Both halves are the same fact: an evaluation this emulator stopped at a bound of
+    /// its OWN on the work or the intermediate values one run may spend — the candidate
+    /// elements a reading run may be handed ([`MAX_QUERY_WORK_UNITS`]) and the work and
+    /// values a run of the other engine may build. Neither is anything the request said
+    /// and neither is a capacity of the service, so neither decides the request: the
+    /// query is still in flight, and the fact that ends it is a cancel, a write that
+    /// overtook it, or its own deadline.
+    #[must_use]
+    pub fn is_unfinished(&self) -> bool {
+        matches!(self, Self::Unfinished | Self::Stopped(Stopped::Exhausted))
     }
 }
 

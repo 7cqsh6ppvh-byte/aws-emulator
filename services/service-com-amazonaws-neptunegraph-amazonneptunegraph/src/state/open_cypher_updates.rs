@@ -23,7 +23,10 @@
 //!   openCypher parser that does ([`::opencypher`]) and evaluated by the engine that does
 //!   — the one Neptune's other openCypher query endpoint owns, over the property graph in
 //!   [`graph_engine`]. Both Neptune query endpoints run the SAME language, so there is one
-//!   engine for it rather than a second copy here.
+//!   engine for it rather than a second copy here. A READING text the first engine read
+//!   and could not evaluate — a built-in function its own table has no entry for — is
+//!   handed to the same wider engine ([`run_reading_query`]), so what the two engines
+//!   cover between them is one language whichever half of it a query reads.
 //! * HOW this graph's stored data is handed to that engine and taken back from it
 //!   ([`as_property_graph`], [`commit`]). The conversion is by id: a node or an edge keeps
 //!   the id it is addressed by, so a query reports the same `~id` a summary, an export and
@@ -224,7 +227,20 @@ pub fn evaluate_query(
         });
     }
     if !beyond_the_reading_engine(query) {
-        return super::run_query_until(snapshot, query, deadline, cancellation);
+        let read = super::run_query_until(snapshot, query, deadline, cancellation);
+        // A text the reading engine READ and could not EVALUATE is a text its own
+        // function table and value domain do not cover — a built-in list or scalar
+        // function it has no entry for, a value it has no form for. That is the same
+        // decision [`beyond_the_reading_engine`] takes from the clauses and the
+        // parameters, taken from the engine's own report instead of from the text, so
+        // the query is evaluated by the engine whose surface is the wider one and only
+        // ITS refusal is reported. The text carries no updating clause, so the run
+        // writes nothing and takes no lock: it reads the same snapshot the reading
+        // engine was handed.
+        let Err(QueryFailure::Rejected(_)) = read else {
+            return read;
+        };
+        return run_reading_query(snapshot, query, parameters, deadline);
     }
     // The guard is taken for the whole evaluation: a query that writes is applied one
     // whole query at a time, which is what makes two callers merging the same element
@@ -323,6 +339,48 @@ impl ::opencypher::Visitor for Surface {
         self.relationships = true;
         ::opencypher::walk_relationship_pattern(self, relationship);
     }
+}
+
+/// Run a READING `query` — one no clause of which changes the graph — through the engine
+/// whose grammar, value domain and function table are the wider of the two, over the
+/// snapshot `data` the request was admitted on.
+///
+/// Reached for a text the reading engine read and could not evaluate, so the two engines
+/// cover one language between them and a built-in function either implements evaluates on
+/// the read path as well as on the write path. NOTHING is committed and no store is
+/// locked: the text carries no updating clause, so the evaluation has nothing to write
+/// back, and `data` is the same snapshot the first reading was handed — a read answers
+/// from the data the request was admitted on, whichever engine evaluated it.
+fn run_reading_query(
+    data: &GraphData,
+    query: &str,
+    parameters: QueryParameters,
+    deadline: Instant,
+) -> Result<Vec<u8>, QueryFailure> {
+    let mut graph = as_property_graph(data)?;
+    let rows = graph_engine::run_query(&mut graph, query, parameters, deadline)
+        .map_err(engine_refusal)?;
+    Ok(super::rows_payload(&rows))
+}
+
+/// Whether any clause of `query` CHANGES the graph.
+///
+/// Decided from the AST a real openCypher parser produces, never from the text, exactly as
+/// [`beyond_the_reading_engine`] decides which engine reads a query — of whose three
+/// facts this is the first. A text that does not parse writes nothing, because no engine
+/// evaluates it.
+///
+/// What the operation reads it for: a run that did not finish is a run with nothing
+/// committed, and only a query that WAS going to write can be overtaken by a write that
+/// did commit.
+#[must_use]
+pub fn updates_the_graph(query: &str) -> bool {
+    let Ok(parsed) = ::opencypher::parse(query) else {
+        return false;
+    };
+    let mut surface = Surface::default();
+    ::opencypher::Visitor::visit_query(&mut surface, &parsed);
+    surface.updates
 }
 
 /// Run `query` against `data` and commit whatever it wrote.
@@ -491,6 +549,12 @@ const NON_SCALAR_PROPERTY_MESSAGE: &str = "Expected a simple literal but found C
 /// Each kind stays the fact it is: a text that could not be READ, a clause this endpoint
 /// does not run, a query that parses and cannot be EVALUATED, a parameter the request did
 /// not carry, a bound the run met, and a run that could not be carried out at all.
+///
+/// The engine's bounds on what ONE RUN may spend — the work units it charges and the size
+/// of the intermediate values it builds — are the exception: they are bounds of this
+/// emulator's own, met while the run was still working, so they refuse nothing. They are
+/// reported as the run that did not finish ([`QueryFailure::Unfinished`]), which the
+/// operation answers from the fact that ends the query instead.
 fn engine_refusal(failure: graph_engine::QueryFailure) -> QueryFailure {
     match failure {
         graph_engine::QueryFailure::Malformed { reason } => QueryFailure::Malformed(reason),
@@ -511,9 +575,7 @@ fn engine_refusal(failure: graph_engine::QueryFailure) -> QueryFailure {
         graph_engine::QueryFailure::TooLarge { rows, ceiling } => {
             QueryFailure::TooLarge { rows, ceiling }
         }
-        graph_engine::QueryFailure::ValueTooLarge { size, ceiling } => QueryFailure::OverLimit(
-            format!("the query builds a value of {size} and this endpoint builds at most {ceiling}"),
-        ),
+        graph_engine::QueryFailure::ValueTooLarge { .. } => QueryFailure::Unfinished,
         graph_engine::QueryFailure::TooNested { ceiling } => QueryFailure::OverLimit(format!(
             "the query evaluates deeper than the {ceiling} levels one query may descend"
         )),
@@ -522,7 +584,7 @@ fn engine_refusal(failure: graph_engine::QueryFailure) -> QueryFailure {
                 "the query walks up to {asked} hops and this endpoint walks at most {ceiling}"
             ))
         }
-        graph_engine::QueryFailure::Exhausted { .. } => QueryFailure::Stopped(Stopped::Exhausted),
+        graph_engine::QueryFailure::Exhausted { .. } => QueryFailure::Unfinished,
         graph_engine::QueryFailure::TimedOut { .. } => QueryFailure::Stopped(Stopped::TimedOut),
         graph_engine::QueryFailure::Write(refused) => write_refusal(refused),
         graph_engine::QueryFailure::Interrupted(reason) => QueryFailure::Interrupted(reason),

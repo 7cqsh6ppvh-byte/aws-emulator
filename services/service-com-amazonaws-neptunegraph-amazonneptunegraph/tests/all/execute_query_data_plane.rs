@@ -1976,8 +1976,9 @@ async fn wait_until_the_query_is_gone(
 ///
 /// The rows span what the rule generalises over: the shape of the query text and what
 /// its run answered — a projection, a traversal over stored data, a text the engine
-/// cannot read, and a well-formed text naming a function it cannot evaluate — because
-/// what the run ANSWERS is not what decides whether the service took the query on.
+/// cannot read, and a well-formed text naming a function neither engine of this data
+/// plane implements — because what the run ANSWERS is not what decides whether the
+/// service took the query on.
 #[tokio::test]
 async fn an_accepted_query_is_in_flight_on_its_graph_until_its_run_is_over() {
     let (router, engine) = emulator();
@@ -1997,8 +1998,8 @@ async fn an_accepted_query_is_in_flight_on_its_graph_until_its_run_is_over() {
         ("a traversal over the stored data", ANY_QUERY, 200),
         ("a text the parser cannot read", "MATCH (n RETURN n", 400),
         (
-            "a well-formed text naming a function the engine does not implement",
-            "UNWIND range(1, 10) AS a RETURN a",
+            "a well-formed text naming a function no engine implements",
+            "UNWIND nosuchfunction(1, 10) AS a RETURN a",
             400,
         ),
     ];
