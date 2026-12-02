@@ -684,20 +684,6 @@ async fn a_leg_this_service_cannot_compute_is_refused() {
             "input.text".to_string(),
         ),
         (
-            "a promptTemplate, which is what a model would be asked",
-            knowledge.request(
-                "hydraulic pump",
-                json!({
-                    "generationConfiguration": {
-                        "promptTemplate": { "textPromptTemplate": "Answer from $search_results$" },
-                    },
-                }),
-            ),
-            400,
-            "ValidationException",
-            "promptTemplate".to_string(),
-        ),
-        (
             "a guardrailConfiguration, which asks for a guardrail policy",
             knowledge.request(
                 "hydraulic pump",

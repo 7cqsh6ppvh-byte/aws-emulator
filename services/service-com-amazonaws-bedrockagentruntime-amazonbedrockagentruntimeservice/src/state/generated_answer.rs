@@ -59,6 +59,9 @@ pub struct GenerationModel {
     /// The model's own ceiling on generated tokens, which caps what the request's
     /// `maxTokens` can ask for.
     pub max_output_tokens: u32,
+    /// Which request envelope the model speaks, which is what decides the inference
+    /// parameters it understands ([`GenerationModel::unsupported_parameter`]).
+    pub family: Option<runtime_state::ModelFamily>,
 }
 
 impl GenerationModel {
@@ -74,6 +77,61 @@ impl GenerationModel {
                 requested.min(self.max_output_tokens)
             })
     }
+
+    /// The refusal the first parameter of `fields` this model does not understand earns, or
+    /// `None` when it understands every one of them.
+    ///
+    /// `additionalModelRequestFields` carries "additional model parameters and corresponding
+    /// values ... specific to the language model being used", so a name is a parameter of the
+    /// MODEL rather than a member of this API: which names the model understands is the
+    /// inference plane's own catalogue of that model family's request
+    /// (`runtime_state::unsupported_model_parameter`), and a name it does not declare is one
+    /// the model rejects when it is asked to generate — so the generation fails, reported as
+    /// that model's own refusal ([`model_refused_message`]), rather than answering a response
+    /// the model would never have produced. A name it DOES declare steers which tokens a
+    /// model would pick, which no model picks here, so it changes nothing about the response
+    /// and is served.
+    ///
+    /// The names are read in sorted order, so a request wrong in two of them is refused on
+    /// the same one every time whatever order the map stored them in.
+    pub fn unsupported_parameter(
+        &self,
+        fields: &::std::collections::HashMap<String, ::aws_smithy_types::Document>,
+    ) -> Option<String> {
+        let family = self.family?;
+        let names: ::std::collections::BTreeSet<&str> =
+            fields.keys().map(String::as_str).collect();
+        runtime_state::unsupported_model_parameter(family, names).map(|refused| {
+            // The sentence is the MODEL's own request validator's; what this plane adds is
+            // the report of the inference call that answered it.
+            model_refused_message(&refused)
+        })
+    }
+}
+
+/// The service the generation asks for the response, as the report of a failed inference
+/// call names it.
+const INFERENCE_SERVICE: &str = "BedrockRuntime";
+
+/// The status that call answered, as that report names it: a request the model's own
+/// validator rejected is a client fault of that call.
+const MODEL_REFUSAL_STATUS: u16 = 400;
+
+/// The `ValidationException` message a knowledge-base query answers when the MODEL it asked
+/// rejected the request: this plane's own opening, the sentence that model's own request
+/// validator answered, and the tail that names the call behind it — the inference service,
+/// the status it answered and the id of that one call.
+///
+/// The request id is drawn afresh per call — it is what correlates this answer with the
+/// inference call behind it — so it is derived from nothing in the request
+/// (`service_common::query_error_envelope::new_request_id`, the one place this workspace
+/// mints such an id).
+pub fn model_refused_message(inner: &str) -> String {
+    format!(
+        "The model returned the following errors: {inner} (Service: {INFERENCE_SERVICE}, \
+         Status Code: {MODEL_REFUSAL_STATUS}, Request ID: {})",
+        ::service_common::query_error_envelope::new_request_id()
+    )
 }
 
 /// The model `model_arn` names, as the Bedrock Runtime data plane's catalogue holds it.
@@ -109,6 +167,7 @@ pub fn resolve_model<Eng: Send + Sync + 'static>(
         Ok(entry) => Ok(GenerationModel {
             model_id: entry.model_id.clone(),
             max_output_tokens: entry.max_output_tokens,
+            family: entry.family,
         }),
         Err(runtime_state::ModelRejection::Invalid(detail)) => {
             Err(GenerationRefusal::InvalidModel(format!("{member}: {detail}")))

@@ -25,6 +25,13 @@
 //!   build-time plane's own record of it, so it is addressed on this service's own content
 //!   plane (`crate::service`), which serves those stored bytes back.
 //!
+//! WHICH RENDERING of the document is addressed is the request's ([`Rendering`]): the
+//! document as it was ingested, or the text extracted from it as JSON
+//! ([`extracted_document`]). The extracted rendering is no object of the store the document
+//! came from — it exists because the parse produced it — so it is always served by this
+//! service's own content plane, computed from the document's bytes the way this emulator's
+//! ingestion reads them.
+//!
 //! An address is PRE-SIGNED, and it also carries an authenticator this service's store
 //! minted for exactly that document ([`ContentAddress::cursor`],
 //! [`ComAmazonawsBedrockagentruntimeAmazonbedrockagentruntimeserviceState::content_token`]):
@@ -96,6 +103,49 @@ pub const OUTPUT_FORMAT_RAW: &str = "RAW";
 /// document itself. See [`OUTPUT_FORMAT_RAW`].
 pub const OUTPUT_FORMAT_EXTRACTED: &str = "EXTRACTED";
 
+/// The media type the EXTRACTED rendering of a document is served under: "For EXTRACTED
+/// format, this is always application/json"
+/// (`smithy_query(query="shape",shape="GetDocumentContentResponse")`).
+pub const EXTRACTED_MEDIA_TYPE: &str = "application/json";
+
+/// WHICH rendering of a document a read asks for, and so what the address it hands out
+/// leads to.
+///
+/// Both are renderings of the SAME ingested document, so neither can make a document exist
+/// nor hide that it does not: the knowledge base, the data source and the document resolve
+/// first, and the rendering decides only what the address serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rendering {
+    /// The document as it was ingested: its own bytes under its own media type, which is
+    /// what a read naming no `outputFormat` asks for ([`OUTPUT_FORMAT_RAW`]).
+    Raw,
+    /// The text extracted from the document, as JSON ([`OUTPUT_FORMAT_EXTRACTED`]).
+    Extracted,
+}
+
+impl Rendering {
+    /// The rendering the modelled `DocumentOutputFormat` value `output_format` names, or
+    /// `None` for a value that enum does not declare.
+    #[must_use]
+    pub fn of_output_format(output_format: &str) -> Option<Self> {
+        match output_format {
+            OUTPUT_FORMAT_RAW => Some(Self::Raw),
+            OUTPUT_FORMAT_EXTRACTED => Some(Self::Extracted),
+            _ => None,
+        }
+    }
+
+    /// The `DocumentOutputFormat` value that names this rendering, which is how an address
+    /// of this content plane carries it.
+    #[must_use]
+    pub fn output_format(self) -> &'static str {
+        match self {
+            Self::Raw => OUTPUT_FORMAT_RAW,
+            Self::Extracted => OUTPUT_FORMAT_EXTRACTED,
+        }
+    }
+}
+
 /// The `InlineContentType` whose bytes are TEXT, the other being carried as bytes with a
 /// media type of their own
 /// (`smithy_query(query="shape",shape="InlineContentType",model_path="services/service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda/smithy-model/com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda.json")`
@@ -143,6 +193,24 @@ fn object_content<Eng: Send + Sync + 'static>(
     engine: &Eng,
     source_uri: &str,
 ) -> Result<DocumentContent, ContentRefusal> {
+    with_source_object(engine, source_uri, |bucket, key, object| DocumentContent {
+        mime_type: object_media_type(object),
+        length: i64::try_from(object.body.len()).unwrap_or(i64::MAX),
+        location: ContentLocation::Object {
+            bucket: bucket.to_string(),
+            key: key.to_string(),
+        },
+    })
+}
+
+/// Read the object at `source_uri` in the service that OWNS it, answering what `read` makes
+/// of it: the ONE place a document's source object is looked up, so what a content read
+/// reports about it and what a fetch serves of it cannot disagree.
+fn with_source_object<Eng: Send + Sync + 'static, T>(
+    engine: &Eng,
+    source_uri: &str,
+    read: impl FnOnce(&str, &str, &s3_state::Object) -> T,
+) -> Result<T, ContentRefusal> {
     let Some((bucket, key)) = split_object_uri(source_uri) else {
         return Err(ContentRefusal::SourceObjectGone(source_uri.to_string()));
     };
@@ -154,19 +222,125 @@ fn object_content<Eng: Send + Sync + 'static>(
         .bucket(bucket)
         .and_then(|held| held.object(key))
         .ok_or_else(|| ContentRefusal::SourceObjectGone(source_uri.to_string()))?;
-    Ok(DocumentContent {
-        // The object store's own content type, which is what a `GetObject` of the same
-        // object reports; S3 stores its documented default for a write that named none.
-        mime_type: object
-            .content_type
-            .clone()
-            .unwrap_or_else(|| s3_state::DEFAULT_CONTENT_TYPE.to_string()),
-        length: i64::try_from(object.body.len()).unwrap_or(i64::MAX),
-        location: ContentLocation::Object {
-            bucket: bucket.to_string(),
-            key: key.to_string(),
-        },
-    })
+    Ok(read(bucket, key, object))
+}
+
+/// The media type of one source object: the object store's own content type, which is what a
+/// `GetObject` of the same object reports; S3 stores its documented default for a write that
+/// named none.
+fn object_media_type(object: &s3_state::Object) -> String {
+    object
+        .content_type
+        .clone()
+        .unwrap_or_else(|| s3_state::DEFAULT_CONTENT_TYPE.to_string())
+}
+
+/// The bytes of one ingested document, at most `limit` of them, with their media type and
+/// the document's OWN byte count — read in the store that HOLDS them: the ingestion's own
+/// record of the bytes that travelled with it, or the object the document was read from.
+///
+/// `limit` is a CLAMP that precedes the copy: a document may be as large as the object a
+/// caller put in a bucket, so the leading `limit` bytes are what is copied out of the store
+/// (and the copy taken under that store's guard is bounded by it), while the length answered
+/// beside them is the content's own. The caller decides the ceiling
+/// ([`EXTRACTED_TEXT_MAX_BYTES`]).
+///
+/// Every refusal of [`document_content`] is this read's too, and for the same reason: a
+/// document the plane does not hold, and one whose source object the object store no longer
+/// holds, have no bytes for any rendering of them to be computed from.
+fn document_bytes<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    knowledge_base_id: &str,
+    data_source_id: &str,
+    document_id: &str,
+    limit: usize,
+) -> Result<(String, usize, Vec<u8>), ContentRefusal> {
+    match ingested_bytes_of(engine, knowledge_base_id, data_source_id, document_id)? {
+        Ingested::Inline { mime_type, bytes } => {
+            let length = bytes.len();
+            let mut leading = bytes;
+            leading.truncate(limit);
+            Ok((mime_type, length, leading))
+        }
+        Ingested::Object(source_uri) => with_source_object(engine, &source_uri, |_, _, object| {
+            (
+                object_media_type(object),
+                object.body.len(),
+                object.body.iter().take(limit).copied().collect(),
+            )
+        }),
+    }
+}
+
+/// `text` cut to at most `limit` bytes, at a character boundary, so what is cut is always
+/// text.
+fn leading_text(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// How many bytes of a document's text one parsed rendering carries at most.
+///
+/// The emulator's OWN ceiling rather than a published one, and what bounds this read: the
+/// rendering is computed per call from the bytes the ingestion took in, and a document may be
+/// as large as the object a caller put in a bucket, so this bounds both the copy taken out of
+/// the store ([`document_bytes`]) and the text the JSON is built from. It sits far above the
+/// text a knowledge base's own ingestion retains per document
+/// (`agent_state::ingestion_index::CHUNK_MAX_BYTES`, 16 KiB), so the parse of an ordinary
+/// document is whole; a document longer than this is rendered with its LEADING text, which the
+/// rendering says of itself beside the content's own byte count.
+pub const EXTRACTED_TEXT_MAX_BYTES: usize = 256 * 1024;
+
+/// The EXTRACTED rendering of one ingested document: "parsed text as JSON"
+/// (`smithy_query(query="operation",operation="GetDocumentContent")`), as the bytes an
+/// address of this content plane serves under [`EXTRACTED_MEDIA_TYPE`].
+///
+/// The TEXT is the one this emulator really reads out of the document: an ingestion of a
+/// knowledge base reads a source document's bytes as text and runs no other extractor
+/// (`agent_state::ingestion_index`), so the parsed rendering carries the text a retrieval of
+/// the same document quotes its chunk from — never text no document holds. It is computed
+/// from the stores that hold the document, so the rendering a read describes and the
+/// rendering its address serves are the same bytes.
+///
+/// BOUNDED by [`EXTRACTED_TEXT_MAX_BYTES`]: the clamp precedes the copy taken out of the
+/// store, and it is applied again to the decoded text, so neither the bytes this read copies
+/// nor the JSON it builds grows with the size of what was once ingested.
+///
+/// The JSON names WHICH document was parsed, the content that was parsed (its media type, its
+/// own byte count and the modality it was read in), the text the parse produced, and whether
+/// that text is the whole of it.
+pub fn extracted_document<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    target: &ContentAddress,
+) -> Result<Vec<u8>, ContentRefusal> {
+    let (mime_type, length, leading) = document_bytes(
+        engine,
+        &target.knowledge_base_id,
+        &target.data_source_id,
+        &target.document_id,
+        EXTRACTED_TEXT_MAX_BYTES,
+    )?;
+    let decoded = String::from_utf8_lossy(&leading);
+    let text = leading_text(&decoded, EXTRACTED_TEXT_MAX_BYTES);
+    let parsed = ::serde_json::json!({
+        "knowledgeBaseId": target.knowledge_base_id,
+        "dataSourceId": target.data_source_id,
+        "documentId": target.document_id,
+        "mimeType": mime_type,
+        "sourceFileModality": agent_state::ingestion_index::SOURCE_FILE_MODALITY_TEXT,
+        "contentLength": length,
+        "content": [{ "text": text }],
+        "textTruncated": leading.len() < length || text.len() < decoded.len(),
+    });
+    // `Value`'s own rendering, which is total: every value above is a string, a number, a
+    // boolean or a list of them, so there is no serialization that can fail here.
+    Ok(parsed.to_string().into_bytes())
 }
 
 /// The bucket and the key an `s3://` URI addresses, or `None` for text that addresses no
@@ -342,12 +516,22 @@ const CONTENT_ROOT_SEGMENT: &str = "ingested-document-content";
 /// The query field an address carries its AUTHENTICATOR in (see the module docs).
 pub const DOCUMENT_TOKEN_FIELD: &str = "documentToken";
 
+/// The query field an address carries the RENDERING it leads to in ([`Rendering`]), by the
+/// `DocumentOutputFormat` value that names it. An address carrying none leads to the
+/// rendering a read naming no `outputFormat` asks for.
+///
+/// It is part of the address, so it is inside the pre-signature the fetch is verified
+/// against and inside the authenticator the store minted ([`ContentAddress::cursor`]): an
+/// address handed out for one rendering of a document does not serve another.
+pub const RENDERING_FIELD: &str = "outputFormat";
+
 /// The byte that separates the fields of what an address's authenticator is computed over
 /// ([`ContentAddress::cursor`]): a control character, which no identifier of the three can
 /// spell (`DocumentId` is `@pattern ^\P{C}*$`).
 const CURSOR_SEPARATOR: char = '\u{1f}';
 
-/// Which document an address of this service's content plane names.
+/// Which document an address of this service's content plane names, and which rendering of
+/// it that address leads to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentAddress {
     /// The knowledge base the document belongs to, by the bare id its plane keys it under.
@@ -356,17 +540,25 @@ pub struct ContentAddress {
     pub data_source_id: String,
     /// The document's own id within that data source.
     pub document_id: String,
+    /// Which rendering of that document this address serves.
+    pub rendering: Rendering,
 }
 
 impl ContentAddress {
-    /// The address of the document `document_id` of `data_source_id` in
+    /// The address of the `rendering` of the document `document_id` of `data_source_id` in
     /// `knowledge_base_id`.
     #[must_use]
-    pub fn new(knowledge_base_id: &str, data_source_id: &str, document_id: &str) -> Self {
+    pub fn new(
+        knowledge_base_id: &str,
+        data_source_id: &str,
+        document_id: &str,
+        rendering: Rendering,
+    ) -> Self {
         Self {
             knowledge_base_id: knowledge_base_id.to_string(),
             data_source_id: data_source_id.to_string(),
             document_id: document_id.to_string(),
+            rendering,
         }
     }
 
@@ -387,10 +579,12 @@ impl ContentAddress {
     }
 
     /// What an address's authenticator is computed over: every part of WHICH document this
-    /// is, in one text no two addresses share.
+    /// is and which rendering of it, in one text no two addresses share.
     fn cursor(&self) -> String {
         format!(
-            "{knowledge_base}{CURSOR_SEPARATOR}{data_source}{CURSOR_SEPARATOR}{document}",
+            "{rendering}{CURSOR_SEPARATOR}{knowledge_base}{CURSOR_SEPARATOR}{data_source}\
+             {CURSOR_SEPARATOR}{document}",
+            rendering = self.rendering.output_format(),
             knowledge_base = self.knowledge_base_id,
             data_source = self.data_source_id,
             document = self.document_id,
@@ -410,15 +604,19 @@ pub fn addresses_ingested_content(path: &str) -> bool {
     ::service_common::nth_path_segment(path, 0) == Some(CONTENT_ROOT_SEGMENT)
 }
 
-/// The document `segments` names — a path's segments, percent-decoded and with the empty
-/// ones KEPT — or `None` when they address no document of this plane.
+/// The document `segments` names, in the `rendering` the address asked for — a path's
+/// segments, percent-decoded and with the empty ones KEPT — or `None` when they address no
+/// document of this plane.
 ///
 /// Built from the SAME parts [`ContentAddress::path`] lays out, so an address this service
 /// minted resolves here and nothing else does, and an id is read back exactly as it was
 /// written: the id is rejoined from every remaining segment, empty ones included, so two
 /// ids differing only in their separators are two addresses rather than one.
 #[must_use]
-pub fn parse_content_address(segments: &[String]) -> Option<ContentAddress> {
+pub fn parse_content_address(
+    segments: &[String],
+    rendering: Rendering,
+) -> Option<ContentAddress> {
     let (root, rest) = segments.split_first()?;
     if root != CONTENT_ROOT_SEGMENT {
         return None;
@@ -433,6 +631,7 @@ pub fn parse_content_address(segments: &[String]) -> Option<ContentAddress> {
         knowledge_base_id: knowledge_base_id.clone(),
         data_source_id: data_source_id.clone(),
         document_id,
+        rendering,
     })
 }
 
@@ -460,9 +659,10 @@ impl ComAmazonawsBedrockagentruntimeAmazonbedrockagentruntimeserviceState {
 /// service's store minted for exactly this document BEFORE any document store is read: a
 /// pre-signed fetch carries no caller identity of its own, so the authenticator is what
 /// stands in for the authorization decision the read that minted the address made. An
-/// address this store did not mint, one minted for another document, a document the plane
-/// no longer holds, and a document whose bytes did not travel in its ingestion are all
-/// answered the same way, so a refusal tells a caller nothing about which it was.
+/// address this store did not mint, one minted for another document or another rendering of
+/// it, a document the plane no longer holds, and a document this plane serves no such
+/// rendering of are all answered the same way, so a refusal tells a caller nothing about
+/// which it was.
 ///
 /// LOCK ORDER: this service's own store first, released before the build-time plane is
 /// reached.
@@ -481,15 +681,24 @@ pub fn ingested_content<Eng: Send + Sync + 'static>(
     if minted != target.cursor() {
         return None;
     }
-    match ingested_bytes_of(
-        engine,
-        &target.knowledge_base_id,
-        &target.data_source_id,
-        &target.document_id,
-    ) {
-        Ok(Ingested::Inline { mime_type, bytes }) => Some((mime_type, bytes)),
-        // An address of this plane is minted only for content that travelled in the
-        // ingestion; a document whose bytes live in the object store is addressed there.
-        Ok(Ingested::Object(_)) | Err(_) => None,
+    match target.rendering {
+        Rendering::Raw => match ingested_bytes_of(
+            engine,
+            &target.knowledge_base_id,
+            &target.data_source_id,
+            &target.document_id,
+        ) {
+            Ok(Ingested::Inline { mime_type, bytes }) => Some((mime_type, bytes)),
+            // A RAW address of this plane is minted only for content that travelled in the
+            // ingestion; a document whose own bytes live in the object store is addressed
+            // there.
+            Ok(Ingested::Object(_)) | Err(_) => None,
+        },
+        // The parsed rendering of a document is no object of the store the document was read
+        // from — it exists because the parse produced it — so this plane serves it for every
+        // document the knowledge base holds, however the document's own bytes reached it.
+        Rendering::Extracted => extracted_document(engine, target)
+            .ok()
+            .map(|parsed| (EXTRACTED_MEDIA_TYPE.to_string(), parsed)),
     }
 }

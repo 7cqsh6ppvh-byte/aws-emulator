@@ -43,15 +43,23 @@
 //! A leg this emulator cannot compute is REFUSED with the modelled `ValidationException`,
 //! because a plausible-looking success is worse than an error: a response that ignored the
 //! member would cite passages the caller asked to have filtered, reordered or withheld, or
-//! report an answer shaped by a prompt nothing read. Those legs are a
+//! report an answer composed from sources nothing ingested. Those legs are a
 //! `guardrailConfiguration` (no guardrail policy is evaluated here, so neither an
-//! intervention nor its absence can be reported), a `promptTemplate` (the template is what
-//! the model is ASKED, and no model is asked anything here), an `orchestrationConfiguration`
-//! (it is "settings for how the model processes the prompt prior to retrieval and
-//! generation", which no model does here), the `rerankingConfiguration` and
+//! intervention nor its absence can be reported), an `orchestrationConfiguration` that asks
+//! for a query transformation (it splits the prompt into queries of its own, which no model
+//! computes here), the `rerankingConfiguration` and
 //! `implicitFilterConfiguration` of the retrieval, and an `EXTERNAL_SOURCES` configuration,
 //! whose sources are documents this plane has ingested nothing of — so there is no chunk to
 //! rank and nothing but the caller's own bytes to cite.
+//!
+//! A member that only directs how a model would WORD its answer is SERVED, because it
+//! decides neither which passages the query retrieves nor which of them the response cites:
+//! `promptTemplate` is the prompt a model would be asked, `temperature` and `topP` steer
+//! which tokens such a model would pick, `additionalModelRequestFields` are a model family's
+//! own such parameters and `performanceConfig` names a latency profile. No model is asked
+//! anything here, so none of them changes the passages this service quotes or the citations
+//! that locate them, and a request carrying one is answered the response the same request
+//! without it is answered.
 //!
 //! `userContext` IS served: it names the identity the cited passages are narrowed to the
 //! authorized documents of, and that narrowing withholds nothing here, because no document
@@ -199,6 +207,48 @@ impl From<RetrieveAndGenerateErrorModeled> for RetrieveAndGenerateError {
     }
 }
 
+/// Why a knowledge-base query did not answer, and WHEN it failed.
+///
+/// The two legs are delivered differently by the two operations that serve this query, which
+/// is why they are told apart here rather than at each delivery:
+///
+/// * a fault of the REQUEST is decided before anything is generated, so both operations
+///   answer it as the modelled error of the operation that was called;
+/// * a parameter the named MODEL rejects is reported by that model when it is asked to
+///   generate, which is after the retrieval has run and after the streaming delivery has
+///   begun — so `RetrieveAndGenerateStream` carries it as the modelled `validationException`
+///   member its `@streaming` union declares for exactly that, while the one-piece delivery
+///   answers the same modelled `ValidationException` as a response of its own.
+#[derive(Debug)]
+pub(crate) enum GenerationFailure {
+    /// A fault the request carries, as the modelled error it is answered with.
+    Request(RetrieveAndGenerateError),
+    /// The named model does not understand a parameter the request asked it for, carrying
+    /// the sentence that model's own request validator states
+    /// (`generation::GenerationModel::unsupported_parameter`).
+    ModelRejected(String),
+}
+
+impl GenerationFailure {
+    /// This failure as the modelled error a response that travels in ONE piece answers with:
+    /// a parameter the model rejects is a fault of the request, so it is the modelled
+    /// `ValidationException` the operation declares.
+    pub(crate) fn into_error(self) -> RetrieveAndGenerateError {
+        match self {
+            Self::Request(error) => error,
+            Self::ModelRejected(message) => refuse(message),
+        }
+    }
+}
+
+/// Lets `?` lift a modelled failure of the query into the channel above: every refusal the
+/// query decides from the request alone is one of them.
+impl From<RetrieveAndGenerateError> for GenerationFailure {
+    fn from(error: RetrieveAndGenerateError) -> Self {
+        Self::Request(error)
+    }
+}
+
 /// The `RetrieveAndGenerate` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -235,7 +285,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The whole response travels in one piece here, so every failure of the query is
+        // this operation's modelled error ([`GenerationFailure::into_error`]); the STREAMING
+        // sibling delivers the ones that happen once generation has begun in band, as its
+        // own `@streaming` union declares them.
         self.serve(Self::NAME, &input, ctx)
+            .map_err(GenerationFailure::into_error)
     }
 }
 
@@ -255,7 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
         operation: &str,
         input: &RetrieveAndGenerateInput,
         ctx: &smithy_server_runtime::OperationContext<'_>,
-    ) -> Result<RetrieveAndGenerateOutput, RetrieveAndGenerateError> {
+    ) -> Result<RetrieveAndGenerateOutput, GenerationFailure> {
         // The request is read in full BEFORE anything is looked up: a leg this service
         // cannot compute is refused whatever the stores hold, and that refusal depends on
         // the request alone, so it says nothing about which knowledge bases exist.
@@ -279,7 +334,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
         // How big a filter may be is decided ONCE, before anything is ranked: past the
         // bounds the service evaluates, the request is refused rather than walked.
         if let Some(too_big) = retrieval::filter_bounds_refusal(&search) {
-            return Err(refuse(too_big));
+            return Err(refuse(too_big).into());
         }
 
         // Authorization is decided against the knowledge base the call queries — the
@@ -289,7 +344,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
         let resource =
             retrieval::knowledge_base_resource_arn(ctx, &knowledge_base.knowledge_base_id);
         if let Err(denied) = crate::state::authorize(&*self.engine, ctx, operation, &resource) {
-            return Err(RetrieveAndGenerateErrorModeled::AccessDeniedException(denied).into());
+            return Err(GenerationFailure::Request(
+                RetrieveAndGenerateErrorModeled::AccessDeniedException(denied).into(),
+            ));
         }
 
         let store = crate::state::service_state(&*self.engine)
@@ -311,6 +368,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
             generation::GenerationRefusal::InvalidModel(message) => refuse(message),
             generation::GenerationRefusal::ModelNotFound(message) => not_found(message),
         })?;
+
+        // What the request asks the MODEL for is read against the model it named, which is
+        // only resolved here: whether a name is an inference parameter at all is a property
+        // of that model's own request, not of this API. A parameter the model does not
+        // understand is one it rejects when it is asked to generate, so the generation FAILS
+        // rather than reporting a response that model would never have answered.
+        if let Some(message) = asked
+            .model_parameters
+            .and_then(|fields| model.unsupported_parameter(fields))
+        {
+            return Err(GenerationFailure::ModelRejected(message));
+        }
 
         // The retrieval itself: the chunks of the knowledge base's bound index nearest to
         // the query, narrowed by the filter and cut to the page the request asked for.
@@ -409,13 +478,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
         Ok(())
     }
 
-    /// Record the served turn, opening the session when the request named none, and answer
-    /// the `sessionId` the response reports.
+    /// The conversational session this request is served IN: the one it named, or one this
+    /// store opens for it, with no turn recorded.
     ///
-    /// The lookup and the write happen under ONE hold of the store, so the id answered
-    /// always addresses a session this store holds: a caller "can't explicitly set the
-    /// sessionId", and an id this service never minted is refused here too rather than
-    /// turned into a session of the caller's own naming.
+    /// `sessionId` is a REQUIRED member of both responses, so a delivery that carries the
+    /// failure of its generation in band has to report a session too, and the id reported has
+    /// to address a session this store really holds — a caller "can't explicitly set the
+    /// sessionId". Nothing is recorded in it, because nothing was generated: the session is
+    /// the conversation the request was made in, which exists whether or not this turn
+    /// answered.
+    pub(crate) fn opened_session(
+        &self,
+        input: &RetrieveAndGenerateInput,
+    ) -> Result<String, RetrieveAndGenerateError> {
+        let store = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| internal("the session store is unavailable"))?;
+        let mut guard = store.lock();
+        session_of(&mut guard, input, crate::state::now())
+    }
+
+    /// Record the served turn in the session that carries it, and answer the `sessionId` the
+    /// response reports.
+    ///
+    /// The session is resolved and the turn is written under ONE hold of the store, so the id
+    /// answered always addresses a session this store holds and the turn is recorded in the
+    /// very session the id names.
     fn record_turn(
         &self,
         store: &::engine::ServiceState<
@@ -437,31 +524,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RetrieveAndGenera
             at,
         };
         let mut guard = store.lock();
-        match input.session_id.as_deref() {
-            Some(session_id) => match guard.knowledge_base_sessions.get_mut(session_id) {
-                Some(session) => {
-                    session.record(turn);
-                    Ok(session_id.to_string())
-                }
-                None => Err(refuse(conversations::session_not_valid_message(session_id))),
-            },
-            None => {
-                let session_id = crate::state::new_uuid();
-                let mut session = conversations::KnowledgeBaseSession::opened(
-                    session_id.clone(),
-                    input
-                        .session_configuration
-                        .as_ref()
-                        .map(|configuration| configuration.kms_key_arn.clone()),
-                    at,
-                );
-                session.record(turn);
-                guard
-                    .knowledge_base_sessions
-                    .insert(session_id.clone(), session);
-                Ok(session_id)
-            }
+        let session_id = session_of(&mut guard, input, at)?;
+        if let Some(session) = guard.knowledge_base_sessions.get_mut(&session_id) {
+            session.record(turn);
         }
+        Ok(session_id)
+    }
+}
+
+/// The session a request is served in, resolved under the store guard `store` already holds:
+/// the one the request named, or one OPENED for a request that named none, at `at`.
+///
+/// The ONE place a knowledge-base query decides which session it is in, so the delivery that
+/// records a turn and the delivery that carries a failure in band cannot disagree about it: a
+/// caller "can't explicitly set the sessionId", so an id this service never minted is refused
+/// rather than turned into a session of the caller's own naming, and the id answered always
+/// addresses a session this store holds.
+fn session_of(
+    store: &mut crate::state::ComAmazonawsBedrockagentruntimeAmazonbedrockagentruntimeserviceState,
+    input: &RetrieveAndGenerateInput,
+    at: ::aws_smithy_types::DateTime,
+) -> Result<String, RetrieveAndGenerateError> {
+    let Some(session_id) = input.session_id.as_deref() else {
+        let session_id = crate::state::new_uuid();
+        let session = conversations::KnowledgeBaseSession::opened(
+            session_id.clone(),
+            input
+                .session_configuration
+                .as_ref()
+                .map(|configuration| configuration.kms_key_arn.clone()),
+            at,
+        );
+        store
+            .knowledge_base_sessions
+            .insert(session_id.clone(), session);
+        return Ok(session_id);
+    };
+    match store.knowledge_base_sessions.contains_key(session_id) {
+        true => Ok(session_id.to_string()),
+        false => Err(refuse(conversations::session_not_valid_message(session_id))),
     }
 }
 
@@ -610,46 +711,63 @@ fn knowledge_base_configuration(
 
 /// What the request asks of the generation stage.
 #[derive(Debug, Default)]
-struct GenerationAsked {
+struct GenerationAsked<'request> {
     /// `inferenceConfig.textInferenceConfig.maxTokens`: the most tokens to allow in the
     /// generated response.
     max_tokens: Option<i32>,
     /// `inferenceConfig.textInferenceConfig.stopSequences`: the sequences whose first
     /// completed occurrence halts generation.
     stop_sequences: Vec<String>,
+    /// `additionalModelRequestFields`: the parameters of the MODEL's own inference request
+    /// the response is asked to be generated with, which are read against the model the
+    /// request named rather than here (see
+    /// `generation::GenerationModel::unsupported_parameter`).
+    model_parameters:
+        Option<&'request ::std::collections::HashMap<String, ::aws_smithy_types::Document>>,
 }
 
 /// Read the request's `generationConfiguration` and `orchestrationConfiguration`.
 ///
 /// What bounds the TEXT is honoured ([`generation::compose_answer`]); what asks a model to
-/// read, rewrite or police the prompt is refused, because no model reads one here and a
-/// response that ignored the member would answer something the caller did not ask for.
-/// `temperature` and `topP` steer which tokens a model would pick, `additionalModelRequestFields`
-/// are a model family's own such parameters and `performanceConfig` names a latency profile,
-/// so none of them bounds the text that is served and none is refused.
+/// rewrite or police the prompt before the query is made is refused, because no model reads
+/// one here and a response that ignored the member would answer something the caller did not
+/// ask for.
+///
+/// What only directs how a model would WORD its answer bounds nothing about the text this
+/// service composes and is SERVED: `promptTemplate` is the prompt such a model would be
+/// asked, `temperature` and `topP` steer which tokens it would pick,
+/// `additionalModelRequestFields` are a model family's own such parameters and
+/// `performanceConfig` names a latency profile. None of them decides which passages the query
+/// retrieves or which of them the response cites, so a request carrying one is answered the
+/// response the same request without it is answered — the modelled constraints on the member
+/// (`textPromptTemplate` is `@length 1..4000`) are the boundary validator's, checked before
+/// this handler runs.
 fn generation_configuration(
     knowledge_base: &KnowledgeBaseRetrieveAndGenerateConfiguration,
-) -> Result<GenerationAsked, RetrieveAndGenerateError> {
-    if knowledge_base.orchestration_configuration.is_some() {
+) -> Result<GenerationAsked<'_>, RetrieveAndGenerateError> {
+    // Of the pre-retrieval stage, what is refused is the member that would change WHICH
+    // queries the knowledge base is asked: a query transformation splits the prompt into
+    // queries of its own, and no model processes a prompt here, so those queries cannot be
+    // computed and a retrieval that ignored the member would answer the one query the request
+    // carried as if it were the several the caller asked for. The rest of the member only
+    // directs how a model would read and word the prompt, which changes nothing this service
+    // retrieves or cites, so it is served (see the module docs).
+    if knowledge_base
+        .orchestration_configuration
+        .as_ref()
+        .is_some_and(|orchestration| orchestration.query_transformation_configuration.is_some())
+    {
         return Err(refuse(format!(
-            "{KNOWLEDGE_BASE_MEMBER}.orchestrationConfiguration: it configures how a model \
-             processes the prompt before retrieval and generation, and no model processes \
-             one in this emulator, so neither the queries it would decompose the prompt into \
-             nor the prompt it would send can be computed; omit it to query the knowledge \
-             base with the text of the request"
+            "{KNOWLEDGE_BASE_MEMBER}.orchestrationConfiguration.\
+             queryTransformationConfiguration: it asks a model to split the prompt into the \
+             queries the knowledge base is queried with, and no model processes a prompt in \
+             this emulator, so those queries cannot be computed; omit it to query the \
+             knowledge base with the text of the request"
         )));
     }
     let Some(configuration) = knowledge_base.generation_configuration.as_ref() else {
         return Ok(GenerationAsked::default());
     };
-    if configuration.prompt_template.is_some() {
-        return Err(refuse(format!(
-            "{KNOWLEDGE_BASE_MEMBER}.generationConfiguration.promptTemplate: it is the \
-             prompt a model is asked to generate the response from, and no model is asked \
-             anything in this emulator, so a template cannot change what the response says; \
-             omit it to take the response this service composes from the retrieved passages"
-        )));
-    }
     if configuration.guardrail_configuration.is_some() {
         return Err(refuse(format!(
             "{KNOWLEDGE_BASE_MEMBER}.generationConfiguration.guardrailConfiguration: this \
@@ -666,5 +784,6 @@ fn generation_configuration(
         stop_sequences: inference
             .and_then(|inference| inference.stop_sequences.clone())
             .unwrap_or_default(),
+        model_parameters: configuration.additional_model_request_fields.as_ref(),
     })
 }

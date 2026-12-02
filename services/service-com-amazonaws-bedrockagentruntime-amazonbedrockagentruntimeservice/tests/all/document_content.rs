@@ -22,9 +22,9 @@
 //!   call reaches the service — which is what proves the first answer was authorization.
 //!
 //! The tables span what those rules generalise over: the content type and the size of the
-//! object a document was ingested from, which half of the identity is unknown, the
-//! `outputFormat` leg this emulator cannot serve, the identity a read is scoped to, and
-//! where the caller's grant comes from.
+//! object a document was ingested from, which half of the identity is unknown, the identity
+//! a read is scoped to, and where the caller's grant comes from. Which RENDERING of a
+//! document a read asks for is the subject of `tests/all/document_renderings.rs`.
 //!
 //! The knowledge base, the data source and the documents are all created through the
 //! build-time plane's own API; the objects are written through S3's own store, the way the
@@ -888,72 +888,6 @@ async fn a_content_read_scoped_to_an_identity_is_served_like_the_unscoped_one() 
                 String::from_utf8_lossy(&scoped)
             );
         }
-    }
-}
-
-/// RULE: a leg this emulator cannot compute is refused with the modelled
-/// `ValidationException` (400) naming the member, rather than answered with a URL that
-/// leads nowhere or content the caller asked to have filtered.
-#[tokio::test]
-async fn a_content_read_refuses_a_leg_it_cannot_compute() {
-    let emulator = Emulator::new();
-    let source = emulator.custom_source("content-refusals").await;
-    emulator.put_object("held/two.txt", b"held", Some("text/plain"));
-    emulator
-        .ingest_documents(
-            "the document that exists",
-            &source,
-            json!([s3_document("doc-in-s3", "held/two.txt")]),
-        )
-        .await;
-
-    /// One request that cannot be served as asked, and the member the refusal must name.
-    struct Row {
-        case: &'static str,
-        document: &'static str,
-        body: Option<Value>,
-        names: &'static str,
-    }
-
-    let rows = [Row {
-        case: "the extracted rendering of a document",
-        document: "doc-in-s3",
-        body: Some(json!({ "outputFormat": "EXTRACTED" })),
-        names: "outputFormat",
-    }];
-
-    for row in rows {
-        let reply = emulator
-            .document_content(
-                ACCOUNT_KEY,
-                &source.knowledge_base_id,
-                &source.data_source_id,
-                row.document,
-                row.body.clone(),
-            )
-            .await;
-        assert_eq!(
-            reply.status,
-            400,
-            "case {:?}: expected 400, got {} {:?}",
-            row.case,
-            reply.status,
-            reply.json(row.case)
-        );
-        assert_eq!(
-            reply.error_code(row.case),
-            "ValidationException",
-            "case {:?}: expected ValidationException, got {:?}",
-            row.case,
-            reply.json(row.case)
-        );
-        assert!(
-            reply.message(row.case).contains(row.names),
-            "case {:?}: the refusal must name {:?}, got {:?}",
-            row.case,
-            row.names,
-            reply.message(row.case)
-        );
     }
 }
 

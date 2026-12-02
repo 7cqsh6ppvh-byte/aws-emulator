@@ -62,6 +62,40 @@ pub const MAX_TOKENS_POINTERS: &[&str] = &["/max_tokens", "/max_completion_token
 /// The JSON Pointer this envelope binds the stop sequences to.
 pub const STOP_SEQUENCES_POINTER: &str = "/stop";
 
+/// Every field a request of this envelope declares, by the name it spells it.
+///
+/// Source: the chat-completions request of the OpenAI-compatible API Amazon Bedrock serves
+/// these providers on, as "Inference request parameters and response fields for foundation
+/// models" (Amazon Bedrock User Guide) documents it — the two prompt spellings
+/// ([`REQUIRED_SLOTS`]), the generation cap in both of its ([`MAX_TOKENS_POINTERS`]), the
+/// sampling parameters and the per-request options. See [`super::body_parameter_names`] for
+/// what the list decides.
+pub const BODY_PARAMETER_NAMES: &[&str] = &[
+    "model",
+    "messages",
+    "prompt",
+    "max_tokens",
+    "max_completion_tokens",
+    "temperature",
+    "top_p",
+    "stop",
+    "n",
+    "seed",
+    "stream",
+    "stream_options",
+    "presence_penalty",
+    "frequency_penalty",
+    "logit_bias",
+    "logprobs",
+    "top_logprobs",
+    "response_format",
+    "tools",
+    "tool_choice",
+    "parallel_tool_calls",
+    "user",
+    "metadata",
+];
+
 /// The response body one served turn answers with, in this envelope.
 ///
 /// `created` is not taken: the envelope's own `created` is seconds since the epoch, which

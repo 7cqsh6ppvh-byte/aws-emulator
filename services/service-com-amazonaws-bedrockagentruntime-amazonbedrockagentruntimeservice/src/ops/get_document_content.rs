@@ -26,19 +26,24 @@
 //! later caller can observe. Authorization is decided BEFORE any store is read, so an
 //! unauthorized caller is refused the same way whether or not the document exists.
 //!
-//! ## What it refuses rather than answers
+//! ## Which rendering of the document it answers
 //!
-//! * `outputFormat: EXTRACTED` — the parsed-text rendering of a document is produced by a
-//!   document parser, and none runs in this emulator, so there is no extracted content to
-//!   hand out and no object holding one.
+//! `outputFormat` selects the rendering of a document that EXISTS, and both values the
+//! modelled `DocumentOutputFormat` declares are served:
 //!
-//! That is the modelled `ValidationException`, because a plausible-looking success — a URL
-//! that leads nowhere, or content the caller asked to have filtered — is worse than an
-//! error. It is read only once the knowledge base, the data source and the document have
-//! RESOLVED: `outputFormat` selects how a document that exists is rendered, so it can
-//! neither make a document exist nor hide that it does not, and a read of a resource this
-//! emulator does not hold is the modelled `ResourceNotFoundException` whatever rendering
-//! the request asked for.
+//! * `RAW` (the rendering a read naming no format asks for) — the document as it was
+//!   ingested, under its own media type, at the address of its own bytes;
+//! * `EXTRACTED` — "parsed text as JSON": the text this emulator's own ingestion reads out
+//!   of the document's bytes ([`crate::state::document_content::extracted_document`]),
+//!   reported under `application/json` as the model states for that format and addressed on
+//!   this service's content plane, which computes exactly those bytes from the stores that
+//!   hold the document. A value the enum does not declare never reaches the handler: the
+//!   boundary validator refuses one against `DocumentOutputFormat`'s value set.
+//!
+//! The rendering is read only once the knowledge base, the data source and the document have
+//! RESOLVED: it selects how a document that exists is rendered, so it can neither make a
+//! document exist nor hide that it does not, and a read of a resource this emulator does not
+//! hold is the modelled `ResourceNotFoundException` whatever rendering the request asked for.
 //!
 //! What the request has to satisfy on its own SHAPE is read the other way round, BEFORE any
 //! resource of the path is resolved: such a fault is in the request whatever the stores
@@ -270,61 +275,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => Err(content::ContentRefusal::UnknownKnowledgeBase),
         };
         let knowledge_base_id = knowledge_base_id.unwrap_or(&input.knowledge_base_id);
-        let document = match found {
-            Ok(document) => document,
-            Err(content::ContentRefusal::StoreUnavailable) => {
-                return Err(GetDocumentContentErrorModeled::InternalServerException(
-                    InternalServerException {
-                        message: Some("the knowledge base store is unavailable".to_string()),
-                        reason: None,
-                    },
-                )
-                .into())
-            }
-            Err(refusal) => {
-                return Err(GetDocumentContentErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(content::not_found_message(
-                            &refusal,
-                            knowledge_base_id,
-                            &input.data_source_id,
-                            &input.document_id,
-                        )),
-                    },
-                )
-                .into())
-            }
-        };
+        let document = found.map_err(|refusal| {
+            unservable_content(
+                &refusal,
+                knowledge_base_id,
+                &input.data_source_id,
+                &input.document_id,
+            )
+        })?;
 
-        // Only NOW is the RENDERING this service can hand a document in read: what this
-        // emulator holds of a document that exists is not a property of the request, so it
-        // can neither make a document exist nor hide that it does not, and a read of a
-        // resource this emulator does not hold is the modelled `ResourceNotFoundException`
-        // whatever rendering the request asked for.
+        // Only NOW is the RENDERING of the document read: what this emulator can hand a
+        // document in is not a property of the request, so it can neither make a document
+        // exist nor hide that it does not, and a read of a resource this emulator does not
+        // hold is the modelled `ResourceNotFoundException` whatever rendering the request
+        // asked for.
         //
         // A value the model does not define never reaches here — the boundary validator
         // refuses one against `DocumentOutputFormat`'s value set before a handler runs — so
-        // both refusals below are about a modelled format.
-        match input.output_format.as_deref() {
-            None | Some(content::OUTPUT_FORMAT_RAW) => {}
-            Some(content::OUTPUT_FORMAT_EXTRACTED) => {
-                return Err(refuse(format!(
-                    "outputFormat: {} is not an output format this service holds a \
-                     document in — no document parser runs here, so the parsed text of a \
-                     document does not exist to be handed out; ask for {} to read the \
-                     document as it was ingested",
+        // the arm below is the unreachable one of a total read, kept as a refusal rather than
+        // a fallback so a gap in that validator could never turn into a read of a rendering
+        // the request did not ask for.
+        let rendering = match input.output_format.as_deref() {
+            None => content::Rendering::Raw,
+            Some(format) => content::Rendering::of_output_format(format).ok_or_else(|| {
+                refuse(format!(
+                    "outputFormat: {format:?} is not an output format of a document. \
+                     Supported formats: {}, {}",
                     content::OUTPUT_FORMAT_EXTRACTED,
                     content::OUTPUT_FORMAT_RAW
-                )));
-            }
-            Some(other) => {
-                return Err(refuse(format!(
-                    "outputFormat: {other:?} is not an output format of a document. \
-                     Supported formats: {}",
-                    content::OUTPUT_FORMAT_RAW
-                )));
-            }
-        }
+                ))
+            })?,
+        };
 
         // An image EMBEDDED in the document is a resource of its own, and this emulator
         // holds none for any document (`crate::state::document_content`), so a read naming
@@ -340,48 +321,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The URL leads back to THIS emulator, signed by the framework's own signer, so the
-        // client that follows it reads the document's content from the store that holds it:
-        // the object the ingestion read, or — for bytes that travelled in the ingestion —
-        // this service's own content plane, whose address also carries the authenticator
-        // this store minted for exactly this document.
-        let presigned_url = match &document.location {
-            content::ContentLocation::Object { bucket, key } => {
+        // client that follows it reads the rendering it was handed out for from the store
+        // that holds it: the object the ingestion read, or — for the parsed text of a
+        // document, and for bytes that travelled in the ingestion — this service's own
+        // content plane, whose address also carries the authenticator this store minted for
+        // exactly this document and this rendering.
+        let served = match (rendering, &document.location) {
+            (content::Rendering::Raw, content::ContentLocation::Object { bucket, key }) => {
                 let path = format!("/{bucket}/{key}");
-                self.sign(
-                    ctx,
-                    smithy_server_runtime::SignedUrlRequest::new(
-                        ::http::Method::GET,
-                        S3_SIGNING_NAME,
-                        &path,
-                    ),
-                )?
+                Served {
+                    mime_type: document.mime_type,
+                    length: document.length,
+                    presigned_url: self.sign(
+                        ctx,
+                        smithy_server_runtime::SignedUrlRequest::new(
+                            ::http::Method::GET,
+                            S3_SIGNING_NAME,
+                            &path,
+                        ),
+                    )?,
+                }
             }
-            content::ContentLocation::Ingested => {
+            (content::Rendering::Raw, content::ContentLocation::Ingested) => {
                 let address = content::ContentAddress::new(
                     knowledge_base_id,
                     &input.data_source_id,
                     &input.document_id,
+                    rendering,
                 );
-                let token = self.content_token(&address)?;
-                let path = address.path();
-                self.sign(
-                    ctx,
-                    smithy_server_runtime::SignedUrlRequest::new(
-                        ::http::Method::GET,
-                        ctx.identity().signing_name(),
-                        &path,
-                    )
-                    .query(content::DOCUMENT_TOKEN_FIELD, &token),
-                )?
+                Served {
+                    mime_type: document.mime_type,
+                    length: document.length,
+                    presigned_url: self.sign_on_content_plane(ctx, &address)?,
+                }
+            }
+            // The parsed text of the document, which this emulator produces from the
+            // document's own bytes rather than holding as an object of any store, so it is
+            // reported and addressed as the content it is: its own media type, its own byte
+            // count, and an address of this service's content plane that serves exactly
+            // those bytes back.
+            (content::Rendering::Extracted, _) => {
+                let address = content::ContentAddress::new(
+                    knowledge_base_id,
+                    &input.data_source_id,
+                    &input.document_id,
+                    rendering,
+                );
+                let parsed = content::extracted_document(&*self.engine, &address).map_err(
+                    |refusal| {
+                        unservable_content(
+                            &refusal,
+                            knowledge_base_id,
+                            &input.data_source_id,
+                            &input.document_id,
+                        )
+                    },
+                )?;
+                Served {
+                    mime_type: content::EXTRACTED_MEDIA_TYPE.to_string(),
+                    length: i64::try_from(parsed.len()).unwrap_or(i64::MAX),
+                    presigned_url: self.sign_on_content_plane(ctx, &address)?,
+                }
             }
         };
 
         Ok(GetDocumentContentOutput {
-            mime_type: document.mime_type,
-            presigned_url,
-            document_content_length: Some(document.length),
+            mime_type: served.mime_type,
+            presigned_url: served.presigned_url,
+            document_content_length: Some(served.length),
         })
     }
+}
+
+/// What a content read answers for the rendering it was asked for: the content's own media
+/// type and byte count, and the address those very bytes are served at.
+struct Served {
+    mime_type: String,
+    length: i64,
+    presigned_url: String,
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetDocumentContent<Eng> {
@@ -424,6 +441,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetDocumentConten
         let store = state.lock();
         Ok(store.content_token(address))
     }
+
+    /// The pre-signed address of `address` on this service's OWN content plane: the path
+    /// that names the document, the rendering the read asked for, and the authenticator this
+    /// store minted for that pair, so the route serves exactly those bytes to exactly this
+    /// address (`crate::service::ingested_content`).
+    fn sign_on_content_plane(
+        &self,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        address: &crate::state::document_content::ContentAddress,
+    ) -> Result<String, GetDocumentContentError> {
+        let token = self.content_token(address)?;
+        let path = address.path();
+        self.sign(
+            ctx,
+            smithy_server_runtime::SignedUrlRequest::new(
+                ::http::Method::GET,
+                ctx.identity().signing_name(),
+                &path,
+            )
+            .query(
+                crate::state::document_content::RENDERING_FIELD,
+                address.rendering.output_format(),
+            )
+            .query(crate::state::document_content::DOCUMENT_TOKEN_FIELD, &token),
+        )
+    }
 }
 
 /// How long the URL a content read hands out stays valid: "The URL expires after 5
@@ -439,6 +482,40 @@ const S3_SIGNING_NAME: &str = "s3";
 fn refuse(message: String) -> GetDocumentContentError {
     GetDocumentContentErrorModeled::ValidationException(ValidationException {
         message: Some(message),
+    })
+    .into()
+}
+
+/// The modelled error a document whose content cannot be read earns, worded once for both
+/// reads of one — the content a read DESCRIBES and the parsed rendering it computes — so the
+/// two cannot answer the same missing resource differently.
+///
+/// A store this read needs that is not on this engine is a server error and never a client
+/// fault; every other refusal is about a resource of the path this plane does not hold, which
+/// is the modelled `ResourceNotFoundException` naming what could not be found
+/// (`crate::state::document_content::not_found_message`).
+fn unservable_content(
+    refusal: &crate::state::document_content::ContentRefusal,
+    knowledge_base_id: &str,
+    data_source_id: &str,
+    document_id: &str,
+) -> GetDocumentContentError {
+    use crate::state::document_content as content;
+
+    if matches!(refusal, content::ContentRefusal::StoreUnavailable) {
+        return GetDocumentContentErrorModeled::InternalServerException(InternalServerException {
+            message: Some("the knowledge base store is unavailable".to_string()),
+            reason: None,
+        })
+        .into();
+    }
+    GetDocumentContentErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(content::not_found_message(
+            refusal,
+            knowledge_base_id,
+            data_source_id,
+            document_id,
+        )),
     })
     .into()
 }

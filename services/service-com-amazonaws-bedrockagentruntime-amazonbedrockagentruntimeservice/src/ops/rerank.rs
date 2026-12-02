@@ -274,19 +274,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refuse(INVALID_MODEL_ARN.to_string()));
         }
 
-        // `nextToken` names a page of a response this service never splits: a request
+        // `nextToken` names a position in a response this service never splits: a request
         // carries at most 1000 sources (`RerankSourcesList`'s own length bound), so the
-        // complete ranking always fits one response and NO call issues a token. A token
-        // reaching here therefore cannot have come from this service, and is refused as the
-        // member this service cannot serve rather than as a cursor that failed to decode:
-        // there is no cursor of this operation for any value of it to be one of.
-        if input.next_token.is_some() {
-            return Err(refuse(
-                "nextToken is not a pagination token this service issued: a Rerank response \
-                 carries the complete ranking of the sources it was given"
-                    .to_string(),
-            ));
-        }
+        // complete ranking always fits one response and NO call hands out a token. There is
+        // therefore no cursor of this operation for a value of it to disagree with, and
+        // nothing of the answer depends on one: a request carrying a well-formed token is
+        // answered exactly as the same request without it, the whole ranking and no
+        // `nextToken` of its own. Only the modelled constraints on the member are checked,
+        // by the boundary validator before this handler runs (`NextToken` is `@length
+        // 1..2048`, `@pattern ^\S*$`).
 
         // `RerankQueriesList` is modelled `length 1..1`, so the boundary validator has
         // already refused any other count and the one query is the whole query.
@@ -437,7 +433,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     document: None,
                 })
                 .collect(),
-            // See the `nextToken` refusal above: the whole ranking is in this response.
+            // See the note on `nextToken` above: the whole ranking is in this response, so
+            // no token into a rest of it is handed out.
             next_token: None,
         })
     }

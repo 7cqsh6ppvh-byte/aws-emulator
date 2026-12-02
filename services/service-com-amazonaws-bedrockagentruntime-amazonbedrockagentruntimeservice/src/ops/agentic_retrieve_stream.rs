@@ -51,8 +51,10 @@
 //! emulator holds no AgentCore memory to read), `retrievalInstructionConfiguration` (it
 //! names a build-time instruction resource nothing here applies), a reranking model (no
 //! reranker runs, so the order one would put the items in cannot be computed) and a Mantle
-//! foundation model (not a model this emulator publishes). `nextToken` is refused too: this
-//! service hands out none, so no value of it names a position in a retrieval.
+//! foundation model (not a model this emulator publishes). `nextToken` is NOT one of them:
+//! this service hands out none, so there is no cursor of this operation for a value of it to
+//! disagree with and nothing of the answer depends on one — a request carrying a well-formed
+//! token is answered exactly as the same request without it.
 //!
 //! `userContext` IS served: it names the identity the items are narrowed to the authorized
 //! documents of, and that narrowing withholds nothing here, because no document of a
@@ -512,13 +514,12 @@ fn inconsistent_request(
 /// The first leg of the request this service cannot compute, as the sentence the modelled
 /// `ValidationException` states. See the module docs for why each one is refused.
 fn unservable_leg(input: &AgenticRetrieveStreamInput) -> Result<(), AgenticRetrieveStreamError> {
-    if input.next_token.is_some() {
-        return Err(validation(
-            "nextToken: this service reports every item it found in one page and hands out \
-             no nextToken, so no value of it names a position in a retrieval; omit \
-             nextToken",
-        ));
-    }
+    // `nextToken` is not among them: this service reports every item it found in one page
+    // and hands out no token, so there is no cursor of this operation for a value of it to
+    // disagree with and nothing of the answer depends on one — a request carrying a
+    // well-formed token is answered exactly as the same request without it. Only the
+    // modelled constraints on the member are checked, by the boundary validator before this
+    // handler runs.
     // A guardrail the SERVICE admits (one named beside the model a `CUSTOM` retrieval
     // plans with — [`inconsistent_request`] refuses every other) is still a policy this
     // emulator evaluates none of.

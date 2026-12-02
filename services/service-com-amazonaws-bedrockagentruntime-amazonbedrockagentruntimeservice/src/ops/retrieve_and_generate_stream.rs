@@ -65,7 +65,9 @@ use service_common::event_stream::{
 };
 use smithy_server_runtime::{BoxFuture, OperationContext, ServerHttpProtocol, Service};
 
-use super::retrieve_and_generate::{RetrieveAndGenerate, RetrieveAndGenerateError};
+use super::retrieve_and_generate::{
+    GenerationFailure, RetrieveAndGenerate, RetrieveAndGenerateError,
+};
 
 /// The operation name, which names the IAM action this call is authorized against
 /// (`bedrock:RetrieveAndGenerateStream`). Declared here because this operation has no
@@ -79,6 +81,11 @@ const OUTPUT_EVENT: &str = "output";
 
 /// See [`OUTPUT_EVENT`]: the member one cited passage travels under.
 const CITATION_EVENT: &str = "citation";
+
+/// See [`OUTPUT_EVENT`]: the member a `ValidationException` travels under when the query
+/// fails once the stream has begun — the union declares it for exactly that, so a client
+/// reads the failure off the stream it is already reading.
+const VALIDATION_EVENT: &str = "validationException";
 
 /// The literal single segment of this operation's modelled URI,
 /// `POST /retrieveAndGenerateStream`.
@@ -135,7 +142,21 @@ impl<Eng: Send + Sync + 'static> RetrieveAndGenerateStream<Eng> {
             session_configuration: input.session_configuration,
             user_context: input.user_context,
         };
-        let answered = self.query.serve(OPERATION_NAME, &query, ctx)?;
+        let answered = match self.query.serve(OPERATION_NAME, &query, ctx) {
+            Ok(answered) => answered,
+            // A fault of the REQUEST is decided before anything is generated, so it is
+            // answered as this operation's modelled error, exactly as the non-streaming
+            // sibling answers it.
+            Err(GenerationFailure::Request(error)) => return Err(error),
+            // The named model rejected a parameter the request asked it for, which that
+            // model reports when it is ASKED to generate: the retrieval has run and the
+            // delivery of this response has begun, so the failure travels as the
+            // `validationException` member the modelled stream declares for it, under the
+            // session this turn was made in.
+            Err(GenerationFailure::ModelRejected(message)) => {
+                return self.in_band_validation(protocol, &query, message)
+            }
+        };
 
         let mut frames = Vec::new();
         frame(
@@ -169,6 +190,47 @@ impl<Eng: Send + Sync + 'static> RetrieveAndGenerateStream<Eng> {
             &RetrieveAndGenerateStreamOutput {
                 session_id: answered.session_id,
             },
+            &RetrieveAndGenerateStreamOutput::SCHEMA,
+            frames,
+        )
+        .map_err(|error| internal(format!("the response could not be serialized: {error}")))
+    }
+
+    /// The whole response of a query whose generation failed once this delivery had begun:
+    /// one `validationException` event and nothing else, because no text was generated and no
+    /// passage was cited.
+    ///
+    /// The modelled `sessionId` header is still reported — the member is `required` — and it
+    /// is the session this turn was made in
+    /// ([`RetrieveAndGenerate::opened_session`]), so the id a client reads off a failed
+    /// stream addresses a session this store holds exactly as the id on a served one does.
+    fn in_band_validation(
+        &self,
+        protocol: &dyn ServerHttpProtocol,
+        query: &RetrieveAndGenerateInput,
+        message: String,
+    ) -> Result<Response, RetrieveAndGenerateError> {
+        let session_id = self.query.opened_session(query)?;
+        let mut frames = Vec::new();
+        let frame = frame_event(
+            protocol,
+            VALIDATION_EVENT,
+            true,
+            &ValidationException {
+                message: Some(message),
+            },
+            &SCHEMA_VALIDATION_EXCEPTION,
+        )
+        .map_err(|error| {
+            internal(format!(
+                "the {VALIDATION_EVENT} event could not be framed: {error}"
+            ))
+        })?;
+        frames.extend_from_slice(&frame);
+        event_stream_response(
+            protocol,
+            OPERATION_NAME,
+            &RetrieveAndGenerateStreamOutput { session_id },
             &RetrieveAndGenerateStreamOutput::SCHEMA,
             frames,
         )

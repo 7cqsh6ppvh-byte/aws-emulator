@@ -220,8 +220,9 @@ async fn a_read_naming_an_embedded_image_answers_not_found_for_that_media() {
 /// omit `outputFormat` or set it to `RAW`; any other rendering beside a media id is the
 /// modelled `ValidationException` naming both members, in the sentence this service states
 /// for that pair (`OutputFormat <value> cannot be used when mediaId is supplied`). The
-/// contrast rows are the same request without the media id — refused for the rendering alone
-/// — and the two legs the pair admits, which get the media's own answer.
+/// contrast rows are the same request without the media id — which asks for a rendering of
+/// the DOCUMENT and is served — and the two legs the pair admits, which get the media's own
+/// answer.
 #[tokio::test]
 async fn a_read_naming_an_embedded_image_may_ask_for_no_other_rendering_of_it() {
     let emulator = Emulator::new();
@@ -243,7 +244,7 @@ async fn a_read_naming_an_embedded_image_may_ask_for_no_other_rendering_of_it() 
 
     let rows = vec![
         Row {
-            case: "a media id beside the rendering this service cannot produce",
+            case: "a media id beside the other rendering the model declares",
             body: Some(json!({
                 "mediaId": media_id.clone(),
                 "outputFormat": OUTPUT_FORMAT_EXTRACTED,
@@ -254,8 +255,8 @@ async fn a_read_naming_an_embedded_image_may_ask_for_no_other_rendering_of_it() 
         Row {
             case: "that rendering alone, with no media id",
             body: Some(json!({ "outputFormat": OUTPUT_FORMAT_EXTRACTED })),
-            refused: Some(INVALID),
-            names: &["outputFormat"],
+            refused: None,
+            names: &[],
         },
         Row {
             case: "a media id beside the rendering the pair admits",

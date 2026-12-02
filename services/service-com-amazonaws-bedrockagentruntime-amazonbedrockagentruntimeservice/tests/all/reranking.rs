@@ -599,8 +599,7 @@ async fn number_of_results_keeps_the_leading_n_of_the_ranking() {
 /// answered with a ranking of something it had to guess at.
 ///
 /// The rows differ along which member is wrong and how: a payload that does not match
-/// its document `type`, a missing query text, a type outside the model's enum, and a
-/// pagination token no call issues.
+/// its document `type`, a missing query text, and a type outside the model's enum.
 #[tokio::test]
 async fn a_request_this_service_cannot_interpret_is_refused() {
     let router = router();
@@ -724,14 +723,6 @@ async fn a_request_this_service_cannot_interpret_is_refused() {
                     },
                 },
             }),
-        ),
-        (
-            "a pagination token no call issues",
-            {
-                let mut body = rerank_body("query", std::slice::from_ref(&good_source), None);
-                body["nextToken"] = json!("cGFnZS0y");
-                body
-            },
         ),
     ];
 

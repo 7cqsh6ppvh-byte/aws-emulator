@@ -267,19 +267,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .to_string(),
             ));
         }
-        // `nextToken` names a page of a response this service never splits: a retrieval
-        // reports at most `numberOfResults` results, which the model bounds at 100, so
-        // the whole answer always fits one response and NO call issues a token. A token
-        // reaching here cannot have come from this service. It is refused as the member
-        // this service cannot serve rather than as a cursor that failed to decode: there is
-        // no cursor of this operation for any value of it to be one of.
-        if input.next_token.is_some() {
-            return Err(refuse(
-                "nextToken is not a pagination token this service issued: a Retrieve \
-                 response carries every result of the retrieval it was asked for"
-                    .to_string(),
-            ));
-        }
+        // `nextToken` names a position in a response this service never splits: a retrieval
+        // reports at most `numberOfResults` results, which the model bounds at 100, so the
+        // whole answer always fits one response and NO call hands out a token. There is
+        // therefore no cursor of this operation for a value of it to disagree with, and
+        // nothing of the answer depends on one: a request carrying a well-formed token is
+        // answered exactly as the same request without it, every result of the retrieval and
+        // no `nextToken` of its own. Only the modelled constraints on the member are checked,
+        // by the boundary validator before this handler runs.
         let search = retrieval::search_configuration(
             RETRIEVAL_CONFIGURATION_MEMBER,
             input.retrieval_configuration.as_ref(),
@@ -324,7 +319,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // No guardrail is evaluated on this path — a request naming one is refused
             // above — so there is no intervention, and no absence of one, to report.
             guardrail_action: None,
-            // See the `nextToken` refusal above: the whole retrieval is in this response.
+            // See the note on `nextToken` above: the whole retrieval is in this response,
+            // so no token into a rest of it is handed out.
             next_token: None,
         })
     }

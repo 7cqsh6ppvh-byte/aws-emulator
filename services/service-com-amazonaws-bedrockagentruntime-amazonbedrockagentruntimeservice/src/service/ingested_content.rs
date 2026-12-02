@@ -4,12 +4,14 @@
 //! hands out for it.
 //!
 //! `GetDocumentContent` "returns a pre-signed URL for secure document access", and for a
-//! document whose bytes travelled in the ingestion request the location this emulator
-//! manages them at is this emulator itself: the operation signs a URL addressing the path
-//! [`crate::state::document_content::ContentAddress::path`] gives the document, carrying
-//! the authenticator this service's store minted for it, so the URL leads back here and
-//! verifies, and this route answers a `GET` on that address with the bytes the build-time
-//! plane holds for that document.
+//! rendering of a document this emulator manages itself the location it manages it at is
+//! this emulator: the operation signs a URL addressing the path
+//! [`crate::state::document_content::ContentAddress::path`] gives the document, carrying the
+//! rendering the read asked for and the authenticator this service's store minted for that
+//! pair, so the URL leads back here and verifies, and this route answers a `GET` on that
+//! address with the bytes of that rendering: the bytes the build-time plane holds for a
+//! document whose content travelled in its ingestion, or the parsed text of any document the
+//! plane holds (`crate::state::document_content::extracted_document`).
 //!
 //! The model binds no operation to those paths — the content of a document is not an API
 //! call, it is the artifact the API points at — so the route is claimed through
@@ -59,19 +61,25 @@ impl<Eng: Send + Sync + 'static> IngestedContentRoute<Eng> {
     /// The document `req` asks for and the authenticator its address carries, or `None`
     /// when the request is not a fetch this route serves.
     ///
-    /// Two things make it one: the path, read the way the signer wrote it — its segments
+    /// Three things make it one: the path, read the way the signer wrote it — its segments
     /// percent-decoded and its empty ones kept, so a `documentId` that had to be encoded in
     /// the URL, or that holds the separator a path is cut on, names the same document here
-    /// as it does in the store — and the SigV4 query authentication of a PRE-SIGNED request
-    /// ([`is_presigned`]). Whether the address is one this emulator MINTED is decided where
-    /// the store is: the authenticator read off the query travels with the address for the
-    /// store to check, so a request carrying none is answered exactly as one naming content
-    /// that does not exist.
+    /// as it does in the store — the RENDERING the address names (a value the modelled
+    /// `DocumentOutputFormat` declares, the ingested document for an address naming none),
+    /// and the SigV4 query authentication of a PRE-SIGNED request ([`is_presigned`]).
+    /// Whether the address is one this emulator MINTED is decided where the store is: the
+    /// authenticator read off the query travels with the address for the store to check, so
+    /// a request carrying none is answered exactly as one naming content that does not
+    /// exist.
     pub fn claims(&self, req: &RtRequest) -> Option<(content::ContentAddress, String)> {
         if req.method() != DOWNLOAD_METHOD || !is_presigned(req.uri()) {
             return None;
         }
-        let address = content::parse_content_address(&decoded_segments(req.uri()))?;
+        let rendering = match query_field(req.uri(), content::RENDERING_FIELD) {
+            Some(named) => content::Rendering::of_output_format(&named)?,
+            None => content::Rendering::Raw,
+        };
+        let address = content::parse_content_address(&decoded_segments(req.uri()), rendering)?;
         let token = query_field(req.uri(), content::DOCUMENT_TOKEN_FIELD).unwrap_or_default();
         Some((address, token))
     }
@@ -94,10 +102,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for IngestedContentRoute<Eng> {
                 match content::ingested_content(&*self.engine, &address, &token) {
                     Some((media_type, body)) => content_response(200, &media_type, body),
                     // The address is not one this store minted for content it holds: it
-                    // carries no authenticator of this store's, or one for another document,
-                    // or it names a document the plane no longer holds, or one whose bytes
-                    // live in the object store instead. Each is answered the same way: there
-                    // is nothing at this location.
+                    // carries no authenticator of this store's, or one for another document
+                    // or another rendering of it, or it names a document the plane no longer
+                    // holds, or a rendering this plane does not serve from here. Each is
+                    // answered the same way: there is nothing at this location.
                     None => {
                         content_response(404, PLAIN_MEDIA_TYPE, NO_CONTENT.as_bytes().to_vec())
                     }

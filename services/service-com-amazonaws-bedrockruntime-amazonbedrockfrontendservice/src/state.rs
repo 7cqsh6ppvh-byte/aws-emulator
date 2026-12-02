@@ -3257,6 +3257,139 @@ pub fn body_inference_range_violation(
         .next()
 }
 
+/// Every inference parameter a family's own request body declares, by the name that body
+/// spells it.
+///
+/// Source: the per-family tables in "Inference request parameters and response fields for
+/// foundation models" (Amazon Bedrock User Guide), the same tables
+/// [`body_inference_ranges`], [`body_max_tokens`] and [`required_body_slots`] read their
+/// pointers off — every field each family's request object declares, the prompt or
+/// transcript it carries included, and not only the ones whose values are bounded.
+///
+/// It is what tells a parameter a model UNDERSTANDS from one it does not: a caller may send a
+/// model a parameter of its own beside the ones an API models (`Converse`'s
+/// `additionalModelRequestFields`, a knowledge base query's `additionalModelRequestFields`),
+/// and a name the model's request does not declare is a name that model rejects
+/// ([`extraneous_parameter_message`]) rather than one it quietly ignores.
+///
+/// Each list errs toward ACCEPTANCE: a provider adds parameters to its own request between
+/// model versions, and refusing a parameter the model really takes is the worse of the two
+/// mistakes — it fails a request the model would have answered — so every optional field the
+/// family's table documents is here, including the ones only some of its models read.
+pub fn body_parameter_names(family: ModelFamily) -> &'static [&'static str] {
+    match family {
+        // Anthropic Claude (Messages API).
+        ModelFamily::AnthropicMessages => &[
+            "anthropic_version",
+            "anthropic_beta",
+            "messages",
+            "system",
+            "max_tokens",
+            "temperature",
+            "top_p",
+            "top_k",
+            "stop_sequences",
+            "tools",
+            "tool_choice",
+            "thinking",
+            "container",
+            "mcp_servers",
+            "service_tier",
+            "metadata",
+        ],
+        ModelFamily::TitanText => &["inputText", "textGenerationConfig"],
+        ModelFamily::Nova => &[
+            "schemaVersion",
+            "messages",
+            "system",
+            "inferenceConfig",
+            "toolConfig",
+        ],
+        ModelFamily::Llama => &["prompt", "images", "temperature", "top_p", "max_gen_len"],
+        ModelFamily::Mistral => &[
+            "prompt",
+            "messages",
+            "temperature",
+            "top_p",
+            "top_k",
+            "max_tokens",
+            "stop",
+            "safe_prompt",
+            "random_seed",
+            "tools",
+            "tool_choice",
+            "response_format",
+        ],
+        ModelFamily::CohereCommand => &[
+            "prompt",
+            "message",
+            "preamble",
+            "chat_history",
+            "documents",
+            "connectors",
+            "temperature",
+            "p",
+            "k",
+            "seed",
+            "max_tokens",
+            "max_input_tokens",
+            "stop_sequences",
+            "num_generations",
+            "return_likelihoods",
+            "logit_bias",
+            "frequency_penalty",
+            "presence_penalty",
+            "citation_quality",
+            "prompt_truncation",
+            "search_queries_only",
+            "raw_prompting",
+            "response_format",
+            "tools",
+            "tool_results",
+            "force_single_step",
+            "truncate",
+            "stream",
+        ],
+        ModelFamily::OpenAiChat => openai_chat::BODY_PARAMETER_NAMES,
+    }
+}
+
+/// The sentence a model's own request validator refuses a parameter its request does not
+/// declare with, as Amazon Bedrock answers it: fixed text with the submitted KEY as its one
+/// variable part.
+///
+/// The same validator and the same wording as the missing-member refusal of a native invoke
+/// body ([`invoke_body_violation`]'s "required key [<name>] not found"), which is the class
+/// this is the sibling of: the schema of the provider's request object is what rejects both.
+pub fn extraneous_parameter_message(key: &str) -> String {
+    format!(
+        "Malformed input request: #: extraneous key [{key}] is not permitted, please reformat \
+         your input and try again."
+    )
+}
+
+/// The refusal a set of ADDITIONAL model parameters earns for the first name `family`'s own
+/// request body does not declare, or `None` when the model understands every one of them.
+///
+/// `names` is walked in its own order, so a request wrong in two parameters is refused on one
+/// of them whichever call reads it — pass a sorted or otherwise ordered collection, never a
+/// hash map's iteration order.
+///
+/// A parameter the model understands changes nothing this emulator generates (no model runs
+/// here), so it is accepted; one the model does not understand is a request the model would
+/// never have answered, so the generation fails rather than reporting a response the model
+/// could not have produced.
+pub fn unsupported_model_parameter<'names>(
+    family: ModelFamily,
+    names: impl IntoIterator<Item = &'names str>,
+) -> Option<String> {
+    let declared = body_parameter_names(family);
+    names
+        .into_iter()
+        .find(|name| !declared.contains(name))
+        .map(extraneous_parameter_message)
+}
+
 /// The only body MIME type the invoke APIs accept: "The MIME type of the input
 /// data in the request. You must specify application/json."
 pub const JSON_MIME: &str = "application/json";

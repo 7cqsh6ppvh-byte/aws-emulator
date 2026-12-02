@@ -196,12 +196,12 @@ async fn a_content_read_answers_not_found_whatever_shapes_the_read() {
     }
 }
 
-/// RULE: the shaping leg this emulator cannot compute — the parsed-text rendering of a
-/// document, which no parser here produces — is still refused with the modelled
-/// `ValidationException` (400) naming `outputFormat`, but only for a document that
-/// RESOLVED; every other shaping of the same read is served.
+/// RULE: every shaping of a content read that names a document which RESOLVED is served:
+/// both renderings the modelled `DocumentOutputFormat` declares, with and without the
+/// identity the read is scoped to, each answered with an address of the content it asked
+/// for.
 #[tokio::test]
-async fn the_rendering_this_service_cannot_produce_is_refused_once_the_document_resolves() {
+async fn every_shaping_of_a_read_whose_document_resolves_is_served() {
     let emulator = Emulator::new();
     let source = emulator.custom_source("resolution-order-served").await;
     emulator.put_object("held/served.txt", b"held bytes", Some("text/plain"));
@@ -229,33 +229,20 @@ async fn the_rendering_this_service_cannot_produce_is_refused_once_the_document_
                     shaping.body(),
                 )
                 .await;
-            if shaping.output_format == Some("EXTRACTED") {
-                assert_eq!(
-                    (reply.error_code(&case).as_str(), reply.status),
-                    VALIDATION,
-                    "case {case:?}: expected {VALIDATION:?}, got {} {:?}",
-                    reply.status,
-                    reply.json(&case)
-                );
-                assert!(
-                    reply.message(&case).contains("outputFormat"),
-                    "case {case:?}: the refusal must name outputFormat, got {:?}",
-                    reply.message(&case)
-                );
-            } else {
-                assert_eq!(
-                    reply.status,
-                    200,
-                    "case {case:?}: expected the read to be served, got {} {:?}",
-                    reply.status,
-                    reply.json(&case)
-                );
-                let answer = reply.json(&case);
-                assert!(
-                    answer["presignedUrl"].as_str().is_some_and(|url| !url.is_empty()),
-                    "case {case:?}: expected an address to fetch the content from, got {answer:?}"
-                );
-            }
+            assert_eq!(
+                reply.status,
+                200,
+                "case {case:?}: expected the read to be served, got {} {:?}",
+                reply.status,
+                reply.json(&case)
+            );
+            let answer = reply.json(&case);
+            assert!(
+                answer["presignedUrl"]
+                    .as_str()
+                    .is_some_and(|url| !url.is_empty()),
+                "case {case:?}: expected an address to fetch the content from, got {answer:?}"
+            );
         }
     }
 }
@@ -287,7 +274,7 @@ const RETRIEVAL_SHAPINGS: [Retrieval; 6] = [
     Retrieval {
         case: "a nextToken this service never issued",
         shaping: || json!({ "nextToken": "not-a-token-from-here" }),
-        refused_member: Some("nextToken"),
+        refused_member: None,
     },
     Retrieval {
         case: "an implicitFilterConfiguration, which asks for a model-generated filter",

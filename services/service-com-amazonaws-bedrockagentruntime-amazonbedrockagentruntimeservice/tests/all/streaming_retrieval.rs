@@ -22,6 +22,12 @@
 //! and the length of a knowledge-base identifier, how many retrievers a request names, how
 //! many results it allows, whether it asks for an answer at all, and which unservable leg it
 //! carries.
+//!
+//! The harness below ([`StreamReply`], [`stream_post`], [`Knowledge`] and the request
+//! builders) is `pub(crate)`, so a sibling suite that drives the same two streaming routes
+//! uses it rather than growing a second copy of it (see
+//! `tests/all/model_wording_members_are_served.rs` and
+//! `tests/all/unissued_pagination_token.rs`).
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -61,17 +67,17 @@ const KNOWLEDGE_BASE_TYPE: &str = "KNOWLEDGE_BASE";
 const TEXT_MEDIA_TYPE: &str = "text/plain";
 
 /// One HTTP answer, with the headers and the raw body a streaming response needs.
-struct StreamReply {
-    status: u16,
+pub(crate) struct StreamReply {
+    pub(crate) status: u16,
     content_type: String,
     /// The modelled response headers, as the client reads them.
     headers: Vec<(String, String)>,
-    body: Bytes,
+    pub(crate) body: Bytes,
 }
 
 impl StreamReply {
     /// The body as JSON, or `Value::Null` for an empty one.
-    fn json(&self, case: &str) -> Value {
+    pub(crate) fn json(&self, case: &str) -> Value {
         if self.body.is_empty() {
             return Value::Null;
         }
@@ -84,7 +90,7 @@ impl StreamReply {
     }
 
     /// The wire error code restJson1 carries in `__type`, or `""` on a success body.
-    fn error_code(&self, case: &str) -> String {
+    pub(crate) fn error_code(&self, case: &str) -> String {
         self.json(case)
             .get("__type")
             .and_then(Value::as_str)
@@ -96,7 +102,7 @@ impl StreamReply {
     }
 
     /// The error body's `message`.
-    fn message(&self, case: &str) -> String {
+    pub(crate) fn message(&self, case: &str) -> String {
         self.json(case)
             .get("message")
             .and_then(Value::as_str)
@@ -105,7 +111,7 @@ impl StreamReply {
     }
 
     /// The value of one response header, or `None` when it carries none.
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers
             .iter()
             .find(|(header, _)| header.eq_ignore_ascii_case(name))
@@ -113,7 +119,7 @@ impl StreamReply {
     }
 
     /// The frames of an event-stream body, asserting the response IS one.
-    fn frames(&self, case: &str) -> Vec<Frame> {
+    pub(crate) fn frames(&self, case: &str) -> Vec<Frame> {
         assert_eq!(
             self.content_type, EVENT_STREAM,
             "case {case:?}: expected an event-stream body, got {:?} {:?}",
@@ -125,7 +131,11 @@ impl StreamReply {
 }
 
 /// One POST whose response is read with its headers and its raw body.
-async fn stream_post(router: &MultiServiceRouter, path: &str, body: Value) -> StreamReply {
+pub(crate) async fn stream_post(
+    router: &MultiServiceRouter,
+    path: &str,
+    body: Value,
+) -> StreamReply {
     let request = http::Request::builder()
         .method("POST")
         .uri(path)
@@ -167,9 +177,9 @@ async fn stream_post(router: &MultiServiceRouter, path: &str, body: Value) -> St
 }
 
 /// The suite's knowledge base over one ingested S3 data source, and the passages it holds.
-struct Knowledge {
+pub(crate) struct Knowledge {
     emulator: Emulator,
-    knowledge_base_id: String,
+    pub(crate) knowledge_base_id: String,
     /// Every passage the knowledge base holds: a chunk's text is the whitespace-collapsed
     /// text of the object it was read from.
     passages: Vec<String>,
@@ -177,7 +187,7 @@ struct Knowledge {
 
 impl Knowledge {
     /// One emulator holding a knowledge base over the three ingested objects.
-    async fn new(index: &str) -> Self {
+    pub(crate) async fn new(index: &str) -> Self {
         let emulator = Emulator::new(index);
         for (key, text) in SOURCES {
             emulator.put_object(BUCKET, key, text);
@@ -198,18 +208,24 @@ impl Knowledge {
     }
 
     /// One `AgenticRetrieveStream` call.
-    async fn agentic(&self, body: Value) -> StreamReply {
+    pub(crate) async fn agentic(&self, body: Value) -> StreamReply {
         stream_post(&self.emulator.router, "/agenticRetrieveStream", body).await
     }
 
     /// One `RetrieveAndGenerateStream` call.
-    async fn generate_stream(&self, body: Value) -> StreamReply {
+    pub(crate) async fn generate_stream(&self, body: Value) -> StreamReply {
         stream_post(&self.emulator.router, "/retrieveAndGenerateStream", body).await
+    }
+
+    /// The router every call of this knowledge base's emulator goes through, for a sibling
+    /// suite that drives a NON-streaming route over the same four services.
+    pub(crate) fn router(&self) -> &MultiServiceRouter {
+        &self.emulator.router
     }
 }
 
 /// The request body of one agentic retrieval over `retrievers`, with `extra` merged in.
-fn agentic_request(query: &str, retrievers: Value, extra: Value) -> Value {
+pub(crate) fn agentic_request(query: &str, retrievers: Value, extra: Value) -> Value {
     let mut body = json!({
         "messages": [{ "role": "user", "content": { "text": query } }],
         "retrievers": retrievers,
@@ -222,7 +238,7 @@ fn agentic_request(query: &str, retrievers: Value, extra: Value) -> Value {
 }
 
 /// One retriever naming `knowledge_base_id`, with `overrides` when the row asks for them.
-fn retriever(knowledge_base_id: &str, overrides: Option<Value>) -> Value {
+pub(crate) fn retriever(knowledge_base_id: &str, overrides: Option<Value>) -> Value {
     let mut knowledge_base = json!({ "knowledgeBaseId": knowledge_base_id });
     if let Some(overrides) = overrides {
         knowledge_base["retrievalOverrides"] = overrides;
@@ -231,7 +247,7 @@ fn retriever(knowledge_base_id: &str, overrides: Option<Value>) -> Value {
 }
 
 /// The request body of one streaming retrieve-and-generate over `knowledge_base_id`.
-fn generate_request(query: &str, knowledge_base_id: &str, extra: Value) -> Value {
+pub(crate) fn generate_request(query: &str, knowledge_base_id: &str, extra: Value) -> Value {
     let mut body = json!({
         "input": { "text": query },
         "retrieveAndGenerateConfiguration": {
@@ -604,7 +620,7 @@ async fn an_agentic_retrieval_streams_the_chunks_the_knowledge_base_holds() {
 
 /// The `(member, payload)` of every frame of a stream, so two streams are compared by what
 /// they carry rather than by their bytes.
-fn frame_payloads(case: &str, reply: &StreamReply) -> Vec<(String, Value)> {
+pub(crate) fn frame_payloads(case: &str, reply: &StreamReply) -> Vec<(String, Value)> {
     reply
         .frames(case)
         .into_iter()
@@ -714,11 +730,6 @@ async fn an_agentic_retrieval_leg_this_service_cannot_compute_is_refused() {
 
     // (case, the members merged into the request, the member the refusal must name)
     let rows: Vec<(&str, Value, &str)> = vec![
-        (
-            "a resume token no page of this service handed out",
-            json!({ "nextToken": "cursor" }),
-            "nextToken",
-        ),
         (
             // The guardrail is named beside the model a `CUSTOM` retrieval plans with, which
             // is the only `foundationModelType` the service admits one with (the other is

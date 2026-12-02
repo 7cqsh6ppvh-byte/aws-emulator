@@ -1444,14 +1444,6 @@ async fn a_leg_this_service_cannot_compute_is_refused_not_ignored() {
             "implicitFilterConfiguration",
         ),
         (
-            "a nextToken this service never issued",
-            json!({
-                "retrievalQuery": { "text": "launch code" },
-                "nextToken": "not-a-token-from-here",
-            }),
-            "nextToken",
-        ),
-        (
             "a rerankingConfiguration, which asks a model to reorder the results",
             json!({
                 "retrievalQuery": { "text": "launch code" },
