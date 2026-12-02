@@ -188,36 +188,29 @@ pub async fn answered(
     // a selection, and the batches, which that detection is not defined over — is made as it
     // stands.
     // A write whose CONDITION did not hold is not reported before the row the key holds has
-    // been compared with the row the write would have left: the two being the same row is the
-    // caller's own work already done, which reads as the success it was ([`conditional`]). It
-    // is the same comparison whether the data source keeps versions or not, so both paths are
-    // answered through it.
-    let absorbing = versioned::Write::of(call);
-    if source.versioned {
-        if let Some(write) = absorbing {
-            let made = versioned::written(
-                context,
-                source,
-                sync,
-                &versioned::Asked {
-                    write,
-                    region,
-                    table,
-                    requested,
-                    body: &body,
-                },
-            )
-            .await;
-            return match made {
-                Ok(result) => Ok(result),
-                Err(refusal) => {
-                    conditional::absorbed(
-                        context, region, table, write, requested, &body, refusal,
-                    )
-                    .await
-                }
-            };
+    // been compared with the row the write would have left, and before the conflict handler the
+    // write names — where it names one — has decided what becomes of it ([`conditional`]). It
+    // is the same comparison and the same handler whether the data source keeps versions or
+    // not, so both paths are answered through [`write_made`].
+    if let Some(write) = versioned::Write::of(call) {
+        let made = write_made(context, source, sync, call, write, region, table, requested).await;
+        let Err(refusal) = made else {
+            return made;
+        };
+        if !conditional::condition_failed(&refusal) {
+            return Err(refusal);
         }
+        return match conditional::handed(context, sync, region, table, requested).await? {
+            conditional::Verdict::Reject => Err(refusal),
+            conditional::Verdict::Discard(held) => Ok(held),
+            // The write is made AGAIN from the mapping the handler stated, and what THAT write
+            // comes to is what the field reports: a retry whose own condition does not hold is
+            // refused as the write it is rather than handed back to the handler, so a handler
+            // that keeps retrying never holds the field open.
+            conditional::Verdict::Retry(restated) => {
+                write_made(context, source, sync, call, write, region, table, &restated).await
+            }
+        };
     }
     let started_at = (call == Call::Sync).then(versioned::now_millis);
     let mut body = body;
@@ -226,18 +219,7 @@ pub async fn answered(
     if call == Call::Sync {
         delta_sync::synced(source, table, requested, &mut body);
     }
-    let answer = match called(context, region, call.target(), &body).await {
-        Ok(answer) => answer,
-        Err(refusal) => {
-            let Some(write) = absorbing else {
-                return Err(refusal);
-            };
-            return conditional::absorbed(
-                context, region, table, write, requested, &body, refusal,
-            )
-            .await;
-        }
-    };
+    let answer = called(context, region, call.target(), &body).await?;
     let mut result = call.read_answer(&body, &answer);
     // The cursor a SELECTION reports is the opaque token that continues it, never the key the
     // table answered as the one it stopped at ([`continued`]); no other call reports one.
@@ -252,6 +234,56 @@ pub async fn answered(
         page.insert(STARTED_AT_MEMBER.to_string(), json!(started_at));
     }
     Ok(result)
+}
+
+/// Make the single-item write `write` against `table` and answer the result the step's response
+/// half is handed.
+///
+/// The ONE place such a write is made, so a write the resolver asked for and the one a conflict
+/// handler asked to be made again are made the same way: through the version comparison where
+/// the data source keeps versions ([`versioned::written`]) and as the plain call where it does
+/// not, with a condition that did not hold compared against the row the key holds before any
+/// refusal is reported ([`conditional::absorbed`]).
+///
+/// The call is built from `requested` here rather than handed in, because a retry is made from
+/// the request object the handler's mapping restated rather than the one the resolver returned.
+#[allow(clippy::too_many_arguments)]
+async fn write_made(
+    context: &PlaneContext,
+    source: &Configured<'_>,
+    sync: &versioned::Syncing<'_>,
+    call: Call,
+    write: versioned::Write,
+    region: &str,
+    table: &str,
+    requested: &Json,
+) -> Result<Json, Refused> {
+    let body = call.wire_request(table, requested)?;
+    let made = if source.versioned {
+        versioned::written(
+            context,
+            source,
+            sync,
+            &versioned::Asked {
+                write,
+                region,
+                table,
+                requested,
+                body: &body,
+            },
+        )
+        .await
+    } else {
+        called(context, region, call.target(), &body)
+            .await
+            .map(|answered| call.read_answer(&body, &answered))
+    };
+    match made {
+        Ok(result) => Ok(result),
+        Err(refusal) => {
+            conditional::absorbed(context, region, table, write, requested, &body, refusal).await
+        }
+    }
 }
 
 /// The sentence this call is refused with when AppSync may not TAKE ON the role it would be made

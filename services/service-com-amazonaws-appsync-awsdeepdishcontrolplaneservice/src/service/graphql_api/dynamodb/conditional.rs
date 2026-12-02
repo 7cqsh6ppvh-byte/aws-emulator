@@ -35,8 +35,20 @@
 //! carrying it, so there is no row to compare and its refusal stands as that service answered
 //! it.
 //!
-//! Nothing is written here: the row is read and the refusal is either reported or replaced by
-//! the row that is already there.
+//! A difference the comparison does find is still not the field's answer where the write names a
+//! handler for exactly this failure: a function the caller supplies decides what becomes of such
+//! a write, so it is invoked — with the request object the write was built from and the item the
+//! table holds now — before anything is reported, and its verdict ([`Verdict`]) decides. The
+//! handler is the request object's OWN: the `condition` it stated says what becomes of a failure
+//! in its [`CONDITIONAL_CHECK_FAILED_HANDLER_MEMBER`], and only the strategy that decides it
+//! with a function the caller supplies ([`CUSTOM_STRATEGY`]) names one to invoke. A write whose
+//! condition names no such function is reported as the refusal it has — as is one whose handler
+//! rejects it.
+//!
+//! Nothing is written here: the row is read, the handler that names one is consulted, and the
+//! refusal is either reported, replaced by the row that is already there, or answered by the
+//! write being MADE AGAIN from the mapping that handler stated — which the caller of this
+//! module does, since it is the one that makes a write.
 
 use super::*;
 
@@ -47,6 +59,53 @@ const EQUALS_IGNORE_MEMBER: &str = "equalsIgnore";
 /// (`com.amazonaws.dynamodb#ConditionalCheckFailedException`), as [`answered_error_type`] words
 /// it for a field: the one refusal this comparison is made for.
 const CONDITION_FAILED: &str = "ConditionalCheckFailedException";
+
+/// The member of the `condition` object that says what becomes of a condition that did not hold,
+/// and the two members that object carries: the strategy the failure is decided by and the
+/// function that strategy invokes.
+const CONDITIONAL_CHECK_FAILED_HANDLER_MEMBER: &str = "conditionalCheckFailedHandler";
+const STRATEGY_MEMBER: &str = "strategy";
+const LAMBDA_ARN_MEMBER: &str = "lambdaArn";
+
+/// The strategy that decides the failure with a function the caller supplies; every other
+/// strategy names no function to invoke, so the failure is reported as it stands.
+const CUSTOM_STRATEGY: &str = "Custom";
+
+/// The actions such a function decides a condition failure with, beside the rejection every
+/// other answer is: the write is made AGAIN from a mapping of the handler's own, or the mutation
+/// is DISCARDED and the field answers the row the table holds.
+///
+/// Read in whatever CASE the handler wrote its answer: these are the verdicts of the request
+/// object's own handler, which the DynamoDB resolver reference writes in lower case, while a
+/// resolver's `syncConfig` handler answers its own verdicts in upper case ([`versioned`]) — so
+/// neither spelling of one verdict is taken for a different verdict.
+const RETRY_ACTION: &str = "retry";
+const DISCARD_ACTION: &str = "discard";
+
+/// The members of the event such a handler is invoked with that are this handler's own: the
+/// request object the resolver's request half returned, which is the mapping the handler rewrites
+/// to retry the write, and the item the table holds NOW — both as the attribute values a request
+/// object and a row carry, so a value read out of either can be written straight into the
+/// mapping the handler answers with.
+const REQUEST_MAPPING_MEMBER: &str = "requestMapping";
+const CURRENT_VALUE_MEMBER: &str = "currentValue";
+
+/// The members the mapping a retry is made from may be stated in: the mapping of its OWN the
+/// handler answers beside its action, named either as the mapping to retry with or as the request
+/// mapping it rewrote.
+const RETRY_MAPPING_MEMBERS: &[&str] = &["retryMapping", REQUEST_MAPPING_MEMBER];
+
+/// The members of a request object such a mapping RESTATES: the key the write addresses, the
+/// values it writes, the change it makes and the condition it is refused on.
+///
+/// The `operation` is not among them — the write a retry makes is the write the resolver asked
+/// for, made again — so a mapping naming one names nothing this retry reads.
+const RESTATED_MEMBERS: &[&str] = &[
+    KEY_MEMBER,
+    ATTRIBUTE_VALUES_MEMBER,
+    UPDATE_MEMBER,
+    CONDITION_MEMBER,
+];
 
 /// Whether `refusal` is the one DynamoDB answers a write whose condition did not hold with.
 pub(super) fn condition_failed(refusal: &Refused) -> bool {
@@ -113,6 +172,138 @@ pub(super) async fn absorbed(
         }
         versioned::Write::Update => Err(refusal),
     }
+}
+
+/// What the conflict handler a write names made of a condition that did not hold.
+pub(super) enum Verdict {
+    /// Nothing is decided: the refusal the write already has is what the field reports.
+    Reject,
+    /// The mutation is DISCARDED, and the field answers this row — the one the table holds, or
+    /// `null` where the key holds none.
+    Discard(Json),
+    /// The write is MADE AGAIN from this request object, the one the handler's mapping states.
+    Retry(Json),
+}
+
+/// What the conflict handler the write names decides its failed condition with, or
+/// [`Verdict::Reject`] where it names none.
+///
+/// The handler is shown the request object the write was built from and the item the table holds
+/// now, beside the field's arguments, who is making the write and which resolver of which table
+/// it is of ([`versioned::resolver_context`]) — everything its verdict can rest on, and
+/// everything the mapping a retry is made from can be composed out of.
+///
+/// `requested` is the resolver's own request object.
+pub(super) async fn handed(
+    context: &PlaneContext,
+    sync: &versioned::Syncing<'_>,
+    region: &str,
+    table: &str,
+    requested: &Json,
+) -> Result<Verdict, Refused> {
+    let stated = requested.get(CONDITION_MEMBER);
+    let Some(configured) = handler_arn(stated) else {
+        return Ok(Verdict::Reject);
+    };
+    let Ok(addressed) = object(requested, KEY_MEMBER) else {
+        return Ok(Verdict::Reject);
+    };
+    let key = wire_values(&addressed);
+    let held = match stored(context, region, table, &key, consistently(stated)).await {
+        Ok(held) => held,
+        // The row the handler would be shown could not be read, so there is no failure to hand
+        // it and the refusal the write already has is what the field reports.
+        Err(_) => return Ok(Verdict::Reject),
+    };
+    let mut event = JsonMap::new();
+    event.insert(REQUEST_MAPPING_MEMBER.to_string(), wire_values(requested));
+    event.insert(
+        CURRENT_VALUE_MEMBER.to_string(),
+        held.clone().unwrap_or(Json::Null),
+    );
+    event.insert(
+        versioned::ARGUMENTS_MEMBER.to_string(),
+        sync.arguments.clone(),
+    );
+    event.insert(
+        versioned::RESOLVER_MEMBER.to_string(),
+        versioned::resolver_context(sync, region, table),
+    );
+    event.insert(
+        versioned::IDENTITY_MEMBER.to_string(),
+        sync.identity.clone(),
+    );
+    let decision = versioned::invoked(context, Some(configured), &Json::Object(event)).await?;
+    let action = decision
+        .get(versioned::ACTION_MEMBER)
+        .and_then(Json::as_str)
+        .unwrap_or_default();
+    // The mutation is dropped and the field resolves to the item the table holds; or the write is
+    // made again from the mapping the handler stated ([`retried`]). Every other answer leaves the
+    // write the refusal it has.
+    if action.eq_ignore_ascii_case(DISCARD_ACTION) {
+        let answered = held
+            .as_ref()
+            .filter(|row| !versioned::tombstoned(row))
+            .map_or(Json::Null, plain_value);
+        return Ok(Verdict::Discard(answered));
+    }
+    if action.eq_ignore_ascii_case(RETRY_ACTION) {
+        return Ok(Verdict::Retry(retried(requested, &decision)));
+    }
+    Ok(Verdict::Reject)
+}
+
+/// The request object the retried write is made from: the one the resolver returned, with every
+/// member the handler's mapping restates ([`RESTATED_MEMBERS`]) replaced by what it states.
+///
+/// The mapping is the one the handler answered beside its action ([`RETRY_MAPPING_MEMBERS`]), or
+/// the members it stated beside that action where it answered no such object. A member the
+/// mapping states as `null` is one the retry does NOT carry — which is how a handler retries a
+/// write under no condition at all — and a member it says nothing about is the one the resolver
+/// asked for.
+fn retried(requested: &Json, decision: &Json) -> Json {
+    let mut restated = requested.as_object().cloned().unwrap_or_default();
+    let mapping = RETRY_MAPPING_MEMBERS
+        .iter()
+        .find_map(|member| decision.get(*member))
+        .unwrap_or(decision);
+    for member in RESTATED_MEMBERS {
+        match mapping.get(*member) {
+            None => {}
+            Some(Json::Null) => {
+                restated.remove(*member);
+            }
+            Some(value) => {
+                restated.insert((*member).to_string(), value.clone());
+            }
+        }
+    }
+    Json::Object(restated)
+}
+
+/// The function that decides this write's failed condition, or `None` where the `condition` the
+/// request stated names none.
+///
+/// The handler is the condition's own: only the strategy that decides the failure with a function
+/// the caller supplies ([`CUSTOM_STRATEGY`]) names one, and that function is the
+/// [`LAMBDA_ARN_MEMBER`] it names beside it. Nothing of the resolver's `syncConfig` is read here:
+/// the handler that configuration names decides a conflict between the row a write was built
+/// from and the row the table holds ([`versioned`]), which is a different thing from the grounds
+/// a request stated its own write was to be refused on.
+fn handler_arn(stated: Option<&Json>) -> Option<&str> {
+    stated
+        .and_then(|condition| condition.get(CONDITIONAL_CHECK_FAILED_HANDLER_MEMBER))
+        .filter(|handler| {
+            handler
+                .get(STRATEGY_MEMBER)
+                .and_then(Json::as_str)
+                .is_some_and(|strategy| strategy.eq_ignore_ascii_case(CUSTOM_STRATEGY))
+        })
+        .and_then(|handler| handler.get(LAMBDA_ARN_MEMBER))
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|arn| !arn.is_empty())
 }
 
 /// The item `key` addresses as the table holds it now, or `None` for a key holding none.

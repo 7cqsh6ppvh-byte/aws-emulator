@@ -43,7 +43,9 @@
 //! * `LAMBDA` — "Resolve conflicts with an Lambda function supplied in the
 //!   `LambdaConflictHandlerConfig`": that function is INVOKED with the row as it stands and the
 //!   row the write would make, and its answer decides — a resolved item is written as the next
-//!   version, and anything else leaves the row as it was and reports the conflict.
+//!   version, and anything else leaves the row as it was and reports the conflict. A resolved
+//!   item answered for a conflicting DELETE is no verdict that write can take: a removal makes
+//!   no row for a replacement to stand in for, so the answer is reported as a malformed one.
 //!
 //! That function is invoked under no role of the data source: `serviceRoleArn` is the role "the
 //! system assumes … when accessing the data source" (`DataSource$serviceRoleArn`) and a
@@ -91,11 +93,14 @@ const CONFLICT_REJECTED_MESSAGE: &str = "Conflict resolver rejects mutation.";
 /// The members of the event a LAMBDA conflict handler is invoked with: the row the write would
 /// make, the row as the server holds it, the arguments of the field being resolved, which
 /// resolver of which table the write is of, and who is making it.
+///
+/// The last three are `pub(super)`: the event the handler of a failed CONDITION is invoked with
+/// names the same field, the same resolver and the same caller ([`super::conditional`]).
 const NEW_ITEM_MEMBER: &str = "newItem";
 const EXISTING_ITEM_MEMBER: &str = "existingItem";
-const ARGUMENTS_MEMBER: &str = "arguments";
-const RESOLVER_MEMBER: &str = "resolver";
-const IDENTITY_MEMBER: &str = "identity";
+pub(super) const ARGUMENTS_MEMBER: &str = "arguments";
+pub(super) const RESOLVER_MEMBER: &str = "resolver";
+pub(super) const IDENTITY_MEMBER: &str = "identity";
 const TABLE_NAME_MEMBER: &str = "tableName";
 const AWS_REGION_MEMBER: &str = "awsRegion";
 const PARENT_TYPE_MEMBER: &str = "parentType";
@@ -107,7 +112,10 @@ const PARENT_TYPE_NAME_INFO: &str = "parentTypeName";
 
 /// The members of the decision such a handler answers with: the action it decided and, for the
 /// one action that supplies a row, that row.
-const ACTION_MEMBER: &str = "action";
+///
+/// `pub(super)`: the handler a write whose CONDITION did not hold is handed to answers its own
+/// verdict under the same member ([`super::conditional`]).
+pub(super) const ACTION_MEMBER: &str = "action";
 const ITEM_MEMBER: &str = "item";
 
 /// The one action that RESOLVES the conflict with a row of the handler's own, and the one that
@@ -146,6 +154,12 @@ const NOT_A_CONFLICT_HANDLER: &str =
 /// The `errorType` a conflict handler that could not be invoked at all is reported under: the
 /// one spelling this endpoint reports a failed invocation in.
 const HANDLER_NOT_INVOKED_ERROR_TYPE: &str = super::super::execution::LAMBDA_INVOCATION_ERROR_TYPE;
+
+/// The class and the sentence a conflict handler's answer that is no verdict ON THIS WRITE is
+/// reported under. Both are fixed text: what the handler answered is its own, so nothing of it
+/// is written into them.
+const MALFORMED_DECISION_ERROR_TYPE: &str = "ConflictError";
+const MALFORMED_DECISION_MESSAGE: &str = "Conflict handler returned a malformed response.";
 
 /// One write of a versioned data source: the three calls that change ONE item, which are the
 /// calls AppSync's conflict detection is defined over.
@@ -854,6 +868,10 @@ fn attribute(value: &Json) -> Option<(&str, &Json)> {
 /// the tombstone a versioned removal leaves, and every other answer — the rejection, and an
 /// answer carrying no row to write — leaves the stored row alone.
 ///
+/// The row a resolution supplies stands IN PLACE OF the row the write would have made, so it is
+/// a verdict only a write that makes a row can take: answered for a conflicting DELETE, which
+/// makes none, it is no verdict on that write at all and is reported as a malformed answer.
+///
 /// A handler that could not be invoked, or that RAISED, is no decision at all: nothing is
 /// written and the step reports what went wrong, so a broken handler never silently applies or
 /// drops a write.
@@ -864,48 +882,28 @@ async fn handled(
     held: &Json,
     intended: &Json,
 ) -> Result<Decided, Refused> {
-    let Some(configured) = sync.handler_arn.filter(|arn| !arn.trim().is_empty()) else {
-        return Err(Refused::request(NO_CONFLICT_HANDLER.to_string()));
-    };
-    let Some(target) = lambda::function_target(configured) else {
-        return Err(Refused::request(NOT_A_CONFLICT_HANDLER.to_string()));
-    };
-    let event = json!({
-        NEW_ITEM_MEMBER: plain_value(intended),
-        EXISTING_ITEM_MEMBER: plain_value(held),
-        ARGUMENTS_MEMBER: sync.arguments.clone(),
-        RESOLVER_MEMBER: {
-            TABLE_NAME_MEMBER: asked.table,
-            AWS_REGION_MEMBER: asked.region,
-            PARENT_TYPE_MEMBER: sync.info.get(PARENT_TYPE_NAME_INFO).cloned(),
-            FIELD_MEMBER: sync.info.get(FIELD_NAME_INFO).cloned(),
-        },
-        IDENTITY_MEMBER: sync.identity.clone(),
-    });
-    let ran = match lambda::invoke(&context.callback, &target, &event).await {
-        Ok(ran) => ran,
-        Err(unreached) => {
-            return Err(Refused {
-                message: unreached.reason(),
-                error_type: HANDLER_NOT_INVOKED_ERROR_TYPE.to_string(),
-                data: None,
-            })
-        }
-    };
-    if ran.failed() {
-        let (class, message) = ran.raised();
-        return Err(Refused {
-            message,
-            error_type: class,
-            data: None,
-        });
-    }
-    let decision = ran.value();
+    let event = conflict_event(
+        sync,
+        asked.region,
+        asked.table,
+        plain_value(intended),
+        plain_value(held),
+    );
+    let decision = invoked(context, sync.handler_arn, &event).await?;
     let action = decision
         .get(ACTION_MEMBER)
         .and_then(Json::as_str)
         .unwrap_or_default();
     match action {
+        // A resolved row stands IN PLACE OF the row the write would have made, so the action is
+        // a verdict on a write that makes one: a removal makes none, and writing a row for it
+        // would leave the item the caller asked to remove in the table under a payload nobody
+        // asked for. Nothing is written, and the answer is reported as the malformed one it is.
+        RESOLVE_ACTION if asked.write == Write::Delete => Err(Refused {
+            message: MALFORMED_DECISION_MESSAGE.to_string(),
+            error_type: MALFORMED_DECISION_ERROR_TYPE.to_string(),
+            data: None,
+        }),
         // The row the handler composed is a PLAIN value, as the rows it was shown were, so it is
         // held as the attribute values DynamoDB holds a row as. An answer that resolves the
         // conflict with no row at all supplies nothing to write, so the stored row stands.
@@ -924,6 +922,78 @@ async fn handled(
         }),
         _ => Ok(Decided::Reject),
     }
+}
+
+/// The event a LAMBDA conflict handler is invoked with: the row the write would make and the row
+/// as the server holds it, both as the PLAIN values a handler reads, beside the field's
+/// arguments, who is making the write, and which resolver of which table it is of.
+fn conflict_event(
+    sync: &Syncing<'_>,
+    region: &str,
+    table: &str,
+    new_item: Json,
+    existing_item: Json,
+) -> Json {
+    json!({
+        NEW_ITEM_MEMBER: new_item,
+        EXISTING_ITEM_MEMBER: existing_item,
+        ARGUMENTS_MEMBER: sync.arguments.clone(),
+        RESOLVER_MEMBER: resolver_context(sync, region, table),
+        IDENTITY_MEMBER: sync.identity.clone(),
+    })
+}
+
+/// WHICH resolver a conflict handler is invoked for: the table and the Region the write is made
+/// against, and the two members of the field's own `info` that say which field of which type is
+/// being resolved.
+///
+/// `pub(super)`: the event the handler of a failed CONDITION is invoked with names the resolver
+/// the same way ([`super::conditional`]).
+pub(super) fn resolver_context(sync: &Syncing<'_>, region: &str, table: &str) -> Json {
+    json!({
+        TABLE_NAME_MEMBER: table,
+        AWS_REGION_MEMBER: region,
+        PARENT_TYPE_MEMBER: sync.info.get(PARENT_TYPE_NAME_INFO).cloned(),
+        FIELD_MEMBER: sync.info.get(FIELD_NAME_INFO).cloned(),
+    })
+}
+
+/// Invoke the conflict handler `configured` names with `event` and answer the decision document
+/// it returned.
+///
+/// A handler that could not be invoked, or that RAISED, is no decision at all: the refusal says
+/// what went wrong, so a broken handler never silently applies or drops a write. So does a
+/// configuration that names no function to invoke, or names something that is no function.
+pub(super) async fn invoked(
+    context: &PlaneContext,
+    configured: Option<&str>,
+    event: &Json,
+) -> Result<Json, Refused> {
+    let Some(configured) = configured.filter(|arn| !arn.trim().is_empty()) else {
+        return Err(Refused::request(NO_CONFLICT_HANDLER.to_string()));
+    };
+    let Some(target) = lambda::function_target(configured) else {
+        return Err(Refused::request(NOT_A_CONFLICT_HANDLER.to_string()));
+    };
+    let ran = match lambda::invoke(&context.callback, &target, event).await {
+        Ok(ran) => ran,
+        Err(unreached) => {
+            return Err(Refused {
+                message: unreached.reason(),
+                error_type: HANDLER_NOT_INVOKED_ERROR_TYPE.to_string(),
+                data: None,
+            })
+        }
+    };
+    if ran.failed() {
+        let (class, message) = ran.raised();
+        return Err(Refused {
+            message,
+            error_type: class,
+            data: None,
+        });
+    }
+    Ok(ran.value())
 }
 
 /// The plain row `value` as the attribute values DynamoDB holds a row as, or `None` where it is
