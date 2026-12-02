@@ -181,4 +181,143 @@ pub(super) static MEMORY_OPTIMIZED_NVME_INSTANCE_TYPE_FACTS: &[PublishedInstance
         .network_bandwidth(100.0, 100.0)
         .boot_modes(LEGACY_BIOS_BOOT_MODE)
         .host_features(false, false),
+    // X2iedn — memory optimized for in-memory databases, 3rd generation Intel Xeon Scalable
+    // (Ice Lake) at a sustained 3.5 GHz, 32 GiB of memory per vCPU, and ONE local NVMe device
+    // up to the 16xlarge size and two above it, each size's devices being the share of the
+    // host's two 1,900 GB devices it holds. The family's EBS bandwidth is dedicated from the
+    // 8xlarge up, the three sizes below that one bursting to its figure, and its IOPS figure
+    // is 3.25 per Mbps at every size.
+    //
+    // Its network figures are the family's published ladder, each row carrying the pair it
+    // SUSTAINS and the figure it can reach: the three narrow sizes sustain their own published
+    // share of the 100 Gigabit host and burst to the one 25 Gigabit ceiling their column names,
+    // and the sizes from the 8xlarge up carry the figure their column names both ways. The
+    // queues one interface is given by default are the adapter's published count per size, which
+    // GROWS with the size up to the sixteen a virtualized size of the family is given, while the
+    // bare metal size — whose interfaces are the host's own rather than a hypervisor's share of
+    // them — publishes the adapter's full thirty-two.
+    //
+    // CloudWatch action based recovery is offered at every
+    // size, the bare metal one included, and the Elastic Fabric Adapter only on the two sizes
+    // that hold the whole host. ENA Express is offered from the 8xlarge up, the sizes below
+    // it carrying less than the family's full network share, and neither reboot migration nor
+    // a PTP hardware clock is offered at all. The cores are configured one per socket from the
+    // 2xlarge up, the two sizes AWS publishes every count for being the smallest one and the
+    // bare metal one. The bare metal size is offered the legacy BIOS boot mode alone, and
+    // holds 31 EBS volumes — more than the shared pool leaves, those volumes being attached
+    // beside the pool rather than out of it, while the limit is still of the `shared` kind.
+    PublishedInstanceTypeFacts::of("x2iedn.xlarge")
+        .memory_gib(128)
+        .ebs(2_500, 8_125, 20_000, 65_000)
+        .instance_store(1, 118)
+        .network("Up to 25 Gigabit")
+        .network_bandwidth(1.875, X2IEDN_BURST_GBPS)
+        .ena_queues(4)
+        .efa(0)
+        .processor("Intel", X2IEDN_SUSTAINED_GHZ)
+        .auto_recovery(true)
+        .ena_srd(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("x2iedn.2xlarge")
+        .memory_gib(256)
+        .cores_in_steps_of(2)
+        .ebs(5_000, 16_250, 20_000, 65_000)
+        .instance_store(1, 237)
+        .network("Up to 25 Gigabit")
+        .network_bandwidth(5.0, X2IEDN_BURST_GBPS)
+        .ena_queues(8)
+        .efa(0)
+        .processor("Intel", X2IEDN_SUSTAINED_GHZ)
+        .auto_recovery(true)
+        .ena_srd(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("x2iedn.4xlarge")
+        .memory_gib(512)
+        .cores_in_steps_of(2)
+        .ebs(10_000, 32_500, 20_000, 65_000)
+        .instance_store(1, 475)
+        .network("Up to 25 Gigabit")
+        .network_bandwidth(12.5, X2IEDN_BURST_GBPS)
+        .ena_queues(8)
+        .efa(0)
+        .processor("Intel", X2IEDN_SUSTAINED_GHZ)
+        .auto_recovery(true)
+        .ena_srd(false)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("x2iedn.8xlarge")
+        .memory_gib(1_024)
+        .cores_in_steps_of(2)
+        .ebs(20_000, 65_000, 20_000, 65_000)
+        .instance_store(1, 950)
+        .network("25 Gigabit")
+        .ena_queues(16)
+        .efa(0)
+        .processor("Intel", X2IEDN_SUSTAINED_GHZ)
+        .auto_recovery(true)
+        .ena_srd(true)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("x2iedn.16xlarge")
+        .memory_gib(2_048)
+        .cores_in_steps_of(2)
+        .ebs(40_000, 130_000, 40_000, 130_000)
+        .instance_store(1, 1_900)
+        .network("50 Gigabit")
+        .ena_queues(16)
+        .efa(0)
+        .processor("Intel", X2IEDN_SUSTAINED_GHZ)
+        .auto_recovery(true)
+        .ena_srd(true)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("x2iedn.24xlarge")
+        .memory_gib(3_072)
+        .cores_in_steps_of(2)
+        .ebs(60_000, 195_000, 60_000, 195_000)
+        .instance_store(2, 1_425)
+        .network("75 Gigabit")
+        .ena_queues(16)
+        .efa(0)
+        .processor("Intel", X2IEDN_SUSTAINED_GHZ)
+        .auto_recovery(true)
+        .ena_srd(true)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("x2iedn.32xlarge")
+        .memory_gib(4_096)
+        .cores_in_steps_of(2)
+        .ebs(80_000, 260_000, 80_000, 260_000)
+        .instance_store(2, 1_900)
+        .network("100 Gigabit")
+        .ena_queues(16)
+        .efa(1)
+        .processor("Intel", X2IEDN_SUSTAINED_GHZ)
+        .auto_recovery(true)
+        .ena_srd(true)
+        .host_features(false, false),
+    PublishedInstanceTypeFacts::of("x2iedn.metal")
+        .memory_gib(4_096)
+        .ebs(80_000, 260_000, 80_000, 260_000)
+        .ebs_attachments(31)
+        .instance_store(2, 1_900)
+        .network("100 Gigabit")
+        .ena_queues(X2IEDN_FULL_ENA_QUEUES_PER_INTERFACE)
+        .efa(1)
+        .processor("Intel", X2IEDN_SUSTAINED_GHZ)
+        .auto_recovery(true)
+        .ena_srd(true)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE)
+        .host_features(false, false),
 ];
+
+/// The bandwidth, in Gbps, a size of the in-memory database family below its host's dedicated
+/// share can REACH: the one ceiling the `Up to` of each such size's published column names,
+/// whatever share of the host it sustains under it.
+const X2IEDN_BURST_GBPS: f64 = 25.0;
+
+/// The ENA queues one interface of the BARE METAL size of the in-memory database family is
+/// given by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the full queue count
+/// of its adapter, which that size's interfaces are the host's own rather than a hypervisor's
+/// share of — the virtualized sizes publish a smaller count that grows with the size.
+const X2IEDN_FULL_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
+/// The sustained all-core frequency, in GHz, of the 3rd generation Intel Xeon Scalable
+/// processor that family is built on, as its specification page publishes it.
+const X2IEDN_SUSTAINED_GHZ: f64 = 3.5;

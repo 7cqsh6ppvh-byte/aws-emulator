@@ -734,7 +734,115 @@ pub(super) static AMD_EPYC_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = 
         .auto_recovery(true)
         .host_features(true, false)
         .boot_modes(LEGACY_BIOS_BOOT_MODE),
+    // C6a — compute optimized on the same 3rd generation AMD EPYC (7R13, Milan) host as the
+    // general purpose family above, at the same sustained 3.6 GHz and with no local instance
+    // store. Its EBS figures are its own rows of "Amazon EBS optimized instance types": the four
+    // sizes below the `8xlarge` publish a baseline they burst above, up to 10,000 Mbps and
+    // 40,000 IOPS, and the bandwidth is dedicated from that size up, reaching 40,000 Mbps on the
+    // `32xlarge` and 240,000 IOPS on the sizes that hold the whole host.
+    //
+    // The network figures are the family's published ladder, carried as the pair each row
+    // SUSTAINS and can reach: a size below the host's dedicated share sustains its own published
+    // figure — a share of the 50 Gigabit host counted off its vCPUs rather than off the widest
+    // size — and bursts to the one ceiling its column names, while a size whose column names a
+    // sustained figure carries that figure both ways, which the column alone already fixes. Its
+    // volumes come out of the attachment pool shared with its interfaces, so the virtualized
+    // sizes leave the limit the derivation counts; the bare metal size takes the 31 EBS volumes
+    // "Instance volume limits" publishes for a bare metal instance and IS offered CloudWatch
+    // action based recovery, which the hypervisor-backed rule would deny it. The Elastic Fabric
+    // Adapter is offered on the largest virtualized size and the bare metal one alone, and ENA
+    // Express from the `12xlarge` up and on the bare metal size — the sizes under it carry less
+    // dedicated network bandwidth than the Scalable Reliable Datagram transport needs.
+    //
+    // Hibernation is the published prerequisites' own answer at every size: the family is one
+    // they name, so each virtualized size whose memory is under their ceiling is offered it and
+    // each size above that ceiling is not, which is what the derivation already counts. The bare
+    // metal size is offered reboot migration, the move being the HOST's to make, and boots the
+    // legacy BIOS alone: UEFI reaches every x86 size built on the Nitro System EXCEPT a bare
+    // metal one, which has no hypervisor to present it.
+    //
+    // The core counts a size can be configured with are published per size rather than along one
+    // ladder: the `8xlarge` publishes the even counts from four up to its own sixteen, as the
+    // general purpose family's size of that width does; the `16xlarge` and the `32xlarge`
+    // publish a list no step describes — a quarter of ONE of their two processors' cores up to
+    // all of them, in eighths of that processor's own count, and then every core of both — so
+    // each of those rows carries its list whole; and the `12xlarge`, the `24xlarge` and the
+    // `48xlarge` take their cores ALL at once, so the one count each of them publishes is its
+    // default, which is what the general purpose family publishes from that width up too. The
+    // four narrowest sizes and the bare metal one take any count, which the derivation gives.
+    PublishedInstanceTypeFacts::of("c6a.large")
+        .ebs(650, 3_600, 10_000, 40_000)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.781, MILAN_COMPUTE_BURST_GBPS)
+        .processor("AMD", MILAN_SUSTAINED_GHZ)
+        .ena_srd(false),
+    PublishedInstanceTypeFacts::of("c6a.xlarge")
+        .ebs(1_250, 6_000, 10_000, 40_000)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.562, MILAN_COMPUTE_BURST_GBPS)
+        .processor("AMD", MILAN_SUSTAINED_GHZ)
+        .ena_srd(false),
+    PublishedInstanceTypeFacts::of("c6a.2xlarge")
+        .ebs(2_500, 12_000, 10_000, 40_000)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(3.125, MILAN_COMPUTE_BURST_GBPS)
+        .processor("AMD", MILAN_SUSTAINED_GHZ)
+        .ena_srd(false),
+    PublishedInstanceTypeFacts::of("c6a.4xlarge")
+        .ebs(5_000, 20_000, 10_000, 40_000)
+        .network("Up to 12.5 Gigabit")
+        .network_bandwidth(6.25, MILAN_COMPUTE_BURST_GBPS)
+        .processor("AMD", MILAN_SUSTAINED_GHZ)
+        .ena_srd(false),
+    PublishedInstanceTypeFacts::of("c6a.8xlarge")
+        .cores_in_steps_of(2)
+        .cores_from(4)
+        .ebs(10_000, 40_000, 10_000, 40_000)
+        .network("12.5 Gigabit")
+        .processor("AMD", MILAN_SUSTAINED_GHZ)
+        .ena_srd(false),
+    PublishedInstanceTypeFacts::of("c6a.12xlarge")
+        .cores_all_at_once()
+        .ebs(15_000, 60_000, 15_000, 60_000)
+        .network("18.75 Gigabit")
+        .processor("AMD", MILAN_SUSTAINED_GHZ),
+    PublishedInstanceTypeFacts::of("c6a.16xlarge")
+        .valid_cores(&[4, 6, 8, 10, 12, 14, 16, 32])
+        .ebs(20_000, 80_000, 20_000, 80_000)
+        .network("25 Gigabit")
+        .processor("AMD", MILAN_SUSTAINED_GHZ),
+    PublishedInstanceTypeFacts::of("c6a.24xlarge")
+        .cores_all_at_once()
+        .ebs(30_000, 120_000, 30_000, 120_000)
+        .network("37.5 Gigabit")
+        .processor("AMD", MILAN_SUSTAINED_GHZ),
+    PublishedInstanceTypeFacts::of("c6a.32xlarge")
+        .valid_cores(&[8, 12, 16, 20, 24, 28, 32, 64])
+        .ebs(40_000, 160_000, 40_000, 160_000)
+        .network("50 Gigabit")
+        .processor("AMD", MILAN_SUSTAINED_GHZ),
+    PublishedInstanceTypeFacts::of("c6a.48xlarge")
+        .cores_all_at_once()
+        .ebs(40_000, 240_000, 40_000, 240_000)
+        .network("50 Gigabit")
+        .efa(1)
+        .processor("AMD", MILAN_SUSTAINED_GHZ),
+    PublishedInstanceTypeFacts::of("c6a.metal")
+        .ebs(40_000, 240_000, 40_000, 240_000)
+        .ebs_attachments(31)
+        .network("50 Gigabit")
+        .efa(1)
+        .processor("AMD", MILAN_SUSTAINED_GHZ)
+        .ena_srd(true)
+        .auto_recovery(true)
+        .host_features(true, false)
+        .boot_modes(LEGACY_BIOS_BOOT_MODE),
 ];
+
+/// The Gigabit a size of the 3rd generation AMD EPYC compute optimized family below its host's
+/// dedicated share can REACH: the one ceiling the `Up to` of every such size's published
+/// column names, whatever share of the host that size sustains under it.
+const MILAN_COMPUTE_BURST_GBPS: f64 = 12.5;
 
 /// The ENA queues each interface of an instance on the 1st generation AMD EPYC host is given
 /// by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of the

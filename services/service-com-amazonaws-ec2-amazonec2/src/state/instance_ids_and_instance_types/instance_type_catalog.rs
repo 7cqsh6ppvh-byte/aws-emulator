@@ -361,6 +361,11 @@ pub struct PublishedInstanceTypeFacts {
     /// published counts of such a type are every count up to a complex's cores, and then the
     /// multiples of them (`VCpuInfo$ValidCores`), rather than every count up to its default.
     pub cores_per_complex: Option<i32>,
+    /// The core counts AWS publishes for the type (`VCpuInfo$ValidCores`), where its published
+    /// list is not one the step, the floor and the complex above describe at all: the counts a
+    /// type's hardware is offered are the type's own, and a row that holds the list carries it
+    /// whole, in the order AWS writes it.
+    pub published_valid_cores: Option<&'static [i32]>,
     /// Its EBS-optimized performance.
     pub ebs_performance: Option<PublishedEbsPerformance>,
     /// How many Amazon EBS volumes it can hold attached.
@@ -524,6 +529,7 @@ impl PublishedInstanceTypeFacts {
             valid_core_step: None,
             valid_core_minimum: None,
             cores_per_complex: None,
+            published_valid_cores: None,
             ebs_performance: None,
             maximum_ebs_attachments: None,
             attachment_limit_type: None,
@@ -757,6 +763,13 @@ impl PublishedInstanceTypeFacts {
     /// [`super::InstanceTypeRecord::valid_cores`] reports that default alone for.
     const fn cores_all_at_once(mut self) -> Self {
         self.valid_core_step = Some(i32::MAX);
+        self
+    }
+
+    /// The core counts AWS publishes for the type, where its published list is the type's own
+    /// rather than one the step, the floor and the complex describe.
+    const fn valid_cores(mut self, counts: &'static [i32]) -> Self {
+        self.published_valid_cores = Some(counts);
         self
     }
 
@@ -1150,6 +1163,26 @@ const NO_ADDITIONAL_FLEXIBLE_INTERFACES: i32 = 0;
 /// generation Graviton families are built on — shared by the burstable and the general purpose
 /// families built on it, which is why it is here rather than in one of their tables.
 const GRAVITON2_SUSTAINED_GHZ: f64 = 2.5;
+
+/// The ENA queues each interface of an instance on the AWS Graviton2 compute optimized host is
+/// given by default (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the queue count of
+/// the adapter that host's network card carries, which every size built on it publishes
+/// whatever its vCPUs — a count the per-vCPU default only reaches from the `2xlarge` up.
+const GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE: i32 = 8;
+
+/// The bandwidth, in Gbps, a size of that family below its host's dedicated share can REACH:
+/// the one ceiling the `Up to` of every such size's published column names, whatever share of
+/// the host it sustains under it.
+const GRAVITON2_COMPUTE_BURST_GBPS: f64 = 10.0;
+
+/// The bandwidth, in Gbps, the NARROW sizes of the AWS Graviton3 compute optimized family can
+/// REACH: the one ceiling the `Up to` of the three smallest sizes' published column names,
+/// whatever share of the host each of them sustains under it.
+const GRAVITON3_COMPUTE_NARROW_BURST_GBPS: f64 = 12.5;
+
+/// And the higher ceiling the two sizes above them name, on the same terms: a published
+/// ceiling is a figure of the size's own row rather than one the family shares.
+const GRAVITON3_COMPUTE_WIDE_BURST_GBPS: f64 = 15.0;
 
 /// The sustained all-core frequency, in GHz, of the Intel Xeon 6 processor the eighth
 /// generation Intel families are built on — shared by the burstable and the compute families
@@ -1905,93 +1938,17 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .auto_recovery(true)
         .host_features(true, false)
         .boot_modes(&["legacy-bios"]),
-    // C6a — compute optimized, 3rd generation AMD EPYC 7R13 (Milan) at a sustained 3.6 GHz,
-    // with no local instance store. Its EBS figures are its own rows of "Amazon EBS optimized
-    // instance types": the four sizes below the `8xlarge` publish a baseline they burst above,
-    // up to 10,000 Mbps and 40,000 IOPS, and the bandwidth is dedicated from that size up,
-    // reaching 40,000 Mbps on the `32xlarge` and 240,000 IOPS on the sizes that hold the whole
-    // host. The network figures are the family's own ladder — a quarter of the host's 50 Gigabit
-    // bursting to 12.5 below the `8xlarge`, then its share of the host — and its volumes come
-    // out of the attachment pool shared with its interfaces, so the virtualized sizes leave the
-    // limit the derivation above counts; the bare metal size takes the 31 EBS volumes "Instance
-    // volume limits" publishes for a bare metal instance and IS offered CloudWatch action based
-    // recovery, which the hypervisor-backed rule would deny it. The Elastic Fabric Adapter is
-    // offered on the largest virtualized size and the bare metal one alone. Hibernation is
-    // published for the sizes up to the `8xlarge` and for none above it, and ENA Express is
-    // published the other way round — the sizes up to the `8xlarge` carry less dedicated network
-    // bandwidth than the Scalable Reliable Datagram transport needs, so it is offered from the
-    // `12xlarge` up and on the bare metal size. That bare metal size is also offered reboot
-    // migration, and it boots the legacy BIOS alone: UEFI reaches every x86 size built on the
-    // Nitro System EXCEPT a bare metal one, which has no hypervisor to present it.
-    PublishedInstanceTypeFacts::of("c6a.large")
-        .ebs(650, 3_600, 10_000, 40_000)
-        .network("Up to 12.5 Gigabit")
-        .processor("AMD", 3.6)
-        .ena_srd(false),
-    PublishedInstanceTypeFacts::of("c6a.xlarge")
-        .ebs(1_250, 6_000, 10_000, 40_000)
-        .network("Up to 12.5 Gigabit")
-        .processor("AMD", 3.6)
-        .ena_srd(false),
-    PublishedInstanceTypeFacts::of("c6a.2xlarge")
-        .ebs(2_500, 12_000, 10_000, 40_000)
-        .network("Up to 12.5 Gigabit")
-        .processor("AMD", 3.6)
-        .ena_srd(false),
-    PublishedInstanceTypeFacts::of("c6a.4xlarge")
-        .ebs(5_000, 20_000, 10_000, 40_000)
-        .network("Up to 12.5 Gigabit")
-        .processor("AMD", 3.6)
-        .ena_srd(false),
-    PublishedInstanceTypeFacts::of("c6a.8xlarge")
-        .ebs(10_000, 40_000, 10_000, 40_000)
-        .network("12.5 Gigabit")
-        .processor("AMD", 3.6)
-        .ena_srd(false),
-    PublishedInstanceTypeFacts::of("c6a.12xlarge")
-        .ebs(15_000, 60_000, 15_000, 60_000)
-        .network("18.75 Gigabit")
-        .processor("AMD", 3.6)
-        .hibernation(false),
-    PublishedInstanceTypeFacts::of("c6a.16xlarge")
-        .ebs(20_000, 80_000, 20_000, 80_000)
-        .network("25 Gigabit")
-        .processor("AMD", 3.6)
-        .hibernation(false),
-    PublishedInstanceTypeFacts::of("c6a.24xlarge")
-        .ebs(30_000, 120_000, 30_000, 120_000)
-        .network("37.5 Gigabit")
-        .processor("AMD", 3.6)
-        .hibernation(false),
-    PublishedInstanceTypeFacts::of("c6a.32xlarge")
-        .ebs(40_000, 160_000, 40_000, 160_000)
-        .network("50 Gigabit")
-        .processor("AMD", 3.6)
-        .hibernation(false),
-    PublishedInstanceTypeFacts::of("c6a.48xlarge")
-        .ebs(40_000, 240_000, 40_000, 240_000)
-        .network("50 Gigabit")
-        .efa(1)
-        .processor("AMD", 3.6)
-        .hibernation(false),
-    PublishedInstanceTypeFacts::of("c6a.metal")
-        .ebs(40_000, 240_000, 40_000, 240_000)
-        .ebs_attachments(31)
-        .network("50 Gigabit")
-        .efa(1)
-        .processor("AMD", 3.6)
-        .ena_srd(true)
-        .hibernation(false)
-        .auto_recovery(true)
-        .host_features(true, false)
-        .boot_modes(&["legacy-bios"]),
     // C6g — compute optimized on AWS Graviton2, at a sustained 2.5 GHz, with no local instance
     // store. Its EBS figures are the Graviton2 compute ladder's rows of "Amazon EBS optimized
     // instance types": the sizes below the `4xlarge` publish a baseline they burst above, up to
     // 4,750 Mbps and 20,000 IOPS, and the bandwidth is dedicated from that size up. The network
     // figures are the family's published ones — up to 10 Gigabit below the `8xlarge`, then 12,
-    // 20 and the host's 25 — and its smallest size takes two interfaces of four private
-    // addresses each rather than the count its step of the size ladder publishes. The volumes
+    // 20 and the host's 25 — carried as the pair each row SUSTAINS and can reach, since the
+    // text of an `Up to` column names the ceiling alone and not the share the size sustains
+    // under it; each of its interfaces is given the eight ENA queues its adapter carries,
+    // whatever the vCPUs of the size, and its smallest size takes two interfaces of four
+    // private addresses each rather than the count its step of the size ladder publishes. The
+    // volumes
     // come out of the shared attachment pool, so the virtualized sizes leave the limit the
     // derivation above counts, while the bare metal size takes the 31 EBS volumes published for
     // a bare metal instance and IS offered CloudWatch action based recovery. ENA Express is not
@@ -2004,6 +1961,8 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c6g.medium")
         .ebs(315, 2_500, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(0.5, GRAVITON2_COMPUTE_BURST_GBPS)
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .interfaces(2)
         .ipv4_per_interface(4)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
@@ -2011,22 +1970,28 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c6g.large")
         .ebs(630, 3_600, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(0.75, GRAVITON2_COMPUTE_BURST_GBPS)
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false)
         .nitro_enclaves(true),
     PublishedInstanceTypeFacts::of("c6g.xlarge")
         .ebs(1_188, 6_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(1.25, GRAVITON2_COMPUTE_BURST_GBPS)
+        .ena_queues(GRAVITON2_COMPUTE_ENA_QUEUES_PER_INTERFACE)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6g.2xlarge")
         .ebs(2_375, 12_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(2.5, GRAVITON2_COMPUTE_BURST_GBPS)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6g.4xlarge")
         .ebs(4_750, 20_000, 4_750, 20_000)
         .network("Up to 10 Gigabit")
+        .network_bandwidth(5.0, GRAVITON2_COMPUTE_BURST_GBPS)
         .processor("AWS", GRAVITON2_SUSTAINED_GHZ)
         .ena_srd(false),
     PublishedInstanceTypeFacts::of("c6g.8xlarge")
@@ -2367,7 +2332,10 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     // up, reaching the host's 20,000 Mbps and 80,000 IOPS on the sizes that hold it whole. The
     // network figures are the family's published ones — up to 12.5 Gigabit at the three
     // smallest sizes and up to 15 at the two above them, then the 15, 22.5 and 30 Gigabit the
-    // dedicated sizes carry — ENA Express is offered on the two sizes above the one that
+    // dedicated sizes carry — each row carrying the pair it SUSTAINS and can reach, since the
+    // text of an `Up to` column names the ceiling alone and not the share the size sustains
+    // under it: that share is the size's own step of the host's 30 Gigabit, counted off its
+    // vCPUs. ENA Express is offered on the two sizes above the one that
     // carries the family's whole dedicated share and on the bare metal size, and the Elastic
     // Fabric Adapter on the two sizes that hold the whole host. Its smallest size takes two
     // interfaces of four private addresses each rather than the count its step of the size
@@ -2383,6 +2351,11 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.medium")
         .ebs(315, 2_500, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.52, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
+        // The queues one interface is given by default grow with the size on this generation —
+        // a queue pair per vCPU — so the one-vCPU size is given a single pair where the `large`
+        // is given two and the `2xlarge` the eight its adapter hands out at most.
+        .ena_queues(1)
         .interfaces(2)
         .ipv4_per_interface(4)
         .efa(0)
@@ -2395,6 +2368,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.large")
         .ebs(630, 3_600, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(0.937, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2406,6 +2380,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
         .network("Up to 12.5 Gigabit")
+        .network_bandwidth(1.876, GRAVITON3_COMPUTE_NARROW_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2416,6 +2391,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.2xlarge")
         .ebs(2_500, 12_000, 10_000, 40_000)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(3.75, GRAVITON3_COMPUTE_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -2426,6 +2402,7 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
     PublishedInstanceTypeFacts::of("c7g.4xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .network("Up to 15 Gigabit")
+        .network_bandwidth(7.5, GRAVITON3_COMPUTE_WIDE_BURST_GBPS)
         .efa(0)
         .ena_srd(false)
         .flexible_ena_queues(false)
@@ -4486,108 +4463,6 @@ static PUBLISHED_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .ipv4_per_interface(15)
         .processor("Intel", 2.5)
         .dedicated_hosts(true),
-    // X2iedn — memory optimized for in-memory databases, 3rd generation Intel Xeon Scalable
-    // (Ice Lake) at a sustained 3.5 GHz, 32 GiB of memory per vCPU, and ONE local NVMe device
-    // up to the 16xlarge size and two above it, each size's devices being the share of the
-    // host's two 1,900 GB devices it holds. The family's EBS bandwidth is dedicated from the
-    // 8xlarge up, the three sizes below that one bursting to its figure, and its IOPS figure
-    // is 3.25 per Mbps at every size. CloudWatch action based recovery is offered at every
-    // size, the bare metal one included, and the Elastic Fabric Adapter only on the two sizes
-    // that hold the whole host. ENA Express is offered from the 8xlarge up, the sizes below
-    // it carrying less than the family's full network share, and neither reboot migration nor
-    // a PTP hardware clock is offered at all. The cores are configured one per socket from the
-    // 2xlarge up, the two sizes AWS publishes every count for being the smallest one and the
-    // bare metal one. The bare metal size is offered the legacy BIOS boot mode alone, and
-    // holds 31 EBS volumes — more than the shared pool leaves, those volumes being attached
-    // beside the pool rather than out of it, while the limit is still of the `shared` kind.
-    PublishedInstanceTypeFacts::of("x2iedn.xlarge")
-        .memory_gib(128)
-        .ebs(2_500, 8_125, 20_000, 65_000)
-        .instance_store(1, 118)
-        .network("Up to 25 Gigabit")
-        .efa(0)
-        .processor("Intel", 3.5)
-        .auto_recovery(true)
-        .ena_srd(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("x2iedn.2xlarge")
-        .memory_gib(256)
-        .cores_in_steps_of(2)
-        .ebs(5_000, 16_250, 20_000, 65_000)
-        .instance_store(1, 237)
-        .network("Up to 25 Gigabit")
-        .efa(0)
-        .processor("Intel", 3.5)
-        .auto_recovery(true)
-        .ena_srd(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("x2iedn.4xlarge")
-        .memory_gib(512)
-        .cores_in_steps_of(2)
-        .ebs(10_000, 32_500, 20_000, 65_000)
-        .instance_store(1, 475)
-        .network("Up to 25 Gigabit")
-        .efa(0)
-        .processor("Intel", 3.5)
-        .auto_recovery(true)
-        .ena_srd(false)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("x2iedn.8xlarge")
-        .memory_gib(1_024)
-        .cores_in_steps_of(2)
-        .ebs(20_000, 65_000, 20_000, 65_000)
-        .instance_store(1, 950)
-        .network("25 Gigabit")
-        .efa(0)
-        .processor("Intel", 3.5)
-        .auto_recovery(true)
-        .ena_srd(true)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("x2iedn.16xlarge")
-        .memory_gib(2_048)
-        .cores_in_steps_of(2)
-        .ebs(40_000, 130_000, 40_000, 130_000)
-        .instance_store(1, 1_900)
-        .network("50 Gigabit")
-        .efa(0)
-        .processor("Intel", 3.5)
-        .auto_recovery(true)
-        .ena_srd(true)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("x2iedn.24xlarge")
-        .memory_gib(3_072)
-        .cores_in_steps_of(2)
-        .ebs(60_000, 195_000, 60_000, 195_000)
-        .instance_store(2, 1_425)
-        .network("75 Gigabit")
-        .efa(0)
-        .processor("Intel", 3.5)
-        .auto_recovery(true)
-        .ena_srd(true)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("x2iedn.32xlarge")
-        .memory_gib(4_096)
-        .cores_in_steps_of(2)
-        .ebs(80_000, 260_000, 80_000, 260_000)
-        .instance_store(2, 1_900)
-        .network("100 Gigabit")
-        .efa(1)
-        .processor("Intel", 3.5)
-        .auto_recovery(true)
-        .ena_srd(true)
-        .host_features(false, false),
-    PublishedInstanceTypeFacts::of("x2iedn.metal")
-        .memory_gib(4_096)
-        .ebs(80_000, 260_000, 80_000, 260_000)
-        .ebs_attachments(31)
-        .instance_store(2, 1_900)
-        .network("100 Gigabit")
-        .efa(1)
-        .processor("Intel", 3.5)
-        .auto_recovery(true)
-        .ena_srd(true)
-        .boot_modes(&["legacy-bios"])
-        .host_features(false, false),
     // C7i-flex — the C7i hardware offered with a FLEXIBLE share of it: the same 4th generation
     // Intel Xeon Scalable (Sapphire Rapids) processor at a sustained 3.2 GHz, publishing nested
     // virtualization as a processor feature the way its C7i sibling does, and the same

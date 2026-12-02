@@ -135,7 +135,9 @@ const ROWS: &[CatalogRow] = &[
         interfaces: (8, 30),
         bandwidth_weightings: &[],
         efa_and_ena_srd: (false, true),
-        hibernation_and_recovery: (false, true),
+        // The published hibernation prerequisites name this family and bound the instance's RAM,
+        // so a virtualized size under that bound is offered hibernation however wide it is.
+        hibernation_and_recovery: (true, true),
         host_features: ("supported", "unsupported", "supported", "supported"),
         boot_modes: &["legacy-bios", "uefi"],
         sustained_ghz: 3.6,

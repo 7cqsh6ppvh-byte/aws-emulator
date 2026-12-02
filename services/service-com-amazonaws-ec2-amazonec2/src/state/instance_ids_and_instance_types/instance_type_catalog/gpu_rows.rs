@@ -751,7 +751,52 @@ pub(super) static GPU_INSTANCE_TYPE_FACTS: &[PublishedInstanceTypeFacts] = &[
         .encryption_in_transit(true)
         .host_features(false, false)
         .ipv4_per_secondary_interface(0),
+    // P3dn — the network optimized size of the Volta accelerated family, 2nd generation Intel
+    // Xeon Platinum (8175M) at a sustained 2.5 GHz: EIGHT V100 accelerators of 32 GiB each,
+    // 768 GiB of system memory and two local 900 GB NVMe devices, none of which follows from the
+    // 24-times size multiplier its name carries. Its EBS figures are its own row of "Amazon EBS
+    // optimized instance types" — 19,000 Mbps and 80,000 IOPS, dedicated at its one size — and
+    // its volumes come out of the pool shared with its interfaces and its local devices, which
+    // leaves the published 17.
+    //
+    // The whole host's 100 Gigabit is carried on one card, whose interfaces are given the
+    // thirty-two ENA queues of a network optimized adapter rather than the eight a general
+    // purpose one hands out, and an Elastic Fabric Adapter is offered beside them. The virtual
+    // trusted platform module arrives on a later hardware generation, so the type is published
+    // without it, and a reboot migration cannot carry the data of its local devices over to
+    // another host, so it is not offered that either; there is no local PTP hardware clock on
+    // this generation.
+    PublishedInstanceTypeFacts::of("p3dn.24xlarge")
+        .memory_gib(768)
+        .ebs(19_000, 80_000, 19_000, 80_000)
+        .ebs_attachments(17)
+        .instance_store(2, 900)
+        .ena_queues(V100_ENA_QUEUES_PER_INTERFACE)
+        .efa(1)
+        .gpus(
+            8,
+            V100_ACCELERATOR.0,
+            NVIDIA,
+            V100_ACCELERATOR.1,
+            ML_AI_WORKLOAD,
+        )
+        .processor("Intel", V100_SUSTAINED_GHZ)
+        .nitro_tpm(false)
+        .host_features(false, false),
 ];
+
+/// The accelerator the Volta accelerated family carries, and its published memory in MiB: a
+/// 32 GiB device.
+const V100_ACCELERATOR: (&str, i32) = ("V100", 32_768);
+
+/// The ENA queues each interface of that family's network optimized size is given by default
+/// (`NetworkCardInfo$DefaultEnaQueueCountPerInterface`): the full queue count of the network
+/// optimized adapter its one card carries.
+const V100_ENA_QUEUES_PER_INTERFACE: i32 = 32;
+
+/// The sustained all-core frequency, in GHz, of the Intel Xeon Platinum that size is built on,
+/// as its specification page publishes it.
+const V100_SUSTAINED_GHZ: f64 = 2.5;
 
 /// The accelerator the Hopper accelerated family carries, and its published memory in MiB: an
 /// 80 GiB device.

@@ -2666,6 +2666,10 @@ pub struct InstanceTypeRecord {
     /// every count up to a complex's cores can be configured as well as the multiples of them,
     /// and [`NO_CORE_COMPLEX`] says the type's cores are not grouped that way.
     pub cores_per_complex: i32,
+    /// The core counts AWS publishes for this type, where its published list is the type's own
+    /// rather than one the step, the floor and the complex above describe: the list is reported
+    /// and accepted as it stands.
+    pub published_valid_cores: Option<&'static [i32]>,
     /// Does it run on the AWS Nitro System?
     pub nitro: bool,
     /// The processor architecture, one value of the modelled `ArchitectureValues`.
@@ -2687,8 +2691,15 @@ impl InstanceTypeRecord {
     /// configured in ([`InstanceTypeRecord::valid_core_step`]) and from the smallest count
     /// its hardware is offered with ([`InstanceTypeRecord::valid_core_minimum`]), plus every
     /// count up to the cores of one compute complex where the type's processor enables those
-    /// individually ([`InstanceTypeRecord::cores_per_complex`]).
+    /// individually ([`InstanceTypeRecord::cores_per_complex`]) — or the list AWS publishes for
+    /// the type where the catalog holds one
+    /// ([`InstanceTypeRecord::published_valid_cores`]), no step describing it.
     pub fn valid_cores(&self) -> Vec<i32> {
+        // A type AWS publishes a list of its own for is reported that list: no step, floor or
+        // complex describes it, which is why the catalog holds it whole.
+        if let Some(published) = self.published_valid_cores {
+            return published.to_vec();
+        }
         let step = self.valid_core_step.max(EVERY_CORE_COUNT);
         let minimum = self.valid_core_minimum.max(EVERY_CORE_COUNT);
         let complex = self.cores_per_complex.max(NO_CORE_COMPLEX);
@@ -2837,6 +2848,7 @@ pub fn instance_type_record(instance_type: &str) -> Option<InstanceTypeRecord> {
         cores_per_complex: facts
             .and_then(|facts| facts.cores_per_complex)
             .unwrap_or(NO_CORE_COMPLEX),
+        published_valid_cores: facts.and_then(|facts| facts.published_valid_cores),
         nitro: name.nitro(),
         architecture,
         instance_storage,
