@@ -25,7 +25,10 @@
 //! discriminator into every JSON error body it renders, which is right for the AWS JSON
 //! family and wrong for `restJson1`, where the shape travels in the header and the body
 //! carries the error shape's own modelled members and nothing else. A `restJson1` service
-//! corrects that at the seams it owns over the answers it writes.
+//! corrects that at the seams it owns over the answers it writes —
+//! [`ServedErrorBodyLayer`] for what one of its operations answers, and
+//! [`ServedErrorBodyDefinition`] for the responses its definition renders itself (a
+//! pre-handler refusal, a routing failure, a transport failure detected up front).
 //!
 //! # What it does not touch
 //!
@@ -327,6 +330,134 @@ impl ErasedOperation for QualifiedErrorTypeOperation {
     /// wrapping cannot weaken them.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         None
+    }
+}
+
+/// ONE operation served so that every failure it answers carries the error shape's own
+/// modelled members and nothing else ([`without_error_shape_in_body`]) — the `restJson1`
+/// envelope, where the shape travels in [`ERROR_TYPE_HEADER`] alone.
+///
+/// It HOLDS the operation it completes, so it composes with whatever other layer a service
+/// already serves that operation through (a front door, a layer in front of the framework's
+/// constraint walk): the per-operation sibling of [`ServedErrorBodyDefinition`], which covers
+/// the responses no operation produced.
+///
+/// [`Operation`](smithy_server_runtime::Operation) is delegated unchanged — the same input,
+/// output, error, name, schemas and status — so a layer wrapped around this one reads the
+/// wrapped operation's own input schema through it. A success is returned byte for byte.
+pub struct ServedErrorBodyLayer<O> {
+    operation: O,
+}
+
+impl<O> ServedErrorBodyLayer<O> {
+    /// Serve `operation` with the error body of whatever it answers naming no shape.
+    #[must_use]
+    pub fn new(operation: O) -> Self {
+        Self { operation }
+    }
+}
+
+impl<O: smithy_server_runtime::Operation> smithy_server_runtime::Operation
+    for ServedErrorBodyLayer<O>
+{
+    type Input = O::Input;
+    type Output = O::Output;
+    type Error = O::Error;
+
+    const NAME: &'static str = O::NAME;
+    const INPUT_SCHEMA: &'static aws_smithy_schema::Schema = O::INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static aws_smithy_schema::Schema = O::OUTPUT_SCHEMA;
+    const SUCCESS_STATUS: u16 = O::SUCCESS_STATUS;
+
+    /// The wrapped operation's own handler: this layer decides what a failure's ENVELOPE
+    /// carries, never what the operation answers.
+    fn handle(
+        &self,
+        input: Self::Input,
+        ctx: &OperationContext<'_>,
+    ) -> impl std::future::Future<Output = Result<Self::Output, Self::Error>> + Send {
+        self.operation.handle(input, ctx)
+    }
+}
+
+impl<O> ErasedOperation for ServedErrorBodyLayer<O>
+where
+    O: smithy_server_runtime::Operation + ErasedOperation,
+{
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(
+            async move { without_error_shape_in_body(self.operation.run(svc, req, ctx).await) },
+        )
+    }
+
+    /// The wrapped operation's modelled auth schemes: wrapping an operation must not change
+    /// which schemes sign it.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        self.operation.auth_schemes()
+    }
+}
+
+/// A service's generated definition with every error body its own renderers write carrying the
+/// error shape's modelled members and nothing else ([`without_error_shape_in_body`]): a
+/// pre-handler refusal — which is what a front door's answer to a body it refused is rendered
+/// through — a routing failure, and a transport failure detected up front.
+///
+/// Identity, the routing table and the protocol are read straight off the inner definition, so
+/// nothing model-derived is restated here, and a SUCCESS never passes through it at all. The
+/// responses operations DO produce are the service's own to serve through
+/// [`ServedErrorBodyLayer`].
+pub struct ServedErrorBodyDefinition<D> {
+    inner: D,
+}
+
+impl<D: ErasedServiceDefinition> ServedErrorBodyDefinition<D> {
+    /// Wrap `inner`, so the error body of every response it renders itself names no shape.
+    pub fn new(inner: D) -> Self {
+        Self { inner }
+    }
+}
+
+impl<D: ErasedServiceDefinition> ErasedServiceDefinition for ServedErrorBodyDefinition<D> {
+    fn identity(&self) -> &ServiceIdentity {
+        self.inner.identity()
+    }
+
+    fn protocol(&self) -> &dyn ServerHttpProtocol {
+        self.inner.protocol()
+    }
+
+    fn routing_table(&self) -> &OperationRoutingTable {
+        self.inner.routing_table()
+    }
+
+    fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
+        without_error_shape_in_body(self.inner.routing_error_response(req))
+    }
+
+    fn framework_error_response(
+        &self,
+        error: aws_smithy_schema_server::ProtocolError,
+        req: &RtRequest,
+    ) -> RtResponse {
+        without_error_shape_in_body(self.inner.framework_error_response(error, req))
+    }
+
+    fn refusal_response(
+        &self,
+        error: aws_smithy_schema_server::ProtocolError,
+        chosen: Option<Refused>,
+        req: &RtRequest,
+    ) -> RtResponse {
+        without_error_shape_in_body(self.inner.refusal_response(error, chosen, req))
+    }
+
+    fn wire_protocol(&self, req: &RtRequest) -> smithy_server_runtime::WireProtocol<'_> {
+        self.inner.wire_protocol(req)
     }
 }
 

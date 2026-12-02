@@ -43,7 +43,8 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
+    http, ErasedOperation, ErasedServiceDefinition, OperationRoutingTable, Refusal, Refused,
+    Service,
 };
 use service_common::front_door::FrontDoorTable;
 use std::sync::Arc;
@@ -54,6 +55,9 @@ pub mod body_rejection;
 /// How this data plane words a `ChannelARN` it cannot serve — the one wording both
 /// routes and this file's boundary refusal state.
 pub mod channel_refusal;
+/// What the body of a failure this endpoint answers carries, and where it names its error
+/// shape.
+pub mod rest_json_error_body;
 /// The modelled requirements this service declares and does not apply.
 pub mod unenforced_member_patterns;
 /// The socket a signaling channel's peers meet on: the channel's own WebSocket data
@@ -61,6 +65,7 @@ pub mod unenforced_member_patterns;
 pub mod wss;
 
 use channel_refusal::INVALID_ARGUMENT;
+use rest_json_error_body::{ServedErrorBody, ServedErrorBodyDefinition};
 use unenforced_member_patterns::Relaxed;
 
 /// Whether this service serves the request these `parts` came from.
@@ -107,10 +112,15 @@ fn can_handle_parts(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, with the error body of every response it renders itself — the
+    /// front door's refusal of a body, this service's own wording for a refusal the framework
+    /// raised, a routing failure, a transport failure — carrying the error shape's modelled
+    /// members and nothing else ([`rest_json_error_body`]).
+    entry: ServedErrorBodyDefinition<crate::ServiceDefinition<Eng>>,
     /// The same two modelled operations, each served behind this endpoint's FRONT DOOR and,
-    /// behind that door, in front of the framework's constraint walk ([`Relaxed`]) — keyed by
-    /// the model-derived name the generated table itself is read by.
+    /// behind that door, in front of the framework's constraint walk ([`Relaxed`]) and then
+    /// behind the layer that serves this endpoint's error body ([`ServedErrorBody`]) — keyed
+    /// by the model-derived name the generated table itself is read by.
     front_door: OperationRoutingTable,
 }
 
@@ -126,20 +136,22 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// a request whose violations are all requirements it does not apply reaches
     /// [`Relaxed`] behind the door and is served. Both tables hold one operation per
     /// modelled name; the wrapped one is what [`Service::override_operation`] answers from,
-    /// so every request is served through it.
+    /// so every request is served through it. Innermost of that stack is [`ServedErrorBody`],
+    /// so each of the two operations' own answers — a success untouched, each modelled error —
+    /// carries the error body this endpoint's wire carries ([`rest_json_error_body`]).
     pub fn new(engine: Arc<Eng>) -> Self {
         let mut front_door = FrontDoorTable::worded(body_rejection::applied_body_wording);
         front_door
-            .serve(Relaxed::new(
+            .serve(ServedErrorBody::new(Relaxed::new(
                 crate::ops::get_ice_server_config::GetIceServerConfig::new(Arc::clone(&engine)),
-            ))
-            .serve(Relaxed::new(
+            )))
+            .serve(ServedErrorBody::new(Relaxed::new(
                 crate::ops::send_alexa_offer_to_master::SendAlexaOfferToMaster::new(Arc::clone(
                     &engine,
                 )),
-            ));
+            )));
         Self {
-            entry: crate::ServiceDefinition::new(engine),
+            entry: ServedErrorBodyDefinition::new(crate::ServiceDefinition::new(engine)),
             front_door: front_door.finish(),
         }
     }
