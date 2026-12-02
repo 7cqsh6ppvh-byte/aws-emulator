@@ -273,12 +273,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     (Some(current), Some(expected))
                         if current.revision_id.as_deref() != Some(expected) =>
                     {
-                        // A value the service never issued as a revision id — one in
-                        // another form, or one no update has reached — is a bad PARAMETER:
-                        // no retry can make it match, so it is not the conflict below. The
-                        // well-formedness check comes FIRST and is distinct from the
-                        // comparison against the current revision.
-                        if !store.issued_revision_id(expected) {
+                        // A value the service never issued as a revision id of THIS policy —
+                        // one in another form, or one its own counter has not reached — is a
+                        // bad PARAMETER: no retry can make it match, so it is not the
+                        // conflict below. The well-formedness check comes FIRST and is
+                        // distinct from the comparison against the current revision.
+                        if !crate::state::revision_was_issued(
+                            expected,
+                            current.revision_id.as_deref(),
+                        ) {
                             return Err(invalid(
                                 crate::state::INVALID_EXPECTED_REVISION_ID_MESSAGE,
                             ));
@@ -302,9 +305,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     _ => {}
                 }
 
-                // Every accepted put moves the policy to a revision no earlier one used,
-                // so the next update must present this one.
-                let revision_id = crate::state::mint_revision_id(store.take_policy_revision());
+                // Every accepted put moves the policy ONE revision on from the revision it
+                // was at — a policy being created reaches its first revision — so the next
+                // update must present this one.
+                let revision_id = crate::state::next_revision_id(
+                    existing
+                        .as_ref()
+                        .and_then(|current| current.revision_id.as_deref()),
+                );
                 let record = crate::state::ResourcePolicyRecord {
                     policy_name: policy_name.map(str::to_string),
                     policy_document: policy_document.to_string(),

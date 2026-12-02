@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#AssociateKmsKeyRequest")]
+// Declared from this crate's overlay model rather than from the snapshot: the character
+// class `resourceIdentifier` admits includes `#`, which the snapshot's `ResourceIdentifier`
+// does not (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#AssociateKmsKeyRequest",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct AssociateKmsKeyInput {
     pub log_group_name: Option<String>,

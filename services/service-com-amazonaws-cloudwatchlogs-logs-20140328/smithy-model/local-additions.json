@@ -1,0 +1,121 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.cloudwatchlogs#DateTimeConverter": {
+      "type": "structure",
+      "members": {
+        "source": {
+          "target": "com.amazonaws.cloudwatchlogs#Source",
+          "traits": { "smithy.api#required": {} }
+        },
+        "target": {
+          "target": "com.amazonaws.cloudwatchlogs#Target",
+          "traits": { "smithy.api#required": {} }
+        },
+        "targetFormat": { "target": "com.amazonaws.cloudwatchlogs#TargetFormat" },
+        "matchPatterns": {
+          "target": "com.amazonaws.cloudwatchlogs#MatchPatterns",
+          "traits": { "smithy.api#required": {} }
+        },
+        "sourceTimezone": { "target": "com.amazonaws.cloudwatchlogs#SourceTimezone" },
+        "targetTimezone": { "target": "com.amazonaws.cloudwatchlogs#TargetTimezone" },
+        "locale": { "target": "com.amazonaws.cloudwatchlogs#Locale" },
+        "overwriteIfExists": {
+          "target": "com.amazonaws.cloudwatchlogs#OverwriteIfExists",
+          "traits": { "smithy.api#default": false }
+        }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#AssociateKmsKeyRequest": {
+      "type": "structure",
+      "members": {
+        "logGroupName": { "target": "com.amazonaws.cloudwatchlogs#LogGroupName" },
+        "kmsKeyId": {
+          "target": "com.amazonaws.cloudwatchlogs#KmsKeyId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "resourceIdentifier": { "target": "com.amazonaws.cloudwatchlogs#ResourceIdentifier" }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#DisassociateKmsKeyRequest": {
+      "type": "structure",
+      "members": {
+        "logGroupName": { "target": "com.amazonaws.cloudwatchlogs#LogGroupName" },
+        "resourceIdentifier": { "target": "com.amazonaws.cloudwatchlogs#ResourceIdentifier" }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#ResourceIdentifier": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 2048 },
+        "smithy.api#pattern": "^[\\w#+=/:,.@\\-\\*]*$"
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#LogGroupName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 512 },
+        "smithy.api#pattern": "^[\\.\\-_/#A-Za-z0-9]+$"
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#KmsKeyId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 256 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#Source": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#Target": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 128 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#TargetFormat": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 64 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#MatchPatterns": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.cloudwatchlogs#MatchPattern" },
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 5 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#MatchPattern": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#SourceTimezone": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#TargetTimezone": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#Locale": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1 }
+      }
+    },
+    "com.amazonaws.cloudwatchlogs#OverwriteIfExists": {
+      "type": "boolean",
+      "traits": { "smithy.api#default": false }
+    }
+  }
+}

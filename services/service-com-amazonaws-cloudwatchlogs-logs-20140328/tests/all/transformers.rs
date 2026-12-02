@@ -96,6 +96,7 @@ fn processor_catalog() -> Vec<(&'static str, Value)> {
                 "sourceTimezone": "Europe/London",
                 "targetTimezone": "UTC",
                 "locale": "en-GB",
+                "overwriteIfExists": true,
             }),
         ),
         ("deleteKeys", json!({"withKeys": ["debug", "trace"]})),
@@ -431,8 +432,8 @@ async fn put_is_readable_back_through_get_transformer() {
             );
             assert_eq!(
                 found.get("logGroupIdentifier").and_then(Value::as_str),
-                Some(group_arn.as_str()),
-                "case {} by {identifier}: the reported identifier is the ARN of the log group, got {found}",
+                Some(identifier),
+                "case {} by {identifier}: the reported identifier is the one the request named, got {found}",
                 row.case
             );
 

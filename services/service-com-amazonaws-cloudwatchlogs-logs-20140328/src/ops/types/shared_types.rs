@@ -343,9 +343,16 @@ pub struct CSV {
     pub destination: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#DateTimeConverter")]
+// Declared from this crate's overlay model rather than from the snapshot: the wire carries
+// the `overwriteIfExists` switch of a `dateTimeConverter` processor, which the snapshot's
+// `DateTimeConverter` does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#DateTimeConverter",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DateTimeConverter {
+    pub overwrite_if_exists: bool,
     pub source: String,
     pub target: String,
     pub target_format: Option<String>,

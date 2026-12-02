@@ -71,7 +71,8 @@
 //! * `logGroupName` (LogGroupName, len 1..512, pattern ^[\.\-_/#A-Za-z0-9]+$) — The name of
 //!   the log group. In your DisassociateKmsKey operation, you must specify either the
 //!   resourceIdentifier parameter or the logGroup parameter, but you can't specify both.
-//! * `resourceIdentifier` (ResourceIdentifier, len 1..2048, pattern ^[\w+=/:,.@\-\*]*$) —
+//! * `resourceIdentifier` (ResourceIdentifier, len 1..2048, pattern ^[\w#+=/:,.@\-\*]*$,
+//!   the class this crate declares from `smithy-model/local-additions.json`) —
 //!   Specifies the target for this operation. You must specify one of the following: Specify
 //!   the ARN of a log group to stop having CloudWatch Logs use the KMS key to encrypt log
 //!   events that are ingested and stored by that log group. After you run this operation,

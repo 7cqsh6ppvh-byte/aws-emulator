@@ -278,26 +278,32 @@ fn assert_matches_row(case: &str, found: &Value, row: &Row) {
                 .map(ToString::to_string)
                 .collect::<Vec<String>>()
         });
-    let expected_groups = row.log_groups.map(|groups| {
-        groups
+    // Both collection members are materialised on every reported entry, so a row that named
+    // none of either expects the EMPTY list rather than an absent member.
+    let expected_groups = Some(
+        row.log_groups
+            .unwrap_or_default()
             .iter()
             .map(ToString::to_string)
-            .collect::<Vec<String>>()
-    });
+            .collect::<Vec<String>>(),
+    );
     assert_eq!(
         reported_groups, expected_groups,
-        "case {case}: logGroupNames is reported only when the put named any, got {found}"
+        "case {case}: logGroupNames is reported as the list the put named, empty where it \
+         named none, got {found}"
     );
-    let expected_parameters = row.parameters.map(|parameters| {
-        parameters
+    let expected_parameters = Some(
+        row.parameters
+            .unwrap_or_default()
             .iter()
             .map(Param::body)
-            .collect::<Vec<Value>>()
-    });
+            .collect::<Vec<Value>>(),
+    );
     let reported_parameters = found.get("parameters").and_then(Value::as_array).cloned();
     assert_eq!(
         reported_parameters, expected_parameters,
-        "case {case}: parameters is reported only when the put named any, got {found}"
+        "case {case}: parameters is reported as the list the put named, empty where it named \
+         none, got {found}"
     );
 }
 

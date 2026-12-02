@@ -94,7 +94,8 @@
 //! * `logGroupName` (LogGroupName, len 1..512, pattern ^[\.\-_/#A-Za-z0-9]+$) — The name of
 //!   the log group. In your AssociateKmsKey operation, you must specify either the
 //!   resourceIdentifier parameter or the logGroup parameter, but you can't specify both.
-//! * `resourceIdentifier` (ResourceIdentifier, len 1..2048, pattern ^[\w+=/:,.@\-\*]*$) —
+//! * `resourceIdentifier` (ResourceIdentifier, len 1..2048, pattern ^[\w#+=/:,.@\-\*]*$,
+//!   the class this crate declares from `smithy-model/local-additions.json`) —
 //!   Specifies the target for this operation. You must specify one of the following: Specify
 //!   the following ARN to have future GetQueryResults operations in this account encrypt the
 //!   results with the specified KMS key. Replace REGION and ACCOUNT_ID with your Region and

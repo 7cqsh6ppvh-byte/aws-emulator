@@ -198,10 +198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(GetTransformerOutput {
-            // "The ARN of the log group that you specified in your request" — the ARN of
-            // the group, whichever form the request named it by. The form without the
-            // trailing `:*` is the one the modelled `LogGroupIdentifier` pattern admits.
-            log_group_identifier: Some(group.log_group_arn.clone()),
+            // `logGroupIdentifier` is the member the REQUEST names the group by, and the
+            // read reports it as the request wrote it — the name or the ARN — rather than
+            // rewriting one form into the other.
+            log_group_identifier: Some(input.log_group_identifier.clone()),
             creation_time: Some(transformer.creation_time_ms),
             last_modified_time: Some(transformer.last_modified_time_ms),
             transformer_config: Some(transformer.processors.clone()),

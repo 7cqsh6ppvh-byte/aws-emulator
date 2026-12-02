@@ -305,13 +305,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reconfigured — and only a put that creates one stamps it with now. Either way
         // this put is the last modification, and the config replaces the stored one
         // wholesale rather than merging into it.
+        //
+        // What is stored is the pipeline WITH the values the service fills in for the
+        // members this put omitted ([`crate::state::transformer_defaults`]), so a read of
+        // the transformer reports the configuration it actually runs.
         let now_ms = crate::state::now_ms();
         let creation_time_ms = group
             .transformer
             .as_ref()
             .map_or(now_ms, |existing| existing.creation_time_ms);
         group.transformer = Some(crate::state::TransformerRecord {
-            processors: input.transformer_config,
+            processors: crate::state::transformer_defaults::stored(input.transformer_config),
             creation_time_ms,
             last_modified_time_ms: now_ms,
         });

@@ -296,11 +296,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         name: Some(record.name.clone()),
                         query_string: Some(record.query_string.clone()),
                         last_modified: Some(record.last_modified_ms),
-                        // "If this query definition contains a list of log groups that it
-                        // is limited to, that list appears here" — and nothing when the
-                        // put named none. The same for `parameters`.
-                        log_group_names: record.log_group_names.clone(),
-                        parameters: record.parameters.clone(),
+                        // Both collection members of a `QueryDefinition` are materialised
+                        // on every entry: a definition limited to no log groups and one
+                        // that defines no parameters report the EMPTY list rather than
+                        // omitting the member, so a client iterating either one always has
+                        // a list to iterate.
+                        log_group_names: Some(record.log_group_names.clone().unwrap_or_default()),
+                        parameters: Some(record.parameters.clone().unwrap_or_default()),
                     })
                     .collect(),
             ),

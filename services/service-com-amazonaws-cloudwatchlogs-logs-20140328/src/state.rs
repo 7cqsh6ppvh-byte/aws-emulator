@@ -250,6 +250,10 @@ pub mod log_transformer;
 /// The transformation a log group's transformer applies to an ingested log event.
 pub mod transformer;
 
+/// The values the service fills in on a transformer's processors when the put that configured
+/// them omitted one, materialised where the pipeline is stored.
+pub mod transformer_defaults;
+
 /// WHICH transformer is in force for a log group — the one created on the group itself, or the
 /// account-level transformer policy that selects it.
 pub mod active_transformer;
@@ -380,9 +384,6 @@ pub struct ComAmazonawsCloudwatchlogsLogs20140328State {
     /// names ([`LogGroupRecord::resource_policy`]), so deleting that group revokes its
     /// policy with it.
     pub account_resource_policies: BTreeMap<String, ResourcePolicyRecord>,
-    /// Monotonic counter behind the resource-policy revision ids, so every update of a
-    /// resource-scoped policy mints a revision no earlier update used.
-    pub next_policy_revision: u64,
     /// Every saved CloudWatch Logs Insights query definition, keyed by its
     /// `queryDefinitionId` — the only thing that identifies one. A `BTreeMap` so
     /// `DescribeQueryDefinitions` enumerates them in a stable order and its pagination
@@ -557,32 +558,6 @@ impl ComAmazonawsCloudwatchlogsLogs20140328State {
         let seq = self.next_ingestion_seq;
         self.next_ingestion_seq = self.next_ingestion_seq.saturating_add(1);
         seq
-    }
-
-    /// Take the next resource-policy revision number, advancing the counter.
-    pub fn take_policy_revision(&mut self) -> u64 {
-        let seq = self.next_policy_revision;
-        self.next_policy_revision = self.next_policy_revision.saturating_add(1);
-        seq
-    }
-
-    /// Whether `candidate` is a revision id this service has ever ISSUED for a
-    /// resource-scoped policy.
-    ///
-    /// A revision id is minted from the store's monotonic counter
-    /// ([`mint_revision_id`]), so the ids that exist are exactly the renderings of the
-    /// counter values already taken: a value in another form, or one past the counter, is
-    /// not a revision this service handed to anybody. That is what separates the two
-    /// conditions a resource-policy write models — a value the service never issued is a
-    /// bad PARAMETER, while a value it did issue and has since superseded is an
-    /// optimistic-lock CONFLICT the caller is to re-read and retry.
-    pub fn issued_revision_id(&self, candidate: &str) -> bool {
-        candidate.len() == REVISION_ID_LEN
-            && candidate
-                .chars()
-                .all(|digit| digit.is_ascii_digit() || matches!(digit, 'a'..='f'))
-            && u128::from_str_radix(candidate, 16)
-                .is_ok_and(|seq| seq < u128::from(self.next_policy_revision))
     }
 
     /// Take the next anomaly-detector sequence number, advancing the counter.
@@ -1158,6 +1133,10 @@ pub struct ResourcePolicyRecord {
     /// The revision this policy is at, for a resource-scoped policy; `None` for an
     /// account-scoped one (`ResourcePolicy$revisionId` is "only populated for
     /// resource-scoped policies").
+    ///
+    /// It counts the accepted writes of THIS policy: the write that creates one puts it at
+    /// the first revision and each later one moves it on by one
+    /// ([`next_revision_id`]).
     pub revision_id: Option<String>,
 }
 
@@ -2999,9 +2978,9 @@ pub struct QueryDefinitionRecord {
     /// language" — can place every stored definition.
     pub query_language: String,
     /// The log groups the definition "is limited to", when the put named any; `None`
-    /// when it named none, which `QueryDefinition$logGroupNames` reports by omitting the
-    /// member ("If this query definition contains a list of log groups that it is
-    /// limited to, that list appears here").
+    /// when it named none. Either way `QueryDefinition$logGroupNames` is materialised on
+    /// the entry the read projects — the empty list for a definition limited to no log
+    /// groups — so the record keeps only what the put stated.
     pub log_group_names: Option<Vec<String>>,
     /// The placeholder variables the definition's query string references, when the put
     /// named any; `None` otherwise, on the same rule as `logGroupNames`.
@@ -4067,19 +4046,60 @@ pub fn export_time_range_message(from: i64, to: i64) -> String {
 /// group, nor the bucket the export was going to — and the task keeps the status it reached.
 pub const EXPORT_TASK_FINISHED_MESSAGE: &str = "The specified export task has already finished";
 
-/// The revision id a resource-scoped policy carries, minted from the monotonic policy
-/// revision counter so it is unique and derived from stored state. AWS documents no
-/// format for it — only that a put must present the revision the policy is currently
-/// at — so this renders the counter as a fixed-width hex string.
+/// The revision id a resource-scoped policy carries at revision `seq`: the policy's own
+/// revision counter, rendered in decimal the way CloudWatch Logs renders one, so the
+/// revision a policy is at is a number a caller can order against the revisions it held
+/// before.
 pub fn mint_revision_id(seq: u64) -> String {
-    format!("{seq:032x}")
+    format!("{seq}")
 }
 
-/// How many characters a minted revision id has, which is the width
-/// [`mint_revision_id`] renders the counter at. A presented `expectedRevisionId` of any
-/// other length is in no form this service ever issued
+/// The counter value a presented revision id names, for a value in the one form
+/// [`mint_revision_id`] renders: decimal digits with no sign, no leading zero and no
+/// separator, naming a revision of at least `1`, because the first accepted write of a
+/// policy moves it to revision `1`. `None` for anything else, which is a value this
+/// service never issued
 /// ([`ComAmazonawsCloudwatchlogsLogs20140328State::issued_revision_id`]).
-pub const REVISION_ID_LEN: usize = 32;
+pub fn parse_revision_id(candidate: &str) -> Option<u64> {
+    if candidate.starts_with('0') || !candidate.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    candidate
+        .parse::<u64>()
+        .ok()
+        .filter(|revision| *revision >= 1)
+}
+
+/// The revision id a resource-scoped policy moves to when a write is accepted: one past
+/// the revision it is at, and the FIRST revision — `1` — for a policy being created, so a
+/// policy's revisions count the accepted writes of that one policy rather than of the
+/// account.
+pub fn next_revision_id(current: Option<&str>) -> String {
+    mint_revision_id(
+        current
+            .and_then(parse_revision_id)
+            .unwrap_or(0)
+            .saturating_add(1),
+    )
+}
+
+/// Whether `candidate` is a revision this service ever ISSUED for the policy now at
+/// `current`.
+///
+/// A policy's revision counts ITS OWN accepted writes ([`next_revision_id`]), so the
+/// revisions of one policy that exist are the counter values from the first up to the one
+/// it is at: a value in any other form, or one past that, is a revision no write of this
+/// policy ever handed to anybody. That is what separates the two conditions a
+/// resource-policy write models — a value the service never issued is a bad PARAMETER,
+/// while a value it did issue and has since superseded is an optimistic-lock CONFLICT the
+/// caller is to re-read and retry. It is asked of the policy being written rather than of
+/// the store, because the counter it is a value of is that policy's.
+pub fn revision_was_issued(candidate: &str, current: Option<&str>) -> bool {
+    match (parse_revision_id(candidate), current.and_then(parse_revision_id)) {
+        (Some(presented), Some(reached)) => presented <= reached,
+        _ => false,
+    }
+}
 
 /// The refusal CloudWatch Logs answers a resource-policy write or delete with when the
 /// `expectedRevisionId` it presents is not a revision id the service ever issued — a value
@@ -4098,8 +4118,7 @@ pub fn mint_sequence_token(seq: u64) -> String {
 /// A canonical hyphenated UUID minted from one of the store's monotonic counters, which
 /// is how every resource of this service whose id AWS renders as a UUID gets one: unique
 /// and DERIVED FROM STORED STATE rather than from a random source this crate would need a
-/// new dependency for — the way [`mint_revision_id`] and [`mint_sequence_token`] mint from
-/// stored counters. The version (`4`) and variant (`8`) nibbles sit where a UUID carries
+/// new dependency for — the way [`mint_sequence_token`] mints from a stored counter. The version (`4`) and variant (`8`) nibbles sit where a UUID carries
 /// them, and the counter fills the node field, offset by one so the first id minted is not
 /// the nil UUID.
 pub fn mint_uuid_from_seq(seq: u64) -> String {

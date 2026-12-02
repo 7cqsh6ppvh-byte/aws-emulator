@@ -111,12 +111,16 @@ const DEFAULT_FIELD_DELIMITER: &str = "&";
 const DEFAULT_KEY_VALUE_DELIMITER: &str = "=";
 
 /// The column separator `csv` reads when the configuration names none: "If you omit this,
-/// the processor looks for the comma `,` character as the delimiter."
-const DEFAULT_CSV_DELIMITER: u8 = b',';
+/// the processor looks for the comma `,` character as the delimiter." A pipeline stored on a
+/// log group carries it materialised ([`super::transformer_defaults::CSV_DELIMITER`]); an
+/// account-level transformer policy states its processors as a document, so this is the value
+/// one of those reads with.
+const DEFAULT_CSV_DELIMITER: u8 = super::transformer_defaults::CSV_DELIMITER.as_bytes()[0];
 
 /// The text qualifier `csv` reads when the configuration names none: "If you omit this, the
-/// double quotation mark `"` character is used."
-const DEFAULT_CSV_QUOTE: u8 = b'"';
+/// double quotation mark `"` character is used"
+/// ([`super::transformer_defaults::CSV_QUOTE_CHARACTER`]).
+const DEFAULT_CSV_QUOTE: u8 = super::transformer_defaults::CSV_QUOTE_CHARACTER.as_bytes()[0];
 
 /// The name `csv` gives a column the configuration does not name: "If you omit this, default
 /// column names (`[column_1, column_2 ...]`) are used", so the name is this prefix and the
@@ -643,7 +647,11 @@ fn apply(
     if let (Some(converter), Some(conversion)) = (date_time_converter, conversion) {
         if let Some(text) = event.source_text(Some(&converter.source)) {
             if let Some(written) = conversion.applied(&text) {
-                event.write(&converter.target, Value::String(written), true);
+                event.write(
+                    &converter.target,
+                    Value::String(written),
+                    converter.overwrite_if_exists,
+                );
             }
         }
     }

@@ -20,7 +20,8 @@ use crate::harness::{Logs, REGION};
 
 /// Log group names spanning the forms `LogGroupName`'s pattern
 /// (`^[\.\-_/#A-Za-z0-9]+$`) admits: a path, a dotted name, a single character, and one
-/// carrying the punctuation `ResourceIdentifier`'s pattern (`^[\w+=/:,.@\-\*]*$`) also
+/// carrying the punctuation `ResourceIdentifier`'s pattern (`^[\w#+=/:,.@\-\*]*$`, declared
+/// from `smithy-model/local-additions.json`) also
 /// admits, so the same name can be named by an ARN.
 const NAME_FORMS: [&str; 4] = [
     "/aws/lambda/bearer-fn",

@@ -198,8 +198,8 @@ pub fn delivery_arn(region: &str, id: &str) -> String {
 /// delivery holding an id has been deleted.
 ///
 /// AWS documents no format for `Delivery$id` beyond its own constraints (len 1..64, pattern
-/// `^[0-9A-Za-z]+$`), so the counter is rendered as a fixed-width hex string, the way
-/// [`mint_revision_id`] renders the revision counter.
+/// `^[0-9A-Za-z]+$`), so the counter is rendered as a fixed-width hex string, which keeps
+/// every id one width and inside that pattern.
 pub fn mint_delivery_id(seq: u64) -> String {
     format!("{seq:016x}")
 }

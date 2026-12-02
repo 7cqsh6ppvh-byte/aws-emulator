@@ -16,11 +16,11 @@
 //! classification a handler does not actually make cannot pass.
 //!
 //! The table spans what the rule generalises over rather than one value: a revision id with a
-//! suffix, one with a prefix, one that is too short and one too long, one in upper case, one
-//! that is not hexadecimal at all, one of the right form that is past every revision the
-//! store has minted, and the revisions the store really did mint — the one it is at (accepted)
-//! and the ones it has left behind (a conflict). The recorded `<current-revision>-stale` an
-//! issue happens to mention is one row of the first class.
+//! suffix, one with a prefix, one with a leading zero, one past every revision the store has
+//! minted, one that is no number at all, the revision before the first one, and the revisions
+//! the store really did mint — the one it is at (accepted) and the ones it has left behind (a
+//! conflict). The recorded `<current-revision>-stale` an issue happens to mention is one row
+//! of the first class.
 
 use serde_json::{json, Value};
 
@@ -123,30 +123,32 @@ async fn a_revision_the_service_never_issued_is_a_parameter_and_not_a_conflict()
             INVALID_PARAMETER,
         ),
         (
-            "one character short of a revision id",
-            current.chars().skip(1).collect(),
+            // A revision is counted from one and rendered with no padding, so a value
+            // carrying a leading zero is in no form this service issues.
+            "a revision id with a leading zero",
+            format!("0{current}"),
             INVALID_PARAMETER,
         ),
         (
-            "one character longer than a revision id",
+            "a revision id ten times past the revisions the store has minted",
             format!("{current}0"),
             INVALID_PARAMETER,
         ),
         (
-            // The minted form is lower case, so a value spelled with an upper-case hex digit
-            // is in no form this service issues.
-            "a revision id with an upper-case hex digit",
-            "0000000000000000000000000000000A".to_string(),
+            // The first accepted write of a policy moves it to revision 1, so there is no
+            // revision before it for a caller to hold.
+            "the revision before the first one",
+            "0".to_string(),
             INVALID_PARAMETER,
         ),
         (
-            "a value that is not hexadecimal",
-            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz".to_string(),
+            "a value that is no number at all",
+            "not-a-revision".to_string(),
             INVALID_PARAMETER,
         ),
         (
             "a revision id past every revision the store has minted",
-            "ffffffffffffffffffffffffffffffff".to_string(),
+            "4294967296".to_string(),
             INVALID_PARAMETER,
         ),
         (
