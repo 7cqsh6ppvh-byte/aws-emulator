@@ -342,8 +342,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // provisioned in your VPC": the clock owes it ACTIVE, and nothing a
         // caller does brings that forward or holds it back — the transient is
         // this answer's own `State`, and the outcome is owed from this call
-        // ([`crate::state::settles_at`]), so the poll the documentation
-        // prescribes reports ACTIVE on its first look.
+        // ([`crate::state::settles_at`]), inside the window the poll the
+        // documentation prescribes looks over, so that loop converges.
         let provisioned = crate::state::PendingTransition {
             due: crate::state::settles_at(now),
             change: crate::state::PendingChange::State(crate::state::STATE_ACTIVE.to_string()),

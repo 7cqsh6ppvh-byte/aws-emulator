@@ -164,22 +164,22 @@ pub const MAX_IDEMPOTENCY_TOKENS: usize = 1_000;
 /// to poll the connector state until it reaches `ACTIVE`"; an update's status "transitions
 /// through `InProgress` to `Successful`".
 ///
-/// The window therefore has a LENGTH ([`ASYNCHRONOUS_WORK_TAKES`]). The model states
-/// behaviours over it that only a record a LATER CALL still finds transient can serve:
-/// `GetNetworkConnector` is the read a client is told to poll "until it reaches `ACTIVE`",
-/// so `PENDING` is a state that read reports and not only a value in the create's own `202`;
-/// and `UpdateNetworkConnector`'s "the connector must be in `ACTIVE` state to accept
-/// updates" and `DeleteNetworkConnector`'s "you can delete connectors in `ACTIVE` or
-/// `FAILED` states" are refusals a caller meets by acting on a connector it has just
-/// created. A window of no length at all leaves every one of those unreachable, however
-/// faithfully each is written.
+/// The window therefore has a LENGTH ([`ASYNCHRONOUS_WORK_TAKES`]), because the model states
+/// behaviours over it that no instantaneous outcome could serve: `PENDING` is a state a record
+/// carries and not only a value in the create's own `202`, and
+/// `UpdateNetworkConnector`'s "the connector must be in `ACTIVE` state to accept updates" and
+/// `DeleteNetworkConnector`'s "you can delete connectors in `ACTIVE` or `FAILED` states" are
+/// refusals stated over a connector whose provisioning is still owed, which is what a call
+/// arriving inside the window is answered from. What the window may NOT do is outlast the loop
+/// the documentation prescribes — `GetNetworkConnector` is the read a client is told to poll
+/// "until it reaches `ACTIVE`", so that poll has to converge.
 ///
-/// Its length is the emulator's own, and it is short: one span, far inside the interval the
-/// documented poll loop looks at, so a client that "polls the connector state until it
-/// reaches `ACTIVE`" converges in its first look or two rather than paying a long wait for
-/// every lifecycle step it takes. The one window with a length of its own is a deletion in
-/// flight ([`DELETION_COMPLETES_AFTER`]), which the repeat-delete arm of that operation is
-/// stated over.
+/// Its length is the emulator's own, and it is NARROWER THAN A CLIENT'S NEXT REQUEST
+/// ([`ASYNCHRONOUS_WORK_TAKES`]), so a client that "polls the connector state until it reaches
+/// `ACTIVE`" converges on the look it takes after the call that started the work, whatever
+/// interval it polls at, instead of paying a wait of its own for every lifecycle step. The one
+/// window with a length of its own is a deletion in flight ([`DELETION_COMPLETES_AFTER`]),
+/// which the repeat-delete arm of that operation is stated over.
 ///
 /// Nothing sleeps, and no read advances anything: the instant is stored on the record and
 /// materialised by whichever later call reports it ([`NetworkConnector::settle`]), so the
@@ -192,12 +192,23 @@ pub fn settles_at(started: SystemTime) -> SystemTime {
 /// How long the asynchronous work a call starts takes before its outcome is owed.
 ///
 /// THIS SPAN IS THE EMULATOR'S: AWS provisions ENIs in a VPC in however long that takes, and
-/// no document states a duration for it. It is one span of this service's clock — long enough
-/// that the call a client makes straight after the one that started the work still finds the
-/// record transient, which is what the state the model exposes and the refusals it states over
-/// that window need, and short enough that the documented poll loop converges inside a single
-/// look of a client's own interval.
-pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_secs(3);
+/// no document states a duration for it. What the model DOES state is the CLIENT'S side of the
+/// window — "use `GetNetworkConnector` to poll the connector state until it reaches `ACTIVE`",
+/// and an update's status "transitions through `InProgress` to `Successful`" — and that is a
+/// loop the span may not outlast: the look a client takes after the call that started the work
+/// has to report the state that work reached, whatever interval the client polls at and however
+/// small the budget it gives the loop. A wider window leaves the convergence the documentation
+/// promises unreachable, and with it everything stated over the state it converges on (attaching
+/// the connector to a compute resource, updating it, deleting it).
+///
+/// So the window is one REQUEST wide rather than one poll interval: a few milliseconds, below
+/// the time a client takes to come back with its next call. It is still a window and never
+/// zero — the record carries the transient and answers it to whatever reaches it inside, which
+/// is what the state the model exposes and the refusals it states over that window rest on —
+/// but a client that polls finds the work already done on its next look. The deletion window
+/// ([`DELETION_COMPLETES_AFTER`]) is the one this clock keeps a longer length for, for the
+/// reason given there.
+pub const ASYNCHRONOUS_WORK_TAKES: Duration = Duration::from_millis(15);
 
 /// How long a connector a delete has been accepted for stays in the store before the clock
 /// forgets the record — the `DELETING` -> the-record-is-gone transition.

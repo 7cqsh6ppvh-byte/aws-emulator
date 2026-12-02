@@ -677,8 +677,8 @@ pub fn scheduled_deletion(executes_at: SystemTime) -> PendingTransition {
 /// yet available for use", with `UPDATING` for an alias "being updated to point to a new
 /// runtime version": each is the state the call that starts the work reports in its own
 /// answer, and the work it stands for is done by that call, so the clock owes the outcome
-/// from then on and the first report of the record after it carries `ACTIVE` — the same
-/// rule the connectors in [`super`] provision under.
+/// from then on, inside the window a client's poll looks over — the same rule the connectors
+/// in [`super`] provision under.
 pub fn becomes_active(started: SystemTime) -> PendingTransition {
     PendingTransition {
         due: settles_at(started),
