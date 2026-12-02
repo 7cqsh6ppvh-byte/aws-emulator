@@ -8,6 +8,20 @@
 //! resource: a workspace's members are whatever the create, or a later update, stored,
 //! and every operation computes its answer from that record.
 
+/// The page-size rule `ListWorkspaces` shares with every other listing of this service,
+/// driven through all five of them — `crate::state::page_size` is its one home.
+///
+/// It is a CHILD module of this suite rather than a suite of its own because this crate
+/// still declares each suite by hand in `tests/all.rs`, which a fix may not edit; a module
+/// declared from a declared suite needs no entry there, and keeps the same place once the
+/// crate adopts the `automod` layout.
+///
+/// The `#[path]` is what points it into `workspace_lifecycle/`: this suite is itself
+/// declared with a `#[path]` from `tests/all.rs`, so a bare `mod` would be looked up
+/// beside it.
+#[path = "workspace_lifecycle/shared_page_size_rule.rs"]
+mod shared_page_size_rule;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

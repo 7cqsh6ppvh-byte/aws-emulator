@@ -188,22 +188,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // `maxResults` is modelled `@range(min: 1, max: 100)` and the boundary
-        // validator refused anything outside it before this handler ran, so the only
-        // case left is an absent value: serve the largest page the model allows. The
-        // `clamp` states that invariant rather than correcting a caller — a value
-        // reaching here outside the range is a validator bug, which the debug assertion
-        // surfaces instead of silently repairing.
-        let requested = input
-            .max_results
-            .unwrap_or(crate::state::SERVICE_ACCOUNT_TOKEN_PAGE_LIMIT);
-        debug_assert!(
-            (1..=crate::state::SERVICE_ACCOUNT_TOKEN_PAGE_LIMIT).contains(&requested),
-            "maxResults {requested} should have been refused at the boundary"
+        // The page size this call serves, by the rule every listing of this service
+        // shares (`crate::state::page_size`), bounded by this operation's own ceiling.
+        let page_size = crate::state::page_size(
+            input.max_results,
+            crate::state::SERVICE_ACCOUNT_TOKEN_PAGE_LIMIT,
         );
-        let page_size =
-            usize::try_from(requested.clamp(1, crate::state::SERVICE_ACCOUNT_TOKEN_PAGE_LIMIT))
-                .expect("a page size clamped into 1..=100 fits in usize");
 
         // The token is the id of the record the next page starts at, so the only
         // `nextToken`s this operation accepts are ids of the form it issues. Anything

@@ -253,6 +253,31 @@ pub const VERSION_PAGE_LIMIT: i32 = 100;
 /// `@range(min: 1, max: 100)`.
 pub const SERVICE_ACCOUNT_PAGE_LIMIT: i32 = 100;
 
+/// How many records ONE page of a listing serves: the request's `maxResults` resolved
+/// against the published ceiling of the operation asking.
+///
+/// Every list operation of this service resolves its page size the same way, so the rule
+/// lives here ONCE instead of once per handler:
+///
+/// * `max_results` absent means the largest page the operation's model allows, so the
+///   caller gets `limit` records — each listing passes its own ceiling (for example
+///   [`WORKSPACE_PAGE_LIMIT`]), because that bound is a fact about that operation's
+///   modelled member;
+/// * every one of those members is `@range(min: 1, max: <limit>)`, so the boundary
+///   validator refused anything outside `1..=limit` before a handler ran. A value
+///   reaching here outside it is a validator bug, which the debug assertion surfaces
+///   rather than silently repairing; the clamp states the invariant for a release build,
+///   where the page a caller gets is bounded by this service either way.
+pub fn page_size(max_results: Option<i32>, limit: i32) -> usize {
+    let requested = max_results.unwrap_or(limit);
+    debug_assert!(
+        (1..=limit).contains(&requested),
+        "maxResults {requested} should have been refused at the boundary"
+    );
+    usize::try_from(requested.clamp(1, limit))
+        .expect("a page size clamped into 1..=limit fits in usize")
+}
+
 /// The most tags one resource holds.
 ///
 /// `TagMap` is modelled `@length(max: 50)`, so a single request can carry 50 tag

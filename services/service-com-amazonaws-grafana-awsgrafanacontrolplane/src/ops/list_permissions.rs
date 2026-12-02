@@ -198,21 +198,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `maxResults` is modelled `@range(min: 1, max: 100)` and the boundary validator
-        // refused anything outside it before this handler ran, so the only case left is
-        // an absent value: serve the largest page the model allows. The `clamp` states
-        // that invariant rather than correcting a caller — a value reaching here outside
-        // the range is a validator bug, which the debug assertion surfaces instead of
-        // silently repairing.
-        let requested = input
-            .max_results
-            .unwrap_or(crate::state::PERMISSION_PAGE_LIMIT);
-        debug_assert!(
-            (1..=crate::state::PERMISSION_PAGE_LIMIT).contains(&requested),
-            "maxResults {requested} should have been refused at the boundary"
-        );
-        let page_size = usize::try_from(requested.clamp(1, crate::state::PERMISSION_PAGE_LIMIT))
-            .expect("a page size clamped into 1..=100 fits in usize");
+        // The page size this call serves, by the rule every listing of this service
+        // shares (`crate::state::page_size`), bounded by this operation's own ceiling.
+        let page_size =
+            crate::state::page_size(input.max_results, crate::state::PERMISSION_PAGE_LIMIT);
 
         // The token names the identity the next page starts at — "you received this token
         // from a previous ListPermissions operation" — so the only tokens this operation
