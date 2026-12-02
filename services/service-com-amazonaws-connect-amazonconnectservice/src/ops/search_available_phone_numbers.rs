@@ -193,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolve — is the modelled `InvalidParameterException` (HTTP 400).
         let cursor = match input.next_token.as_deref() {
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
-                invalid_parameter("NextToken is not a token this service issued")
+                invalid_parameter(crate::state::NEXT_TOKEN_NOT_ISSUED_MESSAGE)
             })?),
             None => None,
         };

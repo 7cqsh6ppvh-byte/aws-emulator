@@ -337,6 +337,27 @@ pub fn page_size_below_minimum(member: &str, minimum: i32) -> InvalidRequestExce
     }
 }
 
+/// The sentence this service states for a page token it cannot resume a scan from, which every
+/// paginated operation of this service answers for that one cause.
+pub const NEXT_TOKEN_NOT_ISSUED_MESSAGE: &str = "NextToken is not a token this service issued";
+
+/// Connect's refusal for a `NextToken` that names no position in a scan: the modelled
+/// `InvalidRequestException` (HTTP 400) carrying [`NEXT_TOKEN_NOT_ISSUED_MESSAGE`].
+///
+/// Entirely fixed text — the token is never quoted back. It lives beside this service's other
+/// refusal wordings so the one cause has the one sentence across every paginated operation
+/// rather than a copy per operation, and it answers every way a token can fail to name a
+/// position: it is not a token this service ever handed out, the window it was issued for has
+/// passed, or it was issued for a request carrying different parameters — in each case the
+/// caller has to ask for the page again rather than correct the token.
+#[must_use]
+pub fn next_token_not_issued() -> InvalidRequestException {
+    InvalidRequestException {
+        message: Some(NEXT_TOKEN_NOT_ISSUED_MESSAGE.to_string()),
+        reason: None,
+    }
+}
+
 /// The `Message` a Connect `ResourceNotFoundException` carries on the operations whose
 /// refusals carry it in the lowercase wire member (`crate::service::wire`): the error shape's
 /// OWN documented sentence

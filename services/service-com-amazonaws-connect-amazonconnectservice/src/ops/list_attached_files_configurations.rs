@@ -175,7 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListAttachedFilesConfigurationsErrorModeled::InvalidParameterException(
                     InvalidParameterException {
-                        message: Some("NextToken is not a token this service issued".to_string()),
+                        // The same sentence every paginated operation of this service states
+                        // for a token it cannot resume from
+                        // (`crate::state::NEXT_TOKEN_NOT_ISSUED_MESSAGE`), under the modelled
+                        // class this operation answers it with.
+                        message: Some(
+                            crate::state::NEXT_TOKEN_NOT_ISSUED_MESSAGE.to_string(),
+                        ),
                     },
                 )
             })?),

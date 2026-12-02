@@ -117,13 +117,14 @@ pub use refusals::{
     instance_not_found, invalid_enum_value, invalid_parameter, invalid_request,
     invalid_request_body, length_at_least_rule, mandatory_parameter_values,
     max_results_above_maximum,
-    max_results_below_minimum, missing_mandatory_parameter, not_null_rule,
+    max_results_below_minimum, missing_mandatory_parameter, next_token_not_issued, not_null_rule,
     page_size_below_minimum, resource_not_found, resource_not_found_of_type,
     specified_resource_not_found, value_above_maximum_length, value_below_minimum_length,
     INSTANCE_ID_MAX_LENGTH, INSTANCE_ID_NOT_VALID_MESSAGE, INSTANCE_NOT_FOUND_MESSAGE,
     INVALID_REQUEST_BODY_MESSAGE, INVALID_REQUEST_MESSAGE, MAX_RESULT_100_MAXIMUM,
-    MAX_RESULT_100_MINIMUM, QUEUE_NAME_MAX_LENGTH, QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER,
-    RESOURCE_NOT_FOUND_MESSAGE, SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
+    MAX_RESULT_100_MINIMUM, NEXT_TOKEN_NOT_ISSUED_MESSAGE, QUEUE_NAME_MAX_LENGTH,
+    QUEUE_NAME_MIN_LENGTH, QUEUE_NAME_PARAMETER, RESOURCE_NOT_FOUND_MESSAGE,
+    SPECIFIED_RESOURCE_NOT_FOUND_MESSAGE,
 };
 
 /// The rules a metric request's own members are held to — how many dimensions it may aggregate
@@ -136,6 +137,20 @@ pub use metric_requests::{
     groupings_v2_refusal, invalid_filter_list, too_many_groupings, too_many_groupings_v2,
     MetricRequestRefusal, FILTERS_V2_MAXIMUM, FILTERS_V2_MINIMUM, GROUPINGS_MAXIMUM,
     GROUPINGS_V2_MAXIMUM, INVALID_FILTER_LIST_MESSAGE, TOO_MANY_GROUPINGS_V2_MESSAGE,
+};
+
+/// What the historical metric endpoint reports — the window a request may ask about, the
+/// dimensions a result is reported under, the contacts each metric is counted off and the page
+/// token the report is walked with: one concern of its own, so its own file, re-exported so a
+/// handler reaches it through `crate::state` like everything else here.
+mod historical_metrics;
+pub use historical_metrics::{
+    historical_metrics_refusal, issue_metric_page_token, metric_page_cursor, metric_request_digest,
+    metric_window, MetricReportPage, MetricReportRequest, MetricWindow, CHAT_CHANNEL,
+    CONTACT_SUBTYPE_SEGMENT_ATTRIBUTE, END_TIME_PARAMETER, GET_METRIC_DATA_DEFAULT_PAGE_SIZE,
+    HISTORICAL_METRICS_PARAMETER, HISTORICAL_METRICS_PER_REQUEST_MAXIMUM, METRIC_PAGE_TOKEN_TTL,
+    METRIC_WINDOW_INTERVAL, METRIC_WINDOW_MAXIMUM, NEXT_TOKEN_PARAMETER, START_TIME_PARAMETER,
+    SUPPORTED_METRIC_CHANNELS,
 };
 
 /// The test-case executions an instance holds, the filters a listing of them applies and the

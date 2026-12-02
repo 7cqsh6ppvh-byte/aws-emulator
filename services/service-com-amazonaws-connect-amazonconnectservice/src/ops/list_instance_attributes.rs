@@ -208,10 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cursor = match input.next_token.as_deref() {
             Some(token) => Some(crate::state::decode_page_token(token).ok_or_else(|| {
                 ListInstanceAttributesErrorModeled::InvalidRequestException(
-                    InvalidRequestException {
-                        message: Some("NextToken is not a token this service issued".to_string()),
-                        reason: None,
-                    },
+                    crate::state::next_token_not_issued(),
                 )
             })?),
             None => None,
