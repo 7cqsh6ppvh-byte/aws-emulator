@@ -36,3 +36,21 @@ AssertionError: the full ARN of the same secret gave ('NotImplemented', 'operati
 Boot the directory-service emulator
 Call CreateHybridAD and observe HTTP 501 with no state persisted
 Replay any of the blocked units above and observe it fail on that refusal
+
+## Resolution
+`CreateHybridAD` is implemented and its scaffold marker is gone: it reads the named secret's
+AWSCURRENT value through the service that owns secrets, requires the two entries
+`CreateHybridADRequest$SecretArn` documents, resolves the named assessment (which has to exist
+and to have succeeded) and persists a Managed Microsoft AD directory of the `Hybrid` edition
+whose domain, placement and self-managed side are read off that assessment, together with the
+SYSTEM assessment a hybrid create makes. `DescribeDirectories` reports it, including
+`HybridSettings`, and `core/router/tests/all/ds_create_hybrid_ad_from_its_assessment_and_secret.rs`
+drives all of it end to end with Secrets Manager mounted beside Directory Service.
+
+Of the five checks above, `create-hybrid-ad-partial-secret-arn-rejected` passes and
+`create-hybrid-ad-secret-pending-deletion-rejected-until-restored` reaches its post-restore
+expectation. The other three — and the pending-deletion check's own secret-refusal step —
+still diverge on ONE thing only: the exact sentence AWS words the secret `ClientException`
+with, which those checks hold as a literal the replay does not report. That residual wording
+defect is filed on its own, with those keys and with every wording already tried, as
+`issues/things-that-do-not-work/20261128T090000Z-directory-service-createhybridad-secret-refusal-sentence-is-emulator-authored.md`.

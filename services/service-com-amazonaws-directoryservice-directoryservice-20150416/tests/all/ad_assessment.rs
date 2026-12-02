@@ -17,13 +17,31 @@
 //! over both input forms; pagination over a table of page sizes spanning 1, several,
 //! exactly the record count and past it; the delete over an in-flight and a settled
 //! record; and the account quota at its published bound and one past it.
+//!
+//! The suite closes on the operation an assessment EXISTS for: `CreateHybridAD`, which
+//! "creates a hybrid directory that connects your self-managed Active Directory (AD)
+//! infrastructure and Amazon Web Services" from one. Its rules are the assessment's own —
+//! the id has to name a stored assessment, which has to have SUCCEEDED, and the directory
+//! the create persists is read OFF that record — so they belong beside the operations that
+//! make and report it. The one rule those rows do not cover is the create's SECRET, which is
+//! Secrets Manager's resource: with no owner of secrets mounted beside this service the hop
+//! establishes nothing and so refuses nothing (the shape every cross-service hop of this
+//! crate takes when it cannot be made), and that rule is driven end to end with that owner
+//! mounted in `core/router/tests/all/ds_create_hybrid_ad_from_its_assessment_and_secret.rs`.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::SystemTime;
+
 use serde_json::{json, Value};
+use service_com_amazonaws_directoryservice_directoryservice_20150416::state;
+use service_com_amazonaws_directoryservice_directoryservice_20150416::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::directory_lifecycle::PAST_ONE_SPAN;
-use crate::harness::{call, ok, refused, service, string};
+use crate::harness::{
+    call, delete_directory_and_wait, ok, poll_until_in_service, refused, service, string,
+};
 
 /// A password satisfying the modelled `Password` pattern, so the `CreateDirectory`
 /// calls a `DirectoryId`-form assessment needs are well formed. Never asserted on.
@@ -911,5 +929,510 @@ async fn a_malformed_start_is_refused_by_the_boundary() {
         listed.is_empty(),
         "case {:?}: expected a refused start to persist nothing, got {listed:?}",
         "after the malformed starts"
+    );
+}
+
+/// A well-formed `AssessmentId` the store holds no assessment for: the form the modelled
+/// `^da-[0-9a-f]{18}$` pattern admits, so what refuses a row naming it is the lookup and
+/// never the pattern.
+const ABSENT_ASSESSMENT_IDS: [&str; 3] = [
+    "da-0123456789abcdef01",
+    "da-ffffffffffffffffff",
+    "da-000000000000000000",
+];
+
+/// A `SecretArn` of the form the modelled pattern admits. Nothing asserted below rests on
+/// it: no owner of secrets is mounted beside this service here, so the hop that resolves it
+/// establishes nothing and refuses nothing (see this suite's header).
+const SECRET_ARN: &str =
+    "arn:aws:secretsmanager:us-east-1:000000000000:secret:hybrid-ad-service-account-AbCdEf";
+
+/// This service and the engine it holds its records in, which is [`service`] plus a handle on
+/// that engine.
+///
+/// Needed for the rows below that create a hybrid directory: `CreateHybridAD` requires an
+/// assessment in the `SUCCESS` status, and NO operation of this service produces one — an
+/// assessment "checks compatibility and connectivity of the self-managed AD environment", a
+/// run this emulator cannot perform, so every assessment it starts settles `FAILED` (the
+/// transition rows above pin that). So the record is seeded through the service's own store
+/// and its own id minting, and every assertion about the create is then read back over the
+/// wire.
+fn service_with_its_store() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let mut router = MultiServiceRouter::new();
+    // These rows exercise handler behaviour, not request signing.
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    (router, engine)
+}
+
+/// Seed a SUCCESSFUL assessment of one self-managed environment and answer its id.
+///
+/// `dns_name` is the domain the assessment validated — `None` for a record that validated
+/// none, which is the row that pins what a create does with it.
+fn successful_assessment(
+    engine: &engine::InMemoryEngine,
+    dns_name: Option<&str>,
+    dns_ips: &[&str],
+    instance_ids: &[&str],
+    vpc_id: &str,
+    subnet_ids: &[&str],
+) -> String {
+    let store = state::service_state(engine).expect("this service's store");
+    let mut store = store.lock();
+    let assessment_id = store.mint_assessment_id();
+    let seq = store.next_seq();
+    let now = SystemTime::now();
+    store.assessments.insert(
+        assessment_id.clone(),
+        state::AssessmentRecord {
+            assessment_id: assessment_id.clone(),
+            directory_id: None,
+            dns_name: dns_name.map(str::to_string),
+            customer_dns_ips: dns_ips.iter().map(|ip| (*ip).to_string()).collect(),
+            vpc_id: Some(vpc_id.to_string()),
+            subnet_ids: subnet_ids
+                .iter()
+                .map(|subnet| (*subnet).to_string())
+                .collect(),
+            security_group_ids: Vec::new(),
+            self_managed_instance_ids: instance_ids
+                .iter()
+                .map(|instance| (*instance).to_string())
+                .collect(),
+            report_type: REPORT_TYPE_CUSTOMER.to_string(),
+            status: STATUS_SUCCESS.to_string(),
+            status_reason: None,
+            start_time: now,
+            last_update: now,
+            status_due_at: None,
+            seq,
+        },
+    );
+    assessment_id
+}
+
+/// The status an assessment that validated the environment carries, from the same
+/// `Assessment$Status` value list the two statuses above come from — the one
+/// `CreateHybridAD` requires of the assessment it names.
+const STATUS_SUCCESS: &str = "SUCCESS";
+
+/// The `ReportType` of the assessment Directory Service starts itself, from
+/// `Assessment$ReportType`'s documentation: "Valid values are CUSTOMER and SYSTEM."
+const REPORT_TYPE_SYSTEM: &str = "SYSTEM";
+
+/// `CreateHybridAD`, answering the status, the wire error code (empty for a served call) and
+/// the `Message` with the request-id suffix every refusal of this service carries stripped
+/// off, so a row asserts on the sentence rather than on a per-call id.
+async fn create_hybrid_ad(
+    router: &MultiServiceRouter,
+    assessment_id: &str,
+    tags: Option<Value>,
+) -> (u16, String, String, Value) {
+    let mut body = json!({ "SecretArn": SECRET_ARN, "AssessmentId": assessment_id });
+    if let Some(tags) = tags {
+        body["Tags"] = tags;
+    }
+    let (status, parsed) = call(router, "CreateHybridAD", body).await;
+    let code = parsed["__type"]
+        .as_str()
+        .unwrap_or_default()
+        .rsplit('#')
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    let message = parsed["Message"]
+        .as_str()
+        .unwrap_or_default()
+        .split(" : RequestId: ")
+        .next()
+        .unwrap_or_default()
+        .to_string();
+    (status, code, message, parsed)
+}
+
+/// How many directories the store holds, read back through the reporting operation.
+async fn held_directories(router: &MultiServiceRouter, case: &str) -> usize {
+    let described = ok(router, "DescribeDirectories", json!({}), case).await;
+    described["DirectoryDescriptions"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_default()
+}
+
+/// RULE: a hybrid directory is created from a SUCCESSFUL assessment the store holds — an
+/// `AssessmentId` naming no stored assessment is the modelled `EntityDoesNotExistException`
+/// in this service's own absent-assessment sentence, and one naming a record that has not
+/// succeeded is refused with the modelled `ClientException` naming the status that record is
+/// actually in. Neither leaves a directory behind.
+#[tokio::test]
+async fn a_hybrid_create_resolves_the_assessment_it_names() {
+    let router = service();
+
+    // Three ids of the modelled form the store holds nothing for, so what refuses them is
+    // the lookup rather than the pattern.
+    for assessment_id in ABSENT_ASSESSMENT_IDS {
+        let (status, code, message, parsed) = create_hybrid_ad(&router, assessment_id, None).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "EntityDoesNotExistException"),
+            "case {assessment_id:?}: expected the absent-assessment class, got {status} {code} \
+             with {parsed}"
+        );
+        assert_eq!(
+            message,
+            format!("Assessment Id {assessment_id} does not exist."),
+            "case {assessment_id:?}: expected the absent-assessment sentence, got {message:?}"
+        );
+    }
+
+    // An assessment this service really started: `IN_PROGRESS` while the run it owes is in
+    // flight, and settled on its terminal status once the clock has run. Neither status is
+    // one a hybrid directory can be created from, and the sentence names the status the
+    // STORED record carries.
+    let assessment_id = start(
+        &router,
+        json!({
+            "AssessmentConfiguration": configuration(
+                "hybrid-precondition.example.com",
+                ["10.7.0.10", "10.7.1.10"],
+                ["i-0a1b2c3d", "i-1a2b3c4d"],
+            )
+        }),
+        "an in-flight assessment",
+    )
+    .await;
+    for case in ["an in-flight assessment", "a settled assessment"] {
+        // The settled row waits for the CONDITION the clock owes rather than for a span of
+        // time, the way a client polling an assessment does.
+        let reported = if case == "a settled assessment" {
+            crate::harness::poll_until_reported(
+                case,
+                "the assessment run to settle",
+                crate::harness::POLL_DEADLINE,
+                || async {
+                    describe(&router, &assessment_id, case).await["Status"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                },
+                |status: &String| status != STATUS_IN_PROGRESS,
+            )
+            .await
+        } else {
+            describe(&router, &assessment_id, case).await["Status"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        let (status, code, message, parsed) =
+            create_hybrid_ad(&router, &assessment_id, None).await;
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "ClientException"),
+            "case {case:?}: expected the unsuccessful-assessment class, got {status} {code} \
+             with {parsed}"
+        );
+        assert_eq!(
+            message,
+            format!(
+                "Directory assessment {assessment_id} is in status {reported}. You must have a \
+                 successful directory assessment before you create a hybrid directory."
+            ),
+            "case {case:?}: expected the unsuccessful-assessment sentence, got {message:?}"
+        );
+    }
+
+    assert_eq!(
+        held_directories(&router, "after the refusals").await,
+        0,
+        "case {:?}: expected a refused create to leave no directory",
+        "after the refusals"
+    );
+}
+
+/// One row of the served-create table: the environment the assessment validated, and the
+/// tags the create is called with.
+struct HybridCase {
+    case: &'static str,
+    dns_name: &'static str,
+    dns_ips: [&'static str; 2],
+    instance_ids: [&'static str; 2],
+    vpc_id: &'static str,
+    subnet_ids: [&'static str; 2],
+    tags: Option<Value>,
+}
+
+/// RULE: a served create reports the environment its assessment validated — the domain
+/// becomes the directory's `Name` (and its first label the NetBIOS `ShortName`), the
+/// assessment's VPC settings its placement and its self-managed DNS servers and managed
+/// nodes its `HybridSettings`; the directory is a Managed Microsoft AD one of the `Hybrid`
+/// edition, carries the tags the create was called with, and brings a SYSTEM assessment of
+/// its own into being ("a directory assessment is automatically created when you create a
+/// hybrid directory").
+#[tokio::test]
+async fn a_hybrid_create_reports_the_environment_its_assessment_validated() {
+    // Two environments differing in domain, in the blocks their DNS servers sit in, in
+    // managed-node id form and width, in placement and in whether tags were given.
+    let rows = [
+        HybridCase {
+            case: "a two-node environment with tags",
+            dns_name: "corp.example.com",
+            dns_ips: ["10.24.34.100", "10.24.34.200"],
+            instance_ids: ["i-10243410", "i-10243420"],
+            vpc_id: "vpc-0a1b2c3d",
+            subnet_ids: ["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
+            tags: Some(json!([
+                { "Key": "env", "Value": "prod" },
+                { "Key": "team", "Value": "identity" }
+            ])),
+        },
+        HybridCase {
+            case: "another environment, no tags, seventeen-digit node ids",
+            dns_name: "hybrid.directory.example.org",
+            dns_ips: ["192.168.10.5", "192.168.11.5"],
+            instance_ids: ["mi-0123456789abcdef0", "i-0f1e2d3c4b5a69788"],
+            vpc_id: "vpc-00000000000000001",
+            subnet_ids: ["subnet-00000000000000001", "subnet-00000000000000002"],
+            tags: None,
+        },
+    ];
+    for row in rows {
+        let HybridCase {
+            case,
+            dns_name,
+            dns_ips,
+            instance_ids,
+            vpc_id,
+            subnet_ids,
+            tags,
+        } = row;
+        let (router, engine) = service_with_its_store();
+        let assessment_id = successful_assessment(
+            &engine,
+            Some(dns_name),
+            &dns_ips,
+            &instance_ids,
+            vpc_id,
+            &subnet_ids,
+        );
+
+        let (status, code, message, answer) =
+            create_hybrid_ad(&router, &assessment_id, tags.clone()).await;
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (200, "", ""),
+            "case {case:?}: expected the create to be served, got {answer}"
+        );
+        let directory_id = string(&answer, "DirectoryId", case);
+        let suffix = directory_id.strip_prefix("d-").unwrap_or_default();
+        assert!(
+            suffix.len() == 10
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()),
+            "case {case:?}: expected a DirectoryId matching ^d-[0-9a-f]{{10}}$, got \
+             {directory_id:?}"
+        );
+
+        // READ BACK through the reporting operation: the record the create persisted.
+        let described = ok(
+            &router,
+            "DescribeDirectories",
+            json!({ "DirectoryIds": [directory_id] }),
+            case,
+        )
+        .await;
+        let directory = described["DirectoryDescriptions"][0].clone();
+        let expected = [
+            ("Name", json!(dns_name)),
+            (
+                "ShortName",
+                json!(dns_name
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .to_uppercase()),
+            ),
+            ("Type", json!("MicrosoftAD")),
+            ("Edition", json!("Hybrid")),
+        ];
+        for (member, value) in expected {
+            assert_eq!(
+                directory[member], value,
+                "case {case:?}: expected {member} {value}, got {directory}"
+            );
+        }
+        assert_eq!(
+            directory["HybridSettings"]["SelfManagedDnsIpAddrs"],
+            json!(dns_ips),
+            "case {case:?}: expected the assessed self-managed DNS servers, got {directory}"
+        );
+        assert_eq!(
+            directory["HybridSettings"]["SelfManagedInstanceIds"],
+            json!(instance_ids),
+            "case {case:?}: expected the assessed managed nodes, got {directory}"
+        );
+        assert_eq!(
+            directory["VpcSettings"]["VpcId"],
+            json!(vpc_id),
+            "case {case:?}: expected the assessed VPC, got {directory}"
+        );
+        assert_eq!(
+            directory["VpcSettings"]["SubnetIds"],
+            json!(subnet_ids),
+            "case {case:?}: expected the assessed subnets, got {directory}"
+        );
+
+        // The tags the create was called with, read back through the tag listing.
+        let listed = ok(
+            &router,
+            "ListTagsForResource",
+            json!({ "ResourceId": directory_id }),
+            case,
+        )
+        .await;
+        let mut reported: Vec<(String, String)> = listed["Tags"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|tag| {
+                (
+                    tag["Key"].as_str().unwrap_or_default().to_string(),
+                    tag["Value"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        reported.sort();
+        let mut asked: Vec<(String, String)> = tags
+            .and_then(|tags| tags.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|tag| {
+                (
+                    tag["Key"].as_str().unwrap_or_default().to_string(),
+                    tag["Value"].as_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect();
+        asked.sort();
+        assert_eq!(
+            reported, asked,
+            "case {case:?}: expected the tags the create was called with, got {listed}"
+        );
+
+        // The assessment the create makes itself: the SYSTEM one, for this directory.
+        let system: Vec<Value> = list_all(&router, case)
+            .await
+            .into_iter()
+            .filter(|summary| summary["ReportType"] == json!(REPORT_TYPE_SYSTEM))
+            .collect();
+        assert_eq!(
+            system.len(),
+            1,
+            "case {case:?}: expected one system-initiated assessment for the create, got \
+             {system:?}"
+        );
+        assert_eq!(
+            system[0]["DirectoryId"],
+            json!(directory_id),
+            "case {case:?}: expected that assessment to name the created directory, got \
+             {system:?}"
+        );
+
+        // The build the create started brings the directory into service on the clock, the
+        // condition a client's waiter polls for.
+        poll_until_in_service(&router, &directory_id, case).await;
+
+        // The SYSTEM assessment is the DIRECTORY's own record, so the directory's teardown
+        // takes it with it: nothing else can remove it (`DeleteADAssessment` serves only
+        // the CUSTOMER ones), and a store a create/delete cycle could grow without end is
+        // not one this service keeps.
+        delete_directory_and_wait(&router, &directory_id, case).await;
+        let left = list_all(&router, case)
+            .await
+            .into_iter()
+            .filter(|summary| summary["ReportType"] == json!(REPORT_TYPE_SYSTEM))
+            .count();
+        assert_eq!(
+            left, 0,
+            "case {case:?}: expected the directory's teardown to take its system-initiated \
+             assessment with it, got {left} left"
+        );
+    }
+}
+
+/// RULE: a create whose assessment validated no domain name has no domain for the directory
+/// to join, and a tag list past the allowance is refused for that list — both with a
+/// modelled refusal that leaves no directory behind.
+#[tokio::test]
+async fn a_hybrid_create_refuses_what_it_cannot_build_a_directory_from() {
+    let case = "an assessment that validated no domain";
+    let (router, engine) = service_with_its_store();
+    let nameless = successful_assessment(
+        &engine,
+        None,
+        &["10.8.0.10", "10.8.1.10"],
+        &["i-0a1b2c3d", "i-1a2b3c4d"],
+        "vpc-0a1b2c3d",
+        &["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
+    );
+    let (status, code, message, parsed) = create_hybrid_ad(&router, &nameless, None).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (400, "ClientException"),
+        "case {case:?}: expected the resource-semantics class, got {status} {code} with {parsed}"
+    );
+    assert_eq!(
+        message,
+        format!(
+            "Directory assessment {nameless} validated no self-managed AD domain name, so no \
+             hybrid directory can be created from it."
+        ),
+        "case {case:?}: expected the no-domain sentence, got {message:?}"
+    );
+
+    // This service's tagging allowance is `state::MAX_TAGS` tags per resource; it models no
+    // `TagLimitExceededException` on this operation, so one tag past it is refused as the
+    // invalid parameter it is.
+    let case = "one tag past the allowance";
+    let assessed = successful_assessment(
+        &engine,
+        Some("tagged.example.com"),
+        &["10.9.0.10", "10.9.1.10"],
+        &["i-0a1b2c3d", "i-1a2b3c4d"],
+        "vpc-0a1b2c3d",
+        &["subnet-0a1b2c3d", "subnet-1a2b3c4d"],
+    );
+    let too_many: Vec<Value> = (0..=state::MAX_TAGS)
+        .map(|index| json!({ "Key": format!("key-{index}"), "Value": "v" }))
+        .collect();
+    let (status, code, _message, parsed) =
+        create_hybrid_ad(&router, &assessed, Some(json!(too_many))).await;
+    assert_eq!(
+        (status, code.as_str()),
+        (400, "InvalidParameterException"),
+        "case {case:?}: expected the invalid-parameter class, got {status} {code} with {parsed}"
+    );
+
+    assert_eq!(
+        held_directories(&router, "after both refusals").await,
+        0,
+        "case {:?}: expected a refused create to leave no directory",
+        "after both refusals"
+    );
+
+    // The same assessment with a tag list the allowance admits is served, so what refused
+    // the row above was the list and nothing else.
+    let (status, _code, _message, answer) = create_hybrid_ad(
+        &router,
+        &assessed,
+        Some(json!([{ "Key": "key-0", "Value": "v" }])),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: expected the create to be served, got {answer}",
+        "a tag list the allowance admits"
     );
 }

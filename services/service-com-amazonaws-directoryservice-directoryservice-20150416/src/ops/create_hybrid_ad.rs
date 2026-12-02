@@ -1,15 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateHybridAD
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateHybridAD`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateHybridAD::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates a hybrid directory from the two things the request names: the SECRET holding the
+//! self-managed AD service-account credentials the hybrid domain controllers join the domain
+//! with, and the directory ASSESSMENT that validated that environment.
+//!
+//! The secret is Secrets Manager's resource, so it is resolved against the service that owns
+//! it ([`crate::state::secret_defect`], over the in-process callback): its AWSCURRENT value
+//! has to carry the two documented credential entries, it is read ONCE — "this secret is
+//! used once and not stored" — and no part of it reaches the store or the response. The
+//! assessment is this service's own record: it has to exist, and it has to have SUCCEEDED,
+//! since "you must have a successful directory assessment ... before you use this operation".
+//!
+//! Everything the stored directory reports about the self-managed side is then READ OFF that
+//! assessment rather than echoed from the request, which carries none of it: the domain name
+//! it was run against becomes the directory's `Name`, its VPC settings the directory's
+//! placement and its self-managed DNS servers and managed nodes the directory's
+//! `HybridSettings` ([`crate::state::hybrid_ad::settings_of`]). The directory is persisted
+//! `Requested` with the stage chain every create of this service owes, and the SYSTEM
+//! assessment "automatically created when you create a hybrid directory" is persisted with
+//! it.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +184,280 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateHybridAD` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateHybridADErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateHybridAD"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // The credentials the hybrid domain controllers join the self-managed domain with
+        // are a SECRET of the caller's account, which is Secrets Manager's resource: whether
+        // the account holds it, whether its value can still be retrieved and whether that
+        // value carries the two documented entries is asked of the service that owns secrets
+        // (`crate::state::hybrid_ad`). Asked BEFORE the store lock is taken, so no guard is
+        // held across the hop, and before anything is minted, so a create refused for its
+        // secret leaves no directory behind. The value is read once and kept nowhere.
+        let region = crate::state::region_from_request(ctx.parts());
+        if let Some(defect) = crate::state::secret_defect(ctx, &input.secret_arn, &region).await {
+            return Err(client_exception(defect));
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.advance_clock(now);
+
+        // The assessment is this service's own record, so the id is resolved against it:
+        // `AssessmentId` is "the unique identifier of the successful directory assessment
+        // that validates your self-managed AD environment", and an id naming no stored
+        // assessment names an entity that does not exist.
+        let Some(assessment) = store.assessments.get(&input.assessment_id).cloned() else {
+            return Err(
+                CreateHybridADErrorModeled::EntityDoesNotExistException(crate::state::refusal(
+                    crate::state::no_such_assessment(&input.assessment_id),
+                ))
+                .into(),
+            );
+        };
+
+        // "You must have a successful directory assessment using StartADAssessment to
+        // validate your environment compatibility before you use this operation" — so an
+        // assessment that is still running, or that did not validate the environment, is
+        // not one a hybrid directory can be created from.
+        if assessment.status != crate::state::ASSESSMENT_STATUS_SUCCESS {
+            return Err(client_exception(crate::state::assessment_not_successful(
+                &assessment.assessment_id,
+                &assessment.status,
+            )));
+        }
+
+        // The hybrid directory's own domain is the one the assessment was run against: the
+        // request names no `Name`, so an assessment that validated no DNS name leaves
+        // nothing for the directory to be created with.
+        let Some(name) = assessment.dns_name.clone() else {
+            return Err(client_exception(crate::state::assessment_names_no_domain(
+                &assessment.assessment_id,
+            )));
+        };
+
+        // Nothing caller-sized reaches the store unchecked: the tag list is bounded before
+        // anything is minted. `CreateHybridAD` models no `TagLimitExceededException`, so the
+        // bound is reported as the invalid parameter it is.
+        let requested_tags = input.tags.unwrap_or_default();
+        if requested_tags.len() > crate::state::MAX_TAGS {
+            return Err(
+                CreateHybridADErrorModeled::InvalidParameterException(crate::state::refusal(
+                    format!(
+                        "Tags may carry at most {max} entries, got {got}",
+                        max = crate::state::MAX_TAGS,
+                        got = requested_tags.len()
+                    ),
+                ))
+                .into(),
+            );
+        }
+        let tags: ::std::collections::BTreeMap<String, String> = requested_tags
+            .into_iter()
+            .map(|tag| (tag.key, tag.value))
+            .collect();
+
+        // "A directory assessment is automatically created when you create a hybrid
+        // directory", and the account's quota is on the CUSTOMER ones it holds: "if you
+        // attempt to create a hybrid directory; and you already have 100 CUSTOMER directory
+        // assessments;, you will encounter an error"
+        // (`ADAssessmentLimitExceededException`).
+        if store.customer_assessment_count() >= crate::state::MAX_CUSTOMER_ASSESSMENTS {
+            return Err(
+                CreateHybridADErrorModeled::ADAssessmentLimitExceededException(
+                    crate::state::refusal(format!(
+                        "Maximum number of {report_type} directory assessments has been \
+                         reached: {max}. Delete assessments to free up capacity before \
+                         trying again.",
+                        report_type = crate::state::ASSESSMENT_REPORT_TYPE_CUSTOMER,
+                        max = crate::state::MAX_CUSTOMER_ASSESSMENTS
+                    )),
+                )
+                .into(),
+            );
+        }
+
+        // A hybrid directory is a Managed Microsoft AD directory of the `Hybrid` edition, so
+        // it counts against the Managed Microsoft AD Region quota — the same bound
+        // `GetDirectoryLimits` reports as `CloudOnlyMicrosoftADLimit`.
+        if store.category_limit_reached(crate::state::DirectoryLimitCategory::CloudOnlyMicrosoftAd)
+        {
+            return Err(
+                CreateHybridADErrorModeled::DirectoryLimitExceededException(
+                    crate::state::refusal(format!(
+                        "Maximum number of directories in the region has been reached: {}",
+                        crate::state::MAX_CLOUD_ONLY_MICROSOFT_AD_DIRECTORIES
+                    )),
+                )
+                .into(),
+            );
+        }
+
+        let directory_id = store.mint_directory_id();
+        let seq = store.next_seq();
+        let record = crate::state::Directory {
+            directory_id: directory_id.clone(),
+            // The NetBIOS name a directory whose create names none is given: the first
+            // label of its own DNS name (`crate::state::default_short_name`).
+            short_name: crate::state::default_short_name(&name),
+            // The self-managed domain the assessment validated, which is the domain this
+            // hybrid directory joins.
+            name,
+            // `CreateHybridAD` carries no `Description`.
+            description: None,
+            // A Managed Microsoft AD directory's create takes no `Size`: the size follows
+            // from the edition it runs (`Directory::reported_size`).
+            size: None,
+            edition: Some(crate::state::EDITION_HYBRID.to_string()),
+            directory_type: crate::state::TYPE_MICROSOFT_AD.to_string(),
+            stage: crate::state::STAGE_REQUESTED.to_string(),
+            stage_due_at: Some(now + crate::state::DIRECTORY_REQUESTED_SPAN),
+            launch_time: now,
+            stage_last_updated: now,
+            // No alias until `CreateAlias` assigns one; the directory id stands in for it
+            // until then.
+            alias: None,
+            // The self-managed side, read off the assessment: the DNS servers and the
+            // managed nodes the hybrid domain controllers run on.
+            hybrid_settings: Some(crate::state::hybrid_ad::settings_of(&assessment)),
+            // Where the assessment was run: the VPC and subnets the managed nodes it
+            // validated sit in. Absent where the assessment records no VPC, so no
+            // placement is reported that nothing resolved.
+            vpc_settings: assessment.vpc_id.clone().map(|vpc_id| {
+                DirectoryVpcSettingsDescription {
+                    vpc_id: Some(vpc_id),
+                    subnet_ids: if assessment.subnet_ids.is_empty() {
+                        None
+                    } else {
+                        Some(assessment.subnet_ids.clone())
+                    },
+                    // This create places no server of its own in Amazon EC2 — a hybrid
+                    // directory's domain controllers run on the caller's self-managed
+                    // instances — so there is no domain controller security group to
+                    // report and no zone resolved for one.
+                    security_group_id: None,
+                    availability_zones: None,
+                }
+            }),
+            // Only an AD Connector carries connection settings.
+            connect_settings: None,
+            // Nothing is placed in a subnet of this account, so no subnet network was
+            // resolved and no network interface was provisioned: the servers of a hybrid
+            // directory are the self-managed instances the hybrid settings above name.
+            subnet_networks: ::std::collections::BTreeMap::new(),
+            provisioned_network_interfaces: ::std::collections::BTreeMap::new(),
+            // `CustomerDnsIps` is the AD Connector member; a hybrid directory reports its
+            // self-managed DNS servers through `HybridSettings` above.
+            customer_dns_ips: Vec::new(),
+            // `CreateHybridAD` carries no `NetworkType`, and nothing of this account's
+            // network was resolved for it, so none is reported.
+            network_type: None,
+            // `EnableSso` is what turns this on.
+            sso_enabled: false,
+            // The hybrid domain controllers are the caller's own self-managed instances
+            // rather than servers this service placed, so there is no desired count of
+            // AWS-run controllers to report and none is placed.
+            desired_number_of_domain_controllers: None,
+            domain_controllers: ::std::collections::BTreeMap::new(),
+            tags,
+            // The Region this directory is created in is the one the request was signed
+            // for.
+            primary_region: region,
+            // `AddRegion` is what replicates a directory to another Region.
+            additional_regions: ::std::collections::BTreeMap::new(),
+            ip_routes: ::std::collections::BTreeMap::new(),
+            ldaps_settings: ::std::collections::BTreeMap::new(),
+            client_authentication_settings: ::std::collections::BTreeMap::new(),
+            certificates: ::std::collections::BTreeMap::new(),
+            schema_extensions: ::std::collections::BTreeMap::new(),
+            event_topics: ::std::collections::BTreeMap::new(),
+            log_subscription: None,
+            conditional_forwarders: ::std::collections::BTreeMap::new(),
+            computers: ::std::collections::BTreeMap::new(),
+            update_activities: Vec::new(),
+            next_computer_rid: crate::state::FIRST_COMPUTER_RID,
+            // The create makes the hybrid directory administrator account ("we create a
+            // hybrid directory administrator account when we create a hybrid directory",
+            // `UpdateHybridAD`), and it holds NO password: the password that account is
+            // created with is not the caller's secret, which is read once and kept
+            // nowhere, so nothing is stored that a credential pair could authenticate
+            // against until `ResetUserPassword` sets one.
+            users: crate::state::initial_users(crate::state::TYPE_MICROSOFT_AD, None, now),
+            // A Managed Microsoft AD directory carries this service's configurable
+            // settings, each at its default until `UpdateSettings` requests another.
+            settings: crate::state::initial_settings(crate::state::TYPE_MICROSOFT_AD, now),
+            // `EnableDirectoryDataAccess` is what opens the directory to the Directory
+            // Service Data API; a fresh directory is closed to it.
+            data_access_status: crate::state::DATA_ACCESS_DISABLED.to_string(),
+            ca_enrollment_policy: None,
+            radius: None,
+            seq,
+        };
+        store.directories.insert(directory_id.clone(), record);
+
+        // "A directory assessment is automatically created when you create a hybrid
+        // directory" — the SYSTEM kind, the one no caller started and
+        // `DeleteADAssessment` refuses to delete. It is persisted for the directory this
+        // create made, against the same environment the CUSTOMER assessment named, and it
+        // runs the way every assessment of this service runs: `IN_PROGRESS` until the
+        // clock settles it. It is the directory's own record, so the directory's teardown
+        // takes it with it (`crate::state::directory_deletion`) — which is what bounds
+        // these records by the Region's directory quota rather than by how many times a
+        // caller creates and deletes.
+        let system_assessment_id = store.mint_assessment_id();
+        let system_seq = store.next_seq();
+        let system_assessment = crate::state::AssessmentRecord {
+            assessment_id: system_assessment_id.clone(),
+            directory_id: Some(directory_id.clone()),
+            dns_name: assessment.dns_name.clone(),
+            customer_dns_ips: assessment.customer_dns_ips.clone(),
+            vpc_id: assessment.vpc_id.clone(),
+            subnet_ids: assessment.subnet_ids.clone(),
+            security_group_ids: assessment.security_group_ids.clone(),
+            self_managed_instance_ids: assessment.self_managed_instance_ids.clone(),
+            report_type: crate::state::ASSESSMENT_REPORT_TYPE_SYSTEM.to_string(),
+            status: crate::state::ASSESSMENT_STATUS_IN_PROGRESS.to_string(),
+            status_reason: None,
+            start_time: now,
+            last_update: now,
+            status_due_at: Some(now + crate::state::TRANSITION_SPAN),
+            seq: system_seq,
+        };
+        store
+            .assessments
+            .insert(system_assessment_id, system_assessment);
+
+        // Read the record back out of the store, so the response cannot name a directory
+        // the insert did not persist.
+        let stored = store
+            .directories
+            .get(&directory_id)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let stored_name = stored.name.clone();
+        let stored_short_name = stored.short_name.clone();
+        let answered = stored.directory_id.clone();
+        drop(store);
+
+        // The account now holds this directory, which is a fact the Directory Service DATA
+        // plane needs and cannot read from its own records, together with the two names it
+        // reports objects under and the instant the build this create started brings the
+        // directory into service — recorded exactly as every other create of this service
+        // records them.
+        if let Some(inventory) = crate::state::ad_directory_inventory(&*self.engine) {
+            let mut inventory = inventory.lock();
+            inventory.register_in_domain(&answered, &stored_name, stored_short_name.as_deref());
+            inventory.record_in_service_at(&answered, crate::state::directory_active_at(now));
+        }
+
+        Ok(CreateHybridADOutput {
+            directory_id: Some(answered),
+        })
     }
+}
+
+/// Refuse the request with the modelled `ClientException`, the class a reference this
+/// service could not act on is refused in: the secret the create is authorised by, and the
+/// assessment it is created from.
+fn client_exception(message: String) -> CreateHybridADError {
+    CreateHybridADErrorModeled::ClientException(crate::state::refusal(message)).into()
 }

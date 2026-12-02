@@ -370,6 +370,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // No alias until `CreateAlias` assigns one; the directory id stands in for
             // it until then.
             alias: None,
+            // Only a hybrid directory carries a self-managed side (`CreateHybridAD`).
+            hybrid_settings: None,
             vpc_settings: input
                 .vpc_settings
                 .map(|requested| DirectoryVpcSettingsDescription {

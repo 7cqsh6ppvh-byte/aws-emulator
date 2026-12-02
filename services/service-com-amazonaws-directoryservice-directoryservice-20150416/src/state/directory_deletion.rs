@@ -120,6 +120,17 @@ impl ComAmazonawsDirectoryserviceDirectoryservice20150416State {
         // can resolve.
         self.shared_directories
             .retain(|_, share| share.owner_directory_id != directory_id);
+        // The SYSTEM assessment a hybrid create started FOR this directory is the service's
+        // own record of that one build, so it does not outlive the directory either — and
+        // nothing else would ever remove it: `DeleteADAssessment` serves only the
+        // CUSTOMER ones ("you cannot delete system-initiated assessments"), so keeping it
+        // would leave a record naming an id no caller can resolve, and a store a
+        // create/delete cycle could grow without end. A CUSTOMER assessment is the caller's
+        // own record and stays: it is one the caller started and can delete.
+        self.assessments.retain(|_, assessment| {
+            assessment.report_type != ASSESSMENT_REPORT_TYPE_SYSTEM
+                || assessment.directory_id.as_deref() != Some(directory_id)
+        });
     }
 
     /// Materialise every step of a teardown the clock has already made due at `now`: a

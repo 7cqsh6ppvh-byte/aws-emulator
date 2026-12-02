@@ -311,7 +311,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let short_name = match input.short_name {
             Some(requested) => Some(requested),
-            None => default_short_name(&input.name),
+            None => crate::state::default_short_name(&input.name),
         };
 
         let now = ::std::time::SystemTime::now();
@@ -399,6 +399,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // No alias until `CreateAlias` assigns one; the directory id stands in for
             // it until then.
             alias: None,
+            // Only a hybrid directory carries a self-managed side (`CreateHybridAD`).
+            hybrid_settings: None,
             vpc_settings: Some(DirectoryVpcSettingsDescription {
                 vpc_id: Some(input.vpc_settings.vpc_id),
                 subnet_ids: Some(input.vpc_settings.subnet_ids),
@@ -541,26 +543,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             directory_id: Some(stored.directory_id.clone()),
         })
     }
-}
-
-/// The `ShortName` a request that names none gets.
-///
-/// From `CreateMicrosoftADRequest$ShortName`'s own documentation: "If you don't specify
-/// a NetBIOS name, it will default to the first part of your directory DNS. For example,
-/// `CORP` for the directory DNS `corp.example.com`" — the first label of the DNS name,
-/// written as that example writes a NetBIOS name: upper case.
-///
-/// `None` only when that first label is empty, which the modelled `DirectoryName`
-/// pattern already forbids; the directory then simply carries no short name rather than
-/// an empty one, which the modelled `DirectoryShortName` pattern forbids in turn.
-fn default_short_name(name: &str) -> Option<String> {
-    // `.` and `\` are the label separators the modelled `DirectoryName` pattern allows,
-    // and both are characters `DirectoryShortName` forbids.
-    let first_label = name.split(['.', '\\']).next().unwrap_or_default();
-    if first_label.is_empty() {
-        return None;
-    }
-    Some(first_label.to_uppercase())
 }
 
 /// Refuse the request with the modelled `InvalidParameterException`, naming the member

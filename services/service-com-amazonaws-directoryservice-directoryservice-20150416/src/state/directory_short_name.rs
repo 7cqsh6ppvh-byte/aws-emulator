@@ -68,6 +68,29 @@ pub fn short_name_defect(short_name: Option<&str>) -> Option<String> {
     (!admitted).then(invalid_short_name)
 }
 
+/// The `ShortName` a directory whose create named none is given: the first label of its DNS
+/// name, written as a NetBIOS name is written.
+///
+/// From `CreateMicrosoftADRequest$ShortName`'s own documentation: "If you don't specify a
+/// NetBIOS name, it will default to the first part of your directory DNS. For example,
+/// `CORP` for the directory DNS `corp.example.com`" — so the derivation belongs to the
+/// short-name rule rather than to one create, and every create that stores a directory
+/// without a `ShortName` member of its own reaches it here.
+///
+/// `None` only when that first label is empty, which the modelled `DirectoryName` pattern
+/// already forbids; the directory then simply carries no short name rather than an empty
+/// one, which the modelled `DirectoryShortName` pattern forbids in turn.
+#[must_use]
+pub fn default_short_name(name: &str) -> Option<String> {
+    // `.` and `\` are the label separators the modelled `DirectoryName` pattern allows, and
+    // both are characters `DirectoryShortName` forbids.
+    let first_label = name.split(['.', '\\']).next().unwrap_or_default();
+    if first_label.is_empty() {
+        return None;
+    }
+    Some(first_label.to_uppercase())
+}
+
 /// Whether one character may appear in a short name: an ASCII alphanumeric, or one of the
 /// special characters the published rule admits.
 fn admitted_in_a_short_name(character: char) -> bool {

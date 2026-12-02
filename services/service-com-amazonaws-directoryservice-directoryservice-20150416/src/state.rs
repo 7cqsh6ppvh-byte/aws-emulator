@@ -102,6 +102,10 @@ pub mod directory_updates;
 pub mod ec2_network_interfaces;
 pub mod ec2_security_groups;
 pub mod ec2_subnets;
+/// What a hybrid directory is created from — the assessment that validated the self-managed
+/// environment, and the hop into the service that owns the credentials secret the create is
+/// authorised by. Re-exported below, so `CreateHybridAD` reaches it as `crate::state::<name>`.
+pub mod hybrid_ad;
 /// The Amazon SNS topic associations one directory holds, and the status each of them
 /// reports once the service that OWNS topics has been asked whether it still holds the
 /// topic a binding points at. Re-exported below, so the three operations that reach them do
@@ -129,7 +133,7 @@ pub use directory_updates::UpdateActivityRecord;
 
 pub use directory_network::{address_after, server_address, SubnetNetwork};
 pub use directory_servers::{os_version_of, MICROSOFT_AD_OS_VERSION};
-pub use directory_short_name::{invalid_short_name, short_name_defect};
+pub use directory_short_name::{default_short_name, invalid_short_name, short_name_defect};
 pub use ec2_network_interfaces::{
     provision_server_interfaces, release_server_interfaces, ServerInterface,
 };
@@ -137,6 +141,10 @@ pub use ec2_security_groups::{
     placement_vpc_id, provision_controllers_group, release_controllers_group,
 };
 pub use ec2_subnets::{resolve_subnet_networks, vpc_absence, SubnetResolution};
+pub use hybrid_ad::{
+    assessment_names_no_domain, assessment_not_successful, secret_defect, secret_entries_defect,
+    ASSESSMENT_REPORT_TYPE_SYSTEM, ASSESSMENT_STATUS_SUCCESS, EDITION_HYBRID, SECRET_UNUSABLE,
+};
 pub use event_topics::{
     EventTopicRegistration, SnsTopics, TOPIC_STATUS_REGISTERED, TOPIC_STATUS_TOPIC_NOT_FOUND,
 };
@@ -155,7 +163,8 @@ use crate::ops::types::{
     ClientAuthenticationSettingInfo,
     ClientCertAuthSettings, Computer, ConditionalForwarder, DirectoryConnectSettingsDescription,
     DirectoryDescription, DirectoryLimits, DirectoryVpcSettings,
-    DirectoryVpcSettingsDescription, DomainController, EventTopic, IpRouteInfo, LDAPSSettingInfo,
+    DirectoryVpcSettingsDescription, DomainController, EventTopic, HybridSettingsDescription,
+    IpRouteInfo, LDAPSSettingInfo,
     LogSubscription, RegionDescription, RegionsInfo, SchemaExtensionInfo, SettingEntry,
     SharedDirectory, Snapshot, SnapshotLimits, Tag, Trust, UpdateInfoEntry, UpdateValue,
 };
@@ -2376,6 +2385,12 @@ pub struct Directory {
     /// directory's servers answer at come from. Empty for a directory whose placement resolved
     /// to nothing, which has no network to answer on.
     pub provisioned_network_interfaces: BTreeMap<String, ServerInterface>,
+    /// The hybrid configuration `CreateHybridAD` read off the assessment that validated the
+    /// self-managed AD environment: the self-managed DNS servers and the managed nodes the
+    /// hybrid domain controllers run on ([`hybrid_ad::settings_of`]), which
+    /// `DirectoryDescription$HybridSettings` reports. `None` for every other directory type,
+    /// which has no self-managed side.
+    pub hybrid_settings: Option<HybridSettingsDescription>,
     /// The DNS servers of the SELF-MANAGED directory an AD Connector forwards to, as
     /// `ConnectDirectory` was called with them (`DirectoryConnectSettings$CustomerDnsIps`):
     /// what `DirectoryDescription$DnsIpAddrs` reports for a connector, whose DNS is served
@@ -3077,6 +3092,7 @@ impl Directory {
             radius_settings: self.reported_radius_settings(),
             radius_status: self.reported_radius_status(),
             regions_info: Some(self.regions_info()),
+            hybrid_settings: self.described_hybrid_settings(),
             ..DirectoryDescription::default()
         }
     }

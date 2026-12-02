@@ -69,6 +69,11 @@ fancy-regex = "0.16"
 # Derives the verifier a directory account's password is checked against
 # (`state::account_credentials`), so no password is held.
 sha2 = { workspace = true }
+# The AWS SDK for Secrets Manager, driven over the in-process callback: the credentials
+# secret a hybrid directory's create is authorised by is that service's resource, so
+# `state::hybrid_ad` reads its AWSCURRENT value there rather than deciding anything about it
+# here. Only the generated client is needed — the emulator supplies the transport.
+aws-sdk-secretsmanager = { version = "1", default-features = false }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
