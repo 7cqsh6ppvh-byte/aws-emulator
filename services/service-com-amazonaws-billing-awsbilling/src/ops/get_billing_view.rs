@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetBillingView
-//! Reads one persisted billing view out of this service's state and renders it as
-//! a `BillingViewElement`, with `sourceViewCount` and `derivedViewCount` derived
+//! Reads one billing view of this account and renders it as a
+//! `BillingViewElement`, with `sourceViewCount` and `derivedViewCount` derived
 //! from the stored records — a view the service manages on the account's behalf
-//! carries neither, nor a `createdAt`, because nobody created it. An ARN outside
-//! the caller's own account is an `AccessDeniedException` (403), refused before
-//! any lookup; an ARN in the caller's account that no view is stored under is a
-//! `ResourceNotFoundException` (404). A request member outside its modelled
+//! carries neither, nor a `createdAt`, because nobody created it. The view is
+//! one this service persisted or one it projects off another service's store: an
+//! account that uses Billing Conductor has a `BILLING_GROUP` view per billing
+//! group that service holds (`state::billing_group_views`), and this read
+//! resolves those ARNs exactly as `ListBillingViews` reports them. An ARN
+//! outside the caller's own account is an `AccessDeniedException` (403), refused
+//! before any lookup; an ARN in the caller's account that names no view of it is
+//! a `ResourceNotFoundException` (404). A request member outside its modelled
 //! constraints is a `ValidationException` (400) carrying `reason` and the
 //! `fieldList` entry that names the member — see
 //! [`crate::service::ConstraintRefusals`], which this operation is served
@@ -178,6 +182,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store BEFORE this one is locked, so serving this read never holds two
         // services' stores at once.
         let management_account = crate::state::organization_management_account_id(&*self.engine);
+        // A `BILLING_GROUP` billing view is a Billing Conductor billing group
+        // seen from this plane, so the views of that type this account has are
+        // read off that service's store — before this one is locked, for the
+        // same reason.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetBillingViewErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing view store is unavailable".to_string(),
@@ -185,16 +194,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let state = state.lock();
 
-        let view = state.billing_views.get(&input.arn).ok_or_else(|| {
-            // An ARN of the caller's own account that no view is stored under is
-            // reported in this service's one form for the view a request
-            // identifies by `arn` (`state::unresolved_billing_view_arn`), so
-            // this read, its sibling reads and the writers that resolve the same
-            // member refuse the same ARN identically.
-            GetBillingViewErrorModeled::ResourceNotFoundException(
-                crate::state::unresolved_billing_view_arn(&input.arn),
-            )
-        })?;
+        let view = state
+            .billing_views
+            .get(&input.arn)
+            .or_else(|| billing_group_views.get(&input.arn))
+            .ok_or_else(|| {
+                // An ARN of the caller's own account that names no view of it is
+                // reported in this service's one form for the view a request
+                // identifies by `arn` (`state::unresolved_billing_view_arn`), so
+                // this read, its sibling reads and the writers that resolve the
+                // same member refuse the same ARN identically.
+                GetBillingViewErrorModeled::ResourceNotFoundException(
+                    crate::state::unresolved_billing_view_arn(&input.arn),
+                )
+            })?;
 
         // `sourceViewCount` is "the number of source views associated with this
         // billing view", `derivedViewCount` "the number of billing views that

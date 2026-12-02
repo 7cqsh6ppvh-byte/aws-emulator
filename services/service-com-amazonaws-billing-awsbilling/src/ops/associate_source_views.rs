@@ -226,6 +226,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // off that service's store BEFORE this one is locked, so serving this
         // request never holds two services' stores at once.
         let management_account = crate::state::organization_management_account_id(&*self.engine);
+        // The `BILLING_GROUP` views this account has are Billing Conductor's
+        // billing groups seen from this plane, read off that service's store
+        // before this one is locked: an ARN naming one resolves to the view
+        // every read of this plane reports, and is then refused by the managed
+        // gate below rather than as a view that does not exist.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             AssociateSourceViewsErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing view store is unavailable".to_string(),
@@ -233,7 +239,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        let Some(target) = state.billing_views.get(&input.arn) else {
+        let Some(target) = state
+            .billing_views
+            .get(&input.arn)
+            .or_else(|| billing_group_views.get(&input.arn))
+        else {
             return Err(not_found(&input.arn));
         };
         let target_is_managed = target.is_managed();

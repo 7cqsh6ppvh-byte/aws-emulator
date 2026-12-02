@@ -332,20 +332,29 @@ fn requested_period(
 /// views aren't supported", so a resolved view of any other `BillingViewType`
 /// makes the request invalid rather than answering with another view's
 /// timeline.
-fn resolve_view<'state>(
+fn resolve_view<'views>(
     input: &ListBillingViewSegmentsInput,
-    state: &'state crate::state::ComAmazonawsBillingAwsbillingState,
-) -> Result<&'state crate::state::BillingView, ListBillingViewSegmentsError> {
+    state: &'views crate::state::ComAmazonawsBillingAwsbillingState,
+    billing_group_views: &'views ::std::collections::BTreeMap<String, crate::state::BillingView>,
+) -> Result<&'views crate::state::BillingView, ListBillingViewSegmentsError> {
     let view = match &input.arn {
-        Some(arn) => state.billing_views.get(arn).ok_or_else(|| {
-            // The ARN this request identifies its view by, resolving to nothing:
-            // refused in this service's one form for that case
-            // (`state::unresolved_billing_view_arn`), the same one every other
-            // operation resolving its request's own `arn` answers.
-            ListBillingViewSegmentsErrorModeled::ResourceNotFoundException(
-                crate::state::unresolved_billing_view_arn(arn),
-            )
-        })?,
+        Some(arn) => state
+            .billing_views
+            .get(arn)
+            // A `BILLING_GROUP` view is one of this account's views too, so an
+            // ARN naming one resolves here rather than answering not-found: what
+            // refuses it is the modelled rule below, which admits only a primary
+            // view.
+            .or_else(|| billing_group_views.get(arn))
+            .ok_or_else(|| {
+                // The ARN this request identifies its view by, resolving to
+                // nothing: refused in this service's one form for that case
+                // (`state::unresolved_billing_view_arn`), the same one every
+                // other operation resolving its request's own `arn` answers.
+                ListBillingViewSegmentsErrorModeled::ResourceNotFoundException(
+                    crate::state::unresolved_billing_view_arn(arn),
+                )
+            })?,
         // Every account has a PRIMARY billing view, so its absence is not a
         // caller's mistake but a store this emulator cannot answer from. The
         // candidates are the caller's OWN views, decided the way every
@@ -451,11 +460,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             crate::state::caller_account_id(),
         );
+        // The `BILLING_GROUP` views this account has are Billing Conductor's
+        // billing groups seen from this plane, read off that same store so an
+        // ARN naming one resolves to the view every other read of this plane
+        // reports.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(|| unavailable("the billing view store is unavailable"))?;
         let state = state.lock();
 
-        let view = resolve_view(&input, &state)?;
+        let view = resolve_view(&input, &state, &billing_group_views)?;
         // A view whose health status is not HEALTHY is one no operation may act
         // on — the modeled `BillingViewHealthStatusException` this operation
         // declares — so its timeline is refused rather than reported. The status

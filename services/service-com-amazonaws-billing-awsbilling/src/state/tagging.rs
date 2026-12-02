@@ -94,20 +94,43 @@ fn resolve_tagging_target<View: ::std::borrow::Borrow<BillingView>>(
 }
 
 impl ComAmazonawsBillingAwsbillingState {
-    /// The stored view a tagging READ may report the tags of, or the refusal
-    /// that read answers instead.
-    pub fn tagging_target(&self, resource_arn: &str) -> Result<&BillingView, TaggingRefusal> {
-        resolve_tagging_target(self.billing_views.get(resource_arn), resource_arn)
+    /// The view a tagging READ may report the tags of, or the refusal that read
+    /// answers instead.
+    ///
+    /// `billing_group_views` are the `BILLING_GROUP` views this account has,
+    /// projected off Billing Conductor's store by the caller before this one was
+    /// locked ([`super::billing_group_views`]): a view of that type is one of
+    /// this account's views, so this plane refuses it as a MANAGED view rather
+    /// than as a resource that does not exist.
+    pub fn tagging_target<'views>(
+        &'views self,
+        resource_arn: &str,
+        billing_group_views: &'views ::std::collections::BTreeMap<String, BillingView>,
+    ) -> Result<&'views BillingView, TaggingRefusal> {
+        resolve_tagging_target(
+            self.billing_views
+                .get(resource_arn)
+                .or_else(|| billing_group_views.get(resource_arn)),
+            resource_arn,
+        )
     }
 
     /// The stored view a tagging WRITE may change the tags of, or the refusal
     /// that write answers instead — the same decision [`Self::tagging_target`]
     /// takes, so the direction of the call does not change which resources are
     /// taggable.
+    ///
+    /// A projected view is decided first and from the projection alone: no
+    /// record of it is held here to hand out a mutable borrow of, and a managed
+    /// view is refused before any lookup either way.
     pub fn tagging_target_mut(
         &mut self,
         resource_arn: &str,
+        billing_group_views: &::std::collections::BTreeMap<String, BillingView>,
     ) -> Result<&mut BillingView, TaggingRefusal> {
+        if billing_group_views.contains_key(resource_arn) {
+            return Err(TaggingRefusal::Managed(managed_view_not_taggable()));
+        }
         resolve_tagging_target(self.billing_views.get_mut(resource_arn), resource_arn)
     }
 }

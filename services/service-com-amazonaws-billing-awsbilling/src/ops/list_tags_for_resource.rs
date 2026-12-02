@@ -173,6 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The `BILLING_GROUP` views this account has are Billing Conductor's
+        // billing groups seen from the billing-view plane, read off that
+        // service's store before this one is locked.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListTagsForResourceErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing view store is unavailable".to_string(),
@@ -186,7 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resource does not exist. Lifted here into the modeled errors THIS
         // operation declares.
         let view = state
-            .tagging_target(&input.resource_arn)
+            .tagging_target(&input.resource_arn, &billing_group_views)
             .map_err(|refusal| -> ListTagsForResourceError {
                 match refusal {
                     crate::state::TaggingRefusal::Managed(why) => {

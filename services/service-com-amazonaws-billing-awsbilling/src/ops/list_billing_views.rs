@@ -20,6 +20,12 @@
 //! forwards and must be within one calendar month, the bound its member
 //! documents, so a wider window is a `ValidationException` (400) rather than a
 //! page.
+//! The views this reports are not all stored by this service: an account that
+//! uses Billing Conductor has one `BILLING_GROUP` view per billing group that
+//! service holds, so those views are projected off that store on every read
+//! (`state::billing_group_views`) and walked in the same ARN-ordered sequence as
+//! the stored ones. The resource behind such a view is the billing group, so the
+//! period it is active over is the group's own.
 //! The `arns` filter names resources, so each entry is resolved first: one
 //! outside the caller's account is an `AccessDeniedException` (403) and one this
 //! account stores no view under is a `ValidationException` (400).
@@ -112,7 +118,7 @@
 //! * `ValidationException` (HTTP 400) — The input fails to satisfy the constraints specified
 //!   by an Amazon Web Services service.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -219,10 +225,10 @@ fn check_arns_filter_accounts<Eng: Send + Sync + 'static>(
 /// matched another filter".
 fn resolve_arns_filter(
     arns: &[String],
-    state: &crate::state::ComAmazonawsBillingAwsbillingState,
+    views: &BTreeMap<&str, &crate::state::BillingView>,
 ) -> Result<(), ListBillingViewsError> {
     for arn in arns {
-        if !state.billing_views.contains_key(arn) {
+        if !views.contains_key(arn.as_str()) {
             return Err(ListBillingViewsErrorModeled::ValidationException(ValidationException {
                 message: crate::state::invalid_billing_view_arn(arn),
                 reason: crate::state::VALIDATION_REASON_FIELD.to_string(),
@@ -448,6 +454,13 @@ fn matches_filters(
         // once it exists: one created after the period ended was not available
         // during it. The account's default view names no such resource — it is
         // active for as long as the account is — so every time range lists it.
+        // The instant a view came into existence is the instant the resource
+        // behind it did: for a `BILLING_GROUP` view that is the instant Billing
+        // Conductor created the billing group
+        // (`state::billing_group_views`), which is what makes the documented
+        // rule — such views "are listed for time ranges when the associated
+        // billing group resource in Billing Conductor is active" — follow that
+        // group's own record.
         if !view.is_always_active()
             && crate::state::epoch_secs(view.created_at)
                 > crate::state::date_time_secs(&range.active_before_inclusive)
@@ -504,6 +517,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store BEFORE this one is locked, so serving this read never holds two
         // services' stores at once.
         let management_account = crate::state::organization_management_account_id(&*self.engine);
+        // The `BILLING_GROUP` billing views are Billing Conductor's billing
+        // groups seen from this plane, so they are read off that service's store
+        // — before this one is locked, for the same reason.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListBillingViewsErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing view store is unavailable".to_string(),
@@ -511,12 +528,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let state = state.lock();
 
+        // Every billing view this account has: the ones this store holds plus
+        // the `BILLING_GROUP` view of each billing group Billing Conductor holds
+        // for it, which the doc of this very operation says such an account has
+        // one of per created group. One ARN-ordered sequence, so the walk and
+        // its page boundaries are over all of them alike.
+        let views = crate::state::visible_billing_views(&state.billing_views, &billing_group_views);
+
         // The `arns` filter names resources, so every entry is resolved before
         // any page is built: an unknown one refuses the request instead of
         // disappearing from the result set. An empty list names nothing, so it
         // filters nothing out and has nothing to resolve.
         if let Some(arns) = &input.arns {
-            resolve_arns_filter(arns, &state)?;
+            resolve_arns_filter(arns, &views)?;
         }
 
         // The page resumes strictly after the last ARN the previous page
@@ -554,9 +578,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut matched: Vec<&crate::state::BillingView> = Vec::new();
-        // `billing_views` is a BTreeMap keyed by ARN, so this walk is in ARN
-        // order and the page boundary is stable.
-        for view in state.billing_views.values() {
+        // The sequence is keyed by ARN, so this walk is in ARN order and the
+        // page boundary is stable.
+        for view in views.values().copied() {
             // This read reports the caller's own billing views: the account
             // boundary is the same one every ARN-addressed read of a view
             // decides (`state::is_caller_account_view`), so a record the store

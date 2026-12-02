@@ -16,7 +16,12 @@
 //! is what makes a relationship change answer with several segments; see the
 //! `account_relationships` module. What a read reports as a view's **health** is
 //! not stored beside the view but derived, on every read, from the state that
-//! view depends on — see the `health` module below.
+//! view depends on — see the `health` module below. Nor are all the views a read
+//! reports stored here: an account that uses Billing Conductor has a
+//! `BILLING_GROUP` billing view per billing group that service holds, so those
+//! views are projected off that store on every read — see the
+//! `billing_group_views` module — and a read of this plane answers from the
+//! stored and the projected views together.
 //!
 //! Its second resource is the account's **billing preferences**:
 //! `UpdateBillingPreferences` writes [`ComAmazonawsBillingAwsbillingState::billing_preferences`]
@@ -140,6 +145,12 @@ mod account_relationships;
 
 pub use account_relationships::*;
 
+/// The `BILLING_GROUP` billing views, projected from the billing groups Billing
+/// Conductor holds for this account.
+mod billing_group_views;
+
+pub use billing_group_views::*;
+
 /// The decision the tagging operations share about the resource an ARN names.
 mod tagging;
 
@@ -204,6 +215,13 @@ pub const BILLING_VIEW_TYPE_CUSTOM: &str = "CUSTOM";
 /// unique `PRIMARY` billing view that represents the billing data available by
 /// default."
 pub const BILLING_VIEW_TYPE_PRIMARY: &str = "PRIMARY";
+
+/// `BILLING_GROUP`, the `BillingViewType` of the view a Billing Conductor
+/// billing group has: "BILLING_GROUP - The billing view for an Billing Conductor
+/// billing group" (`BillingViewType`). Those views are not stored by this
+/// service but projected off that one's store — see the `billing_group_views`
+/// module.
+pub const BILLING_VIEW_TYPE_BILLING_GROUP: &str = "BILLING_GROUP";
 
 /// `HEALTHY`, a `BillingViewStatus` value (`BILLING_VIEW_STATUS_VALUES`).
 pub const BILLING_VIEW_STATUS_HEALTHY: &str = "HEALTHY";

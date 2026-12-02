@@ -381,6 +381,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // The `BILLING_GROUP` views this account has are Billing Conductor's
+        // billing groups seen from this plane, so they are read off that
+        // service's store before this one is locked: serving one request then
+        // never holds two services' stores at once.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListSourceViewsForBillingViewErrorModeled::InternalServerException(
                 InternalServerException {
@@ -390,14 +395,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let state = state.lock();
 
-        let view = state.billing_views.get(&input.arn).ok_or_else(|| {
-            // A read that resolves one `BillingViewArn` reports the ARN it could
-            // not resolve, in this service's one form for the view a request
-            // identifies by `arn` (`state::unresolved_billing_view_arn`).
-            ListSourceViewsForBillingViewErrorModeled::ResourceNotFoundException(
-                crate::state::unresolved_billing_view_arn(&input.arn),
-            )
-        })?;
+        let view = state
+            .billing_views
+            .get(&input.arn)
+            .or_else(|| billing_group_views.get(&input.arn))
+            .ok_or_else(|| {
+                // A read that resolves one `BillingViewArn` reports the ARN it
+                // could not resolve, in this service's one form for the view a
+                // request identifies by `arn`
+                // (`state::unresolved_billing_view_arn`).
+                ListSourceViewsForBillingViewErrorModeled::ResourceNotFoundException(
+                    crate::state::unresolved_billing_view_arn(&input.arn),
+                )
+            })?;
         // The view's TYPE decides nothing here: this read reports the
         // source-view list the record holds, so a view the service maintains is
         // answered with its own list — empty where it draws from no other view —
