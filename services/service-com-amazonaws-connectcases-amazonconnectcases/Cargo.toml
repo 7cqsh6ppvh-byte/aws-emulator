@@ -30,13 +30,27 @@ hex = { workspace = true }
 # `arn`: the ONE reading of a caller-supplied resource ARN — its six fields and the
 # vendor namespace that says whose resource it names — which the tagging operations
 # resolve an `Arn` with, so this service does not disagree with any other about what
-# an ARN is (see `state::tags`).
+# an ARN is (see `state::tags`). `eventbridge_client`: the one construction of the
+# in-process EventBridge client the case event stream publishes through
+# (see `state::case_events`).
 service-common = { path = "../common" }
+# The AWS SDK for EventBridge, driven over the in-process callback
+# (`OperationContext::callback`): a domain whose case event configuration is enabled
+# announces every change of one of its cases on the account's default event bus
+# (`state::case_events`). Only the generated client is needed — the emulator supplies
+# the transport, so the SDK's own HTTPS stack and runtime are left out.
+aws-sdk-eventbridge = { version = "1", default-features = false }
 
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so the integration-test target
 # picks a new suite up as a new file and nothing else.
 automod = { workspace = true }
+# EventBridge and SQS are mounted beside Cases on one engine by the case event
+# stream suite: a case change is published onto the account's default event bus and
+# a rule on that bus delivers it to an SQS queue, so without them mounted there is
+# nothing for the publication to reach.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+service-com-amazonaws-sqs-amazonsqs = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

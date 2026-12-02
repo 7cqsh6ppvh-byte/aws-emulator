@@ -47,6 +47,10 @@
 // What the batch operations share: resolving one entry's case identifier, the
 // per-entry outcome vocabulary, and the answer a replay hands back.
 mod batches;
+// The case event stream: the event a change to a case announces under the
+// domain's case event configuration, and how it reaches the account's default
+// event bus.
+mod case_events;
 // The case rules a domain holds: the record a create mints, the bounded walk
 // over the conditions it carries, and what a read of one reports.
 mod case_rules;
@@ -65,6 +69,7 @@ mod related_items;
 mod tags;
 
 pub use batches::*;
+pub use case_events::*;
 pub use case_rules::*;
 pub use field_filters::*;
 pub use merges::*;
@@ -612,6 +617,12 @@ pub struct ComAmazonawsConnectcasesAmazonconnectcasesState {
     /// Insertion order of `batch_replays`, as `idempotency_order` is of the
     /// remembered `CreateCase` tokens.
     batch_replay_order: VecDeque<BatchReplayKey>,
+    /// The case changes recorded for the case event stream and not yet
+    /// announced, oldest first. An operation that changed a case records the
+    /// change here while it holds this lock
+    /// ([`Self::record_case_event`]) and publishes it once the lock is released
+    /// ([`publish_case_events`]). Bounded by [`MAX_PENDING_CASE_EVENTS`].
+    pending_case_events: VecDeque<CaseEvent>,
 }
 
 impl ComAmazonawsConnectcasesAmazonconnectcasesState {

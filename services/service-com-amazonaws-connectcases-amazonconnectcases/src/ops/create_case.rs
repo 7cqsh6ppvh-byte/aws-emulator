@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateCase
-//! IMPLEMENTED: stores a case under its domain in [`crate::state`], and records
-//! its creation as the first entry of that case's audit history.
+//! IMPLEMENTED: stores a case under its domain in [`crate::state`], records
+//! its creation as the first entry of that case's audit history, and announces
+//! it on the domain's case event stream ([`crate::state::case_events`]) when
+//! that domain's configuration enables one.
 //! It is the ONLY file to touch for this operation.
 //!
 //! Two rules decide whether a create carries the field values it must. The
@@ -344,6 +346,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The store's own work holds this service's lock and contains no await,
+        // so the guard cannot outlive it: a lock over state shared between
+        // requests must not be held across the announcement below.
+        let output = self.create_case(input, ctx)?;
+        // The case event the create recorded, when the domain's configuration
+        // enables the stream: announced on the account's default event bus.
+        crate::state::publish_case_events(ctx, &*self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateCase<Eng> {
+    /// Store the case this request creates, and RECORD the case event its
+    /// creation announces — the whole of this operation's work on the store.
+    ///
+    /// Separate from the handler, and not `async`, because the announcement the
+    /// handler makes is an await: this is the critical section, and its end is
+    /// where the store's guard is released.
+    fn create_case(
+        &self,
+        input: CreateCaseWireInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<CreateCaseOutput, CreateCaseError> {
         // The modelled request, with an absent `fields` already read as the
         // empty list of field values (see [`CreateCaseWireInput`]).
         let input = input.0;
@@ -534,6 +559,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_token.as_deref() {
             store.remember_idempotent_case(&domain_id, token, &case_id);
         }
+
+        // The case now exists, so the domain's case event stream announces it:
+        // recorded here, under the lock, off the STORED case, and published by
+        // the handler once the lock is released. A domain whose configuration
+        // does not enable the stream records nothing.
+        store.record_case_event(
+            &domain_id,
+            &case_id,
+            crate::state::CASE_CREATED_EVENT_TYPE,
+            now,
+        );
 
         Ok(output)
     }

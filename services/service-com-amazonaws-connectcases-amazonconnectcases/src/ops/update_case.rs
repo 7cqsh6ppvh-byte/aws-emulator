@@ -148,6 +148,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The store's own work holds this service's lock and contains no await,
+        // so the guard cannot outlive it: a lock over state shared between
+        // requests must not be held across the announcement below.
+        let output = self.update_case(input, ctx)?;
+        // The case event the edit recorded, when the domain's configuration
+        // enables the stream: announced on the account's default event bus.
+        crate::state::publish_case_events(ctx, &*self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateCase<Eng> {
+    /// Write the edit this request makes to the case, and RECORD the case event
+    /// it announces — the whole of this operation's work on the store.
+    ///
+    /// Separate from the handler, and not `async`, because the announcement the
+    /// handler makes is an await: this is the critical section, and its end is
+    /// where the store's guard is released.
+    fn update_case(
+        &self,
+        input: UpdateCaseInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<UpdateCaseOutput, UpdateCaseError> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(UpdateCaseErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -275,6 +298,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 principal,
                 performed_by,
                 edited_fields,
+            );
+            // The case changed, so the domain's case event stream announces it:
+            // recorded here, under the lock, off the STORED case, and published
+            // by the handler once the lock is released. An update that wrote
+            // nothing changed nothing to announce.
+            store.record_case_event(
+                &input.domain_id,
+                &input.case_id,
+                crate::state::CASE_UPDATED_EVENT_TYPE,
+                now,
             );
         }
 

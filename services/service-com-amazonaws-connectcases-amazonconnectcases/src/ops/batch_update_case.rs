@@ -196,6 +196,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The store's own work holds this service's lock and contains no await,
+        // so the guard cannot outlive it: a lock over state shared between
+        // requests must not be held across the announcement below.
+        let output = self.update_cases(input, ctx)?;
+        // The case events the edits recorded, when the domain's configuration
+        // enables the stream: announced on the account's default event bus.
+        crate::state::publish_case_events(ctx, &*self.engine).await;
+        Ok(output)
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> BatchUpdateCase<Eng> {
+    /// Write the edit this request makes to each case it addresses, and RECORD
+    /// the case event each changed case announces — the whole of this
+    /// operation's work on the store.
+    ///
+    /// Separate from the handler, and not `async`, because the announcement the
+    /// handler makes is an await: this is the critical section, and its end is
+    /// where the store's guard is released.
+    fn update_cases(
+        &self,
+        input: BatchUpdateCaseInput,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<BatchUpdateCaseOutput, BatchUpdateCaseError> {
+        // This operation's own name, as the trait names it: the key a remembered
+        // batch replay is held under.
+        let operation = <Self as smithy_server_runtime::Operation>::NAME;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(BatchUpdateCaseErrorModeled::InternalServerException(
                 crate::state::state_unavailable(),
@@ -282,10 +309,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds at this instant.
         store.settle_due_merges(now);
         if let Some(token) = input.client_token.as_deref() {
-            if let Some(replay) = store.batch_replay(Self::NAME, &input.domain_id, token) {
+            if let Some(replay) = store.batch_replay(operation, &input.domain_id, token) {
                 if replay.request_digest != digest {
                     return Err(BatchUpdateCaseErrorModeled::ConflictException(
-                        crate::state::client_token_reused(Self::NAME),
+                        crate::state::client_token_reused(operation),
                     )
                     .into());
                 }
@@ -360,6 +387,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // remaining cases are still updated."
         let mut outcomes: Vec<crate::state::BatchEntryOutcome> =
             Vec::with_capacity(addressed.len());
+        // The cases this request CHANGED, which are the ones the domain's case
+        // event stream announces. Collected while each case is written and
+        // recorded below, once the borrow of the domain is over.
+        let mut changed: Vec<String> = Vec::new();
         for entry in addressed {
             let Some(case_id) = entry.case_id.clone() else {
                 outcomes.push(crate::state::BatchEntryOutcome::failed(
@@ -414,6 +445,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.performed_by.clone(),
                     edited,
                 );
+                changed.push(case_id.clone());
             }
             // The identity a success reports is read back off the stored case,
             // so it reports what a later read will find rather than only what
@@ -424,13 +456,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let output = answer(&outcomes);
         if let Some(token) = input.client_token.as_deref() {
             store.remember_batch_replay(
-                Self::NAME,
+                operation,
                 &input.domain_id,
                 token,
                 crate::state::BatchReplay {
                     request_digest: digest,
                     entries: outcomes,
                 },
+            );
+        }
+        // Every case this request changed is announced in its own right,
+        // recorded here off the STORED case and published by the handler once
+        // the lock is released. A domain whose configuration does not enable the
+        // stream records nothing.
+        for case_id in &changed {
+            store.record_case_event(
+                &input.domain_id,
+                case_id,
+                crate::state::CASE_UPDATED_EVENT_TYPE,
+                now,
             );
         }
         Ok(output)
