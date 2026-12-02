@@ -1745,9 +1745,7 @@ impl Table {
             // index's capacity mode is the table's, so an index of a PROVISIONED table
             // reports its `ProvisionedThroughput` and no ceiling here, and an index of an
             // on-demand table that nobody capped has no such setting to report.
-            on_demand_throughput: (self.billing_mode == "PAY_PER_REQUEST")
-                .then(|| index.on_demand_throughput.describe())
-                .flatten(),
+            on_demand_throughput: self.reported_index_on_demand_throughput(index),
             warm_throughput: Some(GlobalSecondaryIndexWarmThroughputDescription {
                 read_units_per_second: Some(warm_read_units),
                 write_units_per_second: Some(warm_write_units),
@@ -2692,6 +2690,25 @@ impl Table {
     pub fn reported_on_demand_throughput(&self) -> Option<OnDemandThroughput> {
         (self.billing_mode == "PAY_PER_REQUEST")
             .then(|| self.on_demand_throughput.describe())
+            .flatten()
+    }
+
+    /// [`Table::reported_on_demand_throughput`] for one GLOBAL SECONDARY INDEX of this
+    /// table.
+    ///
+    /// An index's capacity mode is its TABLE's — "you must use either OnDemandThroughput or
+    /// ProvisionedThroughput based on your table's capacity mode"
+    /// (`GlobalSecondaryIndex$ProvisionedThroughput`) — so the mode is read off the table and
+    /// the ceiling off the index, and an index of a provisioned table reports no such setting
+    /// however its own ceilings were left. One rule, read HERE, so every surface that reports
+    /// an index's capacity setting — its description and the series the setting is published
+    /// into ([`crate::state::provisioned_capacity_metrics`]) — answers the same.
+    pub fn reported_index_on_demand_throughput(
+        &self,
+        index: &GlobalSecondaryIndex,
+    ) -> Option<OnDemandThroughput> {
+        (self.billing_mode == "PAY_PER_REQUEST")
+            .then(|| index.on_demand_throughput.describe())
             .flatten()
     }
 

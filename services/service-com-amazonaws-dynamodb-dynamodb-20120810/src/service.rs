@@ -203,6 +203,11 @@ mod request_latency_metrics;
 /// provisioned-throughput ceiling turned down, under the same `{TableName, Operation}` pair.
 mod throttled_request_metrics;
 
+/// The `AWS/DynamoDB` `UserErrors` series this service publishes for each request it refuses
+/// for the caller's own fault, which is the ACCOUNT's and the Region's own series rather than
+/// any table's.
+mod user_error_metrics;
+
 /// The input constraints this service checks ITSELF — the ones the model declares no trait
 /// for — read off the request body so their clauses join the walk's in one refusal.
 mod request_constraints;
@@ -1390,6 +1395,24 @@ struct OperationScopedClauseForm<Eng: Send + Sync + 'static> {
     engine: Arc<Eng>,
 }
 
+impl<Eng: Send + Sync + 'static> OperationScopedClauseForm<Eng> {
+    /// [`answering`], plus the one thing this endpoint reports about an answer it REFUSED
+    /// with: a request turned down for the caller's own fault is counted into the account's
+    /// own refusal series ([`user_error_metrics`]).
+    ///
+    /// Every answer this dispatch produces goes through it — the gates ahead of the
+    /// operation and the operation's own answer alike — so which layer decided a refusal
+    /// cannot decide whether it is counted.
+    fn answered(
+        &self,
+        req: &aws_smithy_runtime_api::http::Request,
+        resp: aws_smithy_runtime_api::http::Response,
+    ) -> aws_smithy_runtime_api::http::Response {
+        user_error_metrics::publish_user_error(&*self.engine, &resp);
+        answering(req, resp)
+    }
+}
+
 impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<Eng> {
     fn run<'r>(
         &'r self,
@@ -1406,7 +1429,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // its query-string presentation never looked at ([`request_signature`], which
             // words every other signature fault at the refusal seam instead).
             if let Some(refusal) = request_signature::two_forms_refusal(req) {
-                return answering(req, refusal);
+                return self.answered(req, refusal);
             }
             // The REGION gate, ahead of every operation: DynamoDB is reached through a
             // REGIONAL endpoint, and a Region the account has not turned on serves it
@@ -1417,7 +1440,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // request reached, not of the operation it named
             // ([`crate::state::region_is_enabled_for_account`]).
             if let Some(refusal) = region_refusal(&*self.engine, ctx) {
-                return answering(req, refusal);
+                return self.answered(req, refusal);
             }
             // `override_operation` returns this type only for a request the routing
             // table can serve, so the lookup below resolves; a request that cannot be
@@ -1429,7 +1452,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                 .ok()
                 .and_then(|key| Some((key, svc.definition().routing_table().get(key)?)));
             let Some((operation, op)) = routed else {
-                return answering(req, front_door::unknown_operation_response(req));
+                return self.answered(req, front_door::unknown_operation_response(req));
             };
             // DESERIALIZATION precedes every later layer, and the BODY is where it starts:
             // bytes that are not one complete JSON object are no body of this protocol at
@@ -1461,7 +1484,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                     if let Some(refusal) =
                         request_layer::serialization_refusal(svc, req, prose.as_ref())
                     {
-                        return answering(req, refusal);
+                        return self.answered(req, refusal);
                     }
                     req
                 }
@@ -1473,7 +1496,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                 // its clauses in, which the scope below is not entered for yet.
                 request_layer::BodyReading::Invalid(violations) => {
                     if let Some(message) = body_violation_refusal(operation, req, violations) {
-                        return answering(req, validation_refusal(message));
+                        return self.answered(req, validation_refusal(message));
                     }
                     req
                 }
@@ -1484,7 +1507,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // ([`attribute_value_members`]). Every other value keeps the codec's own refusal,
             // which the dispatch below raises.
             if let Some(message) = attribute_value_members::enveloped_refusal(operation, req) {
-                return answering(req, validation_refusal(message));
+                return self.answered(req, validation_refusal(message));
             }
             // And the same rules over every OTHER position an attribute value stands in,
             // which state the fact alone rather than an envelope of a member's own
@@ -1493,7 +1516,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // codec names the union rather than the rule, or reads one of several datatypes
             // and serves a request AWS refuses \u2014 so it is answered while the body is in hand.
             if let Some(message) = attribute_value_members::value_refusal(operation, req) {
-                return answering(req, validation_refusal(message));
+                return self.answered(req, validation_refusal(message));
             }
             // What serving this request TAKES is measured around the operation's own run,
             // which is the elapsed time its latency series reports
@@ -1566,10 +1589,10 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // lock, and the series it belongs to is CloudWatch's own, so the publish happens
             // here, with that lock released and the request already served.
             crate::state::publish_pending_consumed(&*self.engine);
-            // And where the capacity a provisioned table HOLDS is sampled into its own
+            // And where the capacity a table is CONFIGURED for is sampled into its own
             // series: a level the schedule has made a sample of due, taken with the store's
             // lock released ([`crate::state::provisioned_capacity_metrics`]).
-            crate::state::publish_due_provisioned_capacity(&*self.engine);
+            crate::state::publish_due_capacity_settings(&*self.engine);
             // And where the request itself is counted: a served table request is an
             // observation of its operation's latency on that table, published into the same
             // CloudWatch store.
@@ -1596,7 +1619,9 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
             // and the writes a condition turned down, settled under the store's lock and
             // published with it released ([`crate::state::request_outcome_metrics`]).
             crate::state::publish_pending_request_outcomes(&*self.engine);
-            answering(req, answered)
+            // And the account's own refusal count, for an answer that turned the request
+            // down ([`Self::answered`], which every answer of this dispatch goes through).
+            self.answered(req, answered)
         })
     }
 
@@ -2694,6 +2719,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // A request the endpoint's own surface owns never reaches this seam:
         // `override_operation` is asked first and claims it there.
+        //
+        // And the answer is a RENDER and nothing else ([`answering`]): this seam is reached
+        // before the request's caller has been verified at all, so nothing it does may touch
+        // state a later caller reads — which is why the refusal counted into the account's
+        // own series is counted on the served path instead ([`user_error_metrics`]).
         Some(answering(req, front_door::unknown_operation_response(req)))
     }
 

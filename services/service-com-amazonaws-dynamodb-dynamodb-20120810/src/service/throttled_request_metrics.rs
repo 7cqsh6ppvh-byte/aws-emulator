@@ -76,7 +76,11 @@ const PAST_SUCCESS_STATUS: u16 = 300;
 /// `ProvisionedThroughputExceededException` of every data-plane operation, and the two
 /// request-rate refusals the same family states (`ThrottlingException`,
 /// `RequestLimitExceeded`).
-const THROUGHPUT_REFUSALS: [&str; 3] = [
+///
+/// Read by the account-wide refusal family too, which counts every OTHER 400 this endpoint
+/// answers ([`super::user_error_metrics`]), so a request counted here is not counted there as
+/// well.
+pub(super) const THROUGHPUT_REFUSALS: [&str; 3] = [
     "ProvisionedThroughputExceededException",
     "RequestLimitExceeded",
     "ThrottlingException",
@@ -91,9 +95,6 @@ const THROTTLING_REASONS_MEMBER: &str = "ThrottlingReasons";
 
 /// The member of one such reason that carries the resource's ARN.
 const RESOURCE_MEMBER: &str = "resource";
-
-/// The member an error body carries its code in, as this service's protocol renders it.
-const ERROR_TYPE_MEMBER: &str = "__type";
 
 /// The member `BatchWriteItem` hands its unadmitted operations back in, a map KEYED by the
 /// table whose writes were turned down: "if any requested operations fail because the table's
@@ -217,13 +218,10 @@ fn refused_tables(answered: &Value, req: &RtRequest, region: &str) -> Vec<String
 
 /// Whether a refusal is one a THROUGHPUT ceiling stated ([`THROUGHPUT_REFUSALS`]).
 ///
-/// The code is read off the rendered error the same way a client reads it: the last field of
-/// the `__type` this protocol reports, which carries the shape's namespace before it.
+/// The code is read off the rendered error by the one reader every family of this service
+/// identifies a refusal with ([`super::user_error_metrics::refused_code`]).
 fn is_throughput_refusal(answered: &Value) -> bool {
-    answered
-        .get(ERROR_TYPE_MEMBER)
-        .and_then(Value::as_str)
-        .and_then(|reported| reported.rsplit(['#', '/']).next())
+    super::user_error_metrics::refused_code(answered)
         .is_some_and(|code| THROUGHPUT_REFUSALS.contains(&code))
 }
 

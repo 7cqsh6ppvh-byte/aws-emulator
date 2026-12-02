@@ -2961,7 +2961,8 @@ pub struct CapacityQuotas {
 pub struct ComAmazonawsDynamodbDynamodb20120810State {
     /// Every table this emulator holds, keyed by region and then by table name.
     pub regions: HashMap<String, HashMap<String, Table>>,
-    /// What this service has already sampled of each table's PROVISIONED capacity, and when
+    /// What this service has already sampled of each table's CONFIGURED capacity — what it
+    /// provisions, and the maximum request units it is capped at on demand — and when
     /// ([`provisioned_capacity_metrics::Publisher`]).
     ///
     /// The schedule is the store's rather than any one table's, because the figures are read
@@ -4431,12 +4432,13 @@ pub use consumed_capacity_metrics::{
     publish_pending_consumed, Consumed,
 };
 
-/// The CloudWatch series this service samples a table's PROVISIONED throughput into, in their
-/// own file: they are about the capacity a table HOLDS rather than about the capacity its
-/// requests consume. Re-exported below, so every caller still names them `crate::state::…`.
+/// The CloudWatch series this service samples a table's CONFIGURED capacity into — what it has
+/// provisioned, and the maximum request units it is capped at on demand — in their own file:
+/// they are about the capacity a table HOLDS rather than about the capacity its requests
+/// consume. Re-exported below, so every caller still names them `crate::state::…`.
 pub mod provisioned_capacity_metrics;
 
-pub use provisioned_capacity_metrics::publish_due_provisioned_capacity;
+pub use provisioned_capacity_metrics::publish_due_capacity_settings;
 
 /// The CloudWatch series this service counts a request's OUTCOME into — the items a read
 /// returned and the writes a condition turned down — in their own file: they are about what a

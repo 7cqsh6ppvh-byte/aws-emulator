@@ -36,9 +36,10 @@
 //! WITHIN a table, so a series keyed by `{GlobalSecondaryIndexName}` with no `TableName` is
 //! not one DynamoDB has, and a read of it finds no datapoints.
 //!
-//! The datum is one observation of that request's consumption, timestamped when it happened,
-//! so a `Sum` over a period is the units the table consumed in that period — which is how the
-//! metric is defined and how an alarm on it is evaluated. Nothing here fails a request: a
+//! The datum is one observation of that request's consumption, timestamped when it happened
+//! and carrying the unit the figure is MEASURED in ([`COUNT_UNIT`]), so a `Sum` over a period
+//! is the units the table consumed in that period — which is how the metric is defined and
+//! how an alarm on it is evaluated. Nothing here fails a request: a
 //! CloudWatch store this engine does not hold, or one at capacity, drops the observation and
 //! the request is answered as it was.
 
@@ -55,6 +56,14 @@ const CONSUMED_WRITE_CAPACITY_UNITS: &str = "ConsumedWriteCapacityUnits";
 
 /// The dimension that names the table a series belongs to.
 const TABLE_NAME: &str = "TableName";
+
+/// The unit a number of capacity units is published in: the `StandardUnit` value for a plain
+/// number of things, which is what a count of capacity units is — the same unit every other
+/// `AWS/DynamoDB` family of counts this service publishes carries
+/// ([`crate::state::provisioned_capacity_metrics`]). A datapoint published without it reads as
+/// having no unit at all, so a `Unit`-filtered read of the series finds nothing and an alarm
+/// or a dashboard built on the unit cannot resolve it.
+const COUNT_UNIT: &str = "Count";
 
 /// The dimension that names the GLOBAL SECONDARY INDEX a series belongs to, beside the table
 /// the index is declared on — the one per-index dimension DynamoDB reports consumption under.
@@ -462,7 +471,7 @@ pub fn publish_pending_consumed<Eng: Send + Sync + 'static>(engine: &Eng) {
             sum: observation.units,
             minimum: observation.units,
             maximum: observation.units,
-            unit: None,
+            unit: Some(COUNT_UNIT.to_string()),
             storage_resolution: STANDARD_STORAGE_RESOLUTION_SECONDS,
         };
         if store.append_datapoints(key, vec![datum]).is_err() {
