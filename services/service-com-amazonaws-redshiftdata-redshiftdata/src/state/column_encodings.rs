@@ -41,7 +41,7 @@ pub struct DeclaredEncodings {
 /// entry had to make room for another one reads back under the automatic
 /// encoding of each column's type, which is what a table that declared none
 /// reads back as.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ColumnEncodings {
     tables: HashMap<String, Vec<(String, String)>>,
 }

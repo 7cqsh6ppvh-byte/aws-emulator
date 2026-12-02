@@ -23,7 +23,7 @@ use std::collections::HashMap;
 /// Bounded like every other map this service grows on request: a connection
 /// whose entry had to make room for another one reads what a connection that
 /// has run no load reads.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SessionLoadCounts {
     counts: HashMap<String, i64>,
 }

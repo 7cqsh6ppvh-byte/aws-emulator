@@ -138,7 +138,7 @@ pub struct LoadErrorEntry {
 }
 
 /// What ONE database has run and what its loads rejected.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct SystemLog {
     /// The queries it ran, oldest first.
     queries: VecDeque<QueryEntry>,

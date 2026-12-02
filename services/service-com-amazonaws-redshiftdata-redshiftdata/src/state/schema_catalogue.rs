@@ -12,6 +12,23 @@
 
 use super::*;
 
+/// The schemas a data warehouse creates EVERY database with, which it therefore
+/// holds from the moment it exists.
+///
+/// Amazon Redshift is a PostgreSQL-derived server, and a database of one is
+/// created with the two catalog schemas every PostgreSQL database has —
+/// `pg_catalog`, the server's own catalog, and `information_schema`, the
+/// SQL-standard view of it — beside the one a user's own tables go in: "PUBLIC
+/// schema … Every database created in Amazon Redshift has a schema named
+/// PUBLIC". So a database the warehouse was provisioned with and a database a
+/// `CREATE DATABASE` statement made both hold all three, and a catalogue read of
+/// either reports them.
+///
+/// Held here, beside the reads that report them, so the catalogue a database is
+/// OPENED with ([`Database::open`]) and the one reported for a database no
+/// statement has opened ([`unopened_schemas`]) cannot drift apart.
+pub const STANDARD_SCHEMAS: [&str; 3] = ["information_schema", "pg_catalog", DEFAULT_SCHEMA];
+
 /// The schemas the database `handle` guards holds, in name order, narrowed to
 /// the ones `pattern` matches.
 ///
@@ -30,13 +47,13 @@ pub fn schemas_on(handle: &DatabaseHandle, pattern: Option<&str>) -> Vec<String>
 
 /// The schemas a database of the warehouse that no statement has OPENED holds.
 ///
-/// "PUBLIC schema … Every database created in Amazon Redshift has a schema named
-/// PUBLIC", so a database the warehouse holds carries that schema from the
-/// moment it exists — which is exactly what [`Database::open`] starts a
-/// database's catalogue with. A reporting read of such a database reports that
-/// one schema rather than opening an engine a later caller would then find.
+/// A database the warehouse holds carries the schemas it was created with
+/// ([`STANDARD_SCHEMAS`]) from the moment it exists — which is exactly what
+/// [`Database::open`] starts a database's catalogue with. A reporting read of
+/// such a database reports those schemas rather than opening an engine a later
+/// caller would then find.
 pub fn unopened_schemas(pattern: Option<&str>) -> Vec<String> {
-    narrowed(std::iter::once(DEFAULT_SCHEMA), pattern)
+    narrowed(STANDARD_SCHEMAS.into_iter(), pattern)
 }
 
 /// The names `pattern` admits, in the order they were given.

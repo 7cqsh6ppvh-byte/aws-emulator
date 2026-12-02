@@ -619,8 +619,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return;
             };
             let mut slot = Some(slot);
-            if let Some(slot) = slot.as_mut() {
-                slot.wait_for_turn().await;
+            // The statements of ONE connection run one at a time, but the
+            // statements of DIFFERENT connections run at the same time: a
+            // submission another connection's statement is holding this database
+            // from, and that only reads, is served from the copy of the
+            // committed database this service keeps for exactly that
+            // (`state::read_mirror`) instead of waiting for a turn it does not
+            // need.
+            let dispatched = crate::state::read_mirror::dispatch(
+                &engine,
+                &recorded,
+                vec![sql.clone()],
+                &scope,
+                &mut slot,
+                handle,
+            )
+            .await;
+            if !dispatched.concurrent {
+                if let Some(slot) = slot.as_mut() {
+                    slot.wait_for_turn().await;
+                }
             }
             // The submission's turn on its database is now its: the query "has
             // been chosen to be run".
@@ -664,6 +682,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let running = ::std::sync::Arc::clone(&engine);
             let started = recorded.clone();
+            let on_copy = dispatched.concurrent;
+            let reads_only = dispatched.reads_only;
+            let handle = dispatched.handle;
+            let logged = recorded.clone();
             let produced = tokio::task::spawn_blocking(move || {
                 // STARTED from here: the engine is about to run this
                 // statement's work, and it reports STARTED for as long as that
@@ -671,7 +693,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 if let Some(state) = crate::state::service_state(&*running) {
                     state.lock().start(&started);
                 }
-                vec![crate::state::run_on(
+                // A submission that holds the committed database and may change
+                // it is what the copy of that database cannot be read beside.
+                if !on_copy {
+                    crate::state::read_mirror::entering(&*running, &logged, reads_only);
+                }
+                let produced = vec![crate::state::run_on(
                     &handle,
                     &sql,
                     &parameters,
@@ -679,7 +706,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &bound,
                     &scope,
                     &plane,
-                )]
+                )];
+                // Still holding this database's turn, so the copy is brought
+                // back to what this submission committed before the next one
+                // runs.
+                if !on_copy {
+                    crate::state::read_mirror::leaving(&*running, &logged, &handle);
+                }
+                produced
             })
             .await
             .unwrap_or_else(|_panicked| crate::state::unreported_executions(1));

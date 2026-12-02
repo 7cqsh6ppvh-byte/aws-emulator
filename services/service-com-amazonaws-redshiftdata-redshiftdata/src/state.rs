@@ -199,6 +199,9 @@ mod statement_record;
 /// The WAREHOUSE's catalogue of databases: the ones this emulator holds, the
 /// ones its owner provisioned, and the ones a statement dropped.
 mod database_catalogue;
+/// Running the statements of DIFFERENT connections at the same time: the copy of
+/// each open database that concurrent reads are served from.
+pub mod read_mirror;
 pub use statement_record::*;
 pub use column_metadata::*;
 pub use connections::*;
@@ -1253,10 +1256,14 @@ impl Database {
             connection,
             transactions: HashMap::new(),
             committed_writes: 0,
-            // "PUBLIC schema … Every database created in Amazon Redshift has a
-            // schema named PUBLIC": a database holds it from the moment it
-            // exists, and a table nothing qualifies is a table of it.
-            schemas: [DEFAULT_SCHEMA.to_string()].into_iter().collect(),
+            // The schemas a data warehouse creates every database with
+            // ([`schema_catalogue::STANDARD_SCHEMAS`]): a database holds them
+            // from the moment it exists, and a table nothing qualifies is a
+            // table of the default one.
+            schemas: schema_catalogue::STANDARD_SCHEMAS
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
             principals: database_principals::Principals::new(),
             external: external_schemas::ExternalSchemas::default(),
             system: system_tables::SystemLog::default(),
@@ -3609,6 +3616,10 @@ struct OpenDatabase {
     /// so the next one queued waits for it and the database's submissions run
     /// in submission order. See [`QueueSlot`].
     tail: Option<tokio::sync::oneshot::Receiver<()>>,
+    /// The copy of this database that the submissions of OTHER connections are
+    /// served concurrent reads from while one of them holds the database itself
+    /// ([`read_mirror`]).
+    mirror: read_mirror::ReadMirror,
 }
 
 /// The place one submission holds in its database's queue.
@@ -3645,6 +3656,27 @@ impl QueueSlot {
     pub async fn wait_for_turn(&mut self) {
         if let Some(after) = self.after.take() {
             let _ = after.await;
+        }
+    }
+
+    /// Whether this submission's turn on its database is free RIGHT NOW, so
+    /// running on that database means waiting for nothing.
+    ///
+    /// Asked, never awaited: a submission whose turn is not free is one another
+    /// connection's statement is holding the database from, which is what
+    /// [`read_mirror::dispatch`] decides on.
+    pub fn turn_is_free(&mut self) -> bool {
+        let Some(after) = self.after.as_mut() else {
+            return true;
+        };
+        match after.try_recv() {
+            // Reported, or gone without reporting: either way nothing is queued
+            // before this submission any more.
+            Ok(()) | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                self.after = None;
+                true
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => false,
         }
     }
 }
@@ -4200,6 +4232,7 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
             target: target.clone(),
             database: database.to_string(),
             tail: None,
+            mirror: read_mirror::ReadMirror::default(),
         };
         let slot = queue_slot(&mut entry.tail);
         self.databases.insert(key, entry);
@@ -4279,6 +4312,10 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
                     target: target.clone(),
                     database,
                     tail: None,
+                    // A restored database is a database of its own, so it starts
+                    // with no copy of itself: the first execution on it takes
+                    // one ([`read_mirror`]).
+                    mirror: read_mirror::ReadMirror::default(),
                 },
             );
         }

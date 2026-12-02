@@ -429,6 +429,20 @@ impl ComAmazonawsRedshiftdataRedshiftdataState {
         retired
     }
 
+    /// Whether the connection `connection` has a transaction open on the
+    /// database `database_key`, so what its statements read is that
+    /// transaction's own uncommitted work.
+    ///
+    /// Asked by the dispatch of a submission ([`super::read_mirror`]) before the
+    /// database is reached: such a submission runs on the connection the
+    /// transaction lives on and never on a copy of the database.
+    pub(super) fn holds_transaction_on(&self, database_key: &str, connection: &str) -> bool {
+        self.connections
+            .transactions
+            .get(database_key)
+            .is_some_and(|open| open.contains(connection))
+    }
+
     /// Record what the statements of the submission recorded under `id` did to
     /// the transaction their connection has open.
     ///

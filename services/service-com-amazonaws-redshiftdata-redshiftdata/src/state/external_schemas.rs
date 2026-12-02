@@ -62,7 +62,7 @@ pub struct ExternalSchema {
 }
 
 /// The external schemas ONE database holds, by lower-cased schema name.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ExternalSchemas(BTreeMap<String, ExternalSchema>);
 
 impl ExternalSchemas {

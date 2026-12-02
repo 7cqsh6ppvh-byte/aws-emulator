@@ -139,7 +139,7 @@ pub fn reported_sortkey_num(declared: Option<&StorageAttributes>) -> i64 {
 ///
 /// Held by the service that runs the statements, beside the catalogue the
 /// declarations are reported through.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct DeclaredStorage {
     tables: BTreeMap<String, StorageAttributes>,
 }

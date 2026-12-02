@@ -195,13 +195,17 @@ async fn a_session_that_cannot_take_a_statement_is_refused() {
 
     // A session that is BUSY: its own database's turn is held by this test, so
     // the statement submitted into it below cannot have stopped while the guard
-    // is alive — whatever the host does.
+    // is alive — whatever the host does. The statement CHANGES the database, so
+    // it is one that needs that turn: a statement that only reads is served
+    // from the copy of the committed database beside it
+    // (`state::read_mirror`), which is what lets the submissions of other
+    // connections run while one of them holds the database.
     let busy = open_session(&emulator, "sessions_busy", 300).await;
     let held = emulator.hold_turn(CLUSTER, "sessions_busy");
     let queued = emulator
         .ok(
             "ExecuteStatement",
-            &json!({"SessionId": &busy, "Sql": "SELECT 5"}),
+            &json!({"SessionId": &busy, "Sql": "CREATE TABLE holds_the_session (id INTEGER)"}),
         )
         .await;
     assert_eq!(
@@ -534,7 +538,9 @@ async fn a_listing_page_filled_to_max_results_carries_a_continuation_token() {
     // warehouse's databases, a database's schemas and a table's columns.
     let listings: [(&str, Value, &str, usize); 3] = [
         ("ListDatabases", connect("dev"), "Databases", 3),
-        ("ListSchemas", connect("dev"), "Schemas", 1),
+        // The schemas a database is created with: `information_schema`,
+        // `pg_catalog` and `public` (`state::schema_catalogue`).
+        ("ListSchemas", connect("dev"), "Schemas", 3),
         (
             "DescribeTable",
             {
@@ -576,15 +582,23 @@ async fn a_listing_page_filled_to_max_results_carries_a_continuation_token() {
 
     // A one-entry listing read one entry at a time is the smallest filled page
     // there is, and it carries a token: the walk is resumable from it, and the
-    // page it resumes to is the empty one that ends the walk.
+    // page it resumes to is the empty one that ends the walk. The pattern is
+    // what narrows the listing to one entry.
     let mut first = connect("dev");
+    first["SchemaPattern"] = json!("public");
     first["MaxResults"] = json!(1);
     let first = emulator.ok("ListSchemas", &first).await;
+    assert_eq!(
+        list(&first, "Schemas").len(),
+        1,
+        "the pattern narrows the listing to the one schema it names, got {first}"
+    );
     let token = first["NextToken"]
         .as_str()
         .unwrap_or_else(|| panic!("a page filled to MaxResults must carry a token: {first}"))
         .to_string();
     let mut resumed = connect("dev");
+    resumed["SchemaPattern"] = json!("public");
     resumed["MaxResults"] = json!(1);
     resumed["NextToken"] = json!(token);
     let resumed = emulator.ok("ListSchemas", &resumed).await;

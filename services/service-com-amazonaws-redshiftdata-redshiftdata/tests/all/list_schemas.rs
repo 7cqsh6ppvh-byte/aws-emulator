@@ -5,9 +5,9 @@
 //! router.
 //!
 //! The RULE: the operation "lists the schemas in a database" out of that
-//! database's own catalogue of schemas — the one every Redshift database holds
-//! from the moment it exists, plus the ones its statements created and minus the
-//! ones they dropped — in name order, narrowed by the pattern the operation
+//! database's own catalogue of schemas — the ones every Redshift database is
+//! created with, plus the ones its statements created and minus the ones they
+//! dropped — in name order, narrowed by the pattern the operation
 //! documents for `SchemaPattern` ("`%` means match any substring of 0 or more
 //! characters and `_` means match any one character"), and paged with an opaque
 //! `NextToken`. It REPORTS: it opens no database and creates no schema, and a
@@ -24,10 +24,15 @@ fn cluster() -> Value {
     json!({"ClusterIdentifier": "my-cluster", "Database": "dev", "DbUser": "awsuser"})
 }
 
-/// The schema every database of a data warehouse holds from the moment it
+/// The schemas every database of a data warehouse holds from the moment it
 /// exists: "PUBLIC schema … Every database created in Amazon Redshift has a
-/// schema named PUBLIC".
+/// schema named PUBLIC", beside the two catalog schemas a PostgreSQL-derived
+/// server creates every database with
+/// (`state::schema_catalogue::STANDARD_SCHEMAS`).
 const DEFAULT_SCHEMA: &str = "public";
+
+/// Those schemas in the name order a listing reports them in.
+const STANDARD_SCHEMAS: [&str; 3] = ["information_schema", "pg_catalog", DEFAULT_SCHEMA];
 
 /// The one-target sentence a catalogue reader refuses a bad target selection
 /// with: `ListSchemas` models `ClusterIdentifier` and `WorkgroupName` and no
@@ -91,7 +96,15 @@ async fn every_schema_the_database_holds_is_listed() {
     let listed = emulator.ok("ListSchemas", &cluster()).await;
     assert_eq!(
         reported(&listed),
-        expected(&["finance", "public", "reporting", "sales", "sandbox"]),
+        expected(&[
+            "finance",
+            "information_schema",
+            "pg_catalog",
+            "public",
+            "reporting",
+            "sales",
+            "sandbox"
+        ]),
         "every schema of the database is listed in name order, got {listed}"
     );
     assert!(
@@ -115,7 +128,15 @@ async fn every_schema_the_database_holds_is_listed() {
     let listed = emulator.ok("ListSchemas", &cluster()).await;
     assert_eq!(
         reported(&listed),
-        expected(&["audit", "finance", "public", "sales", "sandbox"]),
+        expected(&[
+            "audit",
+            "finance",
+            "information_schema",
+            "pg_catalog",
+            "public",
+            "sales",
+            "sandbox"
+        ]),
         "a dropped schema leaves the listing and a created one joins it, got {listed}"
     );
 
@@ -162,12 +183,28 @@ async fn the_schema_pattern_narrows_the_listing() {
         PatternRow {
             label: "no pattern at all",
             pattern: None,
-            matched: &["finance", "public", "reporting", "sales", "sandbox"],
+            matched: &[
+                "finance",
+                "information_schema",
+                "pg_catalog",
+                "public",
+                "reporting",
+                "sales",
+                "sandbox",
+            ],
         },
         PatternRow {
             label: "the bare any-substring wild card",
             pattern: Some("%"),
-            matched: &["finance", "public", "reporting", "sales", "sandbox"],
+            matched: &[
+                "finance",
+                "information_schema",
+                "pg_catalog",
+                "public",
+                "reporting",
+                "sales",
+                "sandbox",
+            ],
         },
         PatternRow {
             label: "a trailing wild card",
@@ -177,7 +214,7 @@ async fn the_schema_pattern_narrows_the_listing() {
         PatternRow {
             label: "a leading wild card",
             pattern: Some("%g"),
-            matched: &["reporting"],
+            matched: &["pg_catalog", "reporting"],
         },
         PatternRow {
             label: "a wild card at both ends",
@@ -266,8 +303,8 @@ async fn the_listing_is_paged_with_an_opaque_token() {
         "the pages together carry the whole listing, in the same order"
     );
     assert_eq!(
-        pages, 3,
-        "five names at two per page take three pages, got {pages}"
+        pages, 4,
+        "seven names at two per page take four pages, got {pages}"
     );
 
     // A token is a position in the listing it was issued for: one minted while
@@ -277,7 +314,7 @@ async fn the_listing_is_paged_with_an_opaque_token() {
     let first = emulator.ok("ListSchemas", &paging).await;
     let token = first["NextToken"]
         .as_str()
-        .unwrap_or_else(|| panic!("the first of three pages issues a token: {first}"))
+        .unwrap_or_else(|| panic!("the first of four pages issues a token: {first}"))
         .to_string();
     let mut narrowed = cluster();
     narrowed["SchemaPattern"] = json!("s%");
@@ -310,12 +347,13 @@ async fn the_listing_is_paged_with_an_opaque_token() {
     }
 }
 
-/// A database the warehouse was PROVISIONED with holds the public schema before
-/// any statement has run on it — and listing its schemas opens nothing, so a
-/// later caller finds the database exactly as it was. A schema a statement then
-/// creates joins the listing, and the tables it holds are listed under it.
+/// A database the warehouse was PROVISIONED with holds the schemas a Redshift
+/// database is created with before any statement has run on it — and listing its
+/// schemas opens nothing, so a later caller finds the database exactly as it was.
+/// A schema a statement then creates joins the listing, and the tables it holds
+/// are listed under it.
 #[tokio::test]
-async fn a_provisioned_database_holds_the_public_schema_before_any_statement() {
+async fn a_provisioned_database_holds_the_schemas_it_was_created_with() {
     let warehouses = Warehouses::new();
     warehouses
         .create_cluster_with_database("schema-cluster", Some("analytics"))
@@ -344,9 +382,9 @@ async fn a_provisioned_database_holds_the_public_schema_before_any_statement() {
         let listed = warehouses.data_ok("ListSchemas", &request).await;
         assert_eq!(
             reported(&listed),
-            expected(&[DEFAULT_SCHEMA]),
-            "case {label}: a database no statement has run on holds the public schema, got \
-             {listed}"
+            expected(&STANDARD_SCHEMAS),
+            "case {label}: a database no statement has run on holds the schemas it was created \
+             with, got {listed}"
         );
 
         // The pattern narrows that listing too.
@@ -400,8 +438,8 @@ async fn a_provisioned_database_holds_the_public_schema_before_any_statement() {
         let listed = warehouses.data_ok("ListSchemas", &request).await;
         assert_eq!(
             reported(&listed),
-            expected(&["marketing", DEFAULT_SCHEMA]),
-            "case {label}: the created schema joins the one the database held, got {listed}"
+            expected(&["information_schema", "marketing", "pg_catalog", DEFAULT_SCHEMA]),
+            "case {label}: the created schema joins the ones the database held, got {listed}"
         );
         let tables = warehouses.data_ok("ListTables", &request).await;
         let relations: Vec<String> = list(&tables, "Tables")
