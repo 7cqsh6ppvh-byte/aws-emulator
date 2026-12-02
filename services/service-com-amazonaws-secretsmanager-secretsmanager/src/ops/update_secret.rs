@@ -429,13 +429,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await
         {
-            return Err(encryption_failure(refusal));
+            return Err(encryption_failure(refusal, true));
         }
 
         // The new value is stored under that key, so storing it means encrypting it
         // under that key: a key that cannot seal it refuses this update, under the
         // class the kind of key failure calls for (see `encryption_failure`), and
         // nothing about the secret changes.
+        let names_the_key = input.kms_key_id.is_some();
         let sealed = match value.as_ref().filter(|_| !target.replay) {
             Some(value) => Some(
                 crate::state::envelope::seal(
@@ -447,7 +448,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     value,
                 )
                 .await
-                .map_err(encryption_failure)?,
+                .map_err(|refusal| encryption_failure(refusal, names_the_key))?,
             ),
             None => None,
         };
@@ -715,12 +716,19 @@ fn moves_to_another_key(held_under: Option<&str>, resolved: Option<&str>) -> boo
 ///
 /// A version is opened under the key that holds it and sealed again under the new
 /// one: the plaintext is unchanged, so nothing a caller reads moves. A version
-/// the new key will not encrypt is left out and stays under the key already
-/// holding it — "If you don't have kms:Encrypt permission to the new key, Secrets
-/// Manager does not re-encrypt existing secret versions with the new key"
+/// the new key will not encrypt FOR WANT OF PERMISSION is left out and stays under
+/// the key already holding it — "If you don't have kms:Encrypt permission to the new
+/// key, Secrets Manager does not re-encrypt existing secret versions with the new key"
 /// (`UpdateSecretRequest$KmsKeyId`, this service's Smithy model) — while a version
 /// that cannot be OPENED at all refuses this update with `DecryptionFailure`,
 /// since a value this service cannot read is one it cannot move to another key.
+///
+/// Every OTHER refusal of the new key refuses this update, under the class that kind of key
+/// failure calls for (see [`encryption_failure`]): the key a version is moved to is the one
+/// the request NAMED — a key change is the only thing that brings a version here — so a key
+/// that cannot encrypt is a fault of the value the request carried rather than a version to
+/// leave behind. Nothing about the secret is written until every version has moved, so the
+/// secret keeps the key it was on.
 async fn reseal_staged<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -745,14 +753,15 @@ async fn reseal_staged<Eng: Send + Sync + 'static>(
         .await
         {
             Ok(sealed) => resealed.push((staged_id, sealed)),
-            Err(refusal) => {
+            Err(refusal) if refusal.denied_message().is_some() => {
                 ::tracing::debug!(
                     version_id = %staged_id,
                     refusal = ?refusal,
-                    "the new key did not encrypt this version, which stays under the key \
-                     holding it"
+                    "the caller's authority does not reach the new key for this version, \
+                     which stays under the key holding it"
                 );
             }
+            Err(refusal) => return Err(encryption_failure(refusal, true)),
         }
     }
     Ok(resealed)
@@ -779,28 +788,68 @@ fn decryption_failure(refusal: crate::state::envelope::KmsRefusal) -> UpdateSecr
 }
 
 /// How a write the secret's KMS key refused is answered, which is the mirror of
-/// [`decryption_failure`] for the operation the key could not perform, with the class
-/// following from WHY the key could not be used
-/// ([`crate::state::envelope::KmsRefusal::kind`]): the common `AccessDeniedException`,
-/// carrying the same sentence, for a caller whose authority does not reach
-/// `kms:GenerateDataKey` on the key; the modelled `InvalidParameterException` for a
-/// `KmsKeyId` that resolves to NO key, which is a fault of the value the request
-/// carried rather than of a key; and `EncryptionFailure` for a key that exists and
-/// would not encrypt under it, or a failure KMS said nothing about.
-fn encryption_failure(refusal: crate::state::envelope::KmsRefusal) -> UpdateSecretError {
-    if let Some(denied) = refusal.denied_message() {
-        return crate::scaffolded::AccessDeniedException::new(denied).into();
-    }
-    if refusal.kind() == crate::state::envelope::RefusalKind::NoSuchKey {
-        return UpdateSecretErrorModeled::InvalidParameterException(InvalidParameterException {
-            message: Some(refusal.invalid_key_message()),
+/// [`decryption_failure`] for the operation the key could not perform.
+///
+/// `named_by_the_request` is whether this call's own `KmsKeyId` named that key. When it did,
+/// the refusal is about the value the request carried and is answered under the class AWS
+/// words that KIND of key failure with, carrying AWS's message for it
+/// ([`crate::state::envelope::KmsRefusal::named_key_refusal`], and see
+/// [`crate::ops::create_secret`], which refuses the key its own create names the same way):
+/// a key that is disabled or that resolves to nothing is `InvalidParameterException`, a key
+/// whose type performs no such operation is `InvalidRequestException`, another unusable key
+/// state is `PreconditionNotMetException`, and authority the caller does not hold is the
+/// common `AccessDeniedException`.
+///
+/// When the request named NO key, the key is the one the secret is already held under and
+/// the call asked nothing about it: what failed is this service's encryption of the value,
+/// which is the modelled `EncryptionFailure` relaying the KMS refusal it met — with the
+/// common `AccessDeniedException` for a caller whose authority does not reach
+/// `kms:GenerateDataKey` on that key, since that is a refusal of access rather than a
+/// failure to encrypt.
+fn encryption_failure(
+    refusal: crate::state::envelope::KmsRefusal,
+    named_by_the_request: bool,
+) -> UpdateSecretError {
+    use crate::state::envelope::NamedKeyRefusal;
+
+    if !named_by_the_request {
+        if let Some(denied) = refusal.denied_message() {
+            return crate::scaffolded::AccessDeniedException::new(denied).into();
+        }
+        return UpdateSecretErrorModeled::EncryptionFailure(EncryptionFailure {
+            message: Some(refusal.encryption_failure_message()),
         })
         .into();
     }
-    UpdateSecretErrorModeled::EncryptionFailure(EncryptionFailure {
-        message: Some(refusal.encryption_failure_message()),
-    })
-    .into()
+    match refusal.named_key_refusal() {
+        NamedKeyRefusal::Denied(message) => {
+            crate::scaffolded::AccessDeniedException::new(message).into()
+        }
+        NamedKeyRefusal::InvalidParameter(message) => {
+            UpdateSecretErrorModeled::InvalidParameterException(InvalidParameterException {
+                message: Some(message),
+            })
+            .into()
+        }
+        NamedKeyRefusal::InvalidRequest(message) => {
+            UpdateSecretErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(message),
+            })
+            .into()
+        }
+        NamedKeyRefusal::PreconditionNotMet(message) => {
+            UpdateSecretErrorModeled::PreconditionNotMetException(PreconditionNotMetException {
+                message: Some(message),
+            })
+            .into()
+        }
+        NamedKeyRefusal::EncryptionFailure(message) => {
+            UpdateSecretErrorModeled::EncryptionFailure(EncryptionFailure {
+                message: Some(message),
+            })
+            .into()
+        }
+    }
 }
 
 /// The modelled server error for a request that cannot reach this service's

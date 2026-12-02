@@ -137,6 +137,14 @@ const ENCRYPTION_CONTEXT_KEYS_KEY: &str = "kms:EncryptionContextKeys";
 const SOURCE_ARN_KEY: &str = "aws:SourceArn";
 const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 
+/// KMS's own name for the account a request came from: "kms:CallerAccount … compares the
+/// Amazon Web Services account of the caller with the account specified in the policy" (KMS's
+/// own condition keys). Every request a principal of an account makes has a value for it,
+/// which is why a policy that confines a key to one service's use of it FOR ONE ACCOUNT — the
+/// default policy of a key AWS manages ([`super::aws_managed_key_policy`]) — scopes its grant
+/// by this key beside [`VIA_SERVICE_KEY`].
+const CALLER_ACCOUNT_KEY: &str = "kms:CallerAccount";
+
 /// The condition key naming the service a request was made THROUGH: "kms:ViaService …
 /// limits use of a KMS key to requests from particular Amazon Web Services services" (KMS's
 /// own condition keys). Its value is that service's regional endpoint name, and only a
@@ -182,6 +190,18 @@ pub struct Caller {
     /// [`VIA_SERVICE_KEY`]. `None` for a request the caller made to this service DIRECTLY,
     /// which has no value for that key at all.
     pub via_service: Option<String>,
+    /// Set for a request that reached this service on the IN-PROCESS path another emulated
+    /// service calls it over, rather than from a socket a client opened.
+    ///
+    /// It is what answers for the via-service value of a key AWS MANAGES: such a key exists
+    /// because one service needs one and its policy confines it to that service's path to it
+    /// ([`super::aws_managed_key_policy`]), and the in-process callback is the only path such
+    /// a call can arrive on here. The signal is the framework's
+    /// [`::smithy_server_runtime::CallbackRecursionDepth`] request extension, which never
+    /// travels over the wire: nothing a client can send, on any socket and signed with any
+    /// credential, sets it. What it cannot say is WHICH service called, so the value is read
+    /// off the key's own predefined alias rather than off the request.
+    pub in_process: bool,
 }
 
 /// The resource a service-to-service request was made ON BEHALF OF, as the condition keys
@@ -226,6 +246,7 @@ impl Caller {
             // A call a service makes as its OWN principal is not one it makes on a caller's
             // behalf, which is what the via-service key is about.
             via_service: None,
+            in_process: false,
         }
     }
 
@@ -374,6 +395,34 @@ impl<'a> RequestedUse<'a> {
     }
 }
 
+/// The regional endpoint name a request on the IN-PROCESS path reached `key` through, for a
+/// key AWS MANAGES — the value of [`VIA_SERVICE_KEY`] for that request; `None` for every
+/// other key and every request from a socket.
+///
+/// A key AWS manages exists because one service needs one, and its policy confines every
+/// cryptographic use of it to that service's path to the key
+/// ([`super::aws_managed_key_policy`]). The only path such a call can take here is the
+/// in-process callback ([`Caller::in_process`]), which says that a service is calling but not
+/// which one — so the endpoint is read off the key's own predefined alias, exactly as the
+/// key's policy was written from it, and a key no predefined alias names answers for nothing.
+fn owning_service_path(
+    caller: &Caller,
+    state: &super::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+    key: &super::Cmk,
+) -> Option<String> {
+    if !caller.in_process || key.key_manager != super::KEY_MANAGER_AWS {
+        return None;
+    }
+    state
+        .aliases_in(region)
+        .into_iter()
+        .find(|alias| {
+            alias.target_key_id == key.key_id && super::is_predefined_aws_alias(&alias.alias_name)
+        })
+        .and_then(|alias| super::aws_managed_key_via_service(&alias.alias_name, region))
+}
+
 /// [`authorize`] for a use of the key that a request may have reached THROUGH another AWS
 /// service, which performs the cryptographic operation on the caller's behalf.
 ///
@@ -456,6 +505,14 @@ fn decide(
         via_service,
     } = requested;
     let action = format!("{}:{operation}", super::ARN_SERVICE);
+
+    // A key AWS MANAGES is confined by its own policy to the path of the service it belongs
+    // to ([`super::aws_managed_key_policy`]), and in this emulator that service reaches the
+    // key over the in-process callback — so for such a key a request arriving on that path
+    // answers for the via-service value the key's own alias names. A request that already
+    // states how it arrived keeps what it stated.
+    let owning_service = owning_service_path(caller, state, region, key);
+    let via_service = via_service.or(owning_service.as_deref());
 
     // The condition keys this request answers for: the values it carries, and the names it
     // DECLARES it models. Without them a statement scoped by a condition could not be
@@ -805,6 +862,10 @@ fn request_conditions(
         if let Some(account) = account {
             carried.push((PRINCIPAL_ACCOUNT_KEY.to_string(), account.to_string()));
             published.push(PRINCIPAL_ACCOUNT_KEY);
+            // The caller's account is the same fact under KMS's own name for it, which is
+            // what a key policy scoping a key to one account names.
+            carried.push((CALLER_ACCOUNT_KEY.to_string(), account.to_string()));
+            published.push(CALLER_ACCOUNT_KEY);
         }
     }
     let answerable =
@@ -896,6 +957,13 @@ pub fn caller<Eng: Send + Sync + 'static>(
     let via_service = forwarded
         .as_ref()
         .map(|session| session.via_service.clone());
+    // Which PATH this request arrived on, which is what answers for the via-service value of
+    // a key AWS manages (see [`Caller::in_process`]).
+    let in_process = ctx
+        .parts()
+        .extensions
+        .get::<::smithy_server_runtime::CallbackRecursionDepth>()
+        .is_some();
     // The credential whose principal the decision is about: the caller's own, which for a
     // forwarded call is the one its own request was signed with rather than the one the
     // relaying service signed this call with.
@@ -924,6 +992,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
                 unreadable_attachment: false,
                 on_behalf_of: None,
                 via_service,
+                in_process,
             }
         }
     };
@@ -937,6 +1006,7 @@ pub fn caller<Eng: Send + Sync + 'static>(
         unreadable_attachment: false,
         on_behalf_of: None,
         via_service,
+        in_process,
     };
     let Some(iam_state) = iam_store::service_state(engine) else {
         return caller;
@@ -1027,6 +1097,9 @@ fn undocumented_role_caller(role_arn: &str) -> Caller {
         // A role another service uses a key AS is the identity of a request that service
         // makes, not one arriving through a service on somebody else's behalf.
         via_service: None,
+        // Nothing is known about the path such a request arrived on: the asking service
+        // names the role it uses the key as, not a call of its own.
+        in_process: false,
     }
 }
 

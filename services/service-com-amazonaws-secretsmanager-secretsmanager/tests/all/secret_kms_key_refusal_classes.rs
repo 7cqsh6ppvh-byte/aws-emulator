@@ -12,13 +12,16 @@
 //!   value is invalid.", this service's Smithy model) carrying this service's clause
 //!   for an invalid KMS key and the KMS refusal that says what is wrong with the
 //!   identifier;
-//! * a key that EXISTS and will not perform the cryptographic operation is a
-//!   prerequisite of CREATING a secret under it that the account did not complete, so
-//!   the create is refused `PreconditionNotMetException` ("The request failed because
-//!   you did not complete all the prerequisite steps.");
-//! * nothing is stored either way, and the identical call succeeds once the caller
-//!   puts right what its class named — a key that exists, or a key brought back into a
-//!   state that encrypts.
+//! * a key that EXISTS and will not perform the cryptographic operation is refused under
+//!   the class AWS words that KIND of key failure with, carrying AWS's own message for it:
+//!   a DISABLED key is a fault of the parameter too, worded by AWS itself; a key whose TYPE
+//!   performs no such operation in any state is an `InvalidRequestException` carrying KMS's
+//!   own sentence; and any other unusable state is a prerequisite of the call the account
+//!   did not complete, so it is `PreconditionNotMetException` carrying the sentence KMS
+//!   worded for that state;
+//! * nothing is stored or changed either way, and the identical call succeeds once the
+//!   caller puts right what its class named — a key that exists, or a key brought back into
+//!   a state that encrypts.
 //!
 //! The rows span what the rule generalises over rather than one recorded request: the
 //! FORM the unresolvable identifier takes (a key ARN, a bare key id, a multi-Region
@@ -34,7 +37,7 @@
 
 use serde_json::{json, Map, Value};
 
-use crate::secret_kms_key_state::{create_body, version_count, Emulator};
+use crate::secret_kms_key_state::{create_body, version_count, Emulator, DISABLED_KEY_SENTENCE};
 use crate::secret_lifecycle::ValueCase;
 
 /// The region every request in this suite signs for, which is the one the keys below
@@ -46,10 +49,6 @@ const REGION: &str = "us-west-2";
 /// service states that the KMS key the request carried is not a valid one, and then
 /// relays the answer KMS gave about that identifier.
 const INVALID_KEY_SENTENCE: &str = "The operation failed because of an invalid KMS key:";
-
-/// The mirror clause for a key that exists and would not encrypt, which states what
-/// this service could not do with it rather than anything about the identifier.
-const ENCRYPTION_SENTENCE: &str = "Secrets Manager can't encrypt the secret value:";
 
 /// What the relayed clause states about the wrapped KMS refusal beside its message:
 /// the service that answered and the status its class is answered with, before the
@@ -269,26 +268,28 @@ async fn a_create_naming_a_key_that_resolves_to_nothing_is_an_invalid_parameter(
 
 #[tokio::test]
 async fn the_class_of_a_create_refusal_follows_the_kind_of_key_failure() {
-    // Each row is a KIND of key failure, made through KMS's own operations where a key
-    // is involved at all, with the class this operation models for that kind.
+    // Each row is a KIND of key failure of a key the create NAMED, made through KMS's own
+    // operations, with the class AWS answers that kind under and the message it words for
+    // it — fixed text for the one key state AWS states itself, and the sentence KMS worded
+    // for the key otherwise. The tables below span the same classes over the identifier
+    // forms and over `UpdateSecret`.
     //
-    // A disabled key answers `DisabledException` and any other unusable state answers
-    // `KMSInvalidStateException`; both are keys that EXIST, so both are prerequisites
-    // of the create rather than faults of the identifier it carried.
-    let rows: &[(&str, &str, Value, &str, &str)] = &[
+    // A disabled key is a fault of the parameter the request carried; any other unusable
+    // state is a prerequisite of the create the account did not complete.
+    let rows: &[(&str, &str, Value, &str, Option<&str>)] = &[
         (
             "the key is disabled",
             "DisableKey",
             json!({}),
-            "PreconditionNotMetException",
-            "is disabled.",
+            "InvalidParameterException",
+            None,
         ),
         (
             "the key is pending deletion",
             "ScheduleKeyDeletion",
             json!({"PendingWindowInDays": 7}),
             "PreconditionNotMetException",
-            "is pending deletion.",
+            Some("is pending deletion."),
         ),
     ];
 
@@ -317,11 +318,16 @@ async fn the_class_of_a_create_refusal_follows_the_kind_of_key_failure() {
             &code, expected_code,
             "case {case:?}: expected {expected_code}, got {code} with {message:?}"
         );
-        // A key that exists is reported by what this service could not do with it,
-        // which is the clause that relays the key's own refusal.
-        assert!(
-            message.starts_with(ENCRYPTION_SENTENCE) && message.contains(kms_phrase),
-            "case {case:?}: expected the message to state what the key refused, got {message:?}"
+        // Where AWS reports what the KEY could not do, the message is the sentence KMS
+        // worded for it — the key by its ARN and the state it is in — carried as KMS worded
+        // it; where AWS words the refusal itself, it is that fixed text.
+        let expected_message = match kms_phrase {
+            Some(phrase) => format!("{key_arn} {phrase}"),
+            None => DISABLED_KEY_SENTENCE.to_string(),
+        };
+        assert_eq!(
+            message, expected_message,
+            "case {case:?}: expected AWS's message {expected_message:?}, got {message:?}"
         );
         assert_no_secret(&emulator, &name, case).await;
     }
@@ -686,5 +692,391 @@ async fn an_update_that_stores_no_value_still_resolves_the_key_it_names() {
                 .await;
             stored.assert_round_trip(&read, &prepared_case);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The class and the MESSAGE each kind of key failure is answered with, over the
+// identifier forms and over both operations that name a key
+// ---------------------------------------------------------------------------
+//
+// The rule the tables below assert: a request that NAMES the KMS key a secret is to be held
+// under is refused FOR THAT KEY under the class AWS words that KIND of key failure with,
+// carrying AWS's own message for it — the fixed sentence where AWS words the refusal itself,
+// and the sentence KMS worded for the key where AWS reports what the KEY could not do — and
+// nothing is created or changed. So a client branching on the error CODE tells a disabled
+// key from a key of the wrong kind, and one matching the message reads the wording AWS
+// sends.
+//
+// The rows span the KIND of key failure (four of them, two sharing one class with different
+// sentences), the FORM the request names the key in, the member the value travels in, and
+// the OPERATION that names the key — `CreateSecret`, which names the key a secret is created
+// under, and `UpdateSecret`, which names the key a stored secret is moved onto, with and
+// without a value of its own.
+
+/// How AWS words the message of the class a kind of key failure is answered under.
+#[derive(Debug, Clone, Copy)]
+enum Worded {
+    /// Fixed text, naming no key: AWS states the refusal itself, and what the caller named
+    /// is in its own request.
+    Fixed(&'static str),
+    /// The sentence KMS worded for the key, which names it by its key ARN and then states
+    /// what about it refused the call.
+    StatesTheKey(&'static str),
+}
+
+impl Worded {
+    /// The message this wording comes to for the key `key_arn`.
+    fn message(self, key_arn: &str) -> String {
+        match self {
+            Self::Fixed(sentence) => sentence.to_string(),
+            Self::StatesTheKey(phrase) => format!("{key_arn} {phrase}"),
+        }
+    }
+}
+
+/// One row of the key-failure table: how the key is minted, how it is brought into the state
+/// under test, and the class and message a call naming it is refused with.
+struct KindRow {
+    case: &'static str,
+    /// What `CreateKey` is given, which is what decides the KIND of key.
+    created_as: Value,
+    /// The KMS operation that brings the key into the state under test, with the members its
+    /// own input requires beside `KeyId`; `None` for a kind that is the key's own type.
+    prepared_by: Option<(&'static str, Value)>,
+    code: &'static str,
+    message: Worded,
+}
+
+/// The kinds of key failure a `KmsKeyId` can name, each made through KMS's own operations.
+///
+/// The sentences KMS words are its own, each for one refusal of `GenerateDataKey` — the
+/// operation a write of a secret value performs on the secret's key: a key state is stated
+/// as "&lt;key arn&gt; is &lt;that state, as prose&gt;."
+/// (`smithy_query(query="shape",shape="KeyState",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
+/// a key whose material is not a symmetric encryption key by "You must use a symmetric
+/// encryption KMS key to encrypt data keys. You cannot use an asymmetric KMS key or a key in
+/// a custom key store"
+/// (`smithy_query(query="doc",shape="GenerateDataKey",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`),
+/// and a key whose usage does not admit the operation by naming that usage and the operation
+/// ("the KeyUsage value of the KMS key is incompatible with the API operation",
+/// `smithy_query(query="doc",shape="InvalidKeyUsageException",model_path="services/service-com-amazonaws-kms-trentservice/smithy-model/com-amazonaws-kms-trentservice.json")`).
+fn kinds() -> Vec<KindRow> {
+    vec![
+        KindRow {
+            case: "the key is disabled",
+            created_as: json!({}),
+            prepared_by: Some(("DisableKey", json!({}))),
+            code: "InvalidParameterException",
+            message: Worded::Fixed(DISABLED_KEY_SENTENCE),
+        },
+        KindRow {
+            case: "the key is pending deletion",
+            created_as: json!({}),
+            prepared_by: Some(("ScheduleKeyDeletion", json!({"PendingWindowInDays": 7}))),
+            code: "PreconditionNotMetException",
+            message: Worded::StatesTheKey("is pending deletion."),
+        },
+        KindRow {
+            case: "the key is an asymmetric encryption key",
+            created_as: json!({"KeySpec": "RSA_2048", "KeyUsage": "ENCRYPT_DECRYPT"}),
+            prepared_by: None,
+            code: "InvalidRequestException",
+            message: Worded::Fixed("You cannot generate a data key with an asymmetric CMK"),
+        },
+        KindRow {
+            case: "the key's usage is signing and verification",
+            created_as: json!({"KeySpec": "RSA_4096", "KeyUsage": "SIGN_VERIFY"}),
+            prepared_by: None,
+            code: "InvalidRequestException",
+            message: Worded::StatesTheKey(
+                "key usage is SIGN_VERIFY which is not valid for GenerateDataKey.",
+            ),
+        },
+    ]
+}
+
+/// Which form the request names the key in: "the ARN, key ID, or alias of the KMS key"
+/// (`CreateSecretRequest$KmsKeyId`, this service's Smithy model).
+#[derive(Debug, Clone, Copy)]
+enum KeyForm {
+    KeyArn,
+    KeyId,
+    AliasName,
+}
+
+/// Every form, with the label each case reports itself under.
+const KEY_FORMS: [(&str, KeyForm); 3] = [
+    ("the key ARN", KeyForm::KeyArn),
+    ("the bare key id", KeyForm::KeyId),
+    ("an alias of the key", KeyForm::AliasName),
+];
+
+/// Mint the key `row` describes, point `alias` at it, bring it into the state under test and
+/// answer the identifier `form` names it by, beside the key's own ARN.
+async fn prepared_key(
+    emulator: &Emulator,
+    row: &KindRow,
+    alias: &str,
+    form: KeyForm,
+    case: &str,
+) -> (String, String) {
+    let created = emulator.kms_ok("CreateKey", &row.created_as, case).await;
+    let metadata = &created["KeyMetadata"];
+    let key_arn = metadata["Arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: CreateKey reported no Arn in {created}"))
+        .to_string();
+    let key_id = metadata["KeyId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: CreateKey reported no KeyId in {created}"))
+        .to_string();
+    // The alias is pointed at the key BEFORE the key's state changes: an alias is created on
+    // a key that is still usable, so the refusal under test is the key's and not the
+    // alias's.
+    emulator
+        .kms_ok(
+            "CreateAlias",
+            &json!({"AliasName": alias, "TargetKeyId": &key_id}),
+            case,
+        )
+        .await;
+    if let Some((operation, extra)) = &row.prepared_by {
+        let mut request = Map::new();
+        request.insert("KeyId".to_string(), json!(&key_arn));
+        if let Value::Object(members) = extra.clone() {
+            request.extend(members);
+        }
+        emulator
+            .kms_ok(operation, &Value::Object(request), case)
+            .await;
+    }
+    let identifier = match form {
+        KeyForm::KeyArn => key_arn.clone(),
+        KeyForm::KeyId => key_id,
+        KeyForm::AliasName => alias.to_string(),
+    };
+    (identifier, key_arn)
+}
+
+#[tokio::test]
+async fn a_create_naming_a_key_that_cannot_encrypt_is_refused_by_its_kind_of_failure() {
+    for (row_index, row) in kinds().iter().enumerate() {
+        for (form_index, (form_label, form)) in KEY_FORMS.into_iter().enumerate() {
+            for (value_index, value) in value_cases().iter().enumerate() {
+                let case = format!("{}, named by {form_label}, {}", row.case, value.label);
+                let emulator = Emulator::new();
+                let alias = format!("alias/named-key-{row_index}-{form_index}-{value_index}");
+                let (identifier, key_arn) = prepared_key(&emulator, row, &alias, form, &case).await;
+                let name = format!("named-{row_index}-{form_index}-{value_index}");
+
+                let (code, message) = emulator
+                    .sm_err(
+                        "CreateSecret",
+                        &create_body(&name, Some(&identifier), value),
+                        &case,
+                    )
+                    .await;
+                assert_eq!(
+                    code, row.code,
+                    "case {case:?}: expected {}, got {code} with {message:?}",
+                    row.code
+                );
+                let expected = row.message.message(&key_arn);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected AWS's message {expected:?}, got {message:?}"
+                );
+                assert_no_secret(&emulator, &name, &case).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_update_onto_a_key_that_cannot_encrypt_is_refused_and_the_old_key_is_kept() {
+    // `UpdateSecretRequest$KmsKeyId` names the key a stored secret is moved onto the same
+    // way a create's names the key it is created under, so the same kind of key failure is
+    // the same refusal — and the secret keeps the key it was on, with its value still
+    // readable under it.
+    //
+    // The rows per kind are the shapes such an update takes: one that only re-keys the
+    // secret, and one that stores a value under the key it names.
+    let stored = ValueCase::string("the stored value", "v1");
+    for (row_index, row) in kinds().iter().enumerate() {
+        for (shape_index, replacement) in [
+            None,
+            Some(ValueCase::string("a replacement", "v2")),
+            Some(ValueCase::binary("a replacement blob", vec![0x01, 0x02])),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let shape = match &replacement {
+                Some(value) => format!("storing {}", value.label),
+                None => "re-keying only".to_string(),
+            };
+            let case = format!("{}, {shape}", row.case);
+            let emulator = Emulator::new();
+            let name = format!("rekey-{row_index}-{shape_index}");
+            // The secret starts on a key nothing is wrong with, so the refusal below is the
+            // NEW key's and the old key is one that still works.
+            let (old_key, _) = emulator.create_key(&case).await;
+            emulator
+                .sm_ok(
+                    "CreateSecret",
+                    &create_body(&name, Some(&old_key), &stored),
+                    &case,
+                )
+                .await;
+            let versions_before = version_count(&emulator, &name, &case).await;
+
+            let alias = format!("alias/rekey-{row_index}-{shape_index}");
+            let (identifier, key_arn) =
+                prepared_key(&emulator, row, &alias, KeyForm::KeyArn, &case).await;
+            let mut body = Map::new();
+            body.insert("SecretId".to_string(), json!(&name));
+            body.insert("KmsKeyId".to_string(), json!(&identifier));
+            if let Some(value) = &replacement {
+                if let Value::Object(members) = value.wire_members() {
+                    body.extend(members);
+                }
+            }
+            let (code, message) = emulator
+                .sm_err("UpdateSecret", &Value::Object(body), &case)
+                .await;
+            assert_eq!(
+                code, row.code,
+                "case {case:?}: expected {}, got {code} with {message:?}",
+                row.code
+            );
+            let expected = row.message.message(&key_arn);
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected AWS's message {expected:?}, got {message:?}"
+            );
+
+            // The secret is exactly as it was: on the key it was created under, with the
+            // versions it held, and its value still readable through that key.
+            let described = emulator
+                .sm_ok("DescribeSecret", &json!({"SecretId": &name}), &case)
+                .await;
+            assert_eq!(
+                described["KmsKeyId"].as_str(),
+                Some(old_key.as_str()),
+                "case {case:?}: expected the secret to keep the key it was on, got {described}"
+            );
+            assert_eq!(
+                version_count(&emulator, &name, &case).await,
+                versions_before,
+                "case {case:?}: a refused update stored a version"
+            );
+            let read = emulator
+                .sm_ok("GetSecretValue", &json!({"SecretId": &name}), &case)
+                .await;
+            stored.assert_round_trip(&read, &case);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_identical_call_is_served_once_the_key_can_encrypt() {
+    // The kind of key failure a caller can put right is the key's STATE, so these are the
+    // rows: the identical create and the identical re-key are served once the key is brought
+    // back into a state that encrypts, which is what shows the refusals above are the key's
+    // state and nothing else about the request.
+    let value = ValueCase::string("a string value", "v1");
+    for (index, (case, prepared, restore)) in [
+        (
+            "a disabled key that is enabled again",
+            ("DisableKey", json!({})),
+            vec![("EnableKey", json!({}))],
+        ),
+        (
+            "a key whose scheduled deletion is cancelled",
+            ("ScheduleKeyDeletion", json!({"PendingWindowInDays": 7})),
+            vec![("CancelKeyDeletion", json!({})), ("EnableKey", json!({}))],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let emulator = Emulator::new();
+        let (key_arn, _) = emulator.create_key(case).await;
+        let name = format!("restored-{index}");
+        let mut request = Map::new();
+        request.insert("KeyId".to_string(), json!(&key_arn));
+        if let Value::Object(members) = prepared.1 {
+            request.extend(members);
+        }
+        emulator
+            .kms_ok(prepared.0, &Value::Object(request), case)
+            .await;
+        let (code, _) = emulator
+            .sm_err(
+                "CreateSecret",
+                &create_body(&name, Some(&key_arn), &value),
+                case,
+            )
+            .await;
+        assert_ne!(
+            code, "ResourceExistsException",
+            "case {case:?}: the create must be refused for the key, not for the name"
+        );
+        assert_no_secret(&emulator, &name, case).await;
+
+        for (operation, extra) in restore {
+            let mut request = Map::new();
+            request.insert("KeyId".to_string(), json!(&key_arn));
+            if let Value::Object(members) = extra {
+                request.extend(members);
+            }
+            emulator
+                .kms_ok(operation, &Value::Object(request), case)
+                .await;
+        }
+
+        // The same create, now stored and readable under that key.
+        let created = emulator
+            .sm_ok(
+                "CreateSecret",
+                &create_body(&name, Some(&key_arn), &value),
+                case,
+            )
+            .await;
+        let read = emulator
+            .sm_ok(
+                "GetSecretValue",
+                &json!({"SecretId": created["ARN"].as_str().unwrap_or_default()}),
+                case,
+            )
+            .await;
+        value.assert_round_trip(&read, case);
+
+        // And the same key is one another secret can be moved ONTO, which is the update
+        // half of the same rule.
+        let moved = format!("moved-{index}");
+        emulator
+            .sm_ok("CreateSecret", &create_body(&moved, None, &value), case)
+            .await;
+        emulator
+            .sm_ok(
+                "UpdateSecret",
+                &json!({"SecretId": &moved, "KmsKeyId": &key_arn}),
+                case,
+            )
+            .await;
+        let described = emulator
+            .sm_ok("DescribeSecret", &json!({"SecretId": &moved}), case)
+            .await;
+        assert_eq!(
+            described["KmsKeyId"].as_str(),
+            Some(key_arn.as_str()),
+            "case {case:?}: expected the secret to be moved onto the key, got {described}"
+        );
+        let read = emulator
+            .sm_ok("GetSecretValue", &json!({"SecretId": &moved}), case)
+            .await;
+        value.assert_round_trip(&read, case);
     }
 }

@@ -8,11 +8,12 @@
 //! versions sealed under data keys that key wrapped, so a key KMS will not perform
 //! a cryptographic operation with refuses the read with `DecryptionFailure` and the
 //! write with `EncryptionFailure` — each relaying the KMS refusal it met — and the
-//! write stores nothing; a CREATE naming such a key is refused with
-//! `PreconditionNotMetException`, since the key it names is a prerequisite of
-//! creating the secret at all; and a secret left on the Amazon Web Services managed
-//! key names no key a caller can act on, so nothing stands between its reads and its
-//! value.
+//! write stores nothing; a call that NAMES such a key, which a create always does, is
+//! refused instead under the class AWS words that kind of key failure with, carrying
+//! AWS's own message for it (the tables in
+//! [`crate::secret_kms_key_refusal_classes`] span those classes); and a secret left on
+//! the Amazon Web Services managed key names no key a caller can act on, so nothing
+//! stands between its reads and its value.
 //!
 //! Pointing a secret at another key moves the versions the service's own staging
 //! labels reach to that key, re-encrypting each under it, so the key they came from
@@ -56,6 +57,11 @@ pub(crate) const DECRYPTION_SENTENCE: &str = "Secrets Manager can't decrypt the 
 
 /// The mirror of [`DECRYPTION_SENTENCE`] for a write refusal.
 const ENCRYPTION_SENTENCE: &str = "Secrets Manager can't encrypt the secret value:";
+
+/// How AWS words the refusal of a call whose own `KmsKeyId` names a DISABLED key: fixed
+/// text, naming no key, since what the caller named is in its own request.
+pub(crate) const DISABLED_KEY_SENTENCE: &str =
+    "The operation failed because the specified KMS key is disabled.";
 
 /// What the relayed clause states about the wrapped KMS refusal beside its message:
 /// the service that answered and the status its class is answered with, before the
@@ -415,7 +421,9 @@ async fn reads_and_writes_are_refused_while_the_secret_key_cannot_be_used() {
     // The key states a cryptographic operation is refused for, each made through
     // KMS's own operation, with the refusal KMS answers under: a disabled key is
     // `DisabledException`, and any other unusable state is
-    // `KMSInvalidStateException` naming the state the key is in.
+    // `KMSInvalidStateException` naming the state the key is in — and, beside each, the
+    // class a CREATE naming that key is refused under and whether AWS's message for that
+    // class names the key (the sentence KMS worded for the state) or is its own fixed text.
     let unusable = [
         (
             "the key is disabled",
@@ -423,6 +431,8 @@ async fn reads_and_writes_are_refused_while_the_secret_key_cannot_be_used() {
             json!({}),
             "DisabledException",
             "is disabled.",
+            "InvalidParameterException",
+            false,
         ),
         (
             "the key is pending deletion",
@@ -430,10 +440,13 @@ async fn reads_and_writes_are_refused_while_the_secret_key_cannot_be_used() {
             json!({"PendingWindowInDays": 7}),
             "KMSInvalidStateException",
             "is pending deletion.",
+            "PreconditionNotMetException",
+            true,
         ),
     ];
 
-    for (label, kms_operation, extra, kms_code, kms_phrase) in unusable {
+    for (label, kms_operation, extra, kms_code, kms_phrase, create_code, states_the_key) in unusable
+    {
         for (index, value) in value_cases().iter().enumerate() {
             let emulator = Emulator::new();
             let case = format!("{label}, {}", value.label);
@@ -570,14 +583,13 @@ async fn reads_and_writes_are_refused_while_the_secret_key_cannot_be_used() {
                 )
                 .await;
 
-            // And a create naming the same key stores no secret at all. A create
-            // names the key the secret is to be held under, and the account
-            // prepares that key before the secret exists: a key KMS will not
-            // encrypt with is a prerequisite of the create that was not
-            // completed, which is this operation's own
-            // `PreconditionNotMetException` — "The request failed because you did
-            // not complete all the prerequisite steps." — carrying the KMS
-            // refusal that says which step.
+            // And a create naming the same key stores no secret at all. A create NAMES
+            // the key the secret is to be held under, so the refusal is about the value
+            // the request carried and is answered under the class AWS words that kind of
+            // key failure with, carrying AWS's own message for it: a disabled key is a
+            // fault of the parameter, stated in fixed text that names no key, and any
+            // other unusable state is a prerequisite of the create the account did not
+            // complete, stated by the sentence KMS worded for that state.
             let create_case = format!("{case}, CreateSecret");
             let fresh = format!("{name}-fresh");
             let (code, message) = emulator
@@ -588,16 +600,18 @@ async fn reads_and_writes_are_refused_while_the_secret_key_cannot_be_used() {
                 )
                 .await;
             assert_eq!(
-                code, "PreconditionNotMetException",
-                "case {create_case:?}: expected PreconditionNotMetException, got {code} with \
-                 {message:?}"
+                code, create_code,
+                "case {create_case:?}: expected {create_code}, got {code} with {message:?}"
             );
-            assert_relays_kms(
-                &message,
-                ENCRYPTION_SENTENCE,
-                kms_code,
-                kms_phrase,
-                &create_case,
+            let expected_message = if states_the_key {
+                format!("{key_arn} {kms_phrase}")
+            } else {
+                DISABLED_KEY_SENTENCE.to_string()
+            };
+            assert_eq!(
+                message, expected_message,
+                "case {create_case:?}: expected AWS's message {expected_message:?}, got \
+                 {message:?}"
             );
             let (status, parsed) = emulator
                 .sm("DescribeSecret", &json!({"SecretId": fresh}))

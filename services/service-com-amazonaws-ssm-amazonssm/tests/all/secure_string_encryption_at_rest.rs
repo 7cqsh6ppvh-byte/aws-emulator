@@ -344,6 +344,14 @@ async fn the_ciphertext_opens_only_under_the_parameters_own_encryption_context()
 /// form KMS resolves, the undecrypted read reports a ciphertext and the decrypting read
 /// reports the value — including the put that names no key at all, which falls back to
 /// the Amazon Web Services managed key of this service.
+///
+/// What that fallback DOES change is who may open those bytes outside this service: the
+/// policy of a key Amazon Web Services manages confines every cryptographic use of it to the
+/// requests that reach it through the service the key belongs to, so a caller's own
+/// `kms:Decrypt` of a value sealed under it is refused `AccessDeniedException` — while the
+/// same call on a key the CALLER created, whose policy delegates to the account, opens it.
+/// Either way the value is sealed under the key the put named, which the decrypting read
+/// recovers.
 #[tokio::test]
 async fn every_form_of_naming_the_key_seals_the_value() {
     let router = router_with_kms();
@@ -381,16 +389,31 @@ async fn every_form_of_naming_the_key_seals_the_value() {
             "case {case}: the undecrypted read must report a ciphertext, got {stored:?}"
         );
         let (status, opened) = decrypt(&router, &stored, Some(context_of(name))).await;
-        assert_eq!(
-            status, 200,
-            "case {case}: kms:Decrypt of the reported bytes must succeed, got {status} with \
-             {opened}"
-        );
-        assert_eq!(
-            opened["Plaintext"].as_str(),
-            Some(::aws_smithy_types::base64::encode(&value).as_str()),
-            "case {case}: kms:Decrypt must recover the value the put wrote, got {opened}"
-        );
+        if named.is_some() {
+            // A key the caller created: its policy delegates to the account, so the caller
+            // opens the bytes itself and reads the value back out of them.
+            assert_eq!(
+                status, 200,
+                "case {case}: kms:Decrypt of the reported bytes must succeed, got {status} \
+                 with {opened}"
+            );
+            assert_eq!(
+                opened["Plaintext"].as_str(),
+                Some(::aws_smithy_types::base64::encode(&value).as_str()),
+                "case {case}: kms:Decrypt must recover the value the put wrote, got {opened}"
+            );
+        } else {
+            // The Amazon Web Services managed key of this service: its policy confines every
+            // cryptographic use of it to this service's path to the key, so the caller's own
+            // `kms:Decrypt` of those bytes is refused — a refusal of the key they are sealed
+            // under, which is what makes them that key's ciphertext.
+            assert_eq!(
+                (status, error_code(&opened).as_str()),
+                (400, "AccessDeniedException"),
+                "case {case}: a direct kms:Decrypt under the service's managed key must be \
+                 refused, got {status} with {opened}"
+            );
+        }
         assert_eq!(
             reported_value(case, &read(&router, case, name, Some(true)).await),
             value,

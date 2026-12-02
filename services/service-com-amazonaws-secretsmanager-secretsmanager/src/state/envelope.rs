@@ -25,9 +25,13 @@
 //! which KMS states as the error code of its refusal ([`KmsRefusal::kind`]): an
 //! identifier that resolves to no key is a fault of the value the request carried, a
 //! key that exists but will not perform the operation is a key the account has to
-//! prepare, and authority the caller does not hold is an access decision. Each
+//! prepare — unless what will not perform it is the key's own TYPE, which no state of
+//! that key changes, or its being DISABLED, the one key state AWS words as a fault of
+//! the parameter — and authority the caller does not hold is an access decision. Each
 //! operation answers those kinds with the error classes it models, so this module
-//! states the kind and never the class.
+//! states the kind and never the class; for the key a REQUEST NAMED, which class and
+//! which sentence each kind calls for is [`NamedKeyRefusal`], stated once here because
+//! it is one rule and not one per operation.
 //!
 //! A key's PERMISSIONS decide both paths for the same reason. Each call is one this
 //! service makes on the CALLER's behalf and through its own service path, so it is
@@ -155,6 +159,48 @@ const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 /// rather than about a key, which is why it is the code [`KmsRefusal::kind`] separates
 /// first.
 const KEY_NOT_FOUND_CODE: &str = "NotFoundException";
+
+/// The error codes KMS answers a key that EXISTS and would not perform the cryptographic
+/// operation under, one per KIND of key failure — the codes [`KmsRefusal::kind`] separates
+/// after the two above, because each of them is a different thing about the key for the
+/// caller to put right:
+///
+/// * the key is DISABLED, which is the one state a caller turns back with `kms:EnableKey`
+///   ("the request was rejected because the specified KMS key is not enabled",
+///   `DisabledException`, the KMS model);
+/// * the key is in another state that performs no cryptographic operation — its deletion is
+///   scheduled, say — which is "the request was rejected because the state of the specified
+///   resource is not valid for this request" (`KMSInvalidStateException`, the KMS model);
+/// * the key's TYPE or usage does not perform the operation at all ("the request was
+///   rejected for one of the following reasons: … the KeyUsage value of the KMS key is
+///   incompatible with the API operation", `InvalidKeyUsageException`, the KMS model), which
+///   is not a state that changes: an asymmetric key generates no data key however it is
+///   configured.
+const KEY_DISABLED_CODE: &str = "DisabledException";
+const KEY_INVALID_STATE_CODE: &str = "KMSInvalidStateException";
+const KEY_WRONG_TYPE_CODE: &str = "InvalidKeyUsageException";
+
+/// The `Message` of the `InvalidParameterException` a write under a DISABLED key is refused
+/// with: "The operation failed because the specified KMS key is disabled."
+///
+/// Fixed text that names no key: what the caller named is in its own request, and what is
+/// wrong with it is the one state this sentence states. It is this service's own sentence
+/// for that key state rather than the one KMS worded for it, which is why the KMS answer is
+/// not relayed in it.
+pub const KMS_KEY_DISABLED_MESSAGE: &str =
+    "The operation failed because the specified KMS key is disabled.";
+
+/// The `Message` of `PreconditionNotMetException` when there is no KMS answer to state what
+/// the key could not do: "The request failed because you did not complete all the
+/// prerequisite steps." (this service's Smithy model).
+pub const PRECONDITION_NOT_MET_MESSAGE: &str =
+    "The request failed because you did not complete all the prerequisite steps.";
+
+/// The `Message` of `InvalidRequestException` when there is no KMS answer to state what the
+/// key could not do: "A parameter value is not valid for the current state of the resource."
+/// (this service's Smithy model).
+pub const INVALID_REQUEST_MESSAGE: &str =
+    "A parameter value is not valid for the current state of the resource.";
 
 /// How the `Message` of `InvalidParameterException` introduces the KMS refusal of a key
 /// a request NAMED but that is not one: "The operation failed because of an invalid KMS
@@ -437,12 +483,54 @@ pub enum RefusalKind {
     /// ([`KEY_NOT_FOUND_CODE`]), so what is wrong is the key the request named rather
     /// than anything about a key.
     NoSuchKey,
-    /// A key that EXISTS refused the cryptographic operation — its state, its usage or
-    /// its material — so the key has to be brought into a state that performs it.
+    /// The key is DISABLED ([`KEY_DISABLED_CODE`]): it exists and performs no
+    /// cryptographic operation until the account enables it again.
+    Disabled,
+    /// The key is in another state no cryptographic operation runs in
+    /// ([`KEY_INVALID_STATE_CODE`]) — its deletion is scheduled, its material is not
+    /// there — which KMS states by naming the state the key is in.
+    InvalidState,
+    /// The key's TYPE or usage does not perform the operation at all
+    /// ([`KEY_WRONG_TYPE_CODE`]): no state of such a key performs it, so what has to
+    /// change is which key the request names.
+    WrongKeyType,
+    /// A key that EXISTS refused the cryptographic operation for some other reason it
+    /// stated, so the key has to be brought into a state that performs it.
     Unusable,
     /// KMS stated nothing: the call reached no answer, so nothing is known about the
     /// key.
     Unstated,
+}
+
+/// What an operation answers a refusal of the key THE REQUEST NAMED with: the error class
+/// AWS answers that KIND of key failure under, and the message it words for it.
+///
+/// A request that NAMES the key a secret is to be held under is refused FOR THAT KEY, and
+/// which class says what the caller has to put right — the value it sent, a key state the
+/// account can change, or the kind of key it chose. Stated here, beside the kinds it is read
+/// from, so every operation that takes a `KmsKeyId` answers one kind of key failure the same
+/// way; each lifts these onto its own modelled error enum, which is the only part that is
+/// per-operation.
+#[derive(Debug, Clone)]
+pub enum NamedKeyRefusal {
+    /// The caller's authority does not reach the cryptographic operation on the key: the
+    /// common `AccessDeniedException` carrying this service's own sentence for it
+    /// ([`KMS_ACCESS_DENIED_MESSAGE`]).
+    Denied(&'static str),
+    /// The value the request carried is at fault — it names no key, or it names a key that
+    /// is disabled, which is the one key state AWS words as a fault of the parameter:
+    /// `InvalidParameterException`.
+    InvalidParameter(String),
+    /// The key cannot perform the operation in any state, because of what KIND of key it is:
+    /// `InvalidRequestException`.
+    InvalidRequest(String),
+    /// The key exists and has to be brought into a state that performs the operation, which
+    /// is a prerequisite of the call the account did not complete:
+    /// `PreconditionNotMetException`.
+    PreconditionNotMet(String),
+    /// KMS said nothing about the key, so this is no judgement of it at all: the value could
+    /// not be encrypted, which is `EncryptionFailure`.
+    EncryptionFailure(String),
 }
 
 /// A KMS call the envelope needed did not produce a result, so the value could not
@@ -452,6 +540,12 @@ pub struct KmsRefusal {
     /// The KMS refusal to relay, when KMS answered with one; `None` when KMS did not
     /// answer at all, which is nothing to report about the key.
     relayed: Option<String>,
+    /// The sentence KMS itself worded for the refusal, without the clause that wraps it in
+    /// [`Self::relayed`] — the message of the answer KMS gave, as it gave it. It is what an
+    /// operation answers where the class AWS words that kind of key failure under carries
+    /// the key's own sentence rather than one of this service's
+    /// ([`Self::named_key_refusal`]); `None` when KMS worded none.
+    stated: Option<String>,
     /// The error code KMS stated the refusal under, which is what [`Self::kind`] reads
     /// the kind of key failure off; `None` when KMS did not answer, or answered without
     /// one.
@@ -463,6 +557,7 @@ impl KmsRefusal {
     fn unrelayed() -> Self {
         Self {
             relayed: None,
+            stated: None,
             code: None,
         }
     }
@@ -473,9 +568,45 @@ impl KmsRefusal {
         match self.code.as_deref() {
             Some(ACCESS_DENIED_CODE) => RefusalKind::Denied,
             Some(KEY_NOT_FOUND_CODE) => RefusalKind::NoSuchKey,
+            Some(KEY_DISABLED_CODE) => RefusalKind::Disabled,
+            Some(KEY_INVALID_STATE_CODE) => RefusalKind::InvalidState,
+            Some(KEY_WRONG_TYPE_CODE) => RefusalKind::WrongKeyType,
             _ if self.relayed.is_some() => RefusalKind::Unusable,
             _ => RefusalKind::Unstated,
         }
+    }
+
+    /// How an operation whose REQUEST named this key is refused: the class AWS answers this
+    /// kind of key failure under, and its message (see [`NamedKeyRefusal`]).
+    ///
+    /// Where AWS words the refusal itself, the message is this service's own sentence for
+    /// that class; where it reports what the KEY could not do, it is the sentence KMS worded
+    /// for it, carried as KMS worded it rather than wrapped in the clause a relayed refusal
+    /// carries. A kind this service has no sentence of AWS's for is answered with the
+    /// modelled sentence for its class, so nothing is invented for a refusal KMS worded
+    /// nothing.
+    pub fn named_key_refusal(&self) -> NamedKeyRefusal {
+        match self.kind() {
+            RefusalKind::Denied => NamedKeyRefusal::Denied(KMS_ACCESS_DENIED_MESSAGE),
+            RefusalKind::NoSuchKey => NamedKeyRefusal::InvalidParameter(self.invalid_key_message()),
+            RefusalKind::Disabled => {
+                NamedKeyRefusal::InvalidParameter(KMS_KEY_DISABLED_MESSAGE.to_string())
+            }
+            RefusalKind::WrongKeyType => {
+                NamedKeyRefusal::InvalidRequest(self.stated_or(INVALID_REQUEST_MESSAGE))
+            }
+            RefusalKind::InvalidState | RefusalKind::Unusable => {
+                NamedKeyRefusal::PreconditionNotMet(self.stated_or(PRECONDITION_NOT_MET_MESSAGE))
+            }
+            RefusalKind::Unstated => {
+                NamedKeyRefusal::EncryptionFailure(ENCRYPTION_FAILURE_MESSAGE.to_string())
+            }
+        }
+    }
+
+    /// The sentence KMS worded for this refusal, or `unstated` when it worded none.
+    fn stated_or(&self, unstated: &str) -> String {
+        self.stated.clone().unwrap_or_else(|| unstated.to_string())
     }
 
     /// The `DecryptionFailure` message for this refusal.
@@ -527,6 +658,7 @@ impl KmsRefusal {
     fn denied(message: &str) -> Self {
         Self {
             code: Some(ACCESS_DENIED_CODE.to_string()),
+            stated: Some(message.to_string()),
             relayed: Some(format!(
                 "{message} {}",
                 relay_clause(ACCESS_DENIED_CODE, KMS_CLIENT_STATUS, None)
@@ -923,12 +1055,17 @@ fn call_failure<E: ProvideErrorMetadata + ::std::error::Error + 'static>(
         .unwrap_or_default();
     let request_id = (!request_id.is_empty()).then_some(request_id);
     let clause = relay_clause(code.unwrap_or(ABSENT_FIELD), status, request_id.as_deref());
-    let wrapped = match refused.message() {
+    let stated = refused.message().map(str::to_string);
+    let wrapped = match &stated {
         Some(message) => format!("{message} {clause}"),
         None => clause,
     };
     CallFailure::Failed(KmsRefusal {
         relayed: Some(wrapped),
+        // The sentence KMS worded is kept as it worded it, beside the relay that wraps it:
+        // the class AWS answers some kinds of key failure under carries the key's own
+        // sentence and not this service's clause ([`KmsRefusal::named_key_refusal`]).
+        stated,
         // The code KMS stated the refusal under is what the kind of key failure is read
         // off ([`KmsRefusal::kind`]), so it is kept beside the relay rather than
         // collapsed into the relay's text.

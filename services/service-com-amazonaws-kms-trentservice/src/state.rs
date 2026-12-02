@@ -906,6 +906,7 @@ impl ComAmazonawsKmsTrentserviceState {
             region.to_string(),
             material,
             aws_managed_key_description(alias_name)?,
+            aws_managed_key_policy(alias_name, region)?,
         );
         let key_id = key.key_id.clone();
         self.insert_key(key);
@@ -2811,11 +2812,17 @@ impl Cmk {
     /// service with ([`aws_managed_key_description`]): the key exists because a service
     /// needs one, so it is described from the instant it exists rather than left blank
     /// for a caller to fill — no caller of this account may describe it.
+    ///
+    /// `policy` is that service's own default key policy
+    /// ([`aws_managed_key_policy`]) rather than the document a key the customer created
+    /// gets: a key AWS manages is one only its service encrypts with, which is what that
+    /// document states.
     pub fn aws_managed(
         key_id: String,
         region: String,
         material: KeyMaterial,
         description: String,
+        policy: String,
     ) -> Self {
         let mut key = Self::new(
             key_id,
@@ -2825,7 +2832,7 @@ impl Cmk {
             KEY_SPEC_SYMMETRIC_DEFAULT.to_string(),
             ORIGIN_AWS_KMS.to_string(),
             false,
-            default_key_policy(),
+            policy,
             BTreeMap::new(),
             material,
         );

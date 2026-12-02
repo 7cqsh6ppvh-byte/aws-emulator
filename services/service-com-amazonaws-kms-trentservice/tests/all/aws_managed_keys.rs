@@ -25,8 +25,8 @@
 use serde_json::{json, Value};
 
 use super::harness::{
-    alias_arn, call, create_key, describe, error_code, failure, is_key_id, ok, ok_in, router, text,
-    REGION,
+    alias_arn, call, create_key, describe, error_code, failure, is_key_id, ok, ok_as, ok_in,
+    router, text, REGION,
 };
 
 /// The reserved prefix a predefined Amazon Web Services alias lives under:
@@ -195,22 +195,31 @@ async fn describe_key_associates_a_predefined_alias_with_an_aws_managed_key() {
 
 /// The key a predefined alias resolves to is a real symmetric encryption key, not a
 /// record: it seals a plaintext named by its alias and opens it again, reporting its
-/// own ARN both times.
+/// own ARN both times — for the OWNING SERVICE, whose path to the key its policy confines
+/// every cryptographic use of it to ([`super::aws_managed_key_policy`]). The identical
+/// call a caller makes to KMS directly is refused by that policy.
 #[tokio::test]
-async fn an_aws_managed_key_encrypts_and_decrypts_through_its_predefined_alias() {
-    let router = router();
+async fn an_aws_managed_key_encrypts_and_decrypts_for_the_service_that_owns_it() {
+    let (router, engine) = super::harness::router_with_engine();
 
     for (case, alias) in predefined_rows() {
         let key_id = assert_aws_managed(case, &describe(&router, &alias).await, REGION);
         let arn = key_arn(REGION, &key_id);
+        // The service-name segment of the alias is the service the key belongs to, so its
+        // regional endpoint is the path the key's policy admits.
+        let service = alias
+            .strip_prefix(RESERVED_PREFIX)
+            .unwrap_or_else(|| panic!("case {case:?}: {alias} is a predefined alias"));
+        let through = through_service(&engine, case, &format!("{service}.{REGION}.amazonaws.com"));
 
         for (form, identifier) in [
             ("alias name", alias.clone()),
             ("alias ARN", alias_arn(REGION, &alias)),
         ] {
             let plaintext = aws_smithy_types::base64::encode(case.as_bytes());
-            let sealed = ok(
+            let sealed = ok_as(
                 &router,
+                &through,
                 "Encrypt",
                 &json!({"KeyId": identifier, "Plaintext": plaintext}),
             )
@@ -221,8 +230,9 @@ async fn an_aws_managed_key_encrypts_and_decrypts_through_its_predefined_alias()
                 "case {case:?} sealed by {form}: expected the key ARN {arn}, got {sealed}"
             );
 
-            let opened = ok(
+            let opened = ok_as(
                 &router,
+                &through,
                 "Decrypt",
                 &json!({"CiphertextBlob": sealed["CiphertextBlob"].clone()}),
             )
@@ -238,8 +248,55 @@ async fn an_aws_managed_key_encrypts_and_decrypts_through_its_predefined_alias()
                 json!(arn),
                 "case {case:?} sealed by {form}: expected the key ARN {arn}, got {opened}"
             );
+
+            // The same seal a caller asks of KMS ITSELF is refused: the grant the key
+            // policy carries applies to the service's path to the key and to no other.
+            let (status, code) = failure(
+                &router,
+                "Encrypt",
+                &json!({"KeyId": identifier, "Plaintext": plaintext}),
+            )
+            .await;
+            assert_eq!(
+                (status, code.as_str()),
+                (400, "AccessDeniedException"),
+                "case {case:?} sealed by {form}: expected a direct use of the managed key to \
+                 be refused, got {status} ({code})"
+            );
         }
     }
+}
+
+/// An access key id whose requests arrive as the service `via_service` names makes them on a
+/// caller's behalf: the record a calling service writes for a call it has in flight
+/// ([`::service_common::forward_access_sessions`]), written here so a test can drive the one
+/// path a cryptographic use of an Amazon Web Services managed key can arrive on.
+///
+/// The caller the request speaks for is unchanged — the account's own published credential,
+/// as every other request in this suite — because such a session states how a request
+/// arrived and nothing about who made it.
+fn through_service(
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    case: &str,
+    via_service: &str,
+) -> String {
+    let access_key_id = format!("AKIDVIASERVICE{}", via_service.replace(['.', '-'], ""));
+    let sessions = ::service_common::forward_access_sessions::in_flight_sessions(&**engine)
+        .unwrap_or_else(|| panic!("case {case:?}: the engine holds the session directory"));
+    let remembered = sessions.lock().remember(
+        access_key_id.clone(),
+        ::service_common::forward_access_sessions::ForwardAccessSession {
+            via_service: via_service.to_string(),
+            caller_access_key_id: super::harness::ACCOUNT_KEY.to_string(),
+            expires_at: std::time::SystemTime::now() + std::time::Duration::from_secs(3_600),
+        },
+        std::time::SystemTime::now(),
+    );
+    assert!(
+        remembered,
+        "case {case:?}: the session directory must hold the call in flight"
+    );
+    access_key_id
 }
 
 /// Only the predefined namespace resolves: an identifier outside it is still not

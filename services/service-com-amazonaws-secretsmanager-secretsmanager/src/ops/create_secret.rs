@@ -888,50 +888,69 @@ fn token_in_use(token: &str, arn: &str) -> CreateSecretError {
     .into()
 }
 
-/// How a create is refused when the customer managed key it names cannot seal the
+/// How a create is refused when the customer managed key it NAMES cannot seal the
 /// initial value, which follows from WHY that key could not be used
-/// ([`crate::state::envelope::KmsRefusal::kind`]) — each kind of key failure is a
-/// different thing for the caller to put right, so each is a different modelled class:
+/// ([`crate::state::envelope::KmsRefusal::named_key_refusal`]) — each kind of key failure
+/// is a different thing for the caller to put right, so each is a different modelled
+/// class, carrying AWS's own message for it:
 ///
 /// * a `KmsKeyId` that resolves to NO key is a fault of the value the request carried,
 ///   which is the modelled `InvalidParameterException` — "The parameter name or value
 ///   is invalid." (this service's Smithy model) — carrying this service's clause for an
 ///   invalid KMS key and the KMS refusal that says what is wrong with the identifier;
-/// * a key that EXISTS and will not perform the operation is a prerequisite of this
-///   create the account did not complete — a create names the key the secret is to be
-///   held under, and the account prepares that key before the secret exists — which is
-///   the modelled `PreconditionNotMetException`: "The request failed because you did
-///   not complete all the prerequisite steps.";
+/// * a key that is DISABLED is a fault of that value too — the key this create named holds
+///   no secret while it is disabled — and AWS words that one key state itself:
+///   `InvalidParameterException` carrying
+///   [`crate::state::envelope::KMS_KEY_DISABLED_MESSAGE`];
+/// * a key whose TYPE performs no such operation, which no state of that key changes — an
+///   asymmetric key generates no data key — is a request naming a key that cannot do the
+///   job: the modelled `InvalidRequestException`, carrying the sentence KMS worded for it;
+/// * a key in another state that performs no cryptographic operation is a prerequisite of
+///   this create the account did not complete — a create names the key the secret is to be
+///   held under, and the account prepares that key before the secret exists — which is the
+///   modelled `PreconditionNotMetException`, carrying the sentence KMS worded for the state
+///   the key is in;
 /// * authority that does not reach `kms:GenerateDataKey` on the key is a refusal of the
 ///   ACCESS this create needed rather than a failure to encrypt: the common
 ///   `AccessDeniedException` carrying this service's own sentence for it
 ///   (`crate::state::envelope::KMS_ACCESS_DENIED_MESSAGE`);
 /// * and a failure KMS said nothing about is no judgement of the key at all, so it is
 ///   the modelled `EncryptionFailure` for a value this service could not encrypt.
+///
+/// Every key a create can be refused for is one its own request NAMED: a create naming none
+/// holds its value under the Amazon Web Services managed key, which no caller can act on and
+/// which no KMS call stands between this create and.
 fn encryption_failure(refusal: crate::state::envelope::KmsRefusal) -> CreateSecretError {
-    use crate::state::envelope::RefusalKind;
+    use crate::state::envelope::NamedKeyRefusal;
 
-    match refusal.kind() {
-        RefusalKind::Denied => crate::scaffolded::AccessDeniedException::new(
-            crate::state::envelope::KMS_ACCESS_DENIED_MESSAGE,
-        )
-        .into(),
-        RefusalKind::NoSuchKey => CreateSecretErrorModeled::InvalidParameterException(
-            InvalidParameterException {
-                message: Some(refusal.invalid_key_message()),
-            },
-        )
-        .into(),
-        RefusalKind::Unusable => CreateSecretErrorModeled::PreconditionNotMetException(
-            PreconditionNotMetException {
-                message: Some(refusal.encryption_failure_message()),
-            },
-        )
-        .into(),
-        RefusalKind::Unstated => CreateSecretErrorModeled::EncryptionFailure(EncryptionFailure {
-            message: Some(refusal.encryption_failure_message()),
-        })
-        .into(),
+    match refusal.named_key_refusal() {
+        NamedKeyRefusal::Denied(message) => {
+            crate::scaffolded::AccessDeniedException::new(message).into()
+        }
+        NamedKeyRefusal::InvalidParameter(message) => {
+            CreateSecretErrorModeled::InvalidParameterException(InvalidParameterException {
+                message: Some(message),
+            })
+            .into()
+        }
+        NamedKeyRefusal::InvalidRequest(message) => {
+            CreateSecretErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(message),
+            })
+            .into()
+        }
+        NamedKeyRefusal::PreconditionNotMet(message) => {
+            CreateSecretErrorModeled::PreconditionNotMetException(PreconditionNotMetException {
+                message: Some(message),
+            })
+            .into()
+        }
+        NamedKeyRefusal::EncryptionFailure(message) => {
+            CreateSecretErrorModeled::EncryptionFailure(EncryptionFailure {
+                message: Some(message),
+            })
+            .into()
+        }
     }
 }
 
