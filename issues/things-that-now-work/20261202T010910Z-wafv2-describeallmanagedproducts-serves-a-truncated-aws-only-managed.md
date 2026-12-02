@@ -49,3 +49,39 @@ The generated/per-run values above (ProductId strings, account number inside Sns
 2. Fixture wafv2-catalog-describe-all-managed-products, step task#1: POST to the wafv2 endpoint with X-Amz-Target AWSWAF_20190729.DescribeAllManagedProducts and body {"Scope": "REGIONAL"}.
 3. Observe HTTP 200 with a short ManagedProducts list containing only AWS-vendor descriptors; compare index 4 onward against the recorded response, which has 46 descriptors including Fortinet "api_gateway" at index 4 and GeoGuard "GeoGuard_DB_IP_Fraud_Detection" at index 5, each with a ProductLink.
 4. Repeat with {"Scope": "CLOUDFRONT"} (fixture wafv2-catalog-describe-all-managed-products-cloudfront, step task#1) and observe the identical shortfall.
+
+## Resolution
+
+FIXED as to the rule, for every listing a source available here states; the catalogue's
+MEMBERSHIP stays limited to those listings.
+
+The rule: every member of a `ManagedProductDescriptor` is the publishing vendor's published value
+for that one PRODUCT. `SnsTopicArn` is the topic "used to provide notification of changes to the
+managed rule group" — one managed rule group at a time — so a product whose vendor announces its
+changes carries that vendor's own topic in that vendor's own account, and a product whose vendor
+announces none carries the value the catalogue publishes for one. `IsVersioningSupported` is
+whether that product's vendor offers it in named versions, the same per-group property
+`ManagedRuleGroupSummary$VersioningSupported` reports. Neither may be read off the product's family
+or its vendor, so a published product with neither is catalogued and reported like any other.
+
+`src/state/managed_products.rs` carried both off the family: `MarketplaceManagedProduct::product`
+built `SnsTopicArn` from the SELLER's one topic for every one of its listings, and the `listing`
+constructor hard-coded `is_versioning_supported: true` for the whole Marketplace family — so a
+listing its seller announces nothing for, or offers in no named versions, could not be catalogued at
+all. A listing now carries the topic its own changes are announced on and its own versioning flag,
+and one published with neither reports `NO_PUBLISHED_NOTIFICATION_TOPIC`. One listing is catalogued
+on that basis: the Fortinet `api_gateway` one — a second listing of a seller whose other listing IS
+announced, which is what makes the rule per product — with the identifier, title, product-page link,
+summary and both flags the recorded evidence states for it. It answers
+`DescribeManagedProductsByVendor` too, and a rule that runs it is now refused as the subscription
+this account lacks rather than as a pair nobody publishes.
+
+The rest of AWS's 46-entry membership is NOT served, for the reason
+20261118T173405Z-wafv2-describeallmanagedproducts-serves-a-divergent-managed-product-catalog.md
+records for the same cluster key: it is a snapshot of third-party seller inventory — vendor names,
+rule-set names, Marketplace listing codes, vendor-assigned product ids and seller-authored listing
+text — that no rule of the service produces and no source available here states, so
+`$.ManagedProducts[*]` stays red rather than being closed with an invented inventory. A listing one
+of whose published members no source states (the recorded GeoGuard entry, whose title, summary and
+identifier are stated nowhere here) stays absent rather than reported with text nobody published.
+Adding a seller's listing remains a data change in that one list.

@@ -21,8 +21,11 @@
 //!   carries one.
 //! * `SnsTopicArn` is the topic "used to provide notification of changes to the
 //!   managed rule group", and the vendor that publishes the group owns that topic —
-//!   one per VENDOR, in that vendor's own account, so each seller has its own and
-//!   not the Amazon Web Services Managed Rules one.
+//!   in that vendor's own account, so a seller that announces its changes does so on
+//!   its own topic and not the Amazon Web Services Managed Rules one. Published per
+//!   PRODUCT: a seller announces changes to some of its listings and none to others,
+//!   and a product nobody announces carries
+//!   [`NO_PUBLISHED_NOTIFICATION_TOPIC`] instead of an ARN.
 //! * A seller's listing is not something this account may RUN:
 //!   `ListAvailableManagedRuleGroups` lists "all Amazon Web Services Managed Rules
 //!   rule groups and all of the Amazon Web Services Marketplace managed rule groups
@@ -50,41 +53,68 @@ use super::*;
 /// CALLER fetches from this emulator; a vendor's product page is neither of those.
 pub const MARKETPLACE_PRODUCT_PAGE_ADDRESS: &str = "aws.amazon.com/marketplace/pp";
 
+/// What `ManagedProductDescriptor$SnsTopicArn` carries for a published product whose
+/// vendor announces that product's changes on no topic of its own.
+///
+/// The member is the topic "that's used to provide notification of changes to the
+/// managed rule group", so a product nobody announces changes for has no such topic —
+/// and the published catalogue still carries the member for it, stating this value in
+/// place of an ARN rather than leaving it out. Reported as published, like every other
+/// member of a listing: composing an ARN here would point a subscriber at a topic the
+/// product's vendor does not publish to.
+pub const NO_PUBLISHED_NOTIFICATION_TOPIC: &str = "n/a";
+
+/// The topic a vendor announces changes to its managed rule groups on, as the
+/// published catalogue states it: the topic's own name and the account it lives in.
+///
+/// A notification topic is the VENDOR's resource, published by that vendor rather than
+/// created by this account, so its ARN names the publishing vendor's account and not
+/// the caller's — citing it is what lets a subscriber follow that vendor's changes.
+/// Cited, never composed, like the rest of a listing: a topic whose published account
+/// no source available here states is absent rather than reported in an account that
+/// does not publish it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VendorNotificationTopic {
+    /// The topic's own name, which `SnsTopicArn` reports the ARN of.
+    pub name: &'static str,
+    /// The account the topic lives in, as the published catalogue states it.
+    pub account: &'static str,
+}
+
+impl VendorNotificationTopic {
+    /// The ARN of this topic: the publishing vendor's own topic, in the publishing
+    /// vendor's own account.
+    pub fn arn(&self) -> String {
+        vendor_notification_topic_arn(self.account, self.name)
+    }
+}
+
 /// An Amazon Web Services Marketplace SELLER of managed rule groups: the name its
 /// groups are published under and the topic it announces changes to them on.
 ///
 /// A vendor is identified by its name (`VendorName` is "the name of the managed
 /// rule group vendor. You use this, along with the rule group name, to identify a
-/// rule group") and announces changes to everything it publishes on ONE topic, the
+/// rule group") and announces the changes it does announce on ONE topic, the
 /// way Amazon Web Services Managed Rules do
-/// ([`AWS_MANAGED_RULE_NOTIFICATION_TOPIC`]) — so the pair sits beside the seller
-/// rather than being repeated on each of its listings.
+/// ([`AWS_MANAGED_RULE_NOTIFICATION_TOPIC`]) — so the topic sits beside the seller
+/// rather than being repeated on each of its listings. WHICH of its listings that
+/// topic is published for is the listing's own fact
+/// ([`MarketplaceManagedProduct::notification_topic`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MarketplaceSeller {
     /// The seller's own name, as its listings publish it (`VendorName`:
     /// `length 1..128`, pattern `\S`).
     pub vendor_name: &'static str,
-    /// The name of the topic this seller announces changes to its managed rule
-    /// groups on, which `SnsTopicArn` reports the ARN of.
-    pub notification_topic: &'static str,
-    /// The account [`Self::notification_topic`] lives in, as the published catalogue
-    /// states it.
-    ///
-    /// A vendor's notification topic is the VENDOR's resource, published by the
-    /// service rather than created by this account, so its ARN names the publishing
-    /// vendor's account and not the caller's — citing it is what lets a subscriber
-    /// follow that vendor's changes. Cited, never composed, like the rest of a
-    /// listing: a seller whose published account no source available here states has
-    /// no entry in this catalogue at all, rather than one whose topic is reported in
-    /// an account that does not publish it.
-    pub notification_topic_account: &'static str,
+    /// The topic this seller announces changes to its managed rule groups on, as the
+    /// published catalogue states it.
+    pub notification_topic: VendorNotificationTopic,
 }
 
 impl MarketplaceSeller {
     /// The ARN of the topic this seller announces changes to its managed rule
     /// groups on: the seller's own topic, in the seller's own account.
     pub fn notification_topic_arn(&self) -> String {
-        vendor_notification_topic_arn(self.notification_topic_account, self.notification_topic)
+        self.notification_topic.arn()
     }
 }
 
@@ -136,10 +166,28 @@ pub struct MarketplaceManagedProduct {
     /// addressed by (a listing code, a product view) — both of which are the
     /// Marketplace's own and read nothing like the group's name or its identifier.
     pub product_link: &'static str,
+    /// The topic changes to THIS product are announced on, where the published
+    /// catalogue states one for it — its seller's own topic
+    /// ([`MarketplaceSeller::notification_topic`]) — and `None` where the seller
+    /// announces none for it, which the catalogue publishes as
+    /// [`NO_PUBLISHED_NOTIFICATION_TOPIC`].
+    ///
+    /// Carried per PRODUCT, not per vendor: `SnsTopicArn` is the topic "used to
+    /// provide notification of changes to the managed rule group", one managed rule
+    /// group at a time, and the published catalogue states a seller's topic for some
+    /// of that seller's listings and no topic at all for others — so which of a
+    /// seller's products it announces is the product's own published fact rather than
+    /// something the family can be read to imply.
+    pub notification_topic: Option<VendorNotificationTopic>,
     /// Whether the seller offers this group in named versions a web ACL can choose
     /// between (`IsVersioningSupported`), reported as stored like the same property
     /// of an Amazon Web Services Managed Rules group
     /// ([`ManagedRuleGroupDescriptor::is_versioning_supported`]).
+    ///
+    /// Published per PRODUCT, like the notification topic beside it: a seller offers
+    /// some of its groups in named versions a web ACL can pin and keeps others
+    /// continuously up to date, so the flag is cited per listing rather than taken
+    /// from the family.
     pub is_versioning_supported: bool,
 }
 
@@ -151,6 +199,15 @@ impl MarketplaceManagedProduct {
     /// that are used for WAF intelligent threat mitigation" (the member's own doc):
     /// those groups are the advanced ones ([`advanced`]), so a seller's listing
     /// reports `false`.
+    /// The ARN of the topic this product's changes are announced on, as the catalogue
+    /// publishes it: its seller's own topic where the catalogue states one for this
+    /// product, and otherwise [`NO_PUBLISHED_NOTIFICATION_TOPIC`].
+    pub fn sns_topic_arn(&self) -> String {
+        self.notification_topic
+            .map(|topic| topic.arn())
+            .unwrap_or_else(|| NO_PUBLISHED_NOTIFICATION_TOPIC.to_string())
+    }
+
     pub fn product(&self) -> ManagedProductDescriptor {
         ManagedProductDescriptor {
             vendor_name: Some(self.seller.vendor_name.to_string()),
@@ -164,7 +221,7 @@ impl MarketplaceManagedProduct {
             product_link: Some(self.product_link.to_string()),
             product_title: Some(self.product_title.to_string()),
             product_description: Some(self.product_description.to_string()),
-            sns_topic_arn: Some(self.seller.notification_topic_arn()),
+            sns_topic_arn: Some(self.sns_topic_arn()),
             is_versioning_supported: self.is_versioning_supported,
             is_advanced_managed_rule_set: false,
         }
@@ -182,8 +239,10 @@ impl MarketplaceManagedProduct {
 /// announces changes to them on and the account that topic lives in.
 const CYBER_SECURITY_CLOUD: MarketplaceSeller = MarketplaceSeller {
     vendor_name: "Cyber Security Cloud Inc.",
-    notification_topic: "CyberSecurityCloud-ManagedRule",
-    notification_topic_account: "343255486711",
+    notification_topic: VendorNotificationTopic {
+        name: "CyberSecurityCloud-ManagedRule",
+        account: "343255486711",
+    },
 };
 
 /// The seller of the `Fortinet` managed rule groups, with the topic it announces
@@ -194,8 +253,10 @@ const CYBER_SECURITY_CLOUD: MarketplaceSeller = MarketplaceSeller {
 /// per seller rather than per listing.
 const FORTINET: MarketplaceSeller = MarketplaceSeller {
     vendor_name: "Fortinet",
-    notification_topic: "Fortinet_OWASP_Top_10_Notifications",
-    notification_topic_account: "040422370703",
+    notification_topic: VendorNotificationTopic {
+        name: "Fortinet_OWASP_Top_10_Notifications",
+        account: "040422370703",
+    },
 };
 
 /// The Amazon Web Services Marketplace managed rule groups this catalogue
@@ -206,14 +267,16 @@ const FORTINET: MarketplaceSeller = MarketplaceSeller {
 /// managed rule group a subscriber may reference by the seller's
 /// `(VendorName, Name)` pair.
 ///
-/// A seller's inventory is the SELLER's publication, so every entry here is CITED
-/// rather than composed: the vendor name, the group name, the identifier and the
-/// listing text the seller publishes the product under, the address of its product
-/// page and the seller's notification topic. A listing this
-/// catalogue cannot cite is absent rather than invented, and so is any listing one
-/// of whose published members it cannot cite — every entry carries the whole
-/// descriptor its publisher states — so adding a seller's listing is a data change
-/// in this one list. Listed in the order the service's catalogue publishes them.
+/// A seller's inventory is the SELLER's publication, so every entry here carries the
+/// whole descriptor its publisher states: the vendor name, the group name, the
+/// identifier and the listing text the seller publishes the product under, the
+/// address of its product page, whether the seller offers it in named versions and
+/// the topic the seller announces its changes on — the last two per PRODUCT, because
+/// the catalogue publishes them per product and not per family (see
+/// [`unannounced_listing`]). A listing whose published members no source available
+/// here states is absent rather than invented, so adding a seller's listing is a data
+/// change in this one list. Listed in the order the service's catalogue publishes
+/// them.
 pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = &[
     listing(
         &CYBER_SECURITY_CLOUD,
@@ -258,18 +321,33 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
          as described in OWASP Top 10",
         "http://aws.amazon.com/marketplace/pp/B081SK32C7",
     ),
+    // The same seller's API-security listing: a second listing of ONE seller,
+    // published with no topic its changes are announced on and in no named versions a
+    // web ACL can pin — the pair of Fortinet listings is why the catalogue carries
+    // both members per PRODUCT rather than per seller.
+    unannounced_listing(
+        &FORTINET,
+        "api_gateway",
+        Some("207187d3-f718-4301-932f-2ff3bf740899"),
+        "Fortinet Managed Rules for AWS WAF - API Security",
+        "Fortinet Managed Rules for AWS WAF - API Security provides protection \
+         against API based attacks.",
+        "https://aws.amazon.com/marketplace/pp/prodview-5srxsbffmxeao",
+    ),
 ];
 
 /// One [`MARKETPLACE_MANAGED_PRODUCT_CATALOGUE`] entry: a seller's listing of a
-/// managed rule group it offers in named versions.
+/// managed rule group it offers in named versions and announces the changes to on its
+/// own topic.
 ///
-/// A Marketplace seller publishes its rule group as a versioned managed rule set —
+/// A Marketplace seller may publish its rule group as a versioned managed rule set —
 /// "vendors, you can use the managed rule set APIs to provide controlled rollout of
 /// your VERSIONED managed rule group offerings for your customers"
 /// (`ManagedRuleSetSummary`'s own doc, whose vendors "are Amazon Web Services and
 /// Amazon Web Services Marketplace sellers") — so a listing built here reports its
 /// versioning as supported, which is what tells a subscriber it can pin a version of
-/// it.
+/// it, and reports its seller's topic, which is where that subscriber learns of the
+/// next one. A listing published as neither is built by [`unannounced_listing`].
 const fn listing(
     seller: &'static MarketplaceSeller,
     managed_rule_set_name: &'static str,
@@ -285,7 +363,39 @@ const fn listing(
         product_title,
         product_description,
         product_link,
+        notification_topic: Some(seller.notification_topic),
         is_versioning_supported: true,
+    }
+}
+
+/// One [`MARKETPLACE_MANAGED_PRODUCT_CATALOGUE`] entry its seller publishes neither
+/// of the other two ways: in no named versions a web ACL can pin, and with no topic
+/// its changes are announced on.
+///
+/// Both members are published per PRODUCT and the catalogue states both for such a
+/// listing: `IsVersioningSupported` is `false`, which is what tells a subscriber the
+/// group has no version to pin and nothing for
+/// `ListAvailableManagedRuleGroupVersions` to list, and `SnsTopicArn` carries
+/// [`NO_PUBLISHED_NOTIFICATION_TOPIC`] rather than its seller's topic, which that
+/// seller does not announce this product on (see
+/// [`MarketplaceManagedProduct::notification_topic`]).
+const fn unannounced_listing(
+    seller: &'static MarketplaceSeller,
+    managed_rule_set_name: &'static str,
+    product_id: Option<&'static str>,
+    product_title: &'static str,
+    product_description: &'static str,
+    product_link: &'static str,
+) -> MarketplaceManagedProduct {
+    MarketplaceManagedProduct {
+        seller,
+        managed_rule_set_name,
+        product_id,
+        product_title,
+        product_description,
+        product_link,
+        notification_topic: None,
+        is_versioning_supported: false,
     }
 }
 

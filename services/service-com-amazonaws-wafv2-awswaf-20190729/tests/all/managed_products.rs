@@ -30,7 +30,8 @@ use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     MarketplaceManagedProduct, AWS_MANAGED_RULE_GROUP_VENDOR,
     AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT, AWS_MANAGED_RULE_NOTIFICATION_TOPIC,
     MANAGED_RULE_GROUP_CATALOGUE, MARKETPLACE_MANAGED_PRODUCT_CATALOGUE,
-    MARKETPLACE_PRODUCT_PAGE_ADDRESS, SUBSCRIPTION_NOT_FOUND_MESSAGE,
+    MARKETPLACE_PRODUCT_PAGE_ADDRESS, NO_PUBLISHED_NOTIFICATION_TOPIC,
+    SUBSCRIPTION_NOT_FOUND_MESSAGE,
 };
 
 use crate::managed_rule_groups::managed_statement;
@@ -337,6 +338,7 @@ async fn both_vendor_families_are_reported_as_managed_products() {
                 product_title,
                 product_description,
                 product_link,
+                notification_topic: _,
                 is_versioning_supported,
             } = *published;
             let case = format!("{scope}/{}/{managed_rule_set_name}", seller.vendor_name);
@@ -389,14 +391,15 @@ async fn both_vendor_families_are_reported_as_managed_products() {
                 "case {case:?}: a listing's page is published on the Marketplace at \
                  {MARKETPLACE_PRODUCT_PAGE_ADDRESS:?}, got {product_link:?}"
             );
-            // The topic its SELLER announces changes on, not the Amazon Web Services
-            // Managed Rules one.
-            let expected_topic = seller.notification_topic_arn();
+            // The topic its SELLER announces this product's changes on, never the
+            // Amazon Web Services Managed Rules one — and the value the catalogue
+            // publishes for a product that seller announces no changes for.
+            let expected_topic = published.sns_topic_arn();
             assert_eq!(
                 product["SnsTopicArn"],
                 json!(expected_topic),
-                "case {case:?}: expected the seller's notification topic \
-                 {expected_topic:?}, got {product}"
+                "case {case:?}: expected the topic this product's changes are \
+                 announced on {expected_topic:?}, got {product}"
             );
             assert_ne!(
                 product["SnsTopicArn"],
@@ -523,9 +526,11 @@ async fn every_product_carries_its_own_stable_identifier() {
     }
 }
 
-/// A notification topic is per VENDOR: every product one vendor publishes is
-/// reported with the same topic ARN, and no two vendors share one — which is what
-/// lets a subscriber follow one vendor's changes.
+/// A notification topic is per VENDOR: every product one vendor ANNOUNCES changes to
+/// is reported with the same topic ARN, and no two vendors share one — which is what
+/// lets a subscriber follow one vendor's changes. A product its vendor announces no
+/// changes for carries the value the catalogue publishes for one instead, which is no
+/// vendor's topic.
 ///
 /// The rows are every vendor the catalogue publishes under, of both families: the
 /// one Amazon Web Services Managed Rules vendor with many groups, sellers with
@@ -557,6 +562,11 @@ async fn a_notification_topic_belongs_to_one_vendor() {
             "case {case:?}: every product reports the topic its changes are announced \
              on, got {product}"
         );
+        // A product its publisher announces no changes for reports the published
+        // no-topic value rather than a topic, so it joins no vendor's topic.
+        if topic == NO_PUBLISHED_NOTIFICATION_TOPIC {
+            continue;
+        }
         match topic_of_vendor.get(&vendor) {
             Some(known) => assert_eq!(
                 known, &topic,

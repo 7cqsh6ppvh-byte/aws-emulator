@@ -17,10 +17,12 @@
 //!   member out is a blank row.
 //! * `SnsTopicArn` (a `ResourceArn`, `@length 20..2048`, the topic "that's used to
 //!   provide notification of changes to the managed rule group") names the topic the
-//!   PUBLISHING vendor announces its changes on, in that vendor's own account — one
-//!   topic per vendor, identical whichever product of that vendor is reported, and
-//!   never an ARN minted in the account this emulator serves: a subscriber reaches
-//!   the publisher's changes only at the address the publisher states.
+//!   PUBLISHING vendor announces changes to THAT product on, in that vendor's own
+//!   account — one topic per vendor, identical whichever product of that vendor it
+//!   announces, and never an ARN minted in the account this emulator serves: a
+//!   subscriber reaches the publisher's changes only at the address the publisher
+//!   states. A product its vendor announces no changes for carries the value the
+//!   catalogue publishes for one instead of an ARN.
 //!
 //! The tables are every published product of both vendor families, crossed with both
 //! declared `Scope` values and with each operation that reports these members —
@@ -41,8 +43,10 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
-    AWS_MANAGED_RULE_GROUP_VENDOR, AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT,
+    vendor_notification_topic_arn, AWS_MANAGED_RULE_GROUP_VENDOR,
+    AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT, AWS_MANAGED_RULE_NOTIFICATION_TOPIC,
     MANAGED_RULE_GROUP_CATALOGUE, MARKETPLACE_MANAGED_PRODUCT_CATALOGUE,
+    NO_PUBLISHED_NOTIFICATION_TOPIC,
 };
 
 use crate::managed_products::{product_of, reported};
@@ -80,16 +84,26 @@ fn published_summary(vendor: &str, name: &str) -> &'static str {
         .unwrap_or_else(|| panic!("{vendor}/{name} is published by this catalogue"))
 }
 
-/// The account the catalogue publishes `vendor`'s notification topic in.
-fn published_topic_account(vendor: &str) -> &'static str {
-    if vendor == AWS_MANAGED_RULE_GROUP_VENDOR {
-        return AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT;
+/// The topic the catalogue publishes for the product this pair names — the topic's
+/// own name and the account it lives in — and `None` for a product its publishing
+/// vendor announces no changes for, which the catalogue publishes
+/// [`NO_PUBLISHED_NOTIFICATION_TOPIC`] for.
+fn published_topic(vendor: &str, name: &str) -> Option<(&'static str, &'static str)> {
+    if let Some(listing) = MARKETPLACE_MANAGED_PRODUCT_CATALOGUE.iter().find(|listing| {
+        listing.seller.vendor_name == vendor && listing.managed_rule_set_name == name
+    }) {
+        return listing
+            .notification_topic
+            .map(|topic| (topic.name, topic.account));
     }
-    MARKETPLACE_MANAGED_PRODUCT_CATALOGUE
-        .iter()
-        .find(|listing| listing.seller.vendor_name == vendor)
-        .map(|listing| listing.seller.notification_topic_account)
-        .unwrap_or_else(|| panic!("{vendor} publishes a listing in this catalogue"))
+    assert_eq!(
+        vendor, AWS_MANAGED_RULE_GROUP_VENDOR,
+        "{vendor}/{name} is published by this catalogue"
+    );
+    Some((
+        AWS_MANAGED_RULE_NOTIFICATION_TOPIC,
+        AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT,
+    ))
 }
 
 /// Every descriptor `DescribeAllManagedProducts` reports in `scope`.
@@ -167,14 +181,17 @@ async fn every_published_product_reports_its_publishers_summary() {
     }
 }
 
-/// Every published product's `SnsTopicArn` is the topic its PUBLISHING vendor
-/// announces changes on, in that vendor's own account: one ARN per vendor, the same
-/// in both scopes, the same from `DescribeManagedRuleGroup` as from the describes,
-/// and never in the account this emulator serves.
+/// Every published product's `SnsTopicArn` is the topic changes to THAT product are
+/// announced on, as its publishing vendor publishes it: that vendor's own topic, in
+/// that vendor's own account, for a product it announces changes for — one ARN per
+/// vendor, the same in both scopes, the same from `DescribeManagedRuleGroup` as from
+/// the describes, and never in the account this emulator serves — and the published
+/// no-topic value for a product its vendor announces no changes for.
 ///
 /// One row per published product of either family, crossed with the two scopes and
 /// the operations that report the member — the Marketplace rows span every seller the
-/// catalogue publishes a listing for, and the Amazon Web Services Managed Rules rows
+/// catalogue publishes a listing for and both published forms of the member, and the
+/// Amazon Web Services Managed Rules rows
 /// add `DescribeManagedRuleGroup`, which documents the same topic.
 #[tokio::test]
 async fn a_notification_topic_is_reported_in_its_publishing_vendors_account() {
@@ -189,6 +206,23 @@ async fn a_notification_topic_is_reported_in_its_publishing_vendors_account() {
                 panic!("case {case:?}: the published product must be reported");
             };
             let arn = product["SnsTopicArn"].as_str().unwrap_or_default();
+            let Some((topic, published_account)) = published_topic(vendor, name) else {
+                // "The topic that's used to provide notification of changes to the
+                // managed rule group": a product whose vendor announces no changes
+                // for it has no such topic, and the catalogue publishes this value
+                // for it rather than an ARN nobody publishes to.
+                assert_eq!(
+                    arn, NO_PUBLISHED_NOTIFICATION_TOPIC,
+                    "case {case:?}: expected the published no-topic value, got {arn:?}"
+                );
+                continue;
+            };
+            let expected = vendor_notification_topic_arn(published_account, topic);
+            assert_eq!(
+                arn, expected,
+                "case {case:?}: expected the publishing vendor's own topic \
+                 {expected:?}, got {arn:?}"
+            );
             let segments: Vec<&str> = arn.split(':').collect();
             assert_eq!(
                 (
@@ -210,8 +244,7 @@ async fn a_notification_topic_is_reported_in_its_publishing_vendors_account() {
             // emulator serves, where no vendor publishes anything.
             let account = segments.get(4).copied().unwrap_or_default();
             assert_eq!(
-                account,
-                published_topic_account(vendor),
+                account, published_account,
                 "case {case:?}: a notification topic lives in its publishing \
                  vendor's account, got {arn:?}"
             );
@@ -222,12 +255,12 @@ async fn a_notification_topic_is_reported_in_its_publishing_vendors_account() {
                  emulator's account, got {arn:?}"
             );
 
-            // One topic per vendor, whichever product of that vendor is reported and
+            // One topic per vendor, whichever product of that vendor it announces and
             // whichever scope reported it.
             match topic_of_vendor.get(vendor) {
                 Some(known) => assert_eq!(
                     known, arn,
-                    "case {case:?}: one vendor announces every change it publishes \
+                    "case {case:?}: one vendor announces every change it announces \
                      on ONE topic, expected {known:?}, got {arn:?}"
                 ),
                 None => {

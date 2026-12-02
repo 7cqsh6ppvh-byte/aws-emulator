@@ -10,9 +10,10 @@
 //! and ahead of the Amazon Web Services Managed Rules family — and a listing is
 //! reported as its own SELLER publishes it: under that seller's `VendorName`, with the
 //! identifier the seller assigns the product, a `ProductLink` to the seller's product
-//! page on the Marketplace, and the ARN of the topic that seller announces its changes
-//! on, in the SELLER's own account. One topic per seller, so no two sellers share one
-//! and none of them is the Amazon Web Services Managed Rules topic. A product is a
+//! page on the Marketplace, and the topic that seller announces that product's changes
+//! on, in the SELLER's own account — or the value the catalogue publishes for a
+//! product it announces no changes for. One topic per seller, so no two sellers share
+//! one and none of them is the Amazon Web Services Managed Rules topic. A product is a
 //! vendor's publication and a `Scope` is only the namespace a request is made in, so
 //! the same products are reported in either.
 //!
@@ -36,7 +37,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     managed_products_of_vendor, MarketplaceSeller, AWS_MANAGED_RULE_GROUP_VENDOR,
     MANAGED_RULE_GROUP_CATALOGUE, MARKETPLACE_MANAGED_PRODUCT_CATALOGUE,
-    MARKETPLACE_PRODUCT_PAGE_ADDRESS,
+    MARKETPLACE_PRODUCT_PAGE_ADDRESS, NO_PUBLISHED_NOTIFICATION_TOPIC,
 };
 
 use crate::managed_products::{product_of, reported};
@@ -196,16 +197,25 @@ async fn each_marketplace_seller_publishes_its_own_listings_under_its_own_identi
                     "case {case:?}: expected a link to this listing's page on the \
                      Marketplace, got {product}"
                 );
-                // The topic the SELLER announces its changes on, in the seller's own
-                // account.
+                // The topic the SELLER announces this product's changes on, in the
+                // seller's own account — and the published no-topic value for a
+                // product it announces no changes for.
                 let topic = product["SnsTopicArn"].as_str().unwrap_or_default();
                 assert_eq!(
                     topic,
-                    seller.notification_topic_arn(),
-                    "case {case:?}: expected this seller's own notification topic, got \
-                     {product}"
+                    listing.sns_topic_arn(),
+                    "case {case:?}: expected the topic this product's changes are \
+                     announced on, got {product}"
                 );
-                let account = seller.notification_topic_account;
+                let Some(published) = listing.notification_topic else {
+                    assert_eq!(
+                        topic, NO_PUBLISHED_NOTIFICATION_TOPIC,
+                        "case {case:?}: a product its seller announces no changes \
+                         for carries the published no-topic value, got {topic:?}"
+                    );
+                    continue;
+                };
+                let account = published.account;
                 assert!(
                     topic.contains(&format!(":{account}:"))
                         && !topic.contains(&format!(":{}:", ::engine::emulator_account_id())),
@@ -215,8 +225,8 @@ async fn each_marketplace_seller_publishes_its_own_listings_under_its_own_identi
                 let previous = topics.insert(vendor, topic.to_string());
                 assert!(
                     previous.is_none_or(|known| known == topic),
-                    "case {case:?}: a seller announces every change it publishes on ONE \
-                     topic, got {topic:?}"
+                    "case {case:?}: a seller announces every change it announces on \
+                     ONE topic, got {topic:?}"
                 );
             }
         }
@@ -251,10 +261,16 @@ async fn each_marketplace_seller_publishes_its_own_listings_under_its_own_identi
         topics.len(),
         "each seller announces its changes on its own topic, got {topics:?}"
     );
+    let announcing: BTreeSet<&str> = MARKETPLACE_MANAGED_PRODUCT_CATALOGUE
+        .iter()
+        .filter(|listing| listing.notification_topic.is_some())
+        .map(|listing| listing.seller.vendor_name)
+        .collect();
     assert_eq!(
         topics.len(),
-        sellers().len(),
-        "every seller of the catalogue must have been reported, got {topics:?}"
+        announcing.len(),
+        "every seller that announces one of its listings must have been reported, got \
+         {topics:?} for {announcing:?}"
     );
 }
 

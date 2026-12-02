@@ -30,7 +30,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{
     MANAGED_RULE_GROUP_CATALOGUE, MARKETPLACE_MANAGED_PRODUCT_CATALOGUE,
-    MARKETPLACE_PRODUCT_PAGE_ADDRESS,
+    MARKETPLACE_PRODUCT_PAGE_ADDRESS, NO_PUBLISHED_NOTIFICATION_TOPIC,
 };
 
 use crate::managed_products::{product_of, reported};
@@ -193,12 +193,15 @@ async fn a_marketplace_product_link_is_published_verbatim() {
 }
 
 /// A product's `ProductId` is the identifier its publishing vendor assigns it and
-/// its `SnsTopicArn` names that vendor's own topic in that vendor's own account:
-/// both are catalogue constants, reported as published rather than minted for a
-/// resource of the calling account.
+/// its `SnsTopicArn` is the topic changes to THAT product are announced on — its
+/// publishing vendor's own topic, in that vendor's own account, where the catalogue
+/// states one for the product, and the published no-topic value where its vendor
+/// announces no changes for it: both are catalogue constants, reported as published
+/// rather than minted for a resource of the calling account.
 ///
 /// One row per Marketplace listing, in both scopes — the family whose publisher's
-/// own identifier and account the catalogue cites — plus one row written from the
+/// own identifier and account the catalogue cites — spanning both published forms of
+/// the topic member, plus one row written from the
 /// publisher's catalogue entry rather than composed from this crate's constants: the
 /// whole descriptor of a listing, with its identifier, its product-page link in the
 /// published `http` form, its display text and its seller's own notification-topic
@@ -211,6 +214,17 @@ async fn a_published_identifier_and_vendor_topic_are_reported_as_published() {
             .any(|listing| listing.product_id.is_some()),
         "the catalogue must cite a publisher's own identifier for these rows to span \
          the class"
+    );
+    assert!(
+        MARKETPLACE_MANAGED_PRODUCT_CATALOGUE
+            .iter()
+            .any(|listing| listing.notification_topic.is_some())
+            && MARKETPLACE_MANAGED_PRODUCT_CATALOGUE
+                .iter()
+                .any(|listing| listing.notification_topic.is_none()),
+        "the catalogue must publish listings whose changes are announced on their \
+         vendor's topic and listings published with none for these rows to span the \
+         class"
     );
 
     let waf = Waf::new();
@@ -246,17 +260,29 @@ async fn a_published_identifier_and_vendor_topic_are_reported_as_published() {
                  {identifier:?}"
             );
 
-            // `SnsTopicArn` is a `ResourceArn` (@length 20..2048): six segments, the
-            // SNS service, the region the vendor publishes the topic in, the account
-            // the catalogue states for that vendor, and the topic's own name.
-            let expected = listing.seller.notification_topic_arn();
+            // `SnsTopicArn` carries the topic changes to this product are announced
+            // on, as the catalogue publishes it for the product: its vendor's own
+            // topic as a `ResourceArn` (@length 20..2048) of six segments — the SNS
+            // service, the region the vendor publishes the topic in, the account the
+            // catalogue states for that vendor, and the topic's own name — or the
+            // published no-topic value for a product its vendor announces no changes
+            // for.
+            let expected = listing.sns_topic_arn();
             assert_eq!(
                 product["SnsTopicArn"],
                 json!(expected),
-                "case {case:?}: expected the vendor's own notification topic \
-                 {expected:?}, got {product}"
+                "case {case:?}: expected the topic this product's changes are \
+                 announced on {expected:?}, got {product}"
             );
             let arn = product["SnsTopicArn"].as_str().unwrap_or_default();
+            let Some(topic) = listing.notification_topic else {
+                assert_eq!(
+                    arn, NO_PUBLISHED_NOTIFICATION_TOPIC,
+                    "case {case:?}: a product its vendor announces no changes for \
+                     carries the published no-topic value, got {arn:?}"
+                );
+                continue;
+            };
             let segments: Vec<&str> = arn.split(':').collect();
             assert_eq!(
                 segments.len(),
@@ -279,14 +305,13 @@ async fn a_published_identifier_and_vendor_topic_are_reported_as_published() {
             );
             assert_eq!(
                 segments.get(5).copied().unwrap_or_default(),
-                listing.seller.notification_topic,
+                topic.name,
                 "case {case:?}: expected the vendor's published topic name, got \
                  {arn:?}"
             );
-            let account = listing.seller.notification_topic_account;
             assert_eq!(
                 segments.get(4).copied().unwrap_or_default(),
-                account,
+                topic.account,
                 "case {case:?}: the topic lives in the publishing vendor's \
                  account, got {arn:?}"
             );

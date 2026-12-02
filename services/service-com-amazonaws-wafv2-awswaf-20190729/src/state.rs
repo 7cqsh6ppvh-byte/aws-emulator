@@ -2635,7 +2635,7 @@ pub const AWS_MANAGED_RULE_NOTIFICATION_TOPIC: &str = "aws-managed-waf-rule-noti
 ///
 /// The publishing vendor's own account, identical in every account and region a
 /// caller works in, exactly like the account a Marketplace seller's topic is
-/// published in (`MarketplaceSeller::notification_topic_account`).
+/// published in (`VendorNotificationTopic::account`).
 pub const AWS_MANAGED_RULE_NOTIFICATION_ACCOUNT: &str = "248400274283";
 
 /// The region [`AWS_MANAGED_RULE_NOTIFICATION_TOPIC`] lives in: the one the guide
