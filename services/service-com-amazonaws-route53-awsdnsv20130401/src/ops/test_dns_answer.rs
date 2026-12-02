@@ -111,7 +111,8 @@ use crate::state::client_location::{self, ClientLocation};
 use crate::state::zone_tree;
 use crate::state::{
     authoritative_dns::name_server_address, canonical_dns_name, dns_name_address, name_is_in_zone,
-    no_such_hosted_zone, normalize_zone_id, ComAmazonawsRoute53Awsdnsv20130401State, StoredZone,
+    no_such_hosted_zone, normalize_zone_id, ComAmazonawsRoute53Awsdnsv20130401State,
+    StoredHealthCheck, StoredZone,
 };
 
 /// The transport the simulated query is answered over (`TransportProtocol`).
@@ -173,6 +174,15 @@ const DEFAULT_CIDR_LOCATION: &str = "*";
 /// primary resource record set regardless of the health of the secondary
 /// resource record set."
 const FAILOVER_PRIMARY: &str = "PRIMARY";
+
+/// The `Failover` of the record set a failover group answers from while the
+/// primary is unhealthy and it is healthy.
+///
+/// `Failover`'s own documentation: "When the primary resource record set is
+/// unhealthy and the secondary resource record set is healthy, Route 53 responds
+/// to DNS queries with the applicable value from the secondary resource record
+/// set."
+const FAILOVER_SECONDARY: &str = "SECONDARY";
 
 /// The `RRType` whose record data is an IPv4 address.
 ///
@@ -478,14 +488,25 @@ fn weighted_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRe
 ///
 /// One name and type are served either by a single record set with no routing
 /// policy, or by a group whose members each carry the member that selects the
-/// policy (`SetIdentifier`'s own documentation). The policy decides WHICH member
-/// answers:
+/// policy (`SetIdentifier`'s own documentation).
+///
+/// Before the policy chooses, the group is narrowed to the members that are
+/// HEALTHY right now ([`answers_while_healthy`]): "if the health check status for
+/// a resource record set is healthy, Route 53 includes the record among the
+/// records that it responds to DNS queries with. If the health check status for a
+/// resource record set is unhealthy, Route 53 stops responding to DNS queries
+/// using the value for that resource record set. If the health check status for
+/// all resource record sets in the group is unhealthy, Route 53 considers all
+/// resource record sets in the group healthy and responds to DNS queries
+/// accordingly" (`HealthCheckId`'s own documentation). FAILOVER has a precedence
+/// of its own over the two roles rather than a narrowing
+/// ([`failover_member`]).
+///
+/// The policy then decides WHICH member answers:
 ///
 /// * weighted — one member, in proportion to its `Weight` ([`weighted_member`]);
-/// * failover — the `PRIMARY` member while it is healthy, and this emulator runs
-///   no health checks, so a record set it holds is healthy ("If you don't
-///   associate a health check with a … record, Route 53 always considers the
-///   record to be healthy");
+/// * failover — the `PRIMARY` while it is healthy, the `SECONDARY` while the
+///   primary is not and it is ([`failover_member`]);
 /// * multivalue answer — up to eight members, all of them when the group is
 ///   that small ([`MAX_MULTIVALUE_ANSWERS`]);
 /// * geolocation — the member whose location covers the query's origin most
@@ -506,19 +527,26 @@ fn weighted_member<'a>(group: &[&'a ResourceRecordSet]) -> Option<&'a ResourceRe
 ///   record set at that name and type, since a group with no rule to apply has
 ///   nothing to choose between its members by.
 fn answering_members<'a>(
+    store: &ComAmazonawsRoute53Awsdnsv20130401State,
     group: &[&'a ResourceRecordSet],
     origin: QueryOrigin,
 ) -> Vec<&'a ResourceRecordSet> {
     let one = |record: Option<&'a ResourceRecordSet>| record.into_iter().collect();
+    // Failover reads the health of its two ROLES rather than answering from
+    // whichever members are healthy, so it is decided over the whole group.
+    if group.iter().any(|record| record.failover.is_some()) {
+        return one(failover_member(store, group));
+    }
+    // Every other policy chooses among the members that are healthy now, and
+    // among all of them when none is ([`answers_while_healthy`]).
+    let healthy: Vec<&'a ResourceRecordSet> = group
+        .iter()
+        .copied()
+        .filter(|record| answers_while_healthy(store, record))
+        .collect();
+    let group: &[&'a ResourceRecordSet] = if healthy.is_empty() { group } else { &healthy };
     if group.iter().any(|record| record.weight.is_some()) {
         return one(weighted_member(group));
-    }
-    if group.iter().any(|record| record.failover.is_some()) {
-        let primary = group
-            .iter()
-            .copied()
-            .find(|record| record.failover.as_deref() == Some(FAILOVER_PRIMARY));
-        return one(primary.or_else(|| group.first().copied()));
     }
     if group.iter().any(|record| record.multi_value_answer.is_some()) {
         return group
@@ -551,6 +579,84 @@ fn answering_members<'a>(
         }));
     }
     one(group.first().copied())
+}
+
+/// Whether `record` is a record set Route 53 may answer with as things stand:
+/// the status of the health check it names.
+///
+/// `HealthCheckId`'s own documentation: "If you want Amazon Route 53 to return
+/// this resource record set in response to a DNS query only when the status of a
+/// health check is healthy, include the `HealthCheckId` element and specify the
+/// ID of the applicable health check." So a record set that names NO health
+/// check is always answerable ("if you don't associate a health check with a …
+/// record, Route 53 always considers the record to be healthy"), and one that
+/// names a health check is answerable exactly while that check's status is
+/// healthy.
+///
+/// The status is the AGGREGATE assessment the health check reports
+/// ([`StoredHealthCheck::reported_healthy`]) — the one `GetHealthCheck`'s
+/// `Disabled` and `Inverted` have already been applied to, since `Inverted` is
+/// "whether you want Amazon Route 53 to invert the status of a health check" and
+/// the inverted status IS the check's status. A health check nothing assesses,
+/// and an id this account holds no health check for, leave the record set with
+/// nothing to make it unhealthy.
+fn answers_while_healthy(
+    store: &ComAmazonawsRoute53Awsdnsv20130401State,
+    record: &ResourceRecordSet,
+) -> bool {
+    let Some(id) = record
+        .health_check_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+    else {
+        return true;
+    };
+    store
+        .health_checks
+        .get(id)
+        .and_then(StoredHealthCheck::reported_healthy)
+        .unwrap_or(true)
+}
+
+/// The member of a FAILOVER group this query is answered from.
+///
+/// `Failover`'s own documentation states the precedence, and this is it in
+/// order: "When the primary resource record set is healthy, Route 53 responds to
+/// DNS queries with the applicable value from the primary resource record set
+/// regardless of the health of the secondary resource record set"; "when the
+/// primary resource record set is unhealthy and the secondary resource record set
+/// is healthy, Route 53 responds to DNS queries with the applicable value from
+/// the secondary resource record set" — and a secondary that names no health
+/// check is healthy ([`answers_while_healthy`]), which is the same documentation's
+/// "if you omit the HealthCheckId element for the secondary resource record set,
+/// and if the primary resource record set is unhealthy, Route 53 always responds
+/// to DNS queries with the applicable value from the secondary resource record
+/// set"; and "when the secondary resource record set is unhealthy, Route 53
+/// responds to DNS queries with the applicable value from the primary resource
+/// record set regardless of the health of the primary resource record set",
+/// which is the last line below.
+///
+/// A group holding only one of the two roles is answered from the role it holds,
+/// and a member carrying neither keyword is what is left to answer with.
+fn failover_member<'a>(
+    store: &ComAmazonawsRoute53Awsdnsv20130401State,
+    group: &[&'a ResourceRecordSet],
+) -> Option<&'a ResourceRecordSet> {
+    let role = |wanted: &str| {
+        group
+            .iter()
+            .copied()
+            .find(|record| record.failover.as_deref() == Some(wanted))
+    };
+    let primary = role(FAILOVER_PRIMARY);
+    let secondary = role(FAILOVER_SECONDARY);
+    if primary.is_some_and(|record| answers_while_healthy(store, record)) {
+        return primary;
+    }
+    if secondary.is_some_and(|record| answers_while_healthy(store, record)) {
+        return secondary;
+    }
+    primary.or(secondary).or_else(|| group.first().copied())
 }
 
 /// The values one record set answers with.
@@ -612,7 +718,10 @@ fn record_data<'a>(
             return Vec::new();
         }
         let group = target_zone.records_at(&hop.1, hop.2);
-        let Some(next) = answering_members(&group, origin).into_iter().next() else {
+        let Some(next) = answering_members(store, &group, origin)
+            .into_iter()
+            .next()
+        else {
             return Vec::new();
         };
         resolved.push(hop);
@@ -723,7 +832,7 @@ fn record_values(
     group: &[&ResourceRecordSet],
     origin: QueryOrigin,
 ) -> Vec<String> {
-    answering_members(group, origin)
+    answering_members(store, group, origin)
         .into_iter()
         .flat_map(|record| record_data(store, record, origin))
         .take(MAX_RECORD_DATA_ENTRIES)

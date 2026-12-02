@@ -50,6 +50,14 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The zone both tables below work inside.
 const ZONE: &str = "example.com";
 
+/// The two guidance sentences the geoproximity duplicate-location refusal
+/// carries after the sentence naming the record set already at the place: fixed
+/// text, so the expectation spells it once for both tables that assert it.
+const GEO_PROXIMITY_GUIDANCE: &str =
+    "Make sure that you use each GeoProximity location with distinct coordinates (regardless of \
+     the same or different bias) only once. Note that some LocalZoneGroups and Regions have \
+     almost the same coordinates and can't be used together in the same rule.";
+
 /// The ONE canonical form of a name, which a refusal and a listing report it
 /// in whatever spelling the change was written with: fully qualified by the
 /// root dot, and "a name's letters come back folded to lower case however they
@@ -1192,7 +1200,7 @@ async fn one_routing_group_holds_at_most_one_record_set_per_geoproximity_place()
             &format!(
                 "[RRSet with DNS name {}, type A, SetIdentifier first cannot be created because \
                  a GEO_PROXIMITY RRSet with the same name, type and routing to the same or \
-                 overlapping coordinates already exists.]",
+                 overlapping coordinates already exists. {GEO_PROXIMITY_GUIDANCE}]",
                 second.canonical()
             ),
         );
@@ -1246,7 +1254,7 @@ async fn one_routing_group_holds_at_most_one_record_set_per_geoproximity_place()
         &format!(
             "[RRSet with DNS name {}, type A, SetIdentifier one cannot be created because a \
              GEO_PROXIMITY RRSet with the same name, type and routing to the same or overlapping \
-             coordinates already exists.]",
+             coordinates already exists. {GEO_PROXIMITY_GUIDANCE}]",
             two.canonical()
         ),
     );

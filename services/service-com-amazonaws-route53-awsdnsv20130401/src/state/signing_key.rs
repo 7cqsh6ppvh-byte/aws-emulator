@@ -114,7 +114,11 @@ pub const REQUIRED_KEY_SPEC: &str = "ECC_NIST_P256";
 pub const KEY_SIGNING_KEY_FLAG: u16 = 257;
 
 /// The DNSKEY protocol octet, which "MUST have value 3" (RFC 4034 § 2.1.2).
-const DNSKEY_PROTOCOL: u8 = 3;
+///
+/// `pub(crate)` because the zone's own name servers publish the DNSKEY records
+/// this value belongs to ([`super::dnssec_answers`]), and the octet a record is
+/// published with has to be the one the reported material was computed over.
+pub(crate) const DNSKEY_PROTOCOL: u8 = 3;
 
 /// The signing algorithm a KSK over a NIST P-256 key pair publishes, as
 /// `KeySigningKey$SigningAlgorithmType` numbers it.
@@ -253,6 +257,53 @@ fn signing_public_key<Eng: Send + Sync + 'static>(engine: &Eng, kms_arn: &str) -
     dnskey_key_material(&key.public_key()?)
 }
 
+/// The DNSSEC signature of `message` under the private half of the customer
+/// managed key `kms_arn`, in the form an ECDSAP256SHA256 signature is carried in:
+/// "the signature is the combination of two non-negative integers … r and s …
+/// each 32 octets long", side by side (RFC 6605 § 4).
+///
+/// The private half STAYS in Key Management Service: it is read under that
+/// store's own guard and the signing itself is the maintained library's, so what
+/// a zone publishes is a signature the key named by `KeySigningKey$KmsArn` really
+/// made and no copy of that key is taken out of the store.
+///
+/// `kms` is the handle on the KMS store, which a caller holding NO other store's
+/// guard hands in — the same store [`signing_key`](self) reads a key's public
+/// half from, so the key that signs a zone's key set is the key whose public half
+/// that set publishes.
+///
+/// `None` for an ARN that names no usable sign-and-verify [`REQUIRED_KEY_SPEC`]
+/// key of that store, for a key whose private half it does not hold, and for a
+/// library that refused to sign: a zone then publishes no signature at all rather
+/// than bytes nothing signed.
+pub fn dnssec_signature(
+    kms: &::engine::ServiceState<kms::state::ComAmazonawsKmsTrentserviceState>,
+    kms_arn: &str,
+    message: &[u8],
+) -> Option<Vec<u8>> {
+    let arn = ::service_common::arn::parse(kms_arn)?;
+    if arn.vendor != kms::state::ARN_SERVICE {
+        return None;
+    }
+    let key_id = arn.resource.strip_prefix(KEY_RESOURCE_PREFIX)?;
+    let store = kms.lock();
+    let key = store.key_in(arn.region, key_id)?;
+    if key.key_spec != REQUIRED_KEY_SPEC
+        || key.key_usage != kms::state::KEY_USAGE_SIGN_VERIFY
+        || !key.is_usable()
+    {
+        return None;
+    }
+    let algorithm = &::aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING;
+    let pair = ::aws_lc_rs::signature::EcdsaKeyPair::from_pkcs8(
+        algorithm,
+        key.material.private_key_pkcs8()?,
+    )
+    .ok()?;
+    let digest = ::aws_lc_rs::digest::digest(&::aws_lc_rs::digest::SHA256, message);
+    Some(pair.sign_digest(&digest).ok()?.as_ref().to_vec())
+}
+
 /// The DNSKEY key material inside the X.509 `SubjectPublicKeyInfo` `spki_der`:
 /// the uncompressed point's coordinates, with the SEC 1 form octet dropped,
 /// which is how RFC 6605 § 4 carries an ECDSA P-256 public key in a DNSKEY.
@@ -260,7 +311,11 @@ fn signing_public_key<Eng: Send + Sync + 'static>(engine: &Eng, kms_arn: &str) -
 /// The structure is read by the maintained `SubjectPublicKeyInfo` decoder rather
 /// than by slicing the encoding here. `None` when the bytes are not one, or not
 /// an uncompressed point of the expected width.
-fn dnskey_key_material(spki_der: &[u8]) -> Option<Vec<u8>> {
+///
+/// `pub(crate)` because the zone-signing key a signing zone mints for itself
+/// publishes its public half the same way ([`super::dnssec_answers`]): one
+/// reading, so every DNSKEY of a zone carries key material of one form.
+pub(crate) fn dnskey_key_material(spki_der: &[u8]) -> Option<Vec<u8>> {
     use ::spki::der::Decode as _;
 
     let spki = ::spki::SubjectPublicKeyInfoRef::from_der(spki_der).ok()?;

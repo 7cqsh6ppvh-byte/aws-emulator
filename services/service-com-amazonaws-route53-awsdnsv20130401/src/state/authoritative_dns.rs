@@ -29,8 +29,13 @@
 //! recurses for nothing, so a query for a name under no public zone of this account is REFUSED
 //! rather than answered or forwarded ([`RESPONSE_REFUSED`]).
 //!
+//! One answer is not read off the record sets at all: a `DNSKEY` question is answered out of the
+//! zone's own DNSSEC state ([`answered_dnskey`], [`dnssec_answers`]), which is where a resolver
+//! reads a signed zone's key set from.
+//!
 //! LOCK ORDER: this service's store is taken when a query is answered and released before the
-//! reply is built; nothing else is held while it is taken.
+//! reply is built; nothing else is held while it is taken. The KMS store, where the key that
+//! signs a zone's key set lives, is taken only after this one is released.
 
 use ::std::net::{IpAddr, Ipv4Addr};
 use ::std::sync::Arc;
@@ -40,13 +45,14 @@ use ::service_common::dns_record_wire::{
     record_type_keyword, resource_record, write_response_code, RESPONSE_NAME_ERROR,
     RESPONSE_NOT_IMPLEMENTED, RESPONSE_NO_ERROR, RESPONSE_REFUSED,
 };
-use ::simple_dns::{Packet, PacketFlag, Question, ResourceRecord, QTYPE};
+use ::service_com_amazonaws_kms_trentservice as kms;
+use ::simple_dns::{Packet, PacketFlag, Question, ResourceRecord, QTYPE, TYPE};
 
 use crate::ops::test_dns_answer::{answer, origin_of, QueryOrigin};
 
 use super::{
-    canonical_dns_name, dns_sort_key, name_is_in_zone, ComAmazonawsRoute53Awsdnsv20130401State,
-    StoredZone,
+    canonical_dns_name, dns_sort_key, dnssec_answers, name_is_in_zone, signing_key,
+    ComAmazonawsRoute53Awsdnsv20130401State, StoredZone,
 };
 
 /// The network every name server of this emulator's hosted zones answers DNS on: this machine's
@@ -163,7 +169,17 @@ const RECORD_TYPE_SOA: &str = "SOA";
 /// Holds the handle on the SAME store this service's operations write, so a query is answered out
 /// of the zones and record sets as they are at the instant it is carried.
 #[derive(Clone)]
-pub struct AuthoritativeZones(::engine::ServiceState<ComAmazonawsRoute53Awsdnsv20130401State>);
+pub struct AuthoritativeZones {
+    /// The zones themselves, and the record sets they hold.
+    zones: ::engine::ServiceState<ComAmazonawsRoute53Awsdnsv20130401State>,
+    /// The KMS store, where the PRIVATE half of the customer managed key behind
+    /// each key-signing key lives: a signed answer carries a signature that key
+    /// made ([`signing_key::dnssec_signature`]), so the server reaches that
+    /// store the same way every other reader of a key's material does. `None`
+    /// for an engine that vends no KMS store, which is a server that signs
+    /// nothing.
+    signing_keys: Option<::engine::ServiceState<kms::state::ComAmazonawsKmsTrentserviceState>>,
+}
 
 /// Written by hand rather than derived: the state handle inside carries no `Debug`, and what is
 /// diagnosable here is how many zones are served — never a name a client asked about.
@@ -171,7 +187,7 @@ impl ::std::fmt::Debug for AuthoritativeZones {
     fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         formatter
             .debug_struct("AuthoritativeZones")
-            .field("zones", &self.0.lock().zones.len())
+            .field("zones", &self.zones.lock().zones.len())
             .finish()
     }
 }
@@ -180,7 +196,10 @@ impl AuthoritativeZones {
     /// This service's store in the shared engine, or `None` for an engine that vends none.
     #[must_use]
     pub fn of<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Self> {
-        super::service_state(engine).map(Self)
+        super::service_state(engine).map(|zones| Self {
+            zones,
+            signing_keys: kms::state::service_state(engine),
+        })
     }
 }
 
@@ -190,7 +209,7 @@ impl AuthoritativeDns for AuthoritativeZones {
         if asked.is_empty() {
             return Vec::new();
         }
-        let store = self.0.lock();
+        let store = self.zones.lock();
         // A name this account publishes a name server under resolves to the address that server
         // answers at; every other name is one this emulator's own DNS says nothing about.
         if publishes_a_name_server(&store, |published| canonical_dns_name(published) == asked) {
@@ -203,7 +222,7 @@ impl AuthoritativeDns for AuthoritativeZones {
         if port != DNS_PORT {
             return false;
         }
-        let store = self.0.lock();
+        let store = self.zones.lock();
         publishes_a_name_server(&store, |host| name_server_address(host) == server)
     }
 
@@ -219,14 +238,19 @@ impl AuthoritativeDns for AuthoritativeZones {
         // A query asked OF a name server is answered out of its own zones: it offers no
         // recursion, whether or not the client asked for it.
         let mut code = RESPONSE_NO_ERROR;
-        let store = self.0.lock();
+        // What the query's own OPT record asks for, read off its octets
+        // ([`dnssec_answers::edns_request`]): whether this resolver asked for the
+        // signatures of a signed zone, and whether it speaks EDNS(0) at all.
+        let edns = dnssec_answers::edns_request(query);
+        let mut to_sign: Vec<dnssec_answers::PendingSignature> = Vec::new();
+        let store = self.zones.lock();
         // Where the query came from, as the one reading of a query's origin this service makes
         // ([`origin_of`]): a resolver that asked over the wire names no client subnet of its
         // own, and its address is the client's.
         let origin = origin_of(None, None, None);
         for question in &asked.questions {
             reply.questions.push(question.clone());
-            let answered = answered_question(&store, question, origin);
+            let answered = answered_question(&store, question, origin, edns.dnssec_ok);
             if answered.authoritative {
                 reply.set_flags(PacketFlag::AUTHORITATIVE_ANSWER);
             }
@@ -239,8 +263,28 @@ impl AuthoritativeDns for AuthoritativeZones {
             for record in answered.authority {
                 reply.name_servers.push(record);
             }
+            to_sign.extend(answered.signatures);
         }
         drop(store);
+        // The signatures those answers still need. The key that makes each one
+        // lives in the KMS store, so it is reached with THIS service's guard
+        // already released — the two stores are never locked at once.
+        for pending in to_sign {
+            let Some(keys) = self.signing_keys.as_ref() else {
+                break;
+            };
+            let made =
+                signing_key::dnssec_signature(keys, pending.kms_arn(), pending.signed_material());
+            if let Some(record) = made.and_then(|signature| pending.into_record(signature)) {
+                reply.answers.push(record);
+            }
+        }
+        // "If an OPT record is present in a received request, responders MUST include an OPT
+        // record in their respective responses" (RFC 6891 §6.1.1), which is also where the DO
+        // bit the query set is echoed ([`dnssec_answers::opt_answer`]).
+        if let Some(opt) = dnssec_answers::opt_answer(edns) {
+            reply.additional_records.push(opt);
+        }
         let mut bytes = reply.build_bytes_vec().ok()?;
         // The RESPONSE CODE is written over the header the crate just built, through the tree's
         // one write of it ([`write_response_code`]).
@@ -267,6 +311,11 @@ struct Answered {
     code: u8,
     /// Whether the answer comes out of a zone this server is authoritative for.
     authoritative: bool,
+    /// The signatures this answer still needs, for a resolver that asked for them: made
+    /// with a key of another service's store, so they are computed once this service's
+    /// guard is released ([`dnssec_answers::PendingSignature`]). Empty for every answer
+    /// a zone's own record sets are enough for.
+    signatures: Vec<dnssec_answers::PendingSignature>,
 }
 
 impl Answered {
@@ -278,6 +327,7 @@ impl Answered {
             authority: Vec::new(),
             code,
             authoritative,
+            signatures: Vec::new(),
         }
     }
 
@@ -293,6 +343,7 @@ impl Answered {
             authority: zone_authority(zone),
             code,
             authoritative: true,
+            signatures: Vec::new(),
         }
     }
 
@@ -331,8 +382,14 @@ fn answered_question(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     question: &Question<'_>,
     origin: QueryOrigin,
+    dnssec_ok: bool,
 ) -> Answered {
     let mut owner = canonical_dns_name(&question.qname.to_string());
+    // A zone's DNSSEC key set is not one of its record sets: it is published from the
+    // zone's own signing state, at its apex ([`answered_dnskey`]).
+    if question.qtype == QTYPE::TYPE(TYPE::DNSKEY) {
+        return answered_dnskey(store, &owner, dnssec_ok);
+    }
     // WHICH record sets the question asks about: the type it names; every type the zone holds at
     // the name for a question about ALL of them ([`answered_every_type`]); and nothing at all for
     // a type this server carries no record form of, which is a question it does not implement
@@ -387,6 +444,51 @@ fn answered_question(
     }
     // A chain longer than the bound is answered with what was gathered inside it.
     Answered::of(records, RESPONSE_NO_ERROR, true)
+}
+
+/// What a `DNSKEY` question is answered with: the key set the zone publishes at its APEX,
+/// and the signatures over it for a resolver that asked for them.
+///
+/// A zone's keys are published by the zone's own name servers, so this is the one place the
+/// control plane's DNSSEC state ([`dnssec_answers`]) becomes an answer. Three outcomes, each
+/// out of that state alone:
+///
+/// * a name under no public zone of this account is REFUSED, as any other such name is;
+/// * a zone that publishes a key set answers with it under `NOERROR` — plus an `RRSIG` over
+///   that set per key-signing key in use when the query set the DO bit, which is what a
+///   resolver asks the signatures with (RFC 4035 §3.2.1);
+/// * a zone that publishes none answers NEGATIVELY: `NOERROR` with an empty answer section
+///   and the zone's own `SOA` in the authority section, which is the NODATA answer RFC 2308
+///   §2.2 defines and what tells a resolver the zone exists and is not signed.
+///
+/// The keys stand at the apex and nowhere else, so the same question at any other name of
+/// the zone is a name carrying no record of the type asked about — or, for a name the zone
+/// holds nothing at, a name that does not exist.
+fn answered_dnskey(
+    store: &ComAmazonawsRoute53Awsdnsv20130401State,
+    owner: &str,
+    dnssec_ok: bool,
+) -> Answered {
+    let Some(zone) = authoritative_zone(store, owner) else {
+        return Answered::refused();
+    };
+    if owner != zone.name {
+        let code = if zone.holds_record_name(owner) {
+            RESPONSE_NO_ERROR
+        } else {
+            RESPONSE_NAME_ERROR
+        };
+        return Answered::negative(Vec::new(), code, zone);
+    }
+    let records = dnssec_answers::dnskey_records(zone);
+    if records.is_empty() {
+        return Answered::negative(Vec::new(), RESPONSE_NO_ERROR, zone);
+    }
+    let mut answered = Answered::of(records, RESPONSE_NO_ERROR, true);
+    if dnssec_ok {
+        answered.signatures = dnssec_answers::pending_signatures(zone);
+    }
+    answered
 }
 
 /// The AUTHORITY section a negative answer out of `zone` carries: that zone's own `SOA` record,

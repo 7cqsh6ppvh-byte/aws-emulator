@@ -37,6 +37,11 @@ hex = { workspace = true }
 # half is encoded as, to take the elliptic-curve point a DNSKEY record publishes,
 # with the maintained decoder rather than by slicing the DER here.
 spki = "0.7"
+# The cryptography a signing hosted zone needs: the zone-signing key pair it publishes
+# beside its key-signing keys (`state::dnssec_answers::ZoneSigningKey`) and the
+# ECDSAP256SHA256 signature over its DNSKEY record set (`state::signing_key`), both from
+# the maintained library rather than composed here. Already in this workspace's lock file.
+aws-lc-rs = "1"
 # The request-schema check (`service::xml_schema`) reads the request body with a
 # maintained XML reader rather than looking at the text, and takes the position a
 # schema violation names from that reader's own progress through the body.

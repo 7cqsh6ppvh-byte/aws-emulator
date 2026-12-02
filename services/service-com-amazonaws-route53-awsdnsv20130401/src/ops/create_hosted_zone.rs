@@ -560,6 +560,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // through CreateKeySigningKey.
             dnssec_signing_enabled: false,
             key_signing_keys: BTreeMap::new(),
+            // ... and no zone-signing key either: the zone mints its own key
+            // pair when it starts signing.
+            zone_signing_key: None,
             delegation_set_id,
             // CreateHostedZone carries no features input, so a zone is created
             // with accelerated recovery off and no status for it yet;

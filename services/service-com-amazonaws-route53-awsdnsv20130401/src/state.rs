@@ -110,6 +110,10 @@ pub mod change_guardrails;
 /// ends.
 pub mod zone_tree;
 
+/// The DNSSEC a hosted zone publishes on the wire: the key set its apex answers a `DNSKEY`
+/// query with, the signature over that set, and the EDNS(0) reading a query's DO bit.
+pub mod dnssec_answers;
+
 /// The record data the record sets a traffic policy instance materialises answer with: the
 /// endpoints the policy document's own graph routes a query to.
 pub mod traffic_policy_endpoints;
@@ -1033,6 +1037,18 @@ pub struct StoredZone {
     /// adds one and `DeleteKeySigningKey` the one that removes it, and the zone
     /// holds at most [`MAX_KEY_SIGNING_KEYS_PER_ZONE`] of them.
     pub key_signing_keys: BTreeMap<String, KeySigningKey>,
+    /// The ZONE-SIGNING key this zone publishes beside its key-signing keys and
+    /// signs its own record sets with, once it has started signing; see
+    /// [`dnssec_answers::ZoneSigningKey`].
+    ///
+    /// `None` for a zone that has never signed: a zone is created with signing
+    /// off, so it has no key pair of its own until `EnableHostedZoneDNSSEC`
+    /// mints one. It is KEPT once minted, through a disable and a later enable,
+    /// so the key a resolver has cached stays the key the zone publishes. No
+    /// operation reports it: the published half is read off it by the zone's own
+    /// name servers ([`dnssec_answers::dnskey_records`]) and the private half
+    /// never leaves this store.
+    pub zone_signing_key: Option<dnssec_answers::ZoneSigningKey>,
     /// The bare id of the reusable delegation set this zone's name servers come
     /// from, when it was created in one (`CreateHostedZone$DelegationSetId`).
     ///

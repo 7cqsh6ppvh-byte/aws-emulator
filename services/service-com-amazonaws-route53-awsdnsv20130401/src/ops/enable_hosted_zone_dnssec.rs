@@ -218,6 +218,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the operation "enables DNSSEC signing in a specific hosted zone", so
         // what it promises is the end state, not a transition.
         zone.dnssec_signing_enabled = true;
+        // A signing zone signs its DNSKEY record set with its key-signing keys
+        // and the rest of the zone with a ZONE-SIGNING key of its own, which it
+        // publishes beside them, so starting to sign mints that key pair if the
+        // zone has none yet. A zone that has signed before keeps the pair it
+        // already published ([`crate::state::dnssec_answers::ZoneSigningKey`]).
+        if zone.zone_signing_key.is_none() {
+            zone.zone_signing_key = crate::state::dnssec_answers::ZoneSigningKey::mint();
+        }
         // Signing is a change to the zone's records, so it propagates like any
         // other: the caller polls the returned change through GetChange.
         let change = store.submit_change(None);

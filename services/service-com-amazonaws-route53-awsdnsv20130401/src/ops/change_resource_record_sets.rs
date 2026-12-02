@@ -678,6 +678,23 @@ const GROUPED_ROUTING_RR_TYPES: &[&str] = &[
 const MULTIVALUE_ANSWER_ALIAS: &str =
     "Multivalue answer rrset should not be an alias rrset. No changes made.";
 
+/// The REMEDIATION a geoproximity duplicate-location refusal states, after the
+/// sentence that names the record set already standing at the place
+/// ([`geo_proximity_collision`]).
+///
+/// Fixed text, and part of the refusal rather than an aside: the first sentence
+/// says what was refused, and these two say what makes two members' locations
+/// one place — that the bias does not tell two members at one place apart
+/// (`GeoProximityLocation$Bias` is about how far traffic is drawn to a location,
+/// not about which location it is), and that a Region and a Local Zone group may
+/// name coordinates too close together to stand beside each other. Neither
+/// sentence carries anything of the request, so it is held here as the one
+/// wording of it.
+const GEO_PROXIMITY_COLLISION_GUIDANCE: &str =
+    "Make sure that you use each GeoProximity location with distinct coordinates (regardless of \
+     the same or different bias) only once. Note that some LocalZoneGroups and Regions have \
+     almost the same coordinates and can't be used together in the same rule.";
+
 /// Why a routing policy does not admit the record set it was written on, if it
 /// does not.
 ///
@@ -851,7 +868,7 @@ fn geo_proximity_collision(
     Some(format!(
         "RRSet with DNS name {}, type {}, SetIdentifier {} cannot be created because a \
          GEO_PROXIMITY RRSet with the same name, type and routing to the same or overlapping \
-         coordinates already exists.",
+         coordinates already exists. {GEO_PROXIMITY_COLLISION_GUIDANCE}",
         held.name,
         held.r#type,
         held_by.set_identifier.as_deref().unwrap_or("null")
