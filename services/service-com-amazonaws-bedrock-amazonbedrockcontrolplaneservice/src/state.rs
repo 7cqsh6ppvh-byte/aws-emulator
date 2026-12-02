@@ -327,6 +327,11 @@ mod automated_reasoning_policies;
 mod annotations;
 pub use annotations::*;
 
+/// What a build-workflow start's `clientRequestToken` is bound to: the start it accepted,
+/// and the digest of the request it accepted it under.
+mod build_workflow_requests;
+pub use build_workflow_requests::*;
+
 /// The stored record of each model, endpoint and job resource, with the lifecycle its own
 /// clock owes it.
 mod resource_records;

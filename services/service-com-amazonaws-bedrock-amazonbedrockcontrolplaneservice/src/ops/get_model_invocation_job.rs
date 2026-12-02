@@ -247,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let due = {
             let mut store = state.lock();
             let Some(job) = store.model_invocation_job(&input.job_identifier, &region, now) else {
-                return Err(unknown_job(&input.job_identifier, &region));
+                return Err(unknown_job(&input.job_identifier));
             };
             job.due_run()
         };
@@ -265,7 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let Some(job) = store.model_invocation_job(&input.job_identifier, &region, now) else {
-            return Err(unknown_job(&input.job_identifier, &region));
+            return Err(unknown_job(&input.job_identifier));
         };
 
         // Every member comes off the stored record, through the SAME conversion
@@ -297,17 +297,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The refusal for a `jobIdentifier` no stored job of this account answers to in `region`,
-/// which spelling it carries decides.
+/// The refusal for a `jobIdentifier` no stored job of this account answers to in the Region
+/// the request addresses, which spelling it carries decides.
 ///
 /// A `model-invocation-job` ARN addresses a job directly, so one that resolves to nothing
-/// reports the job as missing. The bare id the same member admits beside it is not an ARN:
-/// it has to be resolved to one against the account and Region the request addresses, and
+/// reports the job as missing, in the sentence this service answers that error class with
+/// for a READ of a batch inference job
+/// ([`crate::state::MODEL_INVOCATION_JOB_NOT_FOUND_ON_READ`]) — which is not the sentence
+/// `StopModelInvocationJob` answers, because the corpus records the two operations wording
+/// it their own way. The bare id the same member admits beside it is not an ARN:
+/// it has to be resolved to an ARN against the account and Region the request addresses, and
 /// one that resolves to no job leaves this service with no ARN to report missing, so it is
 /// refused as input this operation cannot read ([`crate::state::JOB_ARN_INVALID`]) — the
 /// rule `crate::state::job_identifiers` states for every job identifier of this service,
 /// and the same split `StopModelInvocationJob` answers with.
-fn unknown_job(job_identifier: &str, region: &str) -> GetModelInvocationJobError {
+fn unknown_job(job_identifier: &str) -> GetModelInvocationJobError {
     if !crate::state::names_arn_of(
         job_identifier,
         crate::state::MODEL_INVOCATION_JOB_RESOURCE_TYPE,
@@ -318,9 +322,7 @@ fn unknown_job(job_identifier: &str, region: &str) -> GetModelInvocationJobError
         .into();
     }
     GetModelInvocationJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!(
-            "no batch inference job answers to {job_identifier} in this account in {region}"
-        )),
+        message: Some(crate::state::MODEL_INVOCATION_JOB_NOT_FOUND_ON_READ.to_string()),
     })
     .into()
 }

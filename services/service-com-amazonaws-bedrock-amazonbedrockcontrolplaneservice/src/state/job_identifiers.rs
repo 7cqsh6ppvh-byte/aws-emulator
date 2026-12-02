@@ -26,6 +26,15 @@
 //!   naming both spellings ("The ARN or ID of the advanced prompt optimization job to
 //!   stop").
 //!
+//! The sentence an ARN that resolves to nothing is reported MISSING with is recorded per
+//! OPERATION, not per family: the corpus records one sentence for both operations of the
+//! model customization job ([`MODEL_CUSTOMIZATION_JOB_NOT_FOUND`]) and two different ones
+//! for the read and the stop of the batch inference job
+//! ([`MODEL_INVOCATION_JOB_NOT_FOUND_ON_READ`],
+//! [`MODEL_INVOCATION_JOB_NOT_FOUND_ON_STOP`]), so each sentence is held here rather than
+//! one standing for the others — and every one of them is fixed text, carrying neither the
+//! identifier the request submitted nor the account or Region looked in.
+//!
 //! An ARN is read for the Region it names as well: an ARN of this service's namespace
 //! whose Region field is not the one the request addresses names no job this endpoint
 //! serves, so it is refused as an invalid ARN rather than resolved
@@ -82,6 +91,40 @@ pub const JOB_ARN_INVALID: &str = "The provided ARN is invalid.";
 /// "Identifier for the customization job"
 /// (`smithy_query(query="doc",shape="GetModelCustomizationJobRequest",member="jobIdentifier")`).
 pub const JOB_IDENTIFIER_INVALID: &str = "The provided job identifier is invalid.";
+
+/// What a read or a stop of a MODEL CUSTOMIZATION job answers as its
+/// `ResourceNotFoundException` message for a `jobIdentifier` spelled as a job ARN that names
+/// no job of this account in the Region the request addresses.
+///
+/// RECORDED behaviour, and wholly FIXED text: Amazon Bedrock names neither the identifier
+/// the request carried, nor the account, nor the Region looked in, so the wording is the
+/// whole requirement and the message discloses nothing about the store. ONE sentence for
+/// both operations of the family — the corpus records the read and the stop answering alike
+/// — unlike the batch inference job, whose two operations each word this class their own way
+/// ([`MODEL_INVOCATION_JOB_NOT_FOUND_ON_READ`],
+/// [`MODEL_INVOCATION_JOB_NOT_FOUND_ON_STOP`]).
+pub const MODEL_CUSTOMIZATION_JOB_NOT_FOUND: &str = "Model-Customization job not found.";
+
+/// What `GetModelInvocationJob` answers as its `ResourceNotFoundException` message for a
+/// `jobIdentifier` spelled as a job ARN that names no batch inference job of this account in
+/// the Region the request addresses.
+///
+/// RECORDED behaviour, and wholly FIXED text like its siblings: Amazon Bedrock names the
+/// resource in the words its own API spells it with and carries no part of the request. It
+/// is deliberately NOT the sentence the STOP of the same job answers
+/// ([`MODEL_INVOCATION_JOB_NOT_FOUND_ON_STOP`]): the corpus records two different sentences
+/// for the two operations, so each is held here rather than one standing for both.
+pub const MODEL_INVOCATION_JOB_NOT_FOUND_ON_READ: &str = "InvokeModel-Job not found.";
+
+/// What `StopModelInvocationJob` answers as its `ResourceNotFoundException` message for a
+/// `jobIdentifier` spelled as a job ARN that names no batch inference job of this account in
+/// the Region the request addresses.
+///
+/// RECORDED behaviour, and wholly FIXED text: the STOP's own sentence, worded about the
+/// batch inference job as the operation's own documentation names it, beside the different
+/// one the read answers ([`MODEL_INVOCATION_JOB_NOT_FOUND_ON_READ`]).
+pub const MODEL_INVOCATION_JOB_NOT_FOUND_ON_STOP: &str =
+    "The provided batch inference job was not found.";
 
 /// What a read or a stop of an advanced prompt optimization job answers as its
 /// `ResourceNotFoundException` message for an `identifier` no stored job of the account and

@@ -23,7 +23,8 @@
 //!    address the same job. The listing reports the same record through the summary shape.
 //! 2. **An identifier no stored job answers to is refused**, and the SPELLING decides how:
 //!    a `model-customization-job` ARN that was never minted names a job that is not there
-//!    (404 `ResourceNotFoundException`, naming the ARN), while the bare `jobName` the same
+//!    (404 `ResourceNotFoundException`, in this service's fixed sentence for that class),
+//!    while the bare `jobName` the same
 //!    member admits has to be resolved to an ARN first, so a name that resolves to none —
 //!    a name no job carries, a live name of another region, a prefix of a live name — is
 //!    unusable input (400 `ValidationException`, this service's fixed identifier
@@ -76,6 +77,12 @@ const CATALOG: &[bedrock::state::FoundationModel] = bedrock::state::FOUNDATION_M
 /// so the recorded sentence is pinned by this suite independently of the constant that
 /// produces it.
 const JOB_IDENTIFIER_INVALID: &str = "The provided job identifier is invalid.";
+
+/// What this service answers for a `model-customization-job` ARN of this account and Region
+/// that names no stored job — fixed text, carrying no part of the request, written out here
+/// for the reason [`JOB_IDENTIFIER_INVALID`] is. `job_not_found_sentences.rs` drives this
+/// rule over the job families and operations that share the surface.
+const JOB_NOT_FOUND: &str = "Model-Customization job not found.";
 
 /// `RoleArn` values the model admits (pattern
 /// `^arn:aws(-[^:]+)?:iam::([0-9]{12})?:role/.+$`).
@@ -627,7 +634,8 @@ async fn an_identifier_no_job_answers_to_is_not_found() {
         ] {
             if is_arn {
                 // An ARN addresses a job directly, so one nothing minted is a resource that
-                // is not there, reported with the ARN that answered to nothing.
+                // is not there, reported in this service's fixed sentence for that error
+                // class — which carries no part of the request.
                 assert_eq!(
                     (reply.status, reply.error.as_deref()),
                     (404, Some("ResourceNotFoundException")),
@@ -636,10 +644,11 @@ async fn an_identifier_no_job_answers_to_is_not_found() {
                     reply.status,
                     reply.body
                 );
-                assert!(
-                    refusal_message(&reply).contains(&identifier),
-                    "case {case:?} ({operation}): the message names the identifier that \
-                     answered to nothing, got {:?}",
+                assert_eq!(
+                    refusal_message(&reply),
+                    JOB_NOT_FOUND,
+                    "case {case:?} ({operation}): expected the fixed sentence \
+                     {JOB_NOT_FOUND:?}, got {:?}",
                     refusal_message(&reply)
                 );
             } else {

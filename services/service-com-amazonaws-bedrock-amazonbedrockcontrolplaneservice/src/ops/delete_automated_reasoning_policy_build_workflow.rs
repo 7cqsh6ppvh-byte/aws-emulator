@@ -208,7 +208,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store
             .automated_reasoning_policy_build_workflow_tokens
             .retain(|(policy_arn, _), started| {
-                !(*policy_arn == input.policy_arn && *started == input.build_workflow_id)
+                !(*policy_arn == input.policy_arn
+                    && started.build_workflow_id == input.build_workflow_id)
             });
 
         Ok(DeleteAutomatedReasoningPolicyBuildWorkflowOutput {})

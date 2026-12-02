@@ -24,8 +24,10 @@
 //! `sourceContent` that is not content the requested `buildWorkflowType` is built from is
 //! refused with `ValidationException` ([`content_matches_workflow_type`]), a
 //! policy one build workflow is still working on is refused with `ResourceInUseException`
-//! (one build at a time per policy), a replay of the same `clientRequestToken` answers
-//! with the workflow that token already started (`@idempotencyToken`), and a policy
+//! (one build at a time per policy, [`crate::state::build_workflow_in_progress_message`]), a
+//! replay of the same `clientRequestToken` answers with the workflow that token already
+//! started while that token carrying ANOTHER request is refused with `ConflictException`
+//! ([`crate::state::build_workflow_request_digest`]), and a policy
 //! already holding as many workflows as it may is refused with
 //! `ServiceQuotaExceededException`.
 //!
@@ -237,8 +239,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_content());
         }
 
-        // `@idempotencyToken`: a replay answers with what the first request started.
-        if let Some(started) = input
+        // `@idempotencyToken`: a replay answers with what the first request started — but
+        // only a replay of the request the token was bound to. A token already bound to
+        // OTHER content is a conflict: the token identifies one request, so a start that
+        // asks for other work under it is told so rather than silently starting a second
+        // build ([`crate::state::build_workflow_request_digest`]).
+        let request_digest = crate::state::build_workflow_request_digest(
+            &input.build_workflow_type,
+            &input.source_content,
+        );
+        if let Some(accepted) = input
             .client_request_token
             .as_ref()
             .and_then(|token| {
@@ -248,9 +258,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .cloned()
         {
+            if accepted.request_digest != request_digest {
+                return Err(
+                    StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(
+                                crate::state::BUILD_WORKFLOW_TOKEN_CONFLICT.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
             if let Some(existing) = store.automated_reasoning_policy_build_workflow(
                 &input.policy_arn,
-                &started,
+                &accepted.build_workflow_id,
                 now,
             ) {
                 return Ok(started_workflow(existing));
@@ -259,17 +281,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A policy a build workflow is still working on is in use by it, so a second
         // build of that policy is refused rather than queued.
-        if let Some(active) = store
+        if store
             .automated_reasoning_policy_build_workflows_of(&input.policy_arn)
-            .find(|record| record.is_active())
+            .any(|record| record.is_active())
         {
             return Err(
                 StartAutomatedReasoningPolicyBuildWorkflowErrorModeled::ResourceInUseException(
                     ResourceInUseException {
-                        message: Some(format!(
-                            "build workflow {} of automated reasoning policy {} is {}, so \
-                             another build workflow cannot be started for it",
-                            active.id, input.policy_arn, active.status
+                        message: Some(crate::state::build_workflow_in_progress_message(
+                            &input.policy_arn,
                         )),
                     },
                 )
@@ -338,7 +358,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(token) = input.client_request_token {
             store
                 .automated_reasoning_policy_build_workflow_tokens
-                .insert((input.policy_arn.clone(), token), id.clone());
+                .insert(
+                    (input.policy_arn.clone(), token),
+                    crate::state::AcceptedAutomatedReasoningPolicyBuildWorkflow {
+                        build_workflow_id: id.clone(),
+                        request_digest,
+                    },
+                );
         }
         store
             .automated_reasoning_policy_build_workflows

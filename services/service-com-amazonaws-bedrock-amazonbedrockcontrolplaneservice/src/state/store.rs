@@ -389,10 +389,14 @@ pub struct ComAmazonawsBedrockAmazonbedrockcontrolplaneserviceState {
     pub automated_reasoning_policy_build_workflows:
         HashMap<(String, String), AutomatedReasoningPolicyBuildWorkflowRecord>,
     /// `StartAutomatedReasoningPolicyBuildWorkflow` idempotency:
-    /// `(policyArn, clientRequestToken)` -> the `buildWorkflowId` that token started.
-    /// Scoped to that one operation, and to the policy the request addressed, the way the
-    /// policy create index is scoped to the region.
-    pub automated_reasoning_policy_build_workflow_tokens: HashMap<(String, String), String>,
+    /// `(policyArn, clientRequestToken)` -> the start that token accepted — the
+    /// `buildWorkflowId` it minted and the digest of the request it was accepted under
+    /// ([`AcceptedAutomatedReasoningPolicyBuildWorkflow`]), so a replay carrying other
+    /// content is told its token is already bound to another request rather than answered
+    /// with this one. Scoped to that one operation, and to the policy the request
+    /// addressed, the way the policy create index is scoped to the region.
+    pub automated_reasoning_policy_build_workflow_tokens:
+        HashMap<(String, String), AcceptedAutomatedReasoningPolicyBuildWorkflow>,
     /// How many build workflow ids this store has minted; the uniqueness half of a minted
     /// id.
     pub minted_automated_reasoning_policy_build_workflows: u64,

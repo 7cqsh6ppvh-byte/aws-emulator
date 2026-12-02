@@ -242,6 +242,31 @@ pub const REQUEST_BUILD_WORKFLOW_NOT_FOUND: &str = "Build workflow not found";
 /// requirement.
 pub const BUILD_WORKFLOW_INVALID_CONTENT: &str = "Invalid content for workflow type.";
 
+/// What `StartAutomatedReasoningPolicyBuildWorkflow` answers as its `ResourceInUseException`
+/// message when the policy a start addresses is one a build workflow is still working on.
+///
+/// RECORDED behaviour: the fixed text "Existing build workflow in progress for policy arn: "
+/// and, as the ONLY variable part, the `policyArn` the request carried. Amazon Bedrock names
+/// the busy POLICY and nothing of the build that is holding it — neither the in-flight
+/// workflow's id nor its status — so a caller that backs off and retries matches the
+/// sentence and learns which policy to wait on, and the service's internal status vocabulary
+/// stays out of the refusal.
+#[must_use]
+pub fn build_workflow_in_progress_message(policy_arn: &str) -> String {
+    format!("Existing build workflow in progress for policy arn: {policy_arn}")
+}
+
+/// What `StartAutomatedReasoningPolicyBuildWorkflow` answers as its `ConflictException`
+/// message when the `clientRequestToken` a start carried is one already bound to a
+/// DIFFERENT request.
+///
+/// RECORDED behaviour, and wholly FIXED text: Amazon Bedrock states that another request was
+/// submitted under the same token and carries nothing of either request — not the token, not
+/// the workflow the token already started — so a client whose retry rebuilt its payload
+/// matches this one sentence to learn that its token is bound to other content.
+pub const BUILD_WORKFLOW_TOKEN_CONFLICT: &str =
+    "A different request was previously submitted with the same ClientRequestToken";
+
 /// What a request whose `policyArn` must name the policy's DRAFT answers as its
 /// `ValidationException` message when the ARN carries the `:<version>` suffix
 /// `AutomatedReasoningPolicyArn` also admits.

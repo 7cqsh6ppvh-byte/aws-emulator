@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
 
         let Some(job) = store.model_customization_job(&input.job_identifier, &region, now) else {
-            return Err(unknown_job(&input.job_identifier, &region));
+            return Err(unknown_job(&input.job_identifier));
         };
 
         Ok(GetModelCustomizationJobOutput {
@@ -252,18 +252,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The refusal for a `jobIdentifier` no stored job of this account answers to in `region`,
-/// which spelling it carries decides.
+/// The refusal for a `jobIdentifier` no stored job of this account answers to in the Region
+/// the request addresses, which spelling it carries decides.
 ///
 /// A `model-customization-job` ARN addresses a job directly, so one that resolves to
-/// nothing reports the job as missing. The bare job NAME the same member admits beside it is
-/// not an ARN: it has to be resolved to one against the account and Region the request
-/// addresses, and one that resolves to no job leaves this service with no ARN to report
-/// missing, so it is refused as an identifier this operation cannot use
+/// nothing reports the job as missing, in the sentence this service answers that error class
+/// with for a customization job ([`crate::state::MODEL_CUSTOMIZATION_JOB_NOT_FOUND`], the
+/// same one `StopModelCustomizationJob` answers). The bare job NAME the same member admits
+/// beside it is not an ARN: it has to be resolved to one against the account and Region the
+/// request addresses, and one that resolves to no job leaves this service with no ARN to
+/// report missing, so it is refused as an identifier this operation cannot use
 /// ([`crate::state::JOB_IDENTIFIER_INVALID`]) — the rule
 /// `crate::state::job_identifiers` states for every job identifier of this service, and the
 /// same split `StopModelCustomizationJob` answers with.
-fn unknown_job(job_identifier: &str, region: &str) -> GetModelCustomizationJobError {
+fn unknown_job(job_identifier: &str) -> GetModelCustomizationJobError {
     if !crate::state::names_arn_of(
         job_identifier,
         crate::state::MODEL_CUSTOMIZATION_JOB_RESOURCE_TYPE,
@@ -274,9 +276,7 @@ fn unknown_job(job_identifier: &str, region: &str) -> GetModelCustomizationJobEr
         .into();
     }
     GetModelCustomizationJobErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!(
-            "no model customization job answers to {job_identifier} in this account in {region}"
-        )),
+        message: Some(crate::state::MODEL_CUSTOMIZATION_JOB_NOT_FOUND.to_string()),
     })
     .into()
 }
