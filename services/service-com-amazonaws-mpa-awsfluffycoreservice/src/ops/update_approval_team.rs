@@ -24,9 +24,11 @@
 //! configuration to protect, so the change is applied in place and the new version is
 //! live at once.
 //!
-//! * An ARN outside the caller's own account is refused with `AccessDeniedException`
-//!   (403) BEFORE the lookup ([`crate::state::authorize_resource_arn`]); an ARN inside
-//!   it that no stored team carries earns `ResourceNotFoundException` (404).
+//! * A value that is not a well-formed MPA approval-team ARN is refused with
+//!   `ValidationException` (400) and the one malformed-ARN sentence, and an ARN outside
+//!   the caller's own account with `AccessDeniedException` (403), both BEFORE the lookup
+//!   and in that order ([`crate::state::addressed_arn::screen_approval_team_arn`]); an ARN
+//!   inside it that no stored team carries earns `ResourceNotFoundException` (404).
 //! * A team already in `DELETING` cannot be changed: `ConflictException` (409). So is a
 //!   second CHANGE to a team that already has a version awaiting its approvers' approval
 //!   — one change at a time. A request that names no configuration member asks those
@@ -222,12 +224,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The account boundary is evaluated BEFORE the resource is resolved: an ARN
-        // outside the caller's account is refused with the modelled
-        // `AccessDeniedException` (403) whatever is stored under it, so a client never
-        // reads "the team is gone" for a team it simply cannot reach.
-        crate::state::authorize_resource_arn(Self::NAME, &input.arn)
-            .map_err(UpdateApprovalTeamErrorModeled::AccessDeniedException)?;
+        // Both classes an approval team's `Arn` can be refused for, in the ONE order this
+        // service decides them
+        // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
+        // (400, the one sentence this service states for the malformed-ARN class, raised
+        // HERE rather than at the framework's constraint boundary so it reaches the caller
+        // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
+        // BOUNDARY (403, whatever is stored under the ARN, so a client never reads "the
+        // team is gone" for a team it simply cannot reach).
+        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, &input.arn).map_err(
+            |refusal| match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    UpdateApprovalTeamErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    UpdateApprovalTeamErrorModeled::AccessDeniedException(exception)
+                }
+            },
+        )?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateApprovalTeamError::Modeled(
                 UpdateApprovalTeamErrorModeled::InternalServerException(InternalServerException {

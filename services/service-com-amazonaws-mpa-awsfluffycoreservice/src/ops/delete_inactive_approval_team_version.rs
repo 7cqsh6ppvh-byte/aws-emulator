@@ -29,9 +29,12 @@
 //! nothing: the operation is `@idempotent`, so asking for a version that is already gone
 //! leaves the caller in the state it asked for. That is also what the recorded unit
 //! `mpa.delete-inactive-approval-team-version-nonexistent-is-noop` observes of the real
-//! service. The account boundary is decided FIRST, so an ARN outside the caller's own
-//! account is refused with `AccessDeniedException` (403) and never reported as "already
-//! absent" (see [`crate::state::authorize_resource_arn`]).
+//! service. The request's own shape is decided FIRST — a value that is not a well-formed
+//! MPA approval-team ARN is refused with `ValidationException` (400) and the one
+//! malformed-ARN sentence — and then the account boundary, so an ARN outside the caller's
+//! own account is refused with `AccessDeniedException` (403) and never reported as
+//! "already absent" (see
+//! [`crate::state::addressed_arn::screen_approval_team_arn`]).
 //!
 //! So the modelled `ResourceNotFoundException` (404) is NOT what an absent target earns
 //! here: a caller learns that an approval team does not exist from the ARN-addressed
@@ -221,12 +224,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The account boundary is evaluated BEFORE the resource is resolved: a
-        // destructive call on an ARN outside the caller's account is refused with the
-        // modelled `AccessDeniedException` (403) rather than reported as "already
-        // absent".
-        crate::state::authorize_resource_arn(Self::NAME, &input.arn)
-            .map_err(DeleteInactiveApprovalTeamVersionErrorModeled::AccessDeniedException)?;
+        // Both classes an approval team's `Arn` can be refused for, in the ONE order this
+        // service decides them
+        // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
+        // (400, the one sentence this service states for the malformed-ARN class, raised
+        // HERE rather than at the framework's constraint boundary so it reaches the caller
+        // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
+        // BOUNDARY (403) — a destructive call on an ARN outside the caller's account is
+        // refused rather than reported as "already absent".
+        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, &input.arn).map_err(
+            |refusal| match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    DeleteInactiveApprovalTeamVersionErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    DeleteInactiveApprovalTeamVersionErrorModeled::AccessDeniedException(exception)
+                }
+            },
+        )?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteInactiveApprovalTeamVersionError::Modeled(
                 DeleteInactiveApprovalTeamVersionErrorModeled::InternalServerException(

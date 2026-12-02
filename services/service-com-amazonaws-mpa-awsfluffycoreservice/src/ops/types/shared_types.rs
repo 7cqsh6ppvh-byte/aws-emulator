@@ -61,7 +61,15 @@ pub struct ApprovalTeamRequestApprover {
     pub primary_identity_source_arn: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mpa#PolicyReference")]
+// `skip_validation = ["PolicyArn"]`: `PolicyReference$PolicyArn` targets
+// `QualifiedPolicyArn`, whose `@pattern` is this service's policy-version reference
+// grammar. A reference outside it is the malformed-ARN class the operation that takes the
+// list raises as the modelled `ValidationException`, ahead of the attach gate that decides
+// whether the catalog holds it (`crate::state::addressed_arn`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mpa#PolicyReference",
+    skip_validation = ["PolicyArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct PolicyReference {
     pub policy_arn: String,

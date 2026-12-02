@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mpa-awsfluffycoreservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mpa#CancelSessionRequest")]
+// `skip_validation = ["SessionArn"]`: `SessionArn` carries this service's session-ARN
+// `@pattern`, and a value outside it is the malformed-ARN class this service answers with
+// ONE modelled `ValidationException` raised by the operation — see
+// `crate::state::addressed_arn` for why that class is never left to the constraint
+// boundary, which can only publish its sentence outside the error shape's own member.
+// `skip_validation` drops this member's constraint traits alone; every other member of
+// every other shape is still refused by the boundary walk.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mpa#CancelSessionRequest",
+    skip_validation = ["SessionArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CancelSessionInput {
     pub session_arn: String,

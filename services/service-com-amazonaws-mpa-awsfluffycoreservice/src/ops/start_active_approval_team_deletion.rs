@@ -19,8 +19,10 @@
 //!   answered) is a deletion the team refused: the team stays, active again and reporting
 //!   `DELETE_FAILED_APPROVAL`.
 //!
-//! * An ARN outside the caller's own account is refused with `AccessDeniedException`
-//!   (403) BEFORE the lookup ([`crate::state::authorize_resource_arn`]), so an
+//! * A value that is not a well-formed MPA approval-team ARN is refused with
+//!   `ValidationException` (400) and the one malformed-ARN sentence, and an ARN outside the
+//!   caller's own account with `AccessDeniedException` (403), both BEFORE the lookup and in
+//!   that order ([`crate::state::addressed_arn::screen_approval_team_arn`]), so an
 //!   unauthorized deletion is never reported as a completed one; an ARN inside it that
 //!   no stored team carries earns `ResourceNotFoundException` (404).
 //! * A team that is not ACTIVE cannot have its ACTIVE deletion started:
@@ -227,12 +229,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into()
         };
-        // The account boundary is evaluated BEFORE the resource is resolved: a
-        // destructive call on an ARN outside the caller's account is refused with the
-        // modelled `AccessDeniedException` (403) rather than reported as "already
-        // absent".
-        crate::state::authorize_resource_arn(Self::NAME, &input.arn)
-            .map_err(StartActiveApprovalTeamDeletionErrorModeled::AccessDeniedException)?;
+        // Both classes an approval team's `Arn` can be refused for, in the ONE order this
+        // service decides them
+        // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
+        // (400, the one sentence this service states for the malformed-ARN class, raised
+        // HERE rather than at the framework's constraint boundary so it reaches the caller
+        // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
+        // BOUNDARY (403) — a destructive call on an ARN outside the caller's account is
+        // refused rather than reported as "already absent".
+        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, &input.arn).map_err(
+            |refusal| match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    StartActiveApprovalTeamDeletionErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    StartActiveApprovalTeamDeletionErrorModeled::AccessDeniedException(exception)
+                }
+            },
+        )?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartActiveApprovalTeamDeletionError::Modeled(
                 StartActiveApprovalTeamDeletionErrorModeled::InternalServerException(

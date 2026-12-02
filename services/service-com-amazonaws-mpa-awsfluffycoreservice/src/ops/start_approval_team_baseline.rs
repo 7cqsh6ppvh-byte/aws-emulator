@@ -6,9 +6,11 @@
 //! model that mints a session, so it is the one place a [`crate::state::Session`] comes
 //! into being.
 //!
-//! An ARN outside the caller's own account is refused with `AccessDeniedException` (403)
-//! BEFORE the lookup ([`crate::state::authorize_resource_arn`]); an ARN inside it that no
-//! stored team carries earns `ResourceNotFoundException` (404); a team that is not
+//! A value that is not a well-formed MPA approval-team ARN is refused with
+//! `ValidationException` (400) and the one malformed-ARN sentence, and an ARN outside the
+//! caller's own account with `AccessDeniedException` (403), both BEFORE the lookup and in
+//! that order ([`crate::state::addressed_arn::screen_approval_team_arn`]); an ARN inside it
+//! that no stored team carries earns `ResourceNotFoundException` (404); a team that is not
 //! `ACTIVE`, an `ApproverIds` entry that is not an approver of that team, and an approver
 //! who is already asked by an outstanding baseline session of that team
 //! ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::approver_with_pending_baseline_session`])
@@ -161,11 +163,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The account boundary is evaluated BEFORE the resource is resolved: an ARN
-        // outside the caller's account is refused with the modelled
-        // `AccessDeniedException` (403) whatever is stored under it.
-        crate::state::authorize_resource_arn(Self::NAME, &input.arn)
-            .map_err(StartApprovalTeamBaselineErrorModeled::AccessDeniedException)?;
+        // Both classes an approval team's `Arn` can be refused for, in the ONE order this
+        // service decides them
+        // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
+        // (400, the one sentence this service states for the malformed-ARN class, raised
+        // HERE rather than at the framework's constraint boundary so it reaches the caller
+        // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
+        // BOUNDARY (403, whatever is stored under the ARN).
+        crate::state::addressed_arn::screen_approval_team_arn(Self::NAME, &input.arn).map_err(
+            |refusal| match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    StartApprovalTeamBaselineErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    StartApprovalTeamBaselineErrorModeled::AccessDeniedException(exception)
+                }
+            },
+        )?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             StartApprovalTeamBaselineError::Modeled(
                 StartApprovalTeamBaselineErrorModeled::InternalServerException(

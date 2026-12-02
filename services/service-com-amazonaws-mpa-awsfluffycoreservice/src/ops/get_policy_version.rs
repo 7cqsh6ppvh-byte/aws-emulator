@@ -14,9 +14,13 @@
 //! by a version qualifier, which is either the version's id or `$DEFAULT`
 //! (`QualifiedPolicyArn`'s pattern: `…/(?:[\d]+|\$DEFAULT)$`). `$DEFAULT` is resolved
 //! against the policy's recorded default version, so the same ARN follows the default
-//! wherever it points; every other qualifier names the version whose id it spells. An ARN
-//! the catalog holds no version for earns `ResourceNotFoundException` (404), whatever its
-//! form, since the catalog is the only thing consulted. That refusal is raised through
+//! wherever it points; every other qualifier names the version whose id it spells. A value
+//! OUTSIDE that grammar is not a policy reference at all, so it is refused with the one
+//! malformed-ARN sentence this service states ([`crate::state::invalid_arn`],
+//! `ValidationException` 400) before the catalog is read
+//! ([`crate::state::addressed_arn::malformed_policy_version_arn`]). An ARN inside the
+//! grammar that the catalog holds no version for earns `ResourceNotFoundException` (404),
+//! since the catalog is the only thing consulted. That refusal is raised through
 //! [`crate::state::resource_not_found`] — the one constructor every ARN-addressed lookup in
 //! this service refuses through — so its body is the service-wide one and names nothing the
 //! request carried.
@@ -178,6 +182,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there is no per-resource authorization to decide here; `ctx` carries nothing
         // this answer depends on.
         let _ = ctx;
+        // The member's own ARN GRAMMAR, read before the catalog: a value that is not a
+        // qualified policy reference names no version whatever the catalog holds, so it is
+        // the malformed-ARN class this service states one sentence for
+        // (`crate::state::addressed_arn`). It is raised HERE rather than at the
+        // framework's constraint boundary so the sentence reaches the caller on the
+        // modelled `ValidationException`'s own `Message` member.
+        if let Some(refusal) =
+            crate::state::addressed_arn::malformed_policy_version_arn(&input.policy_version_arn)
+        {
+            return Err(GetPolicyVersionErrorModeled::ValidationException(refusal).into());
+        }
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetPolicyVersionError::Modeled(GetPolicyVersionErrorModeled::InternalServerException(
                 InternalServerException {

@@ -29,11 +29,14 @@
 //! 3. **The malformed-ARN constant.** A value that is not a well-formed MPA ARN is
 //!    refused with 400 `ValidationException` carrying [`state::INVALID_ARN_MESSAGE`],
 //!    on every member that carries an ARN — whether the model declares that member's
-//!    ARN grammar as a `@pattern` (where the refusal happens at the boundary, before
-//!    any handler, including for operations that are still stubs) or does not (where
-//!    the handler applies the service's own ARN rule). The refusal names neither the
-//!    member nor the grammar, which is what distinguishes it from the framework's
-//!    per-member constraint report.
+//!    ARN grammar as a `@pattern` or leaves it to this service. Either way the operation
+//!    that takes the member raises the refusal
+//!    ([`state::addressed_arn`], [`state::screen_resource_arn`]), so the sentence reaches
+//!    the client on `ValidationException`'s own `@required` `Message` member, and it names
+//!    neither the member nor the grammar — which is what distinguishes it from the
+//!    framework's per-member constraint report. The rows cross every ARN-carrying member
+//!    of this service with values outside its grammar, and run each member's published
+//!    length bound and one character past it.
 //!
 //! Every request goes over the wire through the `MultiServiceRouter` the harness in
 //! `approval_team_lifecycle.rs` mounts, so the route, the URI bindings, the JSON
@@ -1007,26 +1010,341 @@ async fn an_arn_outside_the_members_modelled_grammar_is_the_malformed_arn_refusa
     }
 }
 
-/// The predicate the refusal seam decides the ARN class with recognises the grammar of
-/// EVERY ARN-valued member this model declares one for, and nothing else.
+/// The GRAMMAR each ARN-valued member is now screened with accepts the form that member's
+/// modelled `@pattern` admits, and only that form.
+///
+/// The rows are the four ARN families this model declares a pattern for, crossed: each
+/// family's value is accepted by its own grammar and refused by every other one, so a
+/// member cannot be addressed with an ARN of another kind. The end-to-end answer for a
+/// value outside a member's grammar is the table above; this pins the predicates those
+/// refusals are decided by.
 #[test]
-fn every_modelled_arn_pattern_is_recognised_as_one() {
-    for member in ARN_MEMBERS {
-        if let Some(pattern) = member.modelled_pattern() {
-            assert!(
-                state::is_arn_pattern(pattern),
-                "{member:?}: the ARN pattern {pattern:?} is not recognised as an ARN grammar"
+fn every_modelled_arn_grammar_accepts_only_its_own_members_form() {
+    let own = engine::emulator_account_id();
+    // One conforming value per family, each built to its member's modelled pattern.
+    let team = format!("arn:aws:mpa:{REGION}:{own}:approval-team/t");
+    let session = format!("arn:aws:mpa:{REGION}:{own}:session/t/s-1");
+    let unqualified = state::policy_arn(SEEDED_POLICY.0, SEEDED_POLICY.1);
+    let qualified = format!("{unqualified}/1");
+    // `IdcInstanceArn`'s pattern: `^arn:.+:sso:::instance/(?:sso)?ins-[a-zA-Z0-9-.]{16}$`.
+    let instance = "arn:aws:sso:::instance/ins-0123456789abcdef".to_string();
+
+    let families: [(&str, &str); 5] = [
+        ("approval team", &team),
+        ("session", &session),
+        ("unqualified policy", &unqualified),
+        ("qualified policy", &qualified),
+        ("identity center instance", &instance),
+    ];
+    /// One member family's ARN grammar: the name of the family and the predicate this
+    /// service screens that family's members with.
+    type Grammar = (&'static str, fn(&str) -> bool);
+    let grammars: [Grammar; 5] = [
+        ("approval team", state::addressed_arn::is_approval_team_arn),
+        ("session", state::addressed_arn::is_session_arn),
+        (
+            "unqualified policy",
+            state::addressed_arn::is_unqualified_policy_arn,
+        ),
+        (
+            "qualified policy",
+            state::addressed_arn::is_qualified_policy_arn,
+        ),
+        (
+            "identity center instance",
+            state::addressed_arn::is_idc_instance_arn,
+        ),
+    ];
+
+    for (grammar_name, grammar) in grammars {
+        for (family, value) in families {
+            let accepted = grammar(value);
+            assert_eq!(
+                accepted,
+                grammar_name == family,
+                "case {grammar_name:?} grammar on a {family:?} ARN: expected \
+                 accepted == {}, got {accepted} for {value:?}",
+                grammar_name == family
             );
         }
     }
+}
 
-    // Patterns of members whose values are NOT ARNs keep the framework's own constraint
-    // report: `ApprovalTeamName`'s `^[a-zA-Z0-9._-]+$` and `Description`'s, from
-    // `smithy_query(query="shape",shape="ApprovalTeamName")`.
-    for pattern in ["^[a-zA-Z0-9._-]+$", "^[\\S\\s]*$", "arn:aws:mpa:unanchored"] {
-        assert!(
-            !state::is_arn_pattern(pattern),
-            "the non-ARN pattern {pattern:?} was taken for an ARN grammar"
+// =============================================================================
+// Rule 3, continued: the MEMBER the malformed-ARN sentence is published under, and
+// the length bound each ARN-valued member's grammar carries
+// =============================================================================
+
+/// A `CreateApprovalTeam` body the modelled constraints accept, attaching `policy_arn` —
+/// the `PolicyReference$PolicyArn` member, which carries an ARN in the request BODY rather
+/// than in a URI label.
+fn create_body_attaching(name: &str, policy_arn: &str) -> Value {
+    let mut body = create_body(name);
+    body["Policies"] = json!([{ "PolicyArn": policy_arn }]);
+    body
+}
+
+/// `POST /identity-sources` with `instance_arn` in
+/// `IdentitySourceParameters.IamIdentityCenter.InstanceArn` — the other ARN this service
+/// takes in a request body.
+async fn create_identity_source(harness: &Harness, instance_arn: &str) -> (u16, Value) {
+    harness
+        .call(
+            "POST",
+            "/identity-sources",
+            Some(json!({
+                "IdentitySourceParameters": {
+                    "IamIdentityCenter": { "InstanceArn": instance_arn, "Region": REGION }
+                }
+            })),
+        )
+        .await
+}
+
+/// The malformed-ARN refusal as a CLIENT reads it: 400, `ValidationException`, and the
+/// one sentence on the member the model declares.
+///
+/// `ValidationException` declares exactly one member — `Message`, `@required`,
+/// `@length(max: 1000)`, with no `jsonName`
+/// (`smithy_query(query="shape",shape="ValidationException")`) — so on this service's
+/// `restJson1` protocol the text goes on the wire under `Message`. A body that spells it
+/// any other way leaves that required member unset, and an SDK deserializing the error
+/// against the modelled shape reads no message at all; so the absence of any other
+/// spelling is asserted too.
+fn assert_modelled_malformed_arn(case: &str, status: u16, body: &Value) {
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} with {body:?}"
+    );
+    assert_eq!(
+        error_code(body),
+        "ValidationException",
+        "case {case:?}: wrong error code in {body:?}"
+    );
+    assert_eq!(
+        text(body, "Message"),
+        state::INVALID_ARN_MESSAGE,
+        "case {case:?}: the refusal's text is not on the modelled Message member: {body:?}"
+    );
+    assert!(
+        body.get("message").is_none(),
+        "case {case:?}: the refusal carries a message member the model does not declare, \
+         so the modelled one is absent: {body:?}"
+    );
+}
+
+/// The answer to a value INSIDE its member's grammar, whatever else the service then says
+/// about it: it is not the malformed-ARN refusal.
+fn assert_not_malformed_arn(case: &str, status: u16, body: &Value) {
+    assert!(
+        !(status == 400 && message(body) == state::INVALID_ARN_MESSAGE),
+        "case {case:?}: a value inside its member's grammar was refused as malformed: \
+         {status} with {body:?}"
+    );
+}
+
+/// Rule 3, part three: the sentence reaches the client on the MODELLED member, on every
+/// member of this service that carries an ARN.
+///
+/// The rows cross every ARN-carrying member — the twelve a request puts in a URI label
+/// ([`ARN_MEMBERS`]) and the two it carries in its body (`PolicyReference$PolicyArn` and
+/// `IamIdentityCenter$InstanceArn`) — with values that are no ARN at all, so the whole
+/// class is driven through one and the same answer.
+#[tokio::test]
+async fn the_malformed_arn_refusal_publishes_its_message_on_the_modelled_member() {
+    let harness = Harness::new();
+
+    for member in ARN_MEMBERS {
+        for (row, value) in values_that_are_not_arns() {
+            let case = format!("{member:?} / {row}");
+            let (status, body) = call_with_arn(&harness, member, &value).await;
+            assert_modelled_malformed_arn(&case, status, &body);
+        }
+    }
+
+    for (row, value) in values_that_are_not_arns() {
+        let case = format!("PolicyReference$PolicyArn / {row}");
+        let (status, body) = harness
+            .create(&create_body_attaching("modelled-member-team", &value))
+            .await;
+        assert_modelled_malformed_arn(&case, status, &body);
+
+        let case = format!("IamIdentityCenter$InstanceArn / {row}");
+        let (status, body) = create_identity_source(&harness, &value).await;
+        assert_modelled_malformed_arn(&case, status, &body);
+    }
+}
+
+/// The prefix every policy ARN of this service carries, from `UnqualifiedPolicyArn`'s
+/// pattern `^arn:.{1,63}:mpa:::aws:policy/…$`.
+const POLICY_ARN_PREFIX: &str = "arn:aws:mpa:::aws:policy/";
+
+/// Longest category or name segment a policy ARN may carry, from the
+/// `[a-zA-Z0-9_\.-]{1,1023}` segments that pattern declares.
+const MAX_POLICY_ARN_SEGMENT: usize = 1023;
+
+/// A policy reference exactly `total` characters long that satisfies
+/// `UnqualifiedPolicyArn`'s pattern, or `QualifiedPolicyArn`'s when `version` names one.
+/// The length is spent on the two `{1,1023}` segments, the first one filled before the
+/// second.
+fn policy_reference(total: usize, version: Option<&str>) -> String {
+    let suffix = version.map(|v| format!("/{v}")).unwrap_or_default();
+    let segments = total - POLICY_ARN_PREFIX.len() - suffix.len() - 1;
+    let category = segments.min(MAX_POLICY_ARN_SEGMENT);
+    let name = segments - category;
+    assert!(
+        (1..=MAX_POLICY_ARN_SEGMENT).contains(&category)
+            && (1..=MAX_POLICY_ARN_SEGMENT).contains(&name),
+        "a {total}-character reference does not fit the pattern's two {{1,1023}} segments"
+    );
+    let reference = format!(
+        "{POLICY_ARN_PREFIX}{}/{}{suffix}",
+        "c".repeat(category),
+        "n".repeat(name)
+    );
+    assert_eq!(
+        reference.len(),
+        total,
+        "the reference built for {total} characters is {} long",
+        reference.len()
+    );
+    reference
+}
+
+/// An ARN exactly `total` characters long made of `base` padded in its last segment with
+/// `filler`, for a member whose pattern admits any length of that segment.
+fn padded_arn(base: &str, filler: char, total: usize) -> String {
+    assert!(
+        total > base.len(),
+        "a {total}-character ARN cannot be built from a {}-character base",
+        base.len()
+    );
+    format!("{base}{}", filler.to_string().repeat(total - base.len()))
+}
+
+/// Rule 3, part four: the LENGTH bound is part of each member's grammar. A value the
+/// member's `@pattern` admits at its published maximum is accepted — whatever the service
+/// then answers about the resource, it is not the malformed-ARN refusal — and the same
+/// value one character longer earns that refusal.
+///
+/// The maxima are the members' own: `ApprovalTeamArn` and `SessionArn` are
+/// `@length(20..2048)`, `UnqualifiedPolicyArn` and `QualifiedPolicyArn`
+/// `@length(max: 1224)` and `IdcInstanceArn` `@length(20..2048)`
+/// (`smithy_query(query="shape",shape="ApprovalTeamArn,SessionArn,UnqualifiedPolicyArn,
+/// QualifiedPolicyArn,IdcInstanceArn")`). The lower bound of 20 needs no row of its own:
+/// no value any of these patterns admits is that short, and the shorter values are part
+/// one's table.
+#[tokio::test]
+async fn an_arn_at_its_members_length_maximum_is_accepted_and_one_past_it_is_refused() {
+    let harness = Harness::new();
+    let own = engine::emulator_account_id();
+    let team_base = format!("arn:aws:mpa:{REGION}:{own}:approval-team/");
+    let session_base = format!("arn:aws:mpa:{REGION}:{own}:session/team/");
+    // `arn:` + a padded partition + the fixed instance infix and a 16-character id, which
+    // `IdcInstanceArn`'s pattern fixes exactly.
+    let instance_suffix = ":sso:::instance/ins-0123456789abcdef";
+
+    // (case, the value, its length, whether that length is inside the member's bound)
+    let addressed: Vec<(&str, ArnMember, String, bool)> = vec![
+        (
+            "an approval team ARN at ApprovalTeamArn's maximum",
+            ArnMember::GetApprovalTeam,
+            padded_arn(&team_base, 't', 2048),
+            true,
+        ),
+        (
+            "an approval team ARN one character past it",
+            ArnMember::GetApprovalTeam,
+            padded_arn(&team_base, 't', 2049),
+            false,
+        ),
+        (
+            "a session ARN at SessionArn's maximum",
+            ArnMember::GetSession,
+            padded_arn(&session_base, 's', 2048),
+            true,
+        ),
+        (
+            "a session ARN one character past it",
+            ArnMember::CancelSession,
+            padded_arn(&session_base, 's', 2049),
+            false,
+        ),
+        (
+            "a qualified policy reference at QualifiedPolicyArn's maximum",
+            ArnMember::GetPolicyVersion,
+            policy_reference(1224, Some("1")),
+            true,
+        ),
+        (
+            "a qualified policy reference one character past it",
+            ArnMember::GetPolicyVersion,
+            policy_reference(1225, Some("1")),
+            false,
+        ),
+        (
+            "a policy ARN at UnqualifiedPolicyArn's maximum",
+            ArnMember::ListPolicyVersions,
+            policy_reference(1224, None),
+            true,
+        ),
+        (
+            "a policy ARN one character past it",
+            ArnMember::ListPolicyVersions,
+            policy_reference(1225, None),
+            false,
+        ),
+    ];
+
+    for (case, member, value, inside) in addressed {
+        let case = format!("{member:?} / {case}");
+        let (status, body) = call_with_arn(&harness, member, &value).await;
+        if inside {
+            assert_not_malformed_arn(&case, status, &body);
+        } else {
+            assert_modelled_malformed_arn(&case, status, &body);
+        }
+    }
+
+    // The two ARNs a request carries in its body, the same two rows each.
+    for (case, value, inside) in [
+        (
+            "a qualified policy reference at QualifiedPolicyArn's maximum",
+            policy_reference(1224, Some("1")),
+            true,
+        ),
+        (
+            "a qualified policy reference one character past it",
+            policy_reference(1225, Some("1")),
+            false,
+        ),
+    ] {
+        let case = format!("PolicyReference$PolicyArn / {case}");
+        let (status, body) = harness
+            .create(&create_body_attaching("length-bound-team", &value))
+            .await;
+        if inside {
+            assert_not_malformed_arn(&case, status, &body);
+        } else {
+            assert_modelled_malformed_arn(&case, status, &body);
+        }
+    }
+
+    for (case, total, inside) in [
+        ("an instance ARN at IdcInstanceArn's maximum", 2048, true),
+        ("an instance ARN one character past it", 2049, false),
+    ] {
+        let case = format!("IamIdentityCenter$InstanceArn / {case}");
+        let value = format!(
+            "arn:{}{instance_suffix}",
+            "p".repeat(total - "arn:".len() - instance_suffix.len())
         );
+        assert_eq!(value.len(), total, "case {case:?}: built {} characters", value.len());
+        let (status, body) = create_identity_source(&harness, &value).await;
+        if inside {
+            assert_not_malformed_arn(&case, status, &body);
+        } else {
+            assert_modelled_malformed_arn(&case, status, &body);
+        }
     }
 }

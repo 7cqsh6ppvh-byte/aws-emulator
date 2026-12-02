@@ -72,6 +72,22 @@ impl<Eng: Send + Sync + 'static> smithy_server_runtime::Operation for CreateThin
 }
 ```
 
+## Amazon Resource Names, and `skip_validation`
+
+This service words ONE refusal for every ARN-valued member: a value that is not a
+well-formed MPA ARN of the kind the member carries earns `ValidationException` (400) with
+the single sentence `src/state/addressed_arn.rs` states, whichever member carried it.
+
+That refusal is raised by the OPERATION, on its modelled error channel, so the sentence
+reaches the client under `ValidationException`'s own `@required` `Message` member. A
+refusal raised at the framework's constraint boundary cannot do that: it is rendered by
+the protocol's pre-handler envelope, which writes the message under a key that is not a
+member of the error shape, leaving an SDK that deserializes the refusal with no message at
+all. So each ARN-valued member carries `skip_validation` for itself on its input shape in
+`src/ops/types/`, and its grammar — the member's own `@pattern` and `@length`, named on the
+predicate — lives in `src/state/addressed_arn.rs`. Nothing else is taken off the boundary:
+every other member of every shape is still refused by the boundary walk.
+
 ## State
 
 A handler reaches this service's store through the engine held on `self`

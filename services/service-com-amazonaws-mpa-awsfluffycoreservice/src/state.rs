@@ -232,10 +232,11 @@
 //! * [`tagged_resource_not_found`] — the tag family's not-found, whose message IS the
 //!   `ResourceArn` the request sent.
 //! * [`invalid_arn`] / [`INVALID_ARN_MESSAGE`] — the one message a member that should
-//!   carry an Amazon Resource Name and does not is refused with, raised by a handler for
-//!   a member the model gives no ARN `@pattern` (through [`screen_resource_arn`] for
-//!   `ResourceArn`) and by `crate::service`'s refusal seam
-//!   ([`is_malformed_arn_violation`]) for the members it does.
+//!   carry an Amazon Resource Name and does not is refused with, raised by the OPERATION
+//!   that takes the member, whether or not the model gives it an ARN `@pattern`: through
+//!   [`screen_resource_arn`] for `ResourceArn`, and through [`addressed_arn`] for every
+//!   member whose grammar the model does declare. [`addressed_arn`] says why that class is
+//!   never left to the framework's constraint boundary.
 //! * [`invalid_identity_source_arn`] / [`INVALID_IDENTITY_SOURCE_ARN_MESSAGE`] — the one
 //!   message the two operations ADDRESSED BY an identity source's ARN refuse a value that
 //!   addresses none with ([`addresses_identity_source`], raised in the order
@@ -262,6 +263,7 @@
 //! to 2048 characters on their own, so every message built by interpolating a request
 //! value is held to that bound by [`bounded_message`].
 
+pub mod addressed_arn;
 pub mod organization;
 
 use std::collections::BTreeMap;
@@ -2582,9 +2584,8 @@ pub enum IdentitySourceArnRefusal {
 ///
 /// 1. The ARN GRAMMAR ([`is_identity_source_arn`]) — a value that is not an ARN of this
 ///    service's identity-source kind identifies no resource at all, so no owner can be
-///    read out of it. This is the class the framework's constraint boundary refuses for a
-///    member that carries an ARN `@pattern`; this member carries none
-///    (`length(max: 1000)` only), so it is refused here, with the sentence that names the
+///    read out of it. Every ARN-valued member of this service is judged by its own
+///    operation ([`addressed_arn`] says why), this one with the sentence that names the
 ///    member ([`invalid_identity_source_arn`], 400).
 /// 2. The ACCOUNT BOUNDARY ([`authorize_resource_arn`]) — an identity-source ARN whose
 ///    account field is not the caller's is an AUTHORIZATION decision, read off the ARN
@@ -4248,24 +4249,10 @@ pub fn is_well_formed_arn(arn: &str) -> bool {
 /// of this kind, so it is refused as malformed ([`invalid_arn`]) rather than looked up.
 #[must_use]
 pub fn is_service_resource_arn(arn: &str, resource_name: &str) -> bool {
-    let mut fields = arn.splitn(6, ':');
-    if fields.next() != Some("arn") {
-        return false;
-    }
-    if !fields.next().is_some_and(is_arn_partition) {
-        return false;
-    }
-    if fields.next() != Some(SERVICE_ACTION_PREFIX) {
-        return false;
-    }
-    if !fields.next().is_some_and(is_arn_region) {
-        return false;
-    }
-    if !fields.next().is_some_and(is_arn_account_id) {
-        return false;
-    }
-    fields
-        .next()
+    // The five fields in front of the resource are the same for every such ARN of this
+    // service, so they are read in one place ([`addressed_arn::service_resource_field`]);
+    // what is left is this kind's own resource field.
+    addressed_arn::service_resource_field(arn)
         .and_then(|resource| resource.strip_prefix(resource_name))
         .and_then(|rest| rest.strip_prefix('/'))
         .is_some_and(is_arn_resource_id)
@@ -4335,11 +4322,12 @@ pub enum ResourceArnRefusal {
 /// `mpa:<action>`.
 ///
 /// 1. The ARN GRAMMAR ([`is_well_formed_arn`]) — a value that is not an Amazon Resource
-///    Name identifies no resource at all, so no owner can be read out of it. This is the
-///    class the framework's constraint boundary refuses for a member that carries an ARN
-///    `@pattern`; `ResourceArn` carries none (`String`, `@length(max: 1000)`), so it is
-///    refused here, with the one sentence this service states for the malformed-ARN class
-///    ([`invalid_arn`], 400).
+///    Name identifies no resource at all, so no owner can be read out of it. `ResourceArn`
+///    is documented to carry an ARN and the model declares no grammar for it (`String`,
+///    `@length(max: 1000)`), so what counts as one here is that a value is an ARN at all;
+///    it is refused with the one sentence this service states for the malformed-ARN class
+///    ([`invalid_arn`], 400). [`addressed_arn`] is the same decision for the members whose
+///    grammar the model does declare.
 /// 2. The ACCOUNT BOUNDARY ([`authorize_resource_arn`]) — an ARN whose account field is
 ///    not the caller's is an AUTHORIZATION decision, read off the ARN itself before
 ///    anything about the resource it names is: `AccessDeniedException` (403).
@@ -4452,10 +4440,10 @@ pub fn tagged_resource_not_found(resource_arn: &str) -> ResourceNotFoundExceptio
 /// `ValidationException$Message` is `@required` and the model fixes no text for it, so
 /// the rule is RECORDED behaviour: a value that is not a well-formed MPA ARN is refused
 /// with 400 `ValidationException` and this one sentence, on every member that carries an
-/// ARN (`GetPolicyVersion$PolicyVersionArn`, and the `ResourceArn` of the tag family,
-/// `GetResourcePolicy` and `ListResourcePolicies`). It names neither the member nor the
-/// grammar: the malformed-ARN class is one service-level rule, not a per-member
-/// constraint report.
+/// ARN (`CancelSession$SessionArn` and `GetPolicyVersion$PolicyVersionArn` as much as the
+/// `ResourceArn` of the tag family, `GetResourcePolicy` and `ListResourcePolicies`). It
+/// names neither the member nor the grammar: the malformed-ARN class is one service-level
+/// rule, not a per-member constraint report.
 pub const INVALID_ARN_MESSAGE: &str = "Invalid Resource Arn";
 
 /// The `ValidationException` (400) a member that should carry an ARN and does not is
@@ -4504,31 +4492,6 @@ pub fn foreign_next_token() -> ValidationException {
     ValidationException {
         message: FOREIGN_NEXT_TOKEN_MESSAGE.to_string(),
     }
-}
-
-/// Whether `pattern` is an ARN grammar.
-///
-/// Every ARN-valued member of this model anchors its `@pattern` on the literal `arn:`
-/// prefix an Amazon Resource Name starts with — `ApprovalTeamArn`
-/// (`^arn:aws(-[^:]+)?:mpa:…:approval-team/…$`), `SessionArn` and `QualifiedPolicyArn`
-/// (`^arn:.{1,63}:mpa:::aws:policy/…$`), from
-/// `smithy_query(query="shape",shape="ApprovalTeamArn,SessionArn,QualifiedPolicyArn")` —
-/// and no member whose value is not an ARN does. So the prefix is what tells a failed
-/// ARN grammar from any other failed pattern, without naming a member.
-#[must_use]
-pub fn is_arn_pattern(pattern: &str) -> bool {
-    pattern.starts_with("^arn:")
-}
-
-/// Whether `violation` is a value that should have been an ARN failing the ARN grammar
-/// its member's `@pattern` declares — the malformed-ARN class this service answers with
-/// [`invalid_arn`] rather than with the framework's per-member constraint report.
-#[must_use]
-pub fn is_malformed_arn_violation(violation: &::aws_smithy_schema_server::Violation) -> bool {
-    matches!(
-        &violation.kind,
-        ::aws_smithy_schema_server::ViolationKind::Pattern(pattern) if is_arn_pattern(pattern)
-    )
 }
 
 /// `message` cut to the modelled message bound ([`MAX_EXCEPTION_MESSAGE`]) on a

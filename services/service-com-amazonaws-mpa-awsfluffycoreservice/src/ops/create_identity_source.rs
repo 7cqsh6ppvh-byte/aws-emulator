@@ -44,6 +44,13 @@
 //! order [`crate::state::tag_write_breach`] fixes for every path that writes tags
 //! ([`crate::state::create_tags_refusal`] is this path's door to it).
 //!
+//! `IdentitySourceParameters.IamIdentityCenter.InstanceArn` carries the ARN of the IAM
+//! Identity Center instance, and a value outside the grammar `IdcInstanceArn` declares
+//! addresses no instance at all: it earns the one malformed-ARN sentence this service
+//! states ([`crate::state::invalid_arn`], `ValidationException` 400), decided from the
+//! request alone before this store is reached
+//! ([`crate::state::addressed_arn::malformed_idc_instance_arn`]).
+//!
 //! `IdentitySourceParameters.IamIdentityCenter.Region` names the Region the IAM Identity
 //! Center instance is located in, and the member is a plain string the constraint
 //! boundary cannot hold to a value set, so a value naming no Region
@@ -225,6 +232,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::not_management_account(),
             )
             .into());
+        }
+
+        // The instance ARN's own GRAMMAR, read from the request alone before this store is
+        // reached: a value that is not an IAM Identity Center instance's ARN addresses no
+        // instance whatever is stored, so it is the malformed-ARN class this service states
+        // one sentence for. The member carries that grammar as an ARN `@pattern`, and the
+        // class is raised HERE rather than at the framework's constraint boundary so the
+        // sentence reaches the caller on the modelled `ValidationException`'s own `Message`
+        // member (`crate::state::addressed_arn`).
+        if let Some(refusal) = input
+            .identity_source_parameters
+            .iam_identity_center
+            .as_ref()
+            .and_then(|parameters| {
+                crate::state::addressed_arn::malformed_idc_instance_arn(&parameters.instance_arn)
+            })
+        {
+            return Err(CreateIdentitySourceErrorModeled::ValidationException(refusal).into());
         }
 
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {

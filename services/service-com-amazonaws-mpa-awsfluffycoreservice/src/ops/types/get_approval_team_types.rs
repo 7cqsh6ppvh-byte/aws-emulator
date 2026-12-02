@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mpa-awsfluffycoreservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mpa#GetApprovalTeamRequest")]
+// `skip_validation = ["Arn"]`: `Arn` targets `ApprovalTeamArn`, whose `@pattern` is this
+// service's approval-team ARN grammar. A value outside it is the malformed-ARN class the
+// operation raises as the modelled `ValidationException`, for the reason
+// `crate::state::addressed_arn` states; `skip_validation` drops this member's constraint
+// traits alone.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mpa#GetApprovalTeamRequest",
+    skip_validation = ["Arn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetApprovalTeamInput {
     pub arn: String,

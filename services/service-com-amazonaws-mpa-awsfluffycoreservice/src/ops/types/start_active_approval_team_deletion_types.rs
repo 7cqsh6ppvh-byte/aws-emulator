@@ -11,7 +11,12 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mpa-awsfluffycoreservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mpa#StartActiveApprovalTeamDeletionRequest")]
+// `skip_validation = ["Arn"]`: the same member and the same approval-team `@pattern` as
+// `GetApprovalTeamRequest`, split the same way (`crate::state::addressed_arn`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mpa#StartActiveApprovalTeamDeletionRequest",
+    skip_validation = ["Arn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartActiveApprovalTeamDeletionInput {
     pub pending_window_days: Option<i32>,

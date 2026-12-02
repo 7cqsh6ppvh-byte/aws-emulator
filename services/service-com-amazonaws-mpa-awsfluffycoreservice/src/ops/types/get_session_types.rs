@@ -11,7 +11,13 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mpa-awsfluffycoreservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mpa#GetSessionRequest")]
+// `skip_validation = ["SessionArn"]`: the same member, the same session-ARN `@pattern` and
+// the same split `CancelSessionRequest` takes — the malformed-ARN class is raised by the
+// operation, through the modelled `ValidationException` (`crate::state::addressed_arn`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mpa#GetSessionRequest",
+    skip_validation = ["SessionArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetSessionInput {
     pub session_arn: String,

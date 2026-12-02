@@ -25,7 +25,15 @@ pub struct IdentitySourceParameters {
     pub iam_identity_center: Option<IamIdentityCenter>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mpa#IamIdentityCenter")]
+// `skip_validation = ["InstanceArn"]`: `IamIdentityCenter$InstanceArn` targets
+// `IdcInstanceArn`, whose `@pattern` is the IAM Identity Center instance ARN grammar. A
+// value outside it is the malformed-ARN class the operation raises as the modelled
+// `ValidationException` (`crate::state::addressed_arn`); `Region`, which the model bounds
+// only by length, is judged by the handler as it always was.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mpa#IamIdentityCenter",
+    skip_validation = ["InstanceArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct IamIdentityCenter {
     pub instance_arn: String,

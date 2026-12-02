@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetSession
-//! Reports one stored approval session, looked up by ARN in [`crate::state`]. A session
-//! ARN outside the caller's own account is refused with `AccessDeniedException` (403)
-//! BEFORE the lookup ([`crate::state::authorize_resource_arn`]); an ARN inside it that no
+//! Reports one stored approval session, looked up by ARN in [`crate::state`]. A value that
+//! is not a well-formed MPA session ARN is refused with `ValidationException` (400) and
+//! the one malformed-ARN sentence, and a session ARN outside the caller's own account with
+//! `AccessDeniedException` (403), both BEFORE the lookup and in that order
+//! ([`crate::state::addressed_arn::screen_session_arn`]); an ARN inside it that no
 //! stored session carries earns the SAME `AccessDeniedException` (403), because this
 //! service does not disclose whether a session a caller cannot see exists
 //! ([`crate::state::ComAmazonawsMpaAwsfluffycoreserviceState::visible_session`]).
@@ -205,12 +207,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The account boundary is evaluated BEFORE the resource is resolved: an ARN
-        // outside the caller's account is refused with the modelled
-        // `AccessDeniedException` (403) whatever is stored under it, so a client can tell
-        // "not permitted" from "does not exist".
-        crate::state::authorize_resource_arn(Self::NAME, &input.session_arn)
-            .map_err(GetSessionErrorModeled::AccessDeniedException)?;
+        // Both classes a `SessionArn` can be refused for, in the ONE order this service
+        // decides them (`crate::state::addressed_arn::screen_session_arn`): the ARN
+        // GRAMMAR first (400, the one sentence this service states for the malformed-ARN
+        // class, raised HERE rather than at the framework's constraint boundary so it
+        // reaches the caller on the modelled `ValidationException`'s own `Message`
+        // member), then the ACCOUNT BOUNDARY (403, whatever is stored under the ARN, so a
+        // client can tell "not permitted" from "does not exist").
+        crate::state::addressed_arn::screen_session_arn(Self::NAME, &input.session_arn).map_err(
+            |refusal| match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    GetSessionErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    GetSessionErrorModeled::AccessDeniedException(exception)
+                }
+            },
+        )?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetSessionError::Modeled(GetSessionErrorModeled::InternalServerException(
                 InternalServerException {

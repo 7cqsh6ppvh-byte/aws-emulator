@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mpa-awsfluffycoreservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mpa#ListPolicyVersionsRequest")]
+// `skip_validation = ["PolicyArn"]`: the member targets `UnqualifiedPolicyArn`, whose
+// `@pattern` is this service's policy ARN grammar. A value outside it is the malformed-ARN
+// class the operation raises as the modelled `ValidationException`
+// (`crate::state::addressed_arn`); `MaxResults` and `NextToken` keep their own bounds at
+// the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.mpa#ListPolicyVersionsRequest",
+    skip_validation = ["PolicyArn"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListPolicyVersionsInput {
     pub max_results: i32,

@@ -15,9 +15,10 @@
 //!   account is refused with `AccessDeniedException` (403) before the session is resolved
 //!   ([`crate::state::authorize_resource_arn`]), so a cancellation the caller may not make
 //!   is never reported as a completed one. A value that is not a well-formed MPA session
-//!   ARN is refused at the framework boundary by `SessionArn`'s own `@pattern`, reworded
-//!   to the one sentence this service answers that class with
-//!   ([`crate::state::INVALID_ARN_MESSAGE`], `ValidationException` 400).
+//!   ARN is refused BEFORE that, with the one sentence this service answers that class
+//!   with ([`crate::state::INVALID_ARN_MESSAGE`], `ValidationException` 400): the two
+//!   decisions are the ordered screen [`crate::state::addressed_arn::screen_session_arn`]
+//!   states for every member that addresses a session.
 //! * A session ARN inside the caller's account that this store holds nothing under earns
 //!   the SAME `AccessDeniedException` (403): whether a session exists is not something
 //!   this service discloses, so a cancellation of a session the caller cannot see is
@@ -174,12 +175,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
-        // The account boundary is evaluated BEFORE the resource is resolved: an ARN
-        // outside the caller's account is refused with the modelled
-        // `AccessDeniedException` (403) whatever is stored under it, so a client can tell
-        // "not permitted" from "does not exist".
-        crate::state::authorize_resource_arn(Self::NAME, &input.session_arn)
-            .map_err(CancelSessionErrorModeled::AccessDeniedException)?;
+        // Both classes a `SessionArn` can be refused for, in the ONE order this service
+        // decides them (`crate::state::addressed_arn::screen_session_arn`): the ARN
+        // GRAMMAR first (400, the one sentence this service states for the malformed-ARN
+        // class), then the ACCOUNT BOUNDARY (403, whatever is stored under the ARN, so a
+        // client can tell "not permitted" from "does not exist"), both before the session
+        // is resolved. The grammar is decided HERE and not at the framework's constraint
+        // boundary, so the sentence reaches the caller on the modelled
+        // `ValidationException`'s own `Message` member.
+        crate::state::addressed_arn::screen_session_arn(Self::NAME, &input.session_arn).map_err(
+            |refusal| match refusal {
+                crate::state::ResourceArnRefusal::Invalid(exception) => {
+                    CancelSessionErrorModeled::ValidationException(exception)
+                }
+                crate::state::ResourceArnRefusal::Denied(exception) => {
+                    CancelSessionErrorModeled::AccessDeniedException(exception)
+                }
+            },
+        )?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CancelSessionError::Modeled(CancelSessionErrorModeled::InternalServerException(
                 InternalServerException {

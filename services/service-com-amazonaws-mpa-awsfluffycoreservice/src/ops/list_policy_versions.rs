@@ -8,9 +8,13 @@
 //! and this handler only reads it — `@readonly`, and like `ListPolicies` it has no
 //! clock-owed change to materialise, because no catalog entry changes with time.
 //!
-//! `PolicyArn` names the policy whose versions are listed; an ARN the catalog does not
-//! hold earns `ResourceNotFoundException` (404), the same answer whatever its form, since
-//! the catalog is the only thing consulted. A policy ARN carries EMPTY region and account
+//! `PolicyArn` names the policy whose versions are listed. A value outside the grammar
+//! `UnqualifiedPolicyArn` declares — a qualified reference, or anything that is not a
+//! policy ARN at all — is refused with the one malformed-ARN sentence this service states
+//! ([`crate::state::invalid_arn`], `ValidationException` 400), read from the request alone
+//! ([`crate::state::addressed_arn::malformed_policy_arn`]); an ARN inside it that the
+//! catalog does not hold earns `ResourceNotFoundException` (404), since the catalog is the
+//! only thing consulted. A policy ARN carries EMPTY region and account
 //! fields (`UnqualifiedPolicyArn`'s pattern: `arn:<partition>:mpa:::aws:policy/…`), so it
 //! names no account and there is no account boundary to decide here — unlike an
 //! operation whose ARN names an approval team.
@@ -183,6 +187,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // there is no per-resource authorization to decide here; `ctx` carries nothing
         // this answer depends on.
         let _ = ctx;
+        // The member's own ARN GRAMMAR, read before anything else: a value that is not an
+        // unqualified policy ARN names no policy whatever the catalog holds, so it is the
+        // malformed-ARN class this service states one sentence for
+        // (`crate::state::addressed_arn`). It is raised HERE rather than at the
+        // framework's constraint boundary so the sentence reaches the caller on the
+        // modelled `ValidationException`'s own `Message` member.
+        if let Some(refusal) =
+            crate::state::addressed_arn::malformed_policy_arn(&input.policy_arn)
+        {
+            return Err(ListPolicyVersionsErrorModeled::ValidationException(refusal).into());
+        }
         let listing = crate::state::Listing::PolicyVersions {
             policy_arn: &input.policy_arn,
         };

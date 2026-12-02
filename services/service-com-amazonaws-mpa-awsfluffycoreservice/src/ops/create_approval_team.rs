@@ -49,6 +49,11 @@
 //!   one order [`crate::state::tag_write_breach`] fixes for every path that writes tags
 //!   ([`crate::state::create_tags_refusal`] is this path's door to it), so a map breaking
 //!   both rules is refused for the namespace here exactly as it is on `TagResource`.
+//! * `Policies` naming a value that is not a qualified policy reference at all
+//!   ([`crate::state::addressed_arn::malformed_policy_reference`]) earns the malformed-ARN
+//!   refusal this service states once ([`crate::state::invalid_arn`],
+//!   `ValidationException` 400), decided from the request alone before anything else; the
+//!   references that ARE in that grammar are then held against the attach gate below.
 //! * `Policies` naming a policy version the catalog does not hold, or one whose
 //!   `PolicyStatus` the catalog no longer reports as attachable, earns
 //!   `ValidationException` (400). An attachment is resolved through
@@ -245,6 +250,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::not_management_account(),
             )
             .into());
+        }
+
+        // `Policies` ATTACHES policies to the team, and a reference's FORM is a property
+        // of the request alone: a value that is not a qualified policy reference names no
+        // version whatever the catalog holds, so it is the malformed-ARN class this
+        // service states one sentence for, decided before this store is reached. The
+        // member carries that grammar as an ARN `@pattern`, and the class is raised HERE
+        // rather than at the framework's constraint boundary so the sentence reaches the
+        // caller on the modelled `ValidationException`'s own `Message` member
+        // (`crate::state::addressed_arn`).
+        if let Some(refusal) = crate::state::addressed_arn::malformed_policy_reference(
+            input.policies.iter().map(|policy| policy.policy_arn.as_str()),
+        ) {
+            return Err(CreateApprovalTeamErrorModeled::ValidationException(refusal).into());
         }
 
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {

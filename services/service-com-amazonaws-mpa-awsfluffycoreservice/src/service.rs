@@ -211,37 +211,27 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the module docs) and why a refusal that reaches here is always a
         // PERMITTED caller's bad request.
         //
-        // MPA validates an Amazon Resource Name as a SERVICE RULE, not as a
-        // per-member model constraint: a value that is not a well-formed MPA ARN
-        // earns one fixed sentence
-        // ([`crate::state::INVALID_ARN_MESSAGE`]) that names neither the member
-        // nor the grammar, whichever ARN-valued member carried it. The framework
-        // would instead render the constraint report it builds for every
-        // violation — echoing the member name and the model's own regex, neither
-        // of which this service exposes — so the ARN class is reworded here, in
-        // the one place every operation's boundary refusal passes through,
-        // rather than per operation.
+        // This service rewords NOTHING here, and the malformed Amazon Resource
+        // Name — the one class it does state a fixed sentence for
+        // ([`crate::state::INVALID_ARN_MESSAGE`]) — is deliberately not reworded
+        // here either, because this seam cannot publish it where the model says
+        // it goes. A refusal this seam words is rendered by the protocol's
+        // pre-handler envelope, which writes the message under a key of its own
+        // rather than under the member the error shape declares
+        // (`ValidationException$Message`, `@required`), so a client
+        // deserializing the refusal against that shape reads no message at all.
+        // Only a MODELLED error, returned on an operation's own error channel, is
+        // serialized through the error schema and therefore carries that member.
         //
-        // The code is replaced along with the message, and with the same code the
-        // framework picks for a constraint refusal on this protocol
-        // (`ValidationException`, which is also what this service's model
-        // declares for a refused input, HTTP 400): the status and the envelope
-        // stay with the protocol.
-        match refusal {
-            Refusal::Invalid(violations)
-                if violations
-                    .iter()
-                    .any(crate::state::is_malformed_arn_violation) =>
-            {
-                Some(Refused {
-                    code: "ValidationException".to_string(),
-                    message: crate::state::INVALID_ARN_MESSAGE.to_string(),
-                })
-            }
-            // Every other refusal keeps the framework's wording: this service has
-            // one recorded rule for the ARN class and none for the rest.
-            _ => None,
-        }
+        // So every ARN-valued member of this service is taken off the constraint
+        // boundary and judged by the operation that takes it instead
+        // ([`crate::state::addressed_arn`], which states that rule and why), and
+        // the one sentence reaches the caller as the modelled
+        // `ValidationException` a handler returns. Every other refusal the
+        // boundary raises keeps the framework's own wording: this service records
+        // no rule for one.
+        let _ = refusal;
+        None
     }
 
     fn override_routing_error(&self, req: &RtRequest) -> Option<RtResponse> {

@@ -13,9 +13,12 @@
 //! is scoped to — the value `GetApprovalTeam` and `ListApprovalTeams` report.
 //!
 //! `ApprovalTeamArn` names the team whose sessions are asked for, so this read is
-//! ARN-addressed like every other of this service: an ARN outside the caller's account is
-//! refused 403 BEFORE the lookup, and one the store does not hold earns
-//! `ResourceNotFoundException` (404) with the one not-found sentence this service states.
+//! ARN-addressed like every other of this service: a value that is not a well-formed MPA
+//! approval-team ARN is refused 400 with the one malformed-ARN sentence, an ARN outside
+//! the caller's account 403, both BEFORE the lookup and in that order
+//! ([`crate::state::addressed_arn::screen_approval_team_arn`]), and one the store does not
+//! hold earns `ResourceNotFoundException` (404) with the one not-found sentence this
+//! service states.
 //!
 //! `NextToken` is this listing's own: it names this listing — this operation, for THIS
 //! team — and the initiation-order position of the last session the previous page
@@ -213,12 +216,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every member of this answer comes off the stored sessions; nothing in the
         // request's metadata narrows it.
         let _ = ctx;
-        // The account boundary is evaluated BEFORE the resource is resolved: an ARN
-        // outside the caller's account is refused with the modelled
-        // `AccessDeniedException` (403) whatever is stored under it, so a client can tell
-        // "not permitted" from "does not exist".
-        crate::state::authorize_resource_arn(Self::NAME, &input.approval_team_arn)
-            .map_err(ListSessionsErrorModeled::AccessDeniedException)?;
+        // Both classes the `ApprovalTeamArn` this listing is scoped to can be refused for,
+        // in the ONE order this service decides them
+        // (`crate::state::addressed_arn::screen_approval_team_arn`): the ARN GRAMMAR first
+        // (400, the one sentence this service states for the malformed-ARN class, raised
+        // HERE rather than at the framework's constraint boundary so it reaches the caller
+        // on the modelled `ValidationException`'s own `Message` member), then the ACCOUNT
+        // BOUNDARY (403, whatever is stored under the ARN, so a client can tell "not
+        // permitted" from "does not exist").
+        crate::state::addressed_arn::screen_approval_team_arn(
+            Self::NAME,
+            &input.approval_team_arn,
+        )
+        .map_err(|refusal| match refusal {
+            crate::state::ResourceArnRefusal::Invalid(exception) => {
+                ListSessionsErrorModeled::ValidationException(exception)
+            }
+            crate::state::ResourceArnRefusal::Denied(exception) => {
+                ListSessionsErrorModeled::AccessDeniedException(exception)
+            }
+        })?;
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListSessionsError::Modeled(ListSessionsErrorModeled::InternalServerException(
                 InternalServerException {
