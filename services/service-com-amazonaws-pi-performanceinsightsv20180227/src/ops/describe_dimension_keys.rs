@@ -291,6 +291,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // authorized for it. The argument checks above run FIRST, so a request
         // whose values do not hold together is still answered as the argument
         // error it is rather than disappearing behind this gate.
+        //
+        // Which dimensions a data source's activity can be grouped by is a
+        // property of the ENGINE behind it, so the pair that names it is resolved
+        // here too: a `ServiceType` that does not own the data source the
+        // `Identifier` names addresses no data source at all, and is the modelled
+        // argument error naming that resource's engine (see
+        // [`crate::state::service_type_refusal`], the one resolver every operation
+        // of this service that names such a pair reads).
+        if let Some(message) = crate::state::service_type_refusal(
+            &*self.engine,
+            &input.service_type,
+            &input.identifier,
+        ) {
+            return Err(invalid_argument(message));
+        }
         if !crate::state::is_data_source_identifier(&input.identifier) {
             return Err(not_authorized());
         }
@@ -414,12 +429,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // or past the list's length is not one it issued either — told so, rather
                 // than answered as an empty page that claimed to resume something.
                 Some(offset) if offset < keys.len() => offset,
-                _ => {
-                    return Err(invalid_argument(
-                        "The NextToken was not issued for this request's resource, window, \
-                         period, metric and dimension group.",
-                    ))
-                }
+                _ => return Err(invalid_argument(crate::state::INVALID_PAGE_TOKEN_MESSAGE)),
             },
         };
         let total_keys = keys.len();

@@ -20,6 +20,10 @@ use serde_json::{json, Value};
 
 use crate::pi_harness::{call, emulator, is_modelled_next_token};
 
+/// The whole sentence a `NextToken` this service never issued is refused with, written
+/// out here rather than read off the handler so a reworded refusal fails this suite.
+const INVALID_TOKEN: &str = "Specify a valid token.";
+
 /// The granularities `PeriodInSeconds` documents: 1 (one second), 60 (one
 /// minute), 300 (five minutes), 3600 (one hour), 86400 (twenty-four hours).
 const DOCUMENTED_PERIODS: &[i64] = &[1, 60, 300, 3600, 86400];
@@ -404,6 +408,14 @@ async fn a_cursor_whose_offset_is_past_the_query_list_is_refused() {
         assert!(
             answer.member("MetricList").is_null(),
             "case offset={offset}: expected no MetricList in a refusal, got {:?}",
+            answer.body
+        );
+        // One sentence for the rule, on every operation that pages: it names
+        // neither the token nor the result set it was presented to.
+        assert_eq!(
+            answer.error_message(),
+            INVALID_TOKEN,
+            "case offset={offset}: expected the service's token sentence, got {:?}",
             answer.body
         );
     }

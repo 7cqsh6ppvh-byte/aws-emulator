@@ -153,12 +153,39 @@ const MONITORED: &str = "db-ABCDEFGHIJKLMNOPQRSTU1VW2X";
 /// is on record.
 const MONITORED_ENGINE: &str = "mysql";
 
-/// The emulator of the rows below: one holding [`MONITORED`] in the shared data-source
-/// directory, recorded the way Amazon RDS records a DB instance it has just minted.
+/// The data source the `DOCDB` column of the rows below addresses, and the engine
+/// Amazon DocumentDB records for a resource it mints.
+///
+/// A data source is served under the `ServiceType` of the service that OWNS it, so
+/// the `DOCDB` answer of a row is read off a resource Amazon DocumentDB minted
+/// rather than off the Amazon RDS one above (`service_type_namespace.rs` pins the
+/// refusal a mismatched pair earns).
+const MONITORED_DOCDB: &str = "cluster-DOCDB0000001";
+const MONITORED_DOCDB_ENGINE: &str = "docdb";
+
+/// The emulator of the rows below: one holding both data sources in the shared
+/// data-source directory, recorded the way Amazon RDS and Amazon DocumentDB record a
+/// resource they have just minted.
 fn emulator_monitoring_the_data_source() -> MultiServiceRouter {
     let (router, engine) = emulator_with_engine();
     register_data_source(&engine, MONITORED, "RDS", MONITORED_ENGINE, None);
+    register_data_source(
+        &engine,
+        MONITORED_DOCDB,
+        "DOCDB",
+        MONITORED_DOCDB_ENGINE,
+        None,
+    );
     router
+}
+
+/// The data source `service_type` OWNS, which is the one a row addressing that
+/// service type names.
+fn monitored_data_source(service_type: &str) -> &'static str {
+    match service_type {
+        "DOCDB" => MONITORED_DOCDB,
+        _ => MONITORED,
+    }
 }
 
 /// The two values of the modelled `ServiceType` enum, with the answer column
@@ -250,7 +277,11 @@ async fn a_monitored_data_source_still_earns_its_metric_type_answer() {
             let answer = call(
                 &emulator,
                 "ListAvailableResourceMetrics",
-                list_input(service_type, MONITORED, metric_types),
+                list_input(
+                    service_type,
+                    monitored_data_source(service_type),
+                    metric_types,
+                ),
             )
             .await;
 

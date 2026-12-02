@@ -17,8 +17,8 @@
 //! ```
 //!
 //! The recorded unit (`db.load` on `RDS`) is ONE row; the rows vary the metric
-//! type, the metric count and order, the service type, the data source, the page
-//! size and the `AuthorizedActions` set.
+//! list, the metric count, the service type, the data source, the page size and
+//! the `AuthorizedActions` set.
 
 use serde_json::{json, Value};
 
@@ -111,11 +111,25 @@ const DOCUMENTED_CATALOG: &[(&str, &str, &[&str])] = &[
     ("db.wait_state", DOCDB_ONLY, &["db.wait_state.name"]),
 ];
 
-/// The metric types the service publishes dimensions for: the DB load metric in
-/// both of the forms `DescribeDimensionKeys`' `Metric` member documents it
-/// (`db.load.avg`, the scaled active-session count, and `db.sampledload.avg`, the
-/// raw one).
-const DIMENSIONED_METRICS: &[&str] = &["db.load", "db.sampledload"];
+/// The ONE metric type this operation retrieves dimensions for.
+///
+/// SOURCE: `Metrics`' own documentation — "The types of metrics for which to
+/// retrieve dimensions. Valid values include db.load." The service supports no
+/// other type here, which is what the refusal rows below pin.
+const DIMENSIONED_METRIC: &str = "db.load";
+
+/// The whole sentence a `Metrics` list holding anything else is refused with: fixed
+/// text, naming neither the offending value nor the data source. Written out here
+/// rather than read off the handler, so a reworded refusal fails this suite.
+const ONLY_DB_LOAD: &str = concat!(
+    "The specified isn't supported. ",
+    "ListAvailableResourceDimensions supports only the db.load metric. ",
+    "Set Metrics to [\"db.load\"], and try again.",
+);
+
+/// The whole sentence a `NextToken` this service never issued is refused with, written
+/// out for the same reason.
+const INVALID_TOKEN: &str = "Specify a valid token.";
 
 /// The three values of the modelled `FineGrainedAction` enum.
 const FINE_GRAINED_ACTIONS: &[&str] = &[
@@ -231,14 +245,12 @@ async fn the_published_catalog_is_reported_per_metric_type_and_service_type() {
     let emulator = emulator();
 
     // The rows differ along what the rule generalises over: the service type
-    // (both modelled values), the metric type (EVERY published one, on its own
-    // and together), the order the types are requested in, a repeated type, and
-    // the data source.
-    let mut metric_lists: Vec<Vec<&str>> =
-        DIMENSIONED_METRICS.iter().map(|m| vec![*m]).collect();
-    metric_lists.push(DIMENSIONED_METRICS.to_vec());
-    metric_lists.push(DIMENSIONED_METRICS.iter().rev().copied().collect());
-    metric_lists.push(vec![DIMENSIONED_METRICS[0], DIMENSIONED_METRICS[0]]);
+    // (both modelled values), the supported metric type on its own and named
+    // twice, the data source, and the page size (the suite below).
+    let metric_lists: Vec<Vec<&str>> = vec![
+        vec![DIMENSIONED_METRIC],
+        vec![DIMENSIONED_METRIC, DIMENSIONED_METRIC],
+    ];
 
     for service_type in ["RDS", "DOCDB"] {
         let expected = expected_groups(service_type);
@@ -343,7 +355,7 @@ async fn the_published_catalog_is_reported_per_metric_type_and_service_type() {
 async fn max_results_pages_the_records_exactly_once_each() {
     let emulator = emulator();
 
-    let metric_lists: &[&[&str]] = &[&["db.load"], &["db.load", "db.sampledload"]];
+    let metric_lists: &[&[&str]] = &[&["db.load"], &["db.load", "db.load"]];
 
     for service_type in ["RDS", "DOCDB"] {
         for metrics in metric_lists {
@@ -457,7 +469,6 @@ async fn max_results_pages_the_records_exactly_once_each() {
         .unwrap_or_else(|| panic!("a paged answer carries a cursor, got {:?}", first.body))
         .to_string();
     for (case, service_type, identifier, metrics) in [
-        ("another metric type", "RDS", MONITORED[0], &["db.sampledload"][..]),
         ("another service type", "DOCDB", MONITORED[0], &["db.load"][..]),
         ("another data source", "RDS", MONITORED[1], &["db.load"][..]),
     ] {
@@ -470,6 +481,12 @@ async fn max_results_pages_the_records_exactly_once_each() {
             "InvalidArgumentException",
             "case a cursor reused for {case}: expected InvalidArgumentException, got {} {:?}",
             answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            INVALID_TOKEN,
+            "case a cursor reused for {case}: expected the service's token sentence, got {:?}",
             answer.body
         );
     }
@@ -487,17 +504,20 @@ async fn an_unpublished_metric_type_and_an_unmonitored_data_source_are_refused()
     // (length 1..5, each element `^[a-zA-Z0-9-_\.:/*)( ]+$`), so the handler is
     // what answers: metric types of OTHER Performance Insights metric families
     // (`ListAvailableResourceMetrics`' `MetricTypes` documents os, db,
-    // db.sql.stats, db.sql_tokenized.stats), a full metric NAME rather than a
-    // type, and a mixed list.
+    // db.sql.stats, db.sql_tokenized.stats), the raw per-session load type, the
+    // full metric NAME of either load form rather than a type, and lists that
+    // pair the supported type with an unsupported one in either order.
     let unpublished: &[&[&str]] = &[
         &["os"],
         &["db"],
         &["db.sql.stats"],
         &["db.sql_tokenized.stats"],
+        &["db.sampledload"],
         &["db.load.avg"],
         &["db.sampledload.avg"],
         &["db.load", "os"],
         &["os", "db.load"],
+        &["db.load", "db.sampledload"],
     ];
 
     for metrics in unpublished {
@@ -518,6 +538,15 @@ async fn an_unpublished_metric_type_and_an_unmonitored_data_source_are_refused()
                 answer.error_code(),
                 "InvalidArgumentException",
                 "case {case}: expected InvalidArgumentException, got {:?}",
+                answer.body
+            );
+            // The sentence is the service's own, fixed: it names neither the
+            // offending value nor the data source, so every row earns the same
+            // one.
+            assert_eq!(
+                answer.error_message(),
+                ONLY_DB_LOAD,
+                "case {case}: expected the only-db.load sentence, got {:?}",
                 answer.body
             );
             assert!(
@@ -648,7 +677,7 @@ async fn listing_the_available_dimensions_persists_nothing() {
     let first = call(
         &emulator,
         "ListAvailableResourceDimensions",
-        request("RDS", identifier, &["db.load", "db.sampledload"]),
+        request("RDS", identifier, &["db.load"]),
     )
     .await;
     assert_eq!(
@@ -671,7 +700,7 @@ async fn listing_the_available_dimensions_persists_nothing() {
     let second = call(
         &emulator,
         "ListAvailableResourceDimensions",
-        request("RDS", identifier, &["db.load", "db.sampledload"]),
+        request("RDS", identifier, &["db.load"]),
     )
     .await;
     assert_eq!(

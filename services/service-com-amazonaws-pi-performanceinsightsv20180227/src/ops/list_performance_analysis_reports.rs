@@ -228,8 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ListPerformanceAnalysisReportsErrorModeled::InvalidArgumentException(
                             InvalidArgumentException {
                                 message: Some(
-                                    "The NextToken was not issued for this request's ServiceType and Identifier."
-                                        .to_string(),
+                                    crate::state::INVALID_PAGE_TOKEN_MESSAGE.to_string(),
                                 ),
                             },
                         )

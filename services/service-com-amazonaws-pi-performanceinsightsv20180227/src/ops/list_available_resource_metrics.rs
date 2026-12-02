@@ -29,10 +29,13 @@
 //!
 //! A request that addresses no data source this account may see is refused with
 //! the modelled `NotAuthorizedException`, the uniform answer the real service
-//! gives for an absent, another account's or a wrong-`ServiceType` data source
-//! (see [`crate::state::is_data_source_identifier`]).
+//! gives for an absent or another account's data source (see
+//! [`crate::state::is_data_source_identifier`]), while a `ServiceType` that is not
+//! the service OWNING the addressed data source is the modelled
+//! `InvalidArgumentException` naming that resource's engine (see
+//! [`crate::state::service_type_refusal`]).
 //!
-//! The two refusals are ORDERED: the data source is resolved and authorized
+//! The refusals are ORDERED: the data source is resolved and authorized
 //! BEFORE the request's `MetricTypes` are inspected. Which metrics a data source
 //! can be queried for is a property of the engine family behind the
 //! `(ServiceType, Identifier)` pair — that member scopes every type by engine
@@ -204,6 +207,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
 
+        // Which metrics a data source publishes is a property of the ENGINE
+        // behind it, so the pair that names it is resolved before any catalog is
+        // judged or reported: a `ServiceType` that does not own the data source
+        // the `Identifier` names addresses no data source at all, and is the
+        // modelled argument error naming that resource's engine (see
+        // [`crate::state::service_type_refusal`]).
+        if let Some(message) = crate::state::service_type_refusal(
+            &*self.engine,
+            &input.service_type,
+            &input.identifier,
+        ) {
+            return Err(invalid_argument(message));
+        }
+
         // Nothing about the data source is answered until the request is
         // authorized for it: a caller listing the metrics of a data source this
         // account does not monitor gets the modelled refusal, not an
@@ -230,11 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .find(|candidate| candidate.name == name)
             else {
-                return Err(invalid_argument(format!(
-                    "MetricTypes must name only metric types Performance Insights \
-                     publishes ({}); got {name:?}.",
-                    published_type_names()
-                )));
+                return Err(invalid_argument(unknown_metric_type_message(name)));
             };
             if !catalog.published_for(&input.service_type) {
                 return Err(invalid_argument(format!(
@@ -312,12 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => 0,
             Some(token) => match crate::state::decode_page_token(token, &scope) {
                 Some(offset) => offset,
-                None => {
-                    return Err(invalid_argument(
-                        "The NextToken was not issued for this request's service type, \
-                         resource and metric types.",
-                    ))
-                }
+                None => return Err(invalid_argument(crate::state::INVALID_PAGE_TOKEN_MESSAGE)),
             },
         };
 
@@ -1014,6 +1022,22 @@ fn published_type_names() -> String {
         .map(|catalog| catalog.name)
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The sentence a `MetricTypes` member naming no published metric type is refused
+/// with.
+///
+/// The service states which type it did not recognise and then the vocabulary it
+/// publishes: the offending value LEADS the sentence exactly as the request sent
+/// it, and the fixed text that follows it carries the published type list
+/// ([`published_type_names`]). One unrecognised entry refuses the whole request,
+/// so a list that pairs a published type with an unknown one earns this sentence
+/// naming the unknown one.
+fn unknown_metric_type_message(name: &str) -> String {
+    format!(
+        "{name} type is unknown. Valid values are: {}",
+        published_type_names()
+    )
 }
 
 /// The metric types published for one `ServiceType`, for the refusal that names

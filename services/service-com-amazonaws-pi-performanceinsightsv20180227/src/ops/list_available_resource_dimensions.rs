@@ -9,12 +9,15 @@
 //! The catalog is derived from this model's own documentation (see
 //! [`DIMENSION_GROUP_CATALOG`]) and is filtered by the request's `ServiceType`,
 //! because the model states for each group which engines it is available on, and
-//! `DOCDB` and `RDS` are disjoint sets of engines. A metric type the service
-//! publishes no dimension groups for is refused with the modelled
-//! `InvalidArgumentException`; a request that addresses no data source this
-//! account may see is refused with the modelled `NotAuthorizedException`, the
-//! uniform answer every operation in this crate gives (see
-//! [`crate::state::is_data_source_identifier`]).
+//! `DOCDB` and `RDS` are disjoint sets of engines. A `ServiceType` that is not the
+//! service owning the data source the `Identifier` names is refused with the
+//! modelled `InvalidArgumentException` naming that resource's engine, before any
+//! catalog is reported (see [`crate::state::service_type_refusal`]), so one
+//! engine's vocabulary is never served for another's resource. A metric type this
+//! operation does not retrieve dimensions for is refused with that same modelled
+//! error; a request that addresses no data source this account may see is refused
+//! with the modelled `NotAuthorizedException`, the uniform answer every operation
+//! in this crate gives (see [`crate::state::is_data_source_identifier`]).
 //!
 //! `AuthorizedActions` narrows the answer to the dimensions the CALLER may read
 //! through each named action. This emulator evaluates no IAM policy — the router
@@ -190,6 +193,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::access_denied(denial));
         }
 
+        // Which dimensions a data source can be queried by is a property of the
+        // ENGINE behind it, so the pair that names it is resolved before any
+        // catalog is reported: a `ServiceType` that does not own the data source
+        // the `Identifier` names addresses no data source at all, and is the
+        // modelled argument error naming the engine the addressed resource runs
+        // (see [`crate::state::service_type_refusal`]) rather than another
+        // engine's dimension vocabulary served as if it were this one's.
+        if let Some(message) = crate::state::service_type_refusal(
+            &*self.engine,
+            &input.service_type,
+            &input.identifier,
+        ) {
+            return Err(invalid_argument(message));
+        }
+
         // Nothing about the data source is answered until the request is
         // authorized for it: a caller asking which dimensions a data source this
         // account does not monitor can be queried by gets the modelled refusal,
@@ -205,12 +223,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // key would leave a client to guess which is authoritative.
         let mut metric_types: Vec<&str> = Vec::with_capacity(input.metrics.len());
         for metric in &input.metrics {
-            if !DIMENSIONED_METRIC_TYPES.contains(&metric.as_str()) {
-                return Err(invalid_argument(format!(
-                    "Metrics must name metric types this service publishes dimensions for ({}); \
-                     got {metric}.",
-                    DIMENSIONED_METRIC_TYPES.join(", ")
-                )));
+            if metric != DIMENSIONED_METRIC_TYPE {
+                return Err(invalid_argument(ONLY_DB_LOAD_IS_SUPPORTED_MESSAGE));
             }
             if !metric_types.contains(&metric.as_str()) {
                 metric_types.push(metric.as_str());
@@ -255,12 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // records still hold, so one naming a position past them did not
                 // come from this service either, however well its scope digests.
                 Some(offset) if offset < records.len() => offset,
-                _ => {
-                    return Err(invalid_argument(
-                        "The NextToken was not issued for this request's resource, service type \
-                         and metric types.",
-                    ))
-                }
+                _ => return Err(invalid_argument(crate::state::INVALID_PAGE_TOKEN_MESSAGE)),
             },
         };
 
@@ -305,28 +314,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The metric types this service publishes dimension groups for.
+/// The ONE metric type this operation retrieves dimensions for.
 ///
 /// `Metrics` documents "The types of metrics for which to retrieve dimensions.
 /// Valid values include db.load." — the DB LOAD metric, the one Performance
 /// Insights measures per database session and can therefore break down by
-/// session dimension. `DescribeDimensionKeys`' `Metric` member documents the two
-/// forms that load is reported in: "db.load.avg - A scaled representation of the
-/// number of active sessions for the database engine" and "db.sampledload.avg -
-/// The raw number of active sessions", so `db.sampledload` is the same
-/// per-session measurement and carries the same dimensions. A metric type that is
-/// not one of these — an OS counter, a per-SQL statistic, or a value that names
-/// no metric type at all — has no session dimensions to report, and is refused
-/// with the modelled `InvalidArgumentException` rather than answered with an
-/// empty catalog that would read as "this metric has no dimensions".
-const DIMENSIONED_METRIC_TYPES: &[&str] = &["db.load", "db.sampledload"];
+/// session dimension. The service supports no other type here, including the raw
+/// per-session form `db.sampledload` and the full metric NAMES of either form: a
+/// request naming anything else is refused with the modelled
+/// `InvalidArgumentException` under [`ONLY_DB_LOAD_IS_SUPPORTED_MESSAGE`],
+/// whether it names that value alone or beside the supported one.
+const DIMENSIONED_METRIC_TYPE: &str = "db.load";
+
+/// The sentence a `Metrics` list holding anything but [`DIMENSIONED_METRIC_TYPE`]
+/// is refused with.
+///
+/// Entirely FIXED text, as the service words it: it states which metric this
+/// operation supports and what to set the member to, and takes nothing from the
+/// request — not even the offending value, which is why the slot after "The
+/// specified" stands empty. One unsupported entry earns this sentence wherever it
+/// sits in the list, so a request that pairs the supported metric with another is
+/// refused whole.
+const ONLY_DB_LOAD_IS_SUPPORTED_MESSAGE: &str = concat!(
+    "The specified isn't supported. ",
+    "ListAvailableResourceDimensions supports only the db.load metric. ",
+    "Set Metrics to [\"db.load\"], and try again.",
+);
 
 /// Which `ServiceType` values a dimension group is available for.
 ///
 /// The model documents availability per ENGINE; a request names only a
-/// `ServiceType`, and the engine behind a `DbiResourceId` is not part of it, so
-/// `RDS` means "available on some engine other than Amazon DocumentDB" and
-/// `DOCDB` means "available on Amazon DocumentDB".
+/// `ServiceType`, and a `ServiceType` that does not own the addressed data source
+/// has already been refused by the time the catalog is filtered, so `RDS` means
+/// "available on some engine other than Amazon DocumentDB" and `DOCDB` means
+/// "available on Amazon DocumentDB".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Availability {
     /// Documented for Amazon DocumentDB as well as for other engines, or

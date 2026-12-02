@@ -542,6 +542,16 @@ pub fn encode_page_token(scope: &str, offset: usize) -> String {
     hex::encode(format!("{offset}|{scope}"))
 }
 
+/// The message a `NextToken` this service never handed out for the request is
+/// refused with.
+///
+/// ONE service-wide constant, with nothing from the request in it: the sentence
+/// names neither the token nor the resource the listing is scoped to, so every
+/// paginated operation words the same refusal for the same rule — a cursor is
+/// honoured only for the result set it was issued for, and anything else is the
+/// modelled `InvalidArgumentException` (HTTP 400) under this text.
+pub const INVALID_PAGE_TOKEN_MESSAGE: &str = "Specify a valid token.";
+
 /// Decode a cursor produced by [`encode_page_token`]. `None` when the token is
 /// not one this service handed out, or was handed out for a different result
 /// set.

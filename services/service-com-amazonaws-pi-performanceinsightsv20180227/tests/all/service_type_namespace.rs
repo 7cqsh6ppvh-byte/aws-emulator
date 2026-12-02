@@ -15,10 +15,11 @@
 //! The rows below span what the rule generalises over: the owning service (both
 //! values of the `ServiceType` enum), the kind of resource (instance and cluster
 //! resource ids), the engine the resource runs (which the refusal names), and the
-//! operations that name such a pair. A one-service emulator has no operation that
-//! mints a DB resource, so each row registers its data source in the shared
-//! directory the way `rds`/`docdb` `CreateDBInstance` / `CreateDBCluster` do; the
-//! cross-service wiring itself is covered by
+//! operations that name such a pair — the report lifecycle, the metadata read, the
+//! metric and activity reads, and both capability catalogs. A one-service emulator
+//! has no operation that mints a DB resource, so each row registers its data source
+//! in the shared directory the way `rds`/`docdb` `CreateDBInstance` /
+//! `CreateDBCluster` do; the cross-service wiring itself is covered by
 //! `core/router/tests/all/pi_data_source_ownership.rs`.
 
 use serde_json::{json, Value};
@@ -117,6 +118,40 @@ fn requests(service_type: &str, identifier: &str) -> Vec<(&'static str, Value)> 
         (
             "ListPerformanceAnalysisReports",
             json!({"ServiceType": service_type, "Identifier": identifier}),
+        ),
+        // The two capability catalogs: what a data source can be queried BY and
+        // FOR is a property of the engine behind it, so each of them resolves the
+        // same pair. `os` is the one metric type documented for "All engines", and
+        // `db.load` the one metric this operation retrieves dimensions for, so
+        // neither row is refused for its metric list under either `ServiceType`.
+        (
+            "ListAvailableResourceDimensions",
+            json!({
+                "ServiceType": service_type,
+                "Identifier": identifier,
+                "Metrics": ["db.load"],
+            }),
+        ),
+        (
+            "ListAvailableResourceMetrics",
+            json!({
+                "ServiceType": service_type,
+                "Identifier": identifier,
+                "MetricTypes": ["os"],
+            }),
+        ),
+        // The activity read names the same pair: which dimensions a data source's
+        // sessions can be grouped by is a property of its engine too.
+        (
+            "DescribeDimensionKeys",
+            json!({
+                "ServiceType": service_type,
+                "Identifier": identifier,
+                "StartTime": T0,
+                "EndTime": T0 + 3_600.0,
+                "Metric": "db.load.avg",
+                "GroupBy": {"Group": "db.user"},
+            }),
         ),
         (
             "GetResourceMetrics",

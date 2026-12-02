@@ -383,12 +383,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // length is not one it issued either — told so, rather than
                 // answered as an empty page that claimed to resume something.
                 Some(offset) if offset < input.metric_queries.len() => offset,
-                _ => {
-                    return Err(invalid_argument(
-                        "The NextToken was not issued for this request's resource, window, \
-                         period and metric queries.",
-                    ))
-                }
+                _ => return Err(invalid_argument(crate::state::INVALID_PAGE_TOKEN_MESSAGE)),
             },
         };
 

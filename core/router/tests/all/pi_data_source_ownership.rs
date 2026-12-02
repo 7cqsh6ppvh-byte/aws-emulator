@@ -202,12 +202,39 @@ fn performance_insights_serves_a_data_source_only_under_the_service_that_owns_it
             ];
 
             for (case, identifier, owner, engine, other) in owned {
-                for operation in ["ListPerformanceAnalysisReports", "GetResourceMetadata"] {
+                // Each operation that names a `(ServiceType, Identifier)` pair, with
+                // the members it needs beyond the pair: the report listing, the
+                // metadata read, and the two CAPABILITY catalogs — what a data source
+                // can be queried BY and FOR, both properties of the engine behind it.
+                // `db.load` is the metric `ListAvailableResourceDimensions` retrieves
+                // dimensions for and `os` the metric type documented for "All
+                // engines", so no row is refused for its metric list under either
+                // service type.
+                let operations: [(&str, Value); 4] = [
+                    ("ListPerformanceAnalysisReports", json!({})),
+                    ("GetResourceMetadata", json!({})),
+                    (
+                        "ListAvailableResourceDimensions",
+                        json!({"Metrics": ["db.load"]}),
+                    ),
+                    (
+                        "ListAvailableResourceMetrics",
+                        json!({"MetricTypes": ["os"]}),
+                    ),
+                ];
+                for (operation, extra) in operations {
+                    let input = |service_type: &str| {
+                        let mut input = json!({
+                            "ServiceType": service_type,
+                            "Identifier": identifier,
+                        });
+                        for (name, value) in extra.as_object().expect("an object of members") {
+                            input[name] = value.clone();
+                        }
+                        input
+                    };
                     // The owner serves it.
-                    let (status, parsed, rendered) = pi(
-                        operation,
-                        json!({"ServiceType": owner, "Identifier": identifier}),
-                    );
+                    let (status, parsed, rendered) = pi(operation, input(owner));
                     assert_eq!(
                         status, 200,
                         "case {case} under its owner {owner} / {operation}: expected 200, got \
@@ -217,10 +244,7 @@ fn performance_insights_serves_a_data_source_only_under_the_service_that_owns_it
 
                     // The other service type refuses it as the modelled argument
                     // error, naming the engine the stored resource runs.
-                    let (status, parsed, rendered) = pi(
-                        operation,
-                        json!({"ServiceType": other, "Identifier": identifier}),
-                    );
+                    let (status, parsed, rendered) = pi(operation, input(other));
                     assert_eq!(
                         (status, error_code(&parsed).as_str()),
                         (400, "InvalidArgumentException"),

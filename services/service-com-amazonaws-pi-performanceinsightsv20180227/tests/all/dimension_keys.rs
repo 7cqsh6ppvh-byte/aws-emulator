@@ -22,6 +22,10 @@ use service_common::db_activity_samples::{ActivitySample, WaitEvent};
 use service_common::db_data_sources::MonitoringConfiguration;
 use smithy_server_runtime::MultiServiceRouter;
 
+/// The whole sentence a `NextToken` this service never issued is refused with, written
+/// out here rather than read off the handler so a reworded refusal fails this suite.
+const INVALID_TOKEN: &str = "Specify a valid token.";
+
 use crate::pi_harness::{call, emulator, emulator_with_engine, record_activity, register_data_source};
 
 /// One day in seconds — a multiple of every documented period.
@@ -467,6 +471,11 @@ async fn a_cursor_this_operation_never_issued_is_refused() {
     for (label, token) in [
         ("a cursor issued for another operation", issued_elsewhere),
         ("a pattern-valid token nothing issued", "abc123_=-".to_string()),
+        ("a hex token of the service's own form", "307c6e6f74".to_string()),
+        (
+            "a long pattern-valid token nothing issued",
+            "A".repeat(512),
+        ),
     ] {
         let mut input =
             dimension_keys_input(IDENTIFIER, "db.sql", "db.load.avg", t0, t0 + 3_600, Some(60));
@@ -477,6 +486,14 @@ async fn a_cursor_this_operation_never_issued_is_refused() {
             "InvalidArgumentException",
             "case {label}: expected InvalidArgumentException, got {} {:?}",
             answer.status,
+            answer.body
+        );
+        // One sentence for the rule, on every operation that pages: it names
+        // neither the token nor the result set it was presented to.
+        assert_eq!(
+            answer.error_message(),
+            INVALID_TOKEN,
+            "case {label}: expected the service's token sentence, got {:?}",
             answer.body
         );
     }

@@ -91,3 +91,57 @@ Cause 3: with an available PI-enabled postgres instance's DbiResourceId, call pi
 Cause 4: with that same postgres instance's DbiResourceId, call pi.list_available_resource_dimensions(ServiceType='DOCDB', Identifier=dbi, Metrics=['db.load']) — it answers 200 instead of refusing; then call it again with ServiceType='RDS' to confirm the RDS answer.
 
 Cause 5: call pi.list_performance_analysis_reports(ServiceType='RDS', Identifier=dbi, NextToken='c2ltMnJlYWwtbmV2ZXItaXNzdWVkLXRva2Vu') — a token matching ^[a-zA-Z0-9_=-]+$ that the service never issued — and inspect Error.Message.
+
+## Resolution
+
+Causes 2, 3, 4 and 5 are FIXED; cause 1 is DECLINED — the lifecycle it reports already converges.
+
+* Cause 2: `ListAvailableResourceMetrics` words an unrecognised `MetricTypes` entry as the service
+  does — the offending value exactly as the request sent it, leading the sentence, then the fixed
+  text and the published type list (`unknown_metric_type_message`, built from the same
+  `PUBLISHED_METRIC_TYPES` the catalog is served from).
+* Cause 3: `ListAvailableResourceDimensions` retrieves dimensions for the one metric its `Metrics`
+  member documents and for nothing else — `db.sampledload` is no longer admitted — and refuses any
+  other list with the service's own fixed sentence (`ONLY_DB_LOAD_IS_SUPPORTED_MESSAGE`).
+* Cause 4: every operation of the crate that names a `(ServiceType, Identifier)` pair now resolves
+  the data source's owner through `state::service_type_refusal` and refuses a pair that contradicts
+  it, naming the engine the stored resource runs. The two capability catalogs
+  (`ListAvailableResourceDimensions`, `ListAvailableResourceMetrics`) and `DescribeDimensionKeys`
+  were the operations missing that gate.
+* Cause 5: a `NextToken` this service did not issue for the request is refused with one sentence
+  (`state::INVALID_PAGE_TOKEN_MESSAGE`) on every paginated operation, instead of five
+  emulator-authored ones.
+* Cause 1 DECLINED — an accepted `CreateDBInstance` is answered in the transient `creating` status
+  and converges to `available` on the service's own clock, with no call of the caller's but a
+  report: `create_db_instance` stores the due transition (`provisioning_to`),
+  `settle_due_transitions` materialises what the clock already owed at the top of every handler,
+  and `DbInstanceRecord::settle` applies it. That is asserted end to end for exactly this create
+  shape — Performance Insights on, `gp2` and `gp3` storage, the retention periods the member
+  admits, over a DB subnet group on Amazon EC2 subnets with a VPC security group — by
+  `core/router/tests/all/pi_source_db_instance_reaches_available.rs` and by the rds crate's own
+  suite, after which the published `DbiResourceId` answers through Performance Insights. Two
+  replay experiments locate the failure in the checks' own wait window: with this service's
+  transition span set to 0 ms all three checks got past the wait (and then failed further on, on
+  pagination behaviours this issue does not name — `MaxResults` on `GetResourceMetrics`,
+  `ListAvailableResourceDimensions` and `ListAvailableResourceMetrics`, each of which the
+  recordings answer in one page with no `NextToken`), while with the span charged at 300 ms they
+  still read `creating`. The 1500 s figure is a CEILING, not the window: each check computes its
+  wait as the lesser of it and its own remaining time budget less a reserve, and that second term
+  is per-CHECK — a check that reaches this wait with little of its budget left gets no window at
+  all, which is why the two sibling pi checks of the same suite, whose waits are reached with
+  budget to spare, do observe `available` while these three do not. The instance's shape has
+  nothing to do with it: the convergence suite creates both shapes, the one the siblings use and
+  the one these three use, and both reach `available` through reports alone. That is also why a
+  span of 0 ms flips every one of these three and a span of 300 ms flips none — they do not poll
+  again. Only a ZERO provisioning span would satisfy that first poll, which is not AWS behaviour
+  (a new DB instance is never reported available to the first read) and would delete the
+  transient window this emulator's other suites pin. The same analysis closed
+  `20261127T094259Z-neptunedata-a-neptune-writer-db-instance-never-reaches-dbinstancestatus.md`,
+  whose checks wait on this same status with the same shape of window.
+
+NOT part of this issue, recorded here for the next scan: with the provisioning span forced to
+0 ms the three checks above got past their wait and then diverged on PAGINATION — the recordings
+answer `GetResourceMetrics`, `ListAvailableResourceDimensions` and `ListAvailableResourceMetrics`
+in ONE page with no `NextToken` whatever `MaxResults` asks for, while this emulator pages each of
+them. None of this issue's causes names that behaviour and no recording of it reaches a handler
+through these checks today, so it is left to its own report rather than changed here.

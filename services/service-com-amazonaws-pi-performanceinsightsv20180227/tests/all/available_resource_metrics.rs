@@ -38,6 +38,18 @@ const IDENTIFIER: &str = "db-ABCDEFGHIJKLMNOPQRSTU1VW2X";
 /// the result set it was handed out for.
 const OTHER_IDENTIFIER: &str = "cluster-ABCDEFGHIJKL";
 
+/// A monitored data source owned by Amazon DocumentDB, for the rows that address
+/// a `DOCDB` data source.
+///
+/// A data source is served under the `ServiceType` of the service that OWNS it,
+/// so a `DOCDB` row addresses a resource Amazon DocumentDB minted rather than one
+/// of the Amazon RDS resources above (`service_type_namespace.rs` pins the refusal
+/// a mismatched pair earns).
+const DOCDB_IDENTIFIER: &str = "cluster-DOCDB0000001";
+
+/// The engine Amazon DocumentDB records for a resource it mints.
+const DOCDB_IDENTIFIER_ENGINE: &str = "docdb";
+
 /// The one message every authorization refusal in this service carries.
 const UNIFORM_MESSAGE: &str =
     service_com_amazonaws_pi_performanceinsightsv20180227::state::NOT_AUTHORIZED_MESSAGE;
@@ -79,7 +91,23 @@ fn monitored_emulator() -> MultiServiceRouter {
         OTHER_IDENTIFIER_ENGINE,
         None,
     );
+    register_data_source(
+        &engine,
+        DOCDB_IDENTIFIER,
+        "DOCDB",
+        DOCDB_IDENTIFIER_ENGINE,
+        None,
+    );
     router
+}
+
+/// The data source of [`monitored_emulator`] that `service_type` OWNS — the one a
+/// row addressing that service type names.
+fn data_source(service_type: &str) -> &'static str {
+    match service_type {
+        "DOCDB" => DOCDB_IDENTIFIER,
+        _ => IDENTIFIER,
+    }
 }
 
 /// The per-SQL metric types the same documentation lists: "db.sql.stats (per-SQL
@@ -89,6 +117,12 @@ const PER_SQL_TYPES: &[&str] = &["db.sql.stats", "db.sql_tokenized.stats"];
 
 /// The two values of the modelled `ServiceType` enum.
 const SERVICE_TYPES: &[&str] = &["RDS", "DOCDB"];
+
+/// The metric-type vocabulary a refusal names, as `MetricTypes`' own
+/// documentation lists it: "os (OS counter metrics)", "db (DB load metrics)",
+/// "db.sql.stats (per-SQL metrics)", "db.sql_tokenized.stats (per-SQL digest
+/// metrics)" — stated here independently of the handler's own list.
+const PUBLISHED_TYPES: &str = "os, db, db.sql.stats, db.sql_tokenized.stats";
 
 fn list_input(
     service_type: &str,
@@ -161,11 +195,12 @@ async fn each_published_metric_type_answers_its_catalog() {
 
     for (metric_type, service_types, prefix, discovers_counters) in CATALOGUED_TYPES {
         for service_type in *service_types {
+            let identifier = data_source(service_type);
             let case = format!("{service_type}/{metric_type}");
             let answer = call(
                 &emulator,
                 "ListAvailableResourceMetrics",
-                list_input(service_type, IDENTIFIER, &[*metric_type], None, None),
+                list_input(service_type, identifier, &[*metric_type], None, None),
             )
             .await;
 
@@ -246,7 +281,7 @@ async fn each_published_metric_type_answers_its_catalog() {
             let again = call(
                 &emulator,
                 "ListAvailableResourceMetrics",
-                list_input(service_type, IDENTIFIER, &[*metric_type], None, None),
+                list_input(service_type, identifier, &[*metric_type], None, None),
             )
             .await;
             assert_eq!(
@@ -564,7 +599,13 @@ async fn a_metric_type_that_is_not_published_is_refused() {
                 let answer = call(
                     &emulator,
                     "ListAvailableResourceMetrics",
-                    list_input(service_type, IDENTIFIER, &metric_types, None, None),
+                    list_input(
+                        service_type,
+                        data_source(service_type),
+                        &metric_types,
+                        None,
+                        None,
+                    ),
                 )
                 .await;
                 assert_eq!(
@@ -578,9 +619,14 @@ async fn a_metric_type_that_is_not_published_is_refused() {
                     "case {case}: expected InvalidArgumentException, got {:?}",
                     answer.body
                 );
-                assert!(
-                    answer.error_message().contains("MetricTypes"),
-                    "case {case}: expected a message naming the member at fault, got {:?}",
+                // The service names the value it did not recognise, leading the
+                // sentence exactly as the request sent it, and then the
+                // vocabulary it publishes — so one unrecognised entry refuses the
+                // whole request, naming that entry rather than the member.
+                assert_eq!(
+                    answer.error_message(),
+                    format!("{metric_type} type is unknown. Valid values are: {PUBLISHED_TYPES}"),
+                    "case {case}: expected the unknown-type sentence, got {:?}",
                     answer.body
                 );
                 assert!(
@@ -599,7 +645,7 @@ async fn a_metric_type_that_is_not_published_is_refused() {
         let answer = call(
             &emulator,
             "ListAvailableResourceMetrics",
-            list_input("DOCDB", IDENTIFIER, &[metric_type], None, None),
+            list_input("DOCDB", DOCDB_IDENTIFIER, &[metric_type], None, None),
         )
         .await;
         assert_eq!(
@@ -722,7 +768,7 @@ async fn naming_no_metric_type_answers_an_empty_catalog() {
         let answer = call(
             &emulator,
             "ListAvailableResourceMetrics",
-            list_input(service_type, IDENTIFIER, &[], None, None),
+            list_input(service_type, data_source(service_type), &[], None, None),
         )
         .await;
         assert_eq!(

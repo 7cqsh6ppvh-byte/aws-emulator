@@ -14,6 +14,10 @@ use serde_json::{json, Value};
 
 use crate::pi_harness::{call, emulator, is_modelled_next_token, is_modelled_report_id};
 
+/// The whole sentence a `NextToken` this service never issued is refused with, written
+/// out here rather than read off the handler so a reworded refusal fails this suite.
+const INVALID_TOKEN: &str = "Specify a valid token.";
+
 /// 2026-01-01T00:00:00Z, the base of every window these cases use. `awsJson1_1`
 /// carries an `ISOTimestamp` as epoch seconds.
 const T0: f64 = 1_767_225_600.0;
@@ -1195,4 +1199,53 @@ async fn a_cursor_is_bound_to_the_resource_it_was_issued_for() {
         reused.status,
         reused.body
     );
+
+    // RULE: the refusal is the service's own fixed sentence — it names neither
+    // the token, nor the `ServiceType`, nor the `Identifier` the listing was
+    // scoped to — so every token this service did not hand out for the request
+    // earns the same one. The rows differ in where the token came from and in its
+    // form: another resource's cursor, a word, a token of this service's own hex
+    // form carrying a scope it never issued, an uppercase token, and a long one,
+    // each inside the modelled `NextToken` pattern `^[a-zA-Z0-9_=-]+$` and length
+    // bound so the handler is what refuses it.
+    let unissued: Vec<(&str, String)> = vec![
+        ("another resource's cursor", token),
+        ("a word", "not-a-cursor".to_string()),
+        (
+            "this service's hex form with an unissued scope",
+            "307c6e6f74".to_string(),
+        ),
+        ("an uppercase token", "AAAA_BBBB==".to_string()),
+        ("a long pattern-valid token", "a".repeat(1_024)),
+    ];
+    for (label, token) in unissued {
+        let answer = call(
+            &emulator,
+            "ListPerformanceAnalysisReports",
+            json!({
+                "ServiceType": other.service_type,
+                "Identifier": other.identifier,
+                "NextToken": token,
+            }),
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, "InvalidArgumentException"),
+            "case {label}: expected the modelled argument refusal, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        assert_eq!(
+            answer.error_message(),
+            INVALID_TOKEN,
+            "case {label}: expected the service's token sentence, got {:?}",
+            answer.body
+        );
+        assert!(
+            answer.member("AnalysisReports").is_null(),
+            "case {label}: expected no listing in a refusal, got {:?}",
+            answer.body
+        );
+    }
 }
