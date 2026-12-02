@@ -105,8 +105,17 @@ pub mod condition_regex;
 pub use condition_regex::{
     check_condition_regex_values, check_condition_value_lengths, check_condition_wildcards,
     condition_regex, condition_regex_values, condition_value_length_message,
-    condition_wildcards_message, CONDITION_REGEX_MESSAGE, CONDITION_VALUE_CHARS,
-    CONDITION_WILDCARDS_PER_RULE, HTTP_HEADER_NAME_CHARS,
+    condition_wildcards_message, http_header_name_length_message, CONDITION_REGEX_MESSAGE,
+    CONDITION_VALUE_CHARS, CONDITION_WILDCARDS_PER_RULE, HTTP_HEADER_NAME_CHARS,
+};
+
+/// The FORM a rule condition's values are written in: the characters each field admits, and
+/// the shape it gives the value it matches on.
+pub mod condition_value_syntax;
+
+pub use condition_value_syntax::{
+    check_condition_value_syntax, invalid_condition_character_message,
+    reserved_header_name_message,
 };
 
 /// The health state machine of a target group's registrations: the states a read reports
@@ -3446,6 +3455,11 @@ pub fn check_rule_conditions(conditions: &[RuleCondition]) -> Result<(), String>
     // read as blocks or compiled as expressions, so no step below runs over a value longer
     // than the published maximum.
     check_condition_value_lengths(conditions)?;
+    // And each value holds the FORM its field brackets its values to: a host name, a method
+    // or a header field name, each written in the characters that grammar admits
+    // ([`condition_value_syntax`]). A value outside it matches no request at all, so it is
+    // refused here rather than stored as a condition the data plane could never meet.
+    check_condition_value_syntax(conditions)?;
     // And what a `source-ip` condition matches ON is an address block: a value that is no
     // block names a set of source addresses no request could ever come from, so the
     // condition it was written in could never be met ([`source_ip_conditions`]).

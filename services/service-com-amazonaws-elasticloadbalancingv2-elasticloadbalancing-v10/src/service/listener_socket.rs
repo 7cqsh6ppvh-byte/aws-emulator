@@ -1023,10 +1023,15 @@ async fn answer(
 /// address this socket was dialled at and nothing a client wrote.
 ///
 /// The reserved prefix is what tells the plane WHICH load balancer must answer, and the
-/// client's own path is appended to it, so a path that could take the request out from under
-/// that prefix is not forwarded at all: a request target carrying a dot segment
-/// ([`carries_a_dot_segment`]) renders as no forwarded request, and this address answers it
-/// itself.
+/// client's own path is appended to it, so the target is NORMALIZED before it is appended:
+/// a request target carrying a dot segment denotes the path that resolution leaves
+/// ([`crate::service::data_plane::normalized_request_target`]), which stays under the prefix,
+/// and that path is what the listener's rules are evaluated against.
+///
+/// What is NOT forwarded is a target whose normalized form still carries a dot segment once
+/// decoded ([`carries_a_dot_segment`]): there a separator is hidden inside a segment, so the
+/// leg would render as a path that need not stay under the reserved prefix — and that prefix
+/// is the only thing that says whose listeners, rules and targets must answer.
 ///
 /// `None` when the client's own request does not render as one, which addresses nothing.
 fn forwarded(
@@ -1036,10 +1041,11 @@ fn forwarded(
     listener_port: Option<i32>,
     negotiated: &NegotiatedTls,
 ) -> Option<RtRequest> {
-    let request_path = parts.uri.path();
-    if carries_a_dot_segment(request_path) {
+    let normalized = crate::service::data_plane::normalized_request_target(parts.uri.path());
+    if carries_a_dot_segment(&normalized) {
         return None;
     }
+    let request_path = normalized.as_str();
     let query = parts
         .uri
         .query()
@@ -1110,14 +1116,16 @@ fn forwarded(
     RtRequest::try_from(built).ok()
 }
 
-/// Whether a request target carries a DOT SEGMENT — `.` or `..`, in the clear or
-/// percent-encoded, read through the one decoding of a request path
-/// ([`::smithy_server_runtime::percent_decode`]) so an encoded separator cannot hide one.
+/// Whether a request target carries a DOT SEGMENT once its escapes are decoded, read through
+/// the one decoding of a request path ([`::smithy_server_runtime::percent_decode`]) so an
+/// encoded separator cannot hide one.
 ///
-/// Such a target resolves, for anything that resolves it, to a path that need not stay under
-/// the reserved prefix the forwarded leg addresses this load balancer's plane by — and that
-/// prefix is the only thing that says whose listeners, rules and targets must answer. So it
-/// is answered by this address rather than forwarded.
+/// Asked of a target whose own dot segments are already resolved
+/// ([`crate::service::data_plane::normalized_request_target`]): what is left is a segment that
+/// DECODES to a separator with a dot segment beside it, which resolves — for anything that
+/// resolves it — to a path that need not stay under the reserved prefix the forwarded leg
+/// addresses this load balancer's plane by. So it is answered by this address rather than
+/// forwarded.
 fn carries_a_dot_segment(request_path: &str) -> bool {
     ::smithy_server_runtime::percent_decode(request_path)
         .split('/')
@@ -1129,9 +1137,9 @@ fn carries_a_dot_segment(request_path: &str) -> bool {
 /// target.
 const BAD_GATEWAY: u16 = 502;
 
-/// What it answers a request it will not forward at all: one carrying a dot segment, which
-/// does not render as a request under this load balancer's own reserved path, and one whose
-/// framing this load balancer's own desync mitigation mode refuses.
+/// What it answers a request it will not forward at all: one whose target renders as no
+/// request under this load balancer's own reserved path, and one whose framing this load
+/// balancer's own desync mitigation mode refuses.
 const BAD_REQUEST: u16 = 400;
 
 /// What it answers a request that arrived while this service was already reading as many
@@ -1415,27 +1423,32 @@ mod tests {
         }
     }
 
-    /// A request TARGET whose resolved form need not stay under the reserved prefix the leg
-    /// addresses this load balancer's plane by is not forwarded at all: the prefix is what
-    /// says whose listeners, rules and targets must answer.
+    /// RULE: a request target's dot segments are RESOLVED before the leg is rendered, and the
+    /// resolved path is what the leg carries under the reserved prefix; a target that still
+    /// carries a dot segment once decoded hides a separator inside a segment, and is not
+    /// forwarded at all — the prefix is what says whose listeners, rules and targets must
+    /// answer.
     #[test]
-    fn a_target_carrying_a_dot_segment_renders_as_no_forwarded_request() {
+    fn a_target_is_forwarded_as_the_path_its_dot_segments_resolve_to() {
         // The rows span the spellings of a dot segment the wire carries — `..` and `.` at the
         // front, in the middle and at the end, percent-encoded in either case — beside the
-        // ordinary paths a client sends, which are forwarded, including one whose segments
-        // merely CONTAIN dots.
-        let cases: &[(&str, bool)] = &[
-            ("/index.html", true),
-            ("/a/b?q=1", true),
-            ("/", true),
-            ("/a.b.c/d", true),
-            ("/..%2f_aws/execute-api/abc", false),
-            ("/../other", false),
-            ("/a/../b", false),
-            ("/a/..", false),
-            ("/./a", false),
-            ("/a/%2E%2E/b", false),
-            ("/a/%2e/b", false),
+        // ordinary paths a client sends, which travel as written, including one whose segments
+        // merely CONTAIN dots. `None` is the target this address answers itself.
+        let cases: &[(&str, Option<&str>)] = &[
+            ("/index.html", Some("/index.html")),
+            ("/a/b?q=1", Some("/a/b")),
+            ("/", Some("/")),
+            ("/a.b.c/d", Some("/a.b.c/d")),
+            ("/static/../admin", Some("/admin")),
+            ("/../other", Some("/other")),
+            ("/a/../b", Some("/b")),
+            ("/a/..", Some("/")),
+            ("/./a", Some("/a")),
+            ("/a/%2E%2E/b", Some("/b")),
+            ("/a/%2e/b", Some("/a/b")),
+            // A segment that DECODES to a separator with a dot segment beside it: resolved
+            // nowhere here, and answered by this address.
+            ("/..%2f_aws/execute-api/abc", None),
         ];
         for (requested, forwards) in cases {
             let request = ::http::Request::builder()
@@ -1452,11 +1465,22 @@ mod tests {
                 Some(80),
                 &NegotiatedTls::default(),
             );
+            // The path the leg addresses, under the reserved prefix of this load balancer.
+            let addressed = rendered.as_ref().map(|request| {
+                let uri = request
+                    .uri()
+                    .parse::<::http::Uri>()
+                    .expect("the rendered leg's own URI");
+                let prefix = crate::service::data_plane::data_plane_path("my-alb");
+                uri.path()
+                    .strip_prefix(prefix.as_str())
+                    .unwrap_or(uri.path())
+                    .to_string()
+            });
             assert_eq!(
-                rendered.is_some(),
+                addressed.as_deref(),
                 *forwards,
-                "case {requested:?}: expected it to forward {forwards}, got {:?}",
-                rendered.map(|request| request.uri().to_string())
+                "case {requested:?}: expected the leg to carry {forwards:?}, got {addressed:?}"
             );
         }
     }

@@ -276,9 +276,11 @@ struct ConditionRow {
 }
 
 /// A value of `length` characters that is admitted at every length — no wildcard, so the
-/// wildcard quota never decides a row, and inside the character sets the fields document.
+/// wildcard quota never decides a row — inside the character sets the fields document, and
+/// carrying the one label separator a `host-header` value must hold, so a row is refused for
+/// its LENGTH and never for the form of the value it carries.
 fn filler(length: usize) -> String {
-    "a".repeat(length)
+    format!("{}.a", "a".repeat(length.saturating_sub(2)))
 }
 
 #[tokio::test]

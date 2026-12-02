@@ -600,6 +600,80 @@ fn resolve<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed<'_>) 
     resolved(&store, only, addressed.path)
 }
 
+/// The request target a load balancer evaluates its rules against: the path the client sent,
+/// with its DOT SEGMENTS resolved.
+///
+/// An Application Load Balancer normalizes the request target before it is matched against
+/// anything, so `/static/../admin` is the request for `/admin` and `/a/./b` the request for
+/// `/a/b`: a `.` segment denotes the segment it sits in and a `..` segment the one above it,
+/// and a `..` above the root denotes the root (RFC 3986 §5.2.4, which is the resolution a URI
+/// reference carries wherever one is read). Every other segment travels exactly as the client
+/// wrote it — nothing is decoded, collapsed or re-encoded here — so what the rules see and
+/// what a target receives is the same target the client addressed, said once.
+///
+/// A segment is read as a dot segment through the one decoding of a request path
+/// ([`::smithy_server_runtime::percent_decode`]), so an encoded separator cannot hide one:
+/// `/static/%2e%2e/admin` is the same request as `/static/../admin`, which is what keeps a
+/// normalized target from naming anything outside the path it resolves to.
+pub(super) fn normalized_request_target(path: &str) -> String {
+    // Nothing without a dot or an escape in it can carry a dot segment, so the ordinary
+    // request target is handed back as it arrived rather than walked.
+    if !path.contains('.') && !path.contains('%') {
+        return path.to_string();
+    }
+    let (root, rest) = match path.strip_prefix('/') {
+        Some(rest) => ("/", rest),
+        None => ("", path),
+    };
+    let mut kept: Vec<&str> = Vec::new();
+    // Whether the target ends in a separator: a dot segment denotes a directory, so one at
+    // the end leaves the trailing separator behind it.
+    let mut directory = false;
+    for segment in rest.split('/') {
+        match DotSegment::of(segment) {
+            Some(DotSegment::Current) => directory = true,
+            Some(DotSegment::Parent) => {
+                kept.pop();
+                directory = true;
+            }
+            None => {
+                kept.push(segment);
+                directory = segment.is_empty();
+            }
+        }
+    }
+    let mut normalized = format!("{root}{}", kept.join("/"));
+    if directory && !normalized.ends_with('/') {
+        normalized.push('/');
+    }
+    normalized
+}
+
+/// Which dot segment a path segment is, for a segment that is one at all.
+#[derive(Debug, PartialEq, Eq)]
+enum DotSegment {
+    /// `.` — the segment it sits in.
+    Current,
+    /// `..` — the segment above it.
+    Parent,
+}
+
+impl DotSegment {
+    /// The dot segment `segment` denotes, read through the one decoding of a request path so
+    /// a percent-encoded dot is the dot it encodes.
+    fn of(segment: &str) -> Option<Self> {
+        let decoded = match segment.contains('%') {
+            true => ::smithy_server_runtime::percent_decode(segment),
+            false => segment.to_string(),
+        };
+        match decoded.as_str() {
+            "." => Some(Self::Current),
+            ".." => Some(Self::Parent),
+            _ => None,
+        }
+    }
+}
+
 /// Whether a rule of `record`'s addressed listener is written for this PATH: a
 /// `path-pattern` condition of one of its rules matches it.
 ///
@@ -608,10 +682,14 @@ fn resolve<Eng: Send + Sync + 'static>(engine: &Eng, addressed: &Addressed<'_>) 
 /// fields are not read here. A rule whose conditions name no path pattern therefore does
 /// not make the claim, and neither does the listener's default action — a client that wants
 /// those names the load balancer, by host, by the reserved prefix or by the first segment.
+///
+/// The path is the one a rule is EVALUATED against ([`normalized_request_target`]), so the
+/// claim asks about the same path the answer is produced from.
 fn a_rule_is_written_for(store: &ElbState, record: &LoadBalancerRecord, path: &str) -> bool {
     let Some(listener) = listener_addressed(store, record, None) else {
         return false;
     };
+    let path = normalized_request_target(path);
     let mut budget = MAX_MATCH_STEPS;
     listener.rules.iter().any(|rule| {
         rule.conditions
@@ -629,17 +707,22 @@ fn a_rule_is_written_for(store: &ElbState, record: &LoadBalancerRecord, path: &s
                     .unwrap_or_default()
                     .iter()
                     .chain(configured)
-                    .any(|pattern| matches_within(pattern, path, CASE_SENSITIVE, &mut budget))
+                    .any(|pattern| matches_within(pattern, &path, CASE_SENSITIVE, &mut budget))
             })
     })
 }
 
 /// One resolution, for a load balancer that serves traffic of this kind; `None` for one that
 /// does not, so no addressing can claim a request this plane cannot answer.
+///
+/// The path within the load balancer's endpoint is NORMALIZED here
+/// ([`normalized_request_target`]), which is the one place this plane reads a request target
+/// into the path its rules and its targets are given: a load balancer resolves the target
+/// before anything is matched against it.
 fn resolved(store: &ElbState, record: &LoadBalancerRecord, path: &str) -> Option<Resolved> {
     serves_traffic(store, record).then(|| Resolved {
         load_balancer_arn: record.arn.clone(),
-        request_path: path.to_string(),
+        request_path: normalized_request_target(path),
     })
 }
 
@@ -1668,7 +1751,9 @@ fn condition_met(
             .unwrap_or_default()
             .iter()
             .any(|value| value == &request.method),
-        // The header NAME is case-insensitive; its values are patterns.
+        // The header NAME is case-insensitive, and so is the comparison of its VALUES: the
+        // field documents "[t]he comparison strings are case insensitive", so a condition
+        // written in one case matches the same header written in another.
         HTTP_HEADER_FIELD => {
             let Some(config) = condition.http_header_config.as_ref() else {
                 return false;
@@ -1684,13 +1769,15 @@ fn condition_met(
                 .as_deref()
                 .unwrap_or_default()
                 .iter()
-                .any(|pattern| matches_within(pattern, value, CASE_SENSITIVE, budget))
+                .any(|pattern| matches_within(pattern, value, CASE_INSENSITIVE, budget))
                 || expressions.iter().any(|expression| {
-                    regex_matches_within(expression, value, CASE_SENSITIVE, budget)
+                    regex_matches_within(expression, value, CASE_INSENSITIVE, budget)
                 })
         }
         // A query-string condition's pair matches when the request carries a parameter
         // whose key and value both match; an entry with no key matches on the value alone.
+        // Both halves are compared without regard to case, as the field documents ("[t]he
+        // comparison strings are case insensitive").
         QUERY_STRING_FIELD => condition
             .query_string_config
             .as_ref()
@@ -1703,10 +1790,10 @@ fn condition_met(
                     pair.key
                         .as_deref()
                         .is_none_or(|pattern| {
-                            matches_within(pattern, key, CASE_SENSITIVE, budget)
+                            matches_within(pattern, key, CASE_INSENSITIVE, budget)
                         })
                         && pair.value.as_deref().is_none_or(|pattern| {
-                            matches_within(pattern, value, CASE_SENSITIVE, budget)
+                            matches_within(pattern, value, CASE_INSENSITIVE, budget)
                         })
                 })
             }),
@@ -2508,6 +2595,40 @@ mod tests {
     //! this plane SERVES is pinned end to end in `tests/all/alb_data_plane.rs`.
 
     use super::*;
+
+    /// RULE: a request target is read as the path its dot segments resolve to, and every other
+    /// segment travels exactly as the client wrote it.
+    #[test]
+    fn a_request_target_is_read_as_the_path_its_dot_segments_resolve_to() {
+        // The rows span what the resolution generalises over: a target with nothing to
+        // resolve, a segment that merely contains dots, `.` and `..` at the front, in the
+        // middle and at the end, a `..` above the root, several in a row, the percent-encoded
+        // spellings of each, and an empty segment, which is not a dot segment.
+        let rows: &[(&str, &str)] = &[
+            ("/", "/"),
+            ("/a/b", "/a/b"),
+            ("/a.b.c/d", "/a.b.c/d"),
+            ("/...", "/..."),
+            ("/static/../admin", "/admin"),
+            ("/a/./b", "/a/b"),
+            ("/./a", "/a"),
+            ("/../other", "/other"),
+            ("/a/b/../../c", "/c"),
+            ("/a/..", "/"),
+            ("/a/.", "/a/"),
+            ("/..", "/"),
+            ("/a/%2e%2e/b", "/b"),
+            ("/a/%2E/b", "/a/b"),
+            ("/a//b", "/a//b"),
+        ];
+        for (requested, expected) in rows {
+            let read = normalized_request_target(requested);
+            assert_eq!(
+                read, *expected,
+                "case {requested:?}: expected {expected:?}, got {read:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_condition_value_matches_in_the_documented_wildcard_language() {

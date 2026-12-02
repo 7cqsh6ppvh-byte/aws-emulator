@@ -241,7 +241,9 @@ pub fn check_condition_wildcards(conditions: &[RuleCondition]) -> Result<(), Str
 /// The NAME of the HTTP header a condition matches on has a bound of its own — "the maximum
 /// length is 40 characters" (`HttpHeaderConditionConfig$HttpHeaderName`) — because it is the
 /// field a condition matches ON rather than a value it matches against, so it is judged
-/// against that number and refused in its own name.
+/// against that number and refused in Elastic Load Balancing's own words for it
+/// ([`http_header_name_length_message`]), which name the FIELD the condition matches on
+/// rather than the member the name arrived under.
 ///
 /// Each refusal names the MEMBER whose value broke the rule and the maximum THAT member
 /// publishes ([`condition_value_length_message`]), both taken from the request; the value
@@ -255,10 +257,7 @@ pub fn check_condition_value_lengths(conditions: &[RuleCondition]) -> Result<(),
             .and_then(|config| config.http_header_name.as_deref())
         {
             if longer_than(name, HTTP_HEADER_NAME_CHARS) {
-                return Err(condition_value_length_message(
-                    HTTP_HEADER_NAME_MEMBER,
-                    HTTP_HEADER_NAME_CHARS,
-                ));
+                return Err(http_header_name_length_message());
             }
         }
         // Each member that carries a value the condition is MATCHED by, under the name the
@@ -282,12 +281,26 @@ pub fn check_condition_value_lengths(conditions: &[RuleCondition]) -> Result<(),
 /// is 40 characters" (`HttpHeaderConditionConfig$HttpHeaderName`).
 pub const HTTP_HEADER_NAME_CHARS: usize = 40;
 
+/// The refusal a condition whose HTTP header NAME is longer than the published maximum earns,
+/// in Elastic Load Balancing's own wording.
+///
+/// Fixed text stating the FIELD the condition matches on and the maximum that field's name
+/// publishes ([`HTTP_HEADER_NAME_CHARS`]); the name itself is the caller's own and is not
+/// quoted back, exactly as the refusals about a value's length beside it do not quote theirs
+/// ([`condition_value_length_message`]).
+#[must_use]
+pub fn http_header_name_length_message() -> String {
+    format!(
+        "Condition value for '{HTTP_HEADER_FIELD}' cannot contain more than \
+         {HTTP_HEADER_NAME_CHARS} characters"
+    )
+}
+
 /// The modelled member names a refusal about a condition's lengths states — `RuleCondition`'s
 /// own `Values` and `RegexValues`, which every field's configuration shape spells the same
-/// way, and the header name beside them.
+/// way.
 const VALUES_MEMBER: &str = "Values";
 const REGEX_VALUES_MEMBER: &str = "RegexValues";
-const HTTP_HEADER_NAME_MEMBER: &str = "HttpHeaderName";
 
 /// Whether `value` holds more characters than `limit`, read through a BOUNDED probe: the
 /// answer never costs more than the published maximum, whatever a caller sent.
