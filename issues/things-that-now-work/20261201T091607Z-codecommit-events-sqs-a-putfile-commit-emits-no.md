@@ -50,3 +50,48 @@ Actual (emulator): no 'CodeCommit Repository State Change' message ever arrives 
    Emulator: the queue stays empty indefinitely.
 6. PutFile again with parentCommitId = the step-4 commit id: expect a second envelope with detail.event 'referenceUpdated'.
 7. PutFile a third time with the STALE step-4 commit id as parentCommitId: expect ParentCommitIdOutdatedException (400) with the documented stale-parent message, GetBranch's tip unchanged, GetFile on the refused path FileDoesNotExistException with message 'Could not find path <filePath>', and no further event on the queue.
+
+## Resolution
+
+Cause 1 is DECLINED: it is not a defect on this checkout, measured rather than assumed.
+
+A reference-moving write DOES publish the envelope, and it reaches the rule's SQS target
+before the first receive is made. Driven over the BINARY a client starts, in the order the
+steps above give: the branch-creating `PutFile` answered in 4 ms and a `ReceiveMessage`
+asking for a 5-second wait answered 16 ms later with one envelope — `source`
+`aws.codecommit`, `detail-type` `CodeCommit Repository State Change`, `resources` the one
+repository ARN, `detail` naming `referenceCreated`, `referenceType` `branch`,
+`referenceName` `main`, `referenceFullName` `refs/heads/main` and the `commitId` that same
+call returned; the fast-forward write's envelope arrived the same way in 10 ms. The seam is
+`state::repository::set_branch_tip` / `remove_branch_tip`, which render the envelope
+(`state::repository_state_events`) and hand it over once the store guard is gone
+(`state::reference_changes::ReferenceChange::publish_detached` →
+`state::event_bus`), so every write face publishes and a refused call publishes nothing.
+
+Why the replay still reports `Check timed out after 60.0s` at the check's `_drain`, from
+the SQS receive path instrumented during a replay run (reverted; this change touches no
+Amazon SQS code): the check makes 14 `ReceiveMessage` calls, and 11 of them are on an EMPTY
+queue, each asking for `WaitTimeSeconds=5` and answered at 5.001 s — 55.0 s of the
+harness's 60.0 s per-check budget, spent client-side. Three of its drains find their
+envelope at once (12 ms, 6 ms, 6 ms: the two accepted writes and the released one); the
+other looks are the queue-is-now-empty tail of each drain and an eight-look hold after the
+refused write, which finds nothing because nothing is published. The check is killed inside
+the receive that follows the third envelope.
+
+With the honoured wait capped at 1 s (a one-line experiment, reverted) the same unit
+replays `passed`, which is what says every assertion of the check — both accepted writes'
+envelopes, the `ParentCommitIdOutdatedException` refusal, the unchanged tip, the absent
+path and the silence for the refused write — is satisfied here. Honouring the wait is the
+modelled behaviour ("The duration (in seconds) for which the call waits for a message to
+arrive in the queue before returning. If a message is available, the call returns sooner"),
+so shortening it to fit the check's own waiting would be a fidelity regression.
+
+What this change adds is the evidence over the class that was missing, as a suite of its
+own (`core/router/tests/all/codecommit_refused_stale_parent_write_changes_nothing.rs`): one
+row per write face that names `parentCommitId` — `PutFile`, `CreateCommit`, `DeleteFile` —
+each asserting the refusal's code and its documented sentence group, that `GetBranch` still
+reports the tip, that the path the refused call named is exactly as it was (absent, with
+`Could not find path <filePath>`, for the two that would have added one; still holding what
+the tip wrote for the one that would have removed it), that no envelope arrives for the
+refused call, and that the accepted write right after it delivers exactly one envelope on
+the same wiring.

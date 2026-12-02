@@ -556,10 +556,39 @@ fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
                 "case {case:?}: must be served, got {accepted:?}"
             );
             let updating = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
+            // What says the update was TAKEN is the update the call reported, read back as
+            // the cluster's own, and the configuration the cluster then carries — not the
+            // transient `UPDATING` status: a reporting call of this service answers from
+            // the SETTLED record (it waits out the move its clock already owes and
+            // materialises it, see the EKS crate's request pipeline), so a read made after
+            // an accepted update observes that update's completion rather than its
+            // progress.
+            let update_id = accepted.body["update"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                !update_id.is_empty(),
+                "case {case:?}: the accepted update must report an id, got {}",
+                accepted.text
+            );
+            let described = eks(
+                &router,
+                &runtime,
+                "GET",
+                &format!("/clusters/{cluster}/updates/{update_id}"),
+                None,
+            );
             assert_eq!(
-                updating.body["cluster"]["status"],
-                serde_json::json!("UPDATING"),
-                "case {case:?}: the cluster must be reported under the update, got {}",
+                (described.status, described.body["update"]["id"].as_str()),
+                (200, Some(update_id.as_str())),
+                "case {case:?}: the update the call reported must be the cluster's own, got \
+                 {described:?}"
+            );
+            assert_eq!(
+                updating.body["cluster"]["resourcesVpcConfig"]["securityGroupIds"],
+                serde_json::json!([own_groups[0]]),
+                "case {case:?}: the cluster must carry the group the update named, got {}",
                 updating.text
             );
         })
