@@ -559,6 +559,11 @@ def _invoked_result(text):
 # wait the host no longer suspends to an end.
 _CALLBACK_POLL_SECONDS = 0.05
 
+# The flag a code object carries when its callable collects its positional arguments (`*args`),
+# as `inspect.CO_VARARGS` names it: such a callable declares no parameter by name for them, so
+# what it takes is read off this flag rather than off the count of the names.
+_CO_VARARGS = 0x04
+
 
 def _whole_seconds(duration):
     """`duration` as the whole number of seconds a timeout is named in, and 0 for none.
@@ -594,9 +599,11 @@ def _callback_call(asked):
 def _hand_callback_to(work, context, callback_id):
     """Hand `callback_id` to the handler's own callable, which is what carries it outside.
 
-    The callable is called with the arguments it takes: the id alone, the context and the id,
-    or neither — so a handler writes the callable the way it reads best and the id reaches it
-    either way.
+    The minted id is the FIRST argument the callable is handed and this durable context the
+    SECOND, so a callable written `notify(callback_id, ctx)` reads each of them where the
+    programming model puts it. A callable that declares fewer parameters is handed as many
+    LEADING arguments as it takes — the id alone, or neither — so a handler writes the callable
+    the way it reads best and the id still reaches it; one written with `*args` takes them all.
     """
     if work is None:
         return None
@@ -613,22 +620,34 @@ def _hand_callback_to(work, context, callback_id):
         if code is not None and hasattr(call, "__self__"):
             # A bound call carries its own object, which is not one of the arguments the
             # caller supplies.
-            return _called_with(work, max(code.co_argcount - 1, 0), context, callback_id)
+            return _called_with(work, _takes(code, code.co_argcount - 1), context, callback_id)
     if code is None:
         return work(callback_id)
     takes = code.co_argcount
     if hasattr(target, "__self__"):
-        takes = max(takes - 1, 0)
-    return _called_with(work, takes, context, callback_id)
+        takes -= 1
+    return _called_with(work, _takes(code, takes), context, callback_id)
+
+
+def _takes(code, declared):
+    """How many of the arguments handed over `code` takes.
+
+    A callable that collects its arguments (`*args`) takes every one of them, whatever it
+    declares by name.
+    """
+    if (getattr(code, "co_flags", 0) or 0) & _CO_VARARGS:
+        return 2
+    return max(declared, 0)
 
 
 def _called_with(work, takes, context, callback_id):
-    """Call `work` with as many of the context and the callback id as it takes."""
+    """Call `work` with as many LEADING arguments as it takes: the minted callback id, and this
+    durable context after it."""
     if takes == 0:
         return work()
     if takes == 1:
         return work(callback_id)
-    return work(context, callback_id)
+    return work(callback_id, context)
 
 
 def _named_like(wrapper, target):
