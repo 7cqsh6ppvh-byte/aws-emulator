@@ -11,6 +11,11 @@
 
 use super::*;
 
+/// The one second of its rate a resource holds from the instant it comes into being: the
+/// second it was created in is a second its provisioning paid for
+/// ([`CapacityBudget::accrued_since`] says why that is where the credit is counted from).
+const FIRST_SECOND: Duration = Duration::from_secs(1);
+
 /// What is left of the capacity a PROVISIONED table is provisioned for, and when that
 /// figure was last advanced.
 ///
@@ -80,10 +85,18 @@ impl CapacityBudget {
     /// rate over the time the run takes, and what it consumes is reported as such. What it
     /// is not is unbounded: a run longer than the credit behind it is served in part and
     /// refused past that.
+    ///
+    /// The SECOND the resource came into being is one its provisioning paid for, so the credit
+    /// is counted from the start of that second rather than from the instant inside it: a
+    /// table is provisioned for its rate per second from the moment it exists, so the write a
+    /// client makes as soon as the create is answered is served out of that first second
+    /// ([`Self::has_capacity`] is what that credit then admits).
     pub fn accrued_since(start: SystemTime) -> Self {
         Self {
             remaining: Some(0.0),
-            measured_at: start,
+            measured_at: start
+                .checked_sub(FIRST_SECOND)
+                .unwrap_or(start),
         }
     }
 
@@ -125,27 +138,38 @@ impl CapacityBudget {
         self.available(units_per_second, window, now) >= units
     }
 
-    /// Whether the budget has ANY capacity left at `now`.
+    /// The least capacity ANY request consumes: one unit, which is what the smallest read or
+    /// write of all costs — "one write request unit represents one write for an item up to 1 KB
+    /// in size" (Developer Guide, "Read/write capacity mode"), and the unit figure a request is
+    /// charged never goes below one.
+    ///
+    /// So it is also the least credit that can admit anything: a resource holding less than one
+    /// unit of it holds nothing a request could be served from.
+    const MIN_REQUEST_UNITS: f64 = 1.0;
+
+    /// Whether the budget still holds capacity a request can be served from at `now` — at
+    /// least the one unit the smallest request costs ([`Self::MIN_REQUEST_UNITS`]).
     ///
     /// This is what ADMISSION asks, rather than whether the whole draw is covered:
     /// provisioned throughput is "the maximum amount of capacity that an application can
     /// consume from a table or index" per SECOND (DynamoDB Developer Guide, "Read/write
     /// capacity mode") — a sustained RATE, not a per-request ceiling. A request arriving
-    /// while the resource still has capacity is served and charged what it consumed, which
-    /// can leave the budget in deficit ([`Self::take_if_any`]); the deficit repays at the
-    /// rate in force, so the rate this budget admits over time is exactly the rate it is
-    /// provisioned for, while one request larger than the whole credit is not turned down
-    /// for being large.
+    /// while the resource still holds credit is served and charged what it consumed, however
+    /// large ([`Self::take_if_any`]), so one request larger than the whole credit is not
+    /// turned down for being large; what comes after it is admitted from the credit that has
+    /// refilled since, which is what holds the rate over time to the rate the resource is
+    /// provisioned for.
     pub fn has_capacity(&self, units_per_second: i64, window: Duration, now: SystemTime) -> bool {
-        self.available(units_per_second, window, now) > 0.0
+        self.available(units_per_second, window, now) >= Self::MIN_REQUEST_UNITS
     }
 
-    /// Take `units` while the budget has any capacity at all, reporting whether it did.
+    /// Take `units` while the budget still holds capacity to serve a request, reporting
+    /// whether it did.
     ///
-    /// The draw is charged IN FULL whatever was left ([`Self::take_borrowing`]), so nothing
-    /// is served from capacity that is never accounted; a request the budget had nothing
-    /// left for takes nothing and leaves the budget exactly where it was, because a
-    /// throttled request did no work.
+    /// The draw is charged in full against the credit ([`Self::spend`]), so nothing is served
+    /// from capacity that is never accounted; a request the budget had nothing left for takes
+    /// nothing and leaves the budget exactly where it was, because a throttled request did no
+    /// work.
     pub fn take_if_any(
         &mut self,
         units_per_second: i64,
@@ -156,8 +180,29 @@ impl CapacityBudget {
         if !self.has_capacity(units_per_second, window, now) {
             return false;
         }
-        self.take_borrowing(units_per_second, window, units, now);
+        self.spend(units_per_second, window, units, now);
         true
+    }
+
+    /// Spend `units` of the credit this budget holds, which BOTTOMS OUT at nothing.
+    ///
+    /// What a burst draws on is capacity that WENT UNUSED — "DynamoDB currently retains up to
+    /// 300 seconds (5 minutes) of unused read and write capacity" (DynamoDB Developer Guide,
+    /// "Using burst capacity effectively") — and capacity that was never provisioned cannot
+    /// have gone unused, so what one draw leaves behind is never less than none of it: a
+    /// request admitted while credit stood behind it is charged what it consumed, and the part
+    /// of that charge the credit could not cover is not carried forward as a debt against the
+    /// requests after it. Those are admitted from what has refilled since
+    /// ([`Self::has_capacity`]), so one large request spends the credit whole and the rate from
+    /// then on is the rate in force — which is the rate the resource is provisioned for.
+    ///
+    /// [`Self::take_borrowing`] is the one draw that may leave a deficit, because it is a draw
+    /// taken AHEAD of the refill that pays for it rather than out of credit that had already
+    /// accrued.
+    pub fn spend(&mut self, units_per_second: i64, window: Duration, units: f64, now: SystemTime) {
+        let available = self.available(units_per_second, window, now);
+        self.measured_at = now;
+        self.remaining = Some((available - units).max(0.0));
     }
 
     /// Whether the budget can serve `units` by BORROWING against its own refill: the

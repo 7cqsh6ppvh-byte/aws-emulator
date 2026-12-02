@@ -383,13 +383,14 @@ impl ParsedUpdate {
             return Err(too_many_actions(updates.len()));
         }
         // The attribute NAME each entry is keyed by is the name the action writes at, so
-        // it is held to the bound an attribute name has: the model declares it on the shape
-        // the map's key targets, and the validating walk reports a map's KEY as a segment of
-        // the path it names a violation under rather than as a value of its own, so no walk
-        // ahead of this reader can state it.
+        // it is held to the rules an attribute name is held to: the model declares the bound
+        // on the shape the map's key targets, and the validating walk reports a map's KEY as a
+        // segment of the path it names a violation under rather than as a value of its own, so
+        // no walk ahead of this reader can state it
+        // ([`attribute_name_refusal`] states both rules).
         for name in updates.keys() {
-            if name.len() > MAX_ATTRIBUTE_NAME_BYTES {
-                return Err(refused(attribute_name_too_large_message(None)));
+            if let Some(message) = attribute_name_refusal(name) {
+                return Err(refused(message));
             }
         }
         let mut actions = Vec::new();

@@ -1,30 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The TWO deletes a vector index that is still having its resources allocated stands in the
-//! way of, driven over the wire (`POST /` with `X-Amz-Target: DynamoDB_20120810.<Operation>`).
+//! What a vector index that is still being BUILT does to the two deletes aimed at it, driven
+//! over the wire (`POST /` with `X-Amz-Target: DynamoDB_20120810.<Operation>`).
 //!
-//! RULE: an index's build allocates its resources before it reads anything, so while that
-//! allocation is running the index is not a resource a caller can take away and the table is
-//! not one a caller can delete: both asks are refused the modelled `ResourceInUseException`
-//! ("the operation conflicts with the resource's availability ... you tried to delete a table
-//! currently in the CREATING state ... you tried to update a resource that was already being
-//! updated"), each worded by the operation that answers it — `DeleteTable` names the index
-//! lifecycle the table is waiting on, and `UpdateTable`'s `VectorIndexUpdates` `Delete` names
-//! the phase to retry in followed by the table and index names the REQUEST stated — and
-//! neither refusal writes anything: the index keeps building, still listed and still
-//! `CREATING`. Once the build has settled the index reports no `Backfilling` member at all
-//! ("after all items have been processed the backfilling operation is complete") and the very
-//! `DeleteTable` that was refused is served.
+//! RULE: a table carrying an index that is being created, updated or deleted is not a table a
+//! caller can delete — `DeleteTable` is refused the modelled `ResourceInUseException` ("the
+//! operation conflicts with the resource's availability. For example: ... you tried to delete
+//! a table currently in the CREATING state"), worded `Attempt to change a resource which is
+//! still in use: Cannot delete table while indexes are being created, updated, or deleted.`,
+//! fixed text naming no resource at all — and the refusal writes nothing: the index keeps
+//! building, still listed and still `CREATING`. The INDEX's own delete is the other half: it
+//! CANCELS that build, so it is served whatever the build still had to do, and the index moves
+//! to `DELETING` from there. Once the build has settled the index reports no `Backfilling`
+//! member at all ("after all items have been processed the backfilling operation is complete")
+//! and the very `DeleteTable` that was refused is served.
 //!
-//! The rows span what the rule generalises over: whether the table already holds items for the
-//! index to read — which decides whether a backfilling phase follows the allocation at all and
-//! how long the build runs — and the index's own name form and distance function, which the
-//! refusal's sentence reproduces from the request.
+//! The rows span what the rule generalises over: how many items the table already holds for
+//! the index to read — which decides how long the build runs — and the index's own name form
+//! and distance function.
 //!
 //! Sources: `DeleteTable`'s and `UpdateTable`'s `ResourceInUseException`, and
 //! `VectorIndexDescription$IndexStatus`/`$Backfilling`
-//! (`smithy_query(query="shape",shape="VectorIndexDescription")`); the two sentences are the
-//! recorded refusals' own.
+//! (`smithy_query(query="shape",shape="VectorIndexDescription")`); the sentence is the
+//! recorded refusal's own.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -49,13 +47,13 @@ struct Build {
     items: usize,
 }
 
-/// The builds the rows are driven over: one over items the table already holds, so a backfill
-/// follows the allocation, and one over a table holding none, so the build is the allocation
-/// alone. Their index names take different forms, because the refusal's sentence carries the
-/// name the request stated.
+/// The builds the rows are driven over: over items the table already holds, so the build has a
+/// backfill ahead of it, and over a table holding none, so it has nothing to read. Their index
+/// names take different forms, because what a description reports is the name the request
+/// stated.
 const BUILDS: &[Build] = &[
     Build {
-        case: "an index over items the table already holds",
+        case: "an index over two items the table already holds",
         table: "VecGateFilled",
         index: "emb-euclidean-index",
         distance: "EUCLIDEAN",
@@ -69,16 +67,6 @@ const BUILDS: &[Build] = &[
         items: 0,
     },
 ];
-
-/// AWS's sentence for a delete asked of an index still allocating its resources: fixed text up
-/// to `Table:`, then the two names the request stated.
-fn still_allocating(table: &str, index: &str) -> String {
-    format!(
-        "Attempt to change a resource which is still in use: Index creation is in resource \
-         allocation phase. Retry deletion during backfilling phase or when the index is \
-         active. Table: {table} Index: {index}"
-    )
-}
 
 /// One vector index declaration over the `emb` attribute, with four dimensions.
 fn vector_index(index: &str, distance: &str) -> Value {
@@ -150,11 +138,11 @@ fn vector_index_entry(description: &Value, index: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// RULE: while the index's resources are being allocated the table's delete and the index's own
-/// delete are both refused, each with the sentence its operation words the conflict with, and
-/// neither writes anything.
+/// RULE: while the index is being built the TABLE's delete is refused, with the sentence its
+/// operation words the conflict with, and writes nothing — while the INDEX's own delete is
+/// served and cancels that build.
 #[tokio::test]
-async fn both_deletes_are_refused_while_the_index_allocates_its_resources() {
+async fn the_tables_delete_waits_for_a_build_the_indexs_own_delete_cancels() {
     let router = emulator();
 
     for build in BUILDS {
@@ -184,26 +172,14 @@ async fn both_deletes_are_refused_while_the_index_allocates_its_resources() {
             build.case
         );
 
-        // The INDEX's own delete, which names the phase to retry in and both names the request
-        // stated.
-        let sentence = still_allocating(build.table, build.index);
-        let (status, body) = call(&router, "UpdateTable", remove(build.table, build.index)).await;
-        assert_eq!(
-            (status, error_code(&body).as_str(), message(&body).as_str()),
-            (400, "ResourceInUseException", sentence.as_str()),
-            "case {:?}: expected the index's delete refused while its resources are allocated, \
-             got {status} with {body}",
-            build.case
-        );
-
-        // Neither refusal landed: the table is still there and still carries exactly that one
-        // index, still being built.
+        // Nothing of that refusal landed: the table is still there and still carries exactly
+        // that one index, still being built.
         let described = ok(&router, "DescribeTable", json!({"TableName": build.table})).await;
         let reported = vector_indexes(&described["Table"]);
         assert_eq!(
             reported.len(),
             1,
-            "case {:?}: the refused deletes must leave exactly the one index the table was \
+            "case {:?}: the refused delete must leave exactly the one index the table was \
              given, got {described}",
             build.case
         );
@@ -213,7 +189,16 @@ async fn both_deletes_are_refused_while_the_index_allocates_its_resources() {
                 reported[0]["IndexStatus"].clone()
             ),
             (json!(build.index), json!("CREATING")),
-            "case {:?}: the refused deletes must leave the index building, got {described}",
+            "case {:?}: the refused delete must leave the index building, got {described}",
+            build.case
+        );
+
+        // The INDEX's own delete is the build's cancellation, so it is served.
+        let answered = ok(&router, "UpdateTable", remove(build.table, build.index)).await;
+        assert_eq!(
+            vector_index_entry(&answered["TableDescription"], build.index)["IndexStatus"],
+            json!("DELETING"),
+            "case {:?}: expected the index's own delete to cancel the build, got {answered}",
             build.case
         );
     }
@@ -234,8 +219,8 @@ async fn once_the_build_has_settled_the_table_is_deletable() {
         )
         .await;
 
-        // Wait for the CONDITION the refusal told the caller to wait for — the index reaching
-        // `ACTIVE` — through the harness's own bounded poll.
+        // Wait for the CONDITION — the index reaching `ACTIVE` — through the harness's own
+        // bounded poll.
         let settled = table_when(&router, build.case, REGION, build.table, |table| {
             vector_index_entry(table, build.index)["IndexStatus"] == json!("ACTIVE")
         })

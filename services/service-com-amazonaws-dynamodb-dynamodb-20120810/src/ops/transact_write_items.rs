@@ -609,10 +609,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|action| action.table.as_str())
             .collect::<::std::collections::BTreeSet<&str>>()
         {
+            // What this table's draw is at LEAST: the transactional cost of the largest
+            // single item the transaction writes there, which the whole draw (the sum over
+            // its actions) is never less than. It is all the admission needs
+            // ([`crate::state::Table::write_admits`] says why), and the figure the call is
+            // billed is settled below, out of the tables the writes landed in.
+            let draw = planned
+                .iter()
+                .filter(|action| action.table == table_name)
+                .map(transactional_draw)
+                .fold(0.0_f64, f64::max);
             if let Err(throttle) = store
                 .active_table(&region, table_name, now)
                 .map_err(lift)?
-                .write_admits(now)
+                .write_admits(draw, now)
             {
                 return Err(
                     TransactWriteItemsErrorModeled::ProvisionedThroughputExceededException(
@@ -1259,6 +1269,22 @@ impl Planned {
             crate::state::CANCELLATION_CODE_CONDITION_FAILED
         }
     }
+}
+
+/// What ONE action of a transaction draws on its table: the transactional cost of the item it
+/// writes ([`crate::state::transactional_write_units`]), weighed on the item the action LEAVES
+/// or — for an action that writes none — on the item its key held.
+///
+/// The bound the admission is settled against, and the units the per-partition-key ceiling is
+/// charged ([`crate::state::Table::key_write_admits`]); the figure the CALL is billed is the
+/// ledger's, read back out of the tables the writes landed in.
+fn transactional_draw(action: &Planned) -> f64 {
+    crate::state::transactional_write_units(match &action.write {
+        PlannedWrite::Put(item) | PlannedWrite::Update(item) => crate::state::item_size(item),
+        PlannedWrite::Check | PlannedWrite::Delete | PlannedWrite::Nothing => {
+            action.before.as_ref().map_or(0, crate::state::item_size)
+        }
+    })
 }
 
 /// What one action writes once every condition has held.

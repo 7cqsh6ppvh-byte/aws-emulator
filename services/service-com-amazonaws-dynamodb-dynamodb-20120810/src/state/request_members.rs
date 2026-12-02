@@ -97,3 +97,35 @@ pub fn attribute_name_too_large_message(key: Option<&str>) -> String {
         None => format!("Attribute name is too large, must be less than {ceiling} bytes"),
     }
 }
+
+/// The `ValidationException` message a request carrying an attribute name of NO BYTES earns,
+/// whichever member carried it: DynamoDB's own fixed sentence for that class, with no member
+/// path, no constraint and no variable part.
+///
+/// A name of no bytes names no attribute at all, so nothing can be stored under it, read at
+/// it or compared against it — which is why it is refused wherever a name arrives rather than
+/// only where one would be written. The model's own bound on the shape every such member
+/// targets admits it (`@length` 0..65535), so no validating walk ahead of a handler reports
+/// it either.
+pub const EMPTY_ATTRIBUTE_NAME_MESSAGE: &str = "Empty attribute name";
+
+/// The sentence ONE attribute name earns, or `None` for a name an attribute can be held at.
+///
+/// The two rules a name is held to, in one place so every member that carries one — an item's
+/// own attribute, a key of a map nested inside a value, the key of a legacy condition map,
+/// the name of a legacy per-attribute update, the key of a map a statement binds — is held to
+/// both: a name is at most [`MAX_ATTRIBUTE_NAME_BYTES`] bytes long
+/// ([`attribute_name_too_large_message`]) and is never empty
+/// ([`EMPTY_ATTRIBUTE_NAME_MESSAGE`]). Length is counted in BYTES, the unit the bound is
+/// stated in.
+///
+/// The ENVELOPE the sentence is stated in follows the member the request carried the name in
+/// rather than the name itself, so it is the caller's to add: a member a single-item write
+/// states its intent through carries the counting envelope, and a member a read narrows its
+/// result with (or a statement the PartiQL surface answers for) states the sentence bare.
+pub fn attribute_name_refusal(name: &str) -> Option<String> {
+    if name.is_empty() {
+        return Some(EMPTY_ATTRIBUTE_NAME_MESSAGE.to_string());
+    }
+    (name.len() > MAX_ATTRIBUTE_NAME_BYTES).then(|| attribute_name_too_large_message(None))
+}

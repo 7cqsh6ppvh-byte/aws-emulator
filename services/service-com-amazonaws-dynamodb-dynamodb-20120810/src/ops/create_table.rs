@@ -1627,7 +1627,7 @@ impl DeclaredVectorIndex<'_> {
                 ));
             }
         }
-        Ok(crate::state::VectorIndex {
+        let index = crate::state::VectorIndex {
             arn: crate::state::index_arn(region, table, self.index_name),
             name: self.index_name.to_string(),
             vector_attribute: self.vector_attribute.clone(),
@@ -1641,16 +1641,19 @@ impl DeclaredVectorIndex<'_> {
             // settles with the table, and one added to a table that already holds items
             // keeps building after the table's own update has settled.
             active_at: backfill.settled_at(now + crate::state::STATUS_TRANSITION),
-            // An index's resources are allocated for the span the table's own update takes,
-            // and only then does the build read what it was given to read
-            // ([`crate::state::VectorIndex::in_resource_allocation`]).
-            allocated_at: now + crate::state::STATUS_TRANSITION,
             // Nobody has asked for this index to be removed, so the clock owes it no
             // removal ([`crate::state::VectorIndex::begin_deletion`]).
             deleting_at: None,
             reported_counters: crate::state::MeteredCounters::new(now),
             backfill,
-        })
+        };
+        // What ONE vector index may project, counting the attributes the index itself holds:
+        // the vector attribute spends one of the twenty and each `INLINE_FILTER` element
+        // another ([`crate::state::check_vector_projection_limit`]). Asked of the index this
+        // declaration would store, so the count is the one the stored index spends, and
+        // refused before any table or index is left behind.
+        crate::state::check_vector_projection_limit(&index)?;
+        Ok(index)
     }
 }
 

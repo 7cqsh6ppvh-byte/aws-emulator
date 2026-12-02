@@ -9,12 +9,10 @@
 //!    how many of a table's indexes may be built at once, so it is answered
 //!    `LimitExceededException` — the code a client backs off and retries one index at a
 //!    time on — rather than the in-use code it would abort on;
-//! 2. a `Delete` of the index that is itself being built is held to the PHASE that build is
-//!    in: while a vector index is still having its resources allocated there is nothing
-//!    allocated to take away, so the delete is refused `ResourceInUseException` and the
-//!    index keeps building; from its backfill on — and once it has settled — the delete is
-//!    served, CANCELS the build and reports the index `DELETING` from there, which is how a
-//!    caller undoes an index it mis-specified;
+//! 2. a `Delete` of the index that is itself being built CANCELS that build, so it is served
+//!    whatever the build still had to do and reports the index `DELETING` from there, which
+//!    is how a caller undoes an index it mis-specified — and so is the delete of one that has
+//!    already settled;
 //! 3. a vector index exists only on an on-demand table, so an `UpdateTable` that would
 //!    leave a table carrying one in the provisioned capacity mode is refused — whether it
 //!    adds the index or switches the mode — while one that removes the last of them in the
@@ -339,49 +337,34 @@ fn gsi_status(description: &Value, index: &str) -> Option<String> {
         })
 }
 
-/// AWS's fixed sentence for a delete asked of a vector index whose creation is still
-/// allocating its resources: fixed text up to `Table:`, then the two names the request
-/// stated.
-fn allocation_phase_message(table: &str, index: &str) -> String {
-    format!(
-        "Attempt to change a resource which is still in use: Index creation is in resource \
-         allocation phase. Retry deletion during backfilling phase or when the index is \
-         active. Table: {table} Index: {index}"
-    )
-}
-
 #[tokio::test]
-async fn deleting_a_vector_index_still_allocating_its_resources_is_refused() {
+async fn deleting_a_vector_index_that_is_still_being_built_cancels_the_build() {
     let router = emulator();
-    // Rows differ in whether the table holds items for the index to read, which decides only
-    // how long the build runs after its resources are allocated: a delete that arrives while
-    // that allocation is still running is refused either way.
+    // Rows differ in how many items the table holds for the index to read, which decides only
+    // how long the build runs: a delete that arrives while the build is still running cancels
+    // it either way, which is the escape hatch a caller that mis-specified an index has.
     for (case, table, items) in [
         ("an index over pre-existing items", "VectorAllocFilled", 2usize),
+        ("an index over one pre-existing item", "VectorAllocOne", 1),
         ("an index over no items at all", "VectorAllocEmpty", 0),
     ] {
         on_demand_table(&router, table, items).await;
         ok(&router, "UpdateTable", add_vector_index(table, "vidx-a")).await;
 
-        let (status, body) = call(&router, "UpdateTable", remove_vector_index(table, "vidx-a"))
-            .await;
+        let answered = ok(&router, "UpdateTable", remove_vector_index(table, "vidx-a")).await;
         assert_eq!(
-            (status, error_code(&body).as_str(), message(&body).as_str()),
-            (
-                400,
-                "ResourceInUseException",
-                allocation_phase_message(table, "vidx-a").as_str()
-            ),
-            "case {case:?}: expected the delete refused while the index allocates its \
-             resources, got {status} with {body}"
+            vector_index_status(&answered["TableDescription"], "vidx-a").as_deref(),
+            Some("DELETING"),
+            "case {case:?}: the cancelled build must be reported on its way out, got {answered}"
         );
 
-        // The refused delete wrote nothing: the index is still there, still being built.
+        // And the cancellation is what the table then reports, for as long as it still carries
+        // the index.
         let described = ok(&router, "DescribeTable", json!({"TableName": table})).await;
         assert_eq!(
             vector_index_status(&described["Table"], "vidx-a").as_deref(),
-            Some("CREATING"),
-            "case {case:?}: the refused delete must leave the index building, got {described}"
+            Some("DELETING"),
+            "case {case:?}: the table reports the cancelled index on its way out, got {described}"
         );
     }
 }
@@ -390,8 +373,9 @@ async fn deleting_a_vector_index_still_allocating_its_resources_is_refused() {
 async fn a_settled_vector_index_is_deletable() {
     let router = emulator();
     let table = "VectorDeleteSettled";
-    // No items, so the build is done when its resources are: the refusal above is about
-    // the PHASE and not about the index, so the same delete is served once it has settled.
+    // No items, so the build is over once the table's own update has settled: the same delete
+    // is served there too, which is what makes the cancellation above about the build and not
+    // about the index.
     on_demand_table(&router, table, 0).await;
     ok(&router, "UpdateTable", add_vector_index(table, "vidx-a")).await;
     describe_when_active(&router, table, table).await;

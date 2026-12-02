@@ -994,11 +994,12 @@ async fn a_vector_write_meters_the_entry_the_index_holds() {
 #[tokio::test]
 async fn a_vector_index_spends_its_own_attributes_from_the_projection_budget() {
     let router = emulator();
-    // The budget every secondary index of a table shares, and the most names ONE index's
-    // projection may carry (`Projection$NonKeyAttributes`, a list of length 1..20), which
-    // is why the budget is reached with several indexes rather than one.
+    // The budget every secondary index of a table shares, and the most names ONE vector
+    // index's projection may carry while staying inside its OWN limit of twenty projected
+    // attributes — the names it lists plus the vector attribute itself — which is why the
+    // shared budget is reached with several indexes rather than one.
     const BUDGET: usize = 100;
-    const PER_INDEX: usize = 20;
+    const PER_INDEX: usize = 19;
 
     // Each row: how many vector indexes the table declares, how many names each of them
     // projects, how many a global index beside them projects, and whether the first vector
@@ -1018,21 +1019,21 @@ async fn a_vector_index_spends_its_own_attributes_from_the_projection_budget() {
             "four vector indexes and a global index exactly at the budget",
             4,
             PER_INDEX,
-            16,
+            20,
             false,
         ),
         (
-            "the same with one projected name more",
-            4,
+            "five of them and one global name past the budget",
+            5,
             PER_INDEX,
-            17,
+            1,
             false,
         ),
         (
             "an inline filter taking the share past the budget",
-            4,
-            PER_INDEX,
-            16,
+            5,
+            PER_INDEX - 1,
+            5,
             true,
         ),
     ];

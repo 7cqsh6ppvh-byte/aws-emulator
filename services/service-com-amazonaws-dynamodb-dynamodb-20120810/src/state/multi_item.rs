@@ -1102,6 +1102,20 @@ pub fn transactional_read_units(size: i64) -> f64 {
     TRANSACTIONAL_CAPACITY_FACTOR * read_capacity_units(size, true)
 }
 
+/// What a transactional WRITE of ONE item of `size` bytes consumes: "transactional write
+/// requests require two write capacity units to perform one write per second for items up to
+/// 1 KB" ([`TRANSACTIONAL_CAPACITY_FACTOR`] over what a single-item write of that item
+/// costs).
+///
+/// What the transactional write surfaces measure ONE action's draw with before anything has
+/// landed, which is the bound their admission is settled against
+/// ([`Table::write_admits`]): the figure a request is BILLED is read back out of the stored
+/// tables once the writes have landed (`crate::state::charge_reported_ledger`), so what is
+/// available beforehand is the cost of the items the request carries.
+pub fn transactional_write_units(size: i64) -> f64 {
+    TRANSACTIONAL_CAPACITY_FACTOR * write_capacity_units(size)
+}
+
 /// How long a `ClientRequestToken` keeps a completed transaction idempotent: "A client
 /// request token is valid for 10 minutes after the first request that uses it is
 /// completed. After 10 minutes, any request with the same client token is treated as a

@@ -1172,11 +1172,15 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
     );
 
     // The single-item write path answers the same table-level throttle, with the same
-    // reason, for the same table.
+    // reason, for the same table — over an item the credit's own window COULD have covered,
+    // since that window is what tells a write merely waiting for capacity from one no wait
+    // would ever admit (`tests/all/spent_credit_is_not_a_debt.rs` holds that rule, and the
+    // batched write above is answered by its own: a residue it hands back is another attempt).
+    let coverable = "x".repeat(200 * 1024);
     let (status, single) = call(
         &router,
         "PutItem",
-        json!({"TableName": "Tiny", "Item": heavy_item("only", 1, &payload)}),
+        json!({"TableName": "Tiny", "Item": heavy_item("only", 1, &coverable)}),
     )
     .await;
     assert_eq!(
@@ -1198,7 +1202,7 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
         "UpdateItem",
         json!({"TableName": "Tiny", "Key": {"pk": {"S": "only"}, "sk": {"N": "2"}},
                "UpdateExpression": "SET payload = :b",
-               "ExpressionAttributeValues": {":b": {"S": payload}}}),
+               "ExpressionAttributeValues": {":b": {"S": coverable}}}),
     )
     .await;
     assert_eq!(
@@ -1234,7 +1238,7 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
     ok(
         &router,
         "PutItem",
-        json!({"TableName": "Snug", "Item": heavy_item("one", 0, &payload)}),
+        json!({"TableName": "Snug", "Item": heavy_item("one", 0, &coverable)}),
     )
     .await;
     ok(
@@ -1246,7 +1250,9 @@ async fn a_batch_hands_back_the_writes_the_ceilings_did_not_admit() {
     .await;
     // The budget is drained at the rate now in force: one write of this size is admitted
     // while the table still has capacity, and takes far more than a one-unit table holds, so
-    // the DELETE that follows arrives on the deficit it left.
+    // the DELETE that follows arrives on the credit it spent — and removing an item of the
+    // size stored above is a draw that credit's own window could have covered, so it waits
+    // for the refill rather than being served ahead of it.
     ok(
         &router,
         "PutItem",

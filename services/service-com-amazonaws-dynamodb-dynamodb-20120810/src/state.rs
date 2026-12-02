@@ -465,6 +465,36 @@ pub fn projected_non_key_attributes(projection: &Projection) -> usize {
         .map_or(0, |attributes| attributes.len())
 }
 
+/// The most non-key attributes ONE VECTOR index may project, counting the attributes the
+/// index itself holds: a vector index's `Projection` shares its budget "across the vector
+/// attribute (counts as 1) and INLINE_FILTER search schema elements (each counts as 1)"
+/// (`CreateTable$VectorIndexes`), so the vector attribute alone already spends one of the
+/// twenty and a projection naming twenty names has asked for twenty-one.
+///
+/// Per INDEX, beside the budget every index of the table shares
+/// ([`MAX_PROJECTED_NON_KEY_ATTRIBUTES`]): one index past this is refused however much of
+/// the table's own budget is still free.
+pub const MAX_VECTOR_PROJECTED_ATTRIBUTES: usize = 20;
+
+/// Hold ONE vector index's projection to that limit, over the count the index spends
+/// ([`vector_projected_non_key_attributes`]).
+///
+/// Asked of every vector index a request declares, whichever member declared it — the
+/// `VectorIndexes` of a create and the `Create` of a `VectorIndexUpdates` entry describe
+/// the same resource — so one rule answers both, and a refused declaration leaves no table
+/// and no index behind.
+pub fn check_vector_projection_limit(index: &VectorIndex) -> Result<(), RequestError> {
+    let projected = vector_projected_non_key_attributes(index);
+    if projected > MAX_VECTOR_PROJECTED_ATTRIBUTES {
+        return Err(RequestError::Validation(format!(
+            "One or more parameter values were invalid: Number of projected attributes for a \
+             vector index exceeds limit of {MAX_VECTOR_PROJECTED_ATTRIBUTES}, number of \
+             projected attributes:{projected}"
+        )));
+    }
+    Ok(())
+}
+
 /// What ONE vector index spends from it: the names its projection carries, plus the
 /// attributes the index itself holds — "The total number of projected non-key attributes
 /// is shared across the vector attribute (counts as 1) and INLINE_FILTER search schema
@@ -1467,12 +1497,6 @@ pub struct VectorIndex {
     /// Whether this index still has the items its table already held to read, which is
     /// what its description reports as `Backfilling` ([`IndexBackfill`]).
     pub backfill: IndexBackfill,
-    /// When the clock owes the END of this index's RESOURCE-ALLOCATION phase, which is
-    /// where a build starts: an index's resources are allocated first, and only then does
-    /// it read the items the table already held ([`IndexBackfill`]).
-    ///
-    /// What tells the two phases of one build apart ([`Self::in_resource_allocation`]).
-    pub allocated_at: SystemTime,
 }
 
 /// One stored local secondary index: an index that shares the table's partition key
@@ -2070,6 +2094,29 @@ pub enum Borrowing {
     /// The per-partition-key ceiling alone, which is the storage layer's own rather than
     /// the rate the table was provisioned for.
     PartitionCeiling,
+}
+
+/// What a write the table's credit could not cover is answered with, which follows the
+/// surface it arrived on because the two surfaces answer a caller differently:
+///
+/// * a SINGLE write — the item API, a statement, a transaction — is served or refused whole,
+///   so a draw no credit of the table's rate could EVER cover has to be served: refusing it
+///   would mean an item of that size could never be written to the table at all. It is
+///   charged in full and what it costs the writes after it is the credit it spent
+///   ([`CapacityBudget::spend`]), which bottoms out at nothing;
+/// * a BATCHED write hands back what it did not do, "which you can provide directly to a
+///   subsequent BatchWriteItem operation", so there is always another attempt: a draw past
+///   what the ceilings can ever hold is turned down rather than served ahead of the
+///   provisioning that pays for it, and the draws that are served leave the deficit they were
+///   short of, so the residue a caller resends meets the capacity that has refilled since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shortfall {
+    /// Served whatever the credit holds, and charged against credit that bottoms out at
+    /// nothing.
+    SpendsTheCredit,
+    /// Turned down when no credit could ever cover it, and charged as the deficit it was
+    /// short of otherwise.
+    LeavesTheDeficit,
 }
 
 /// Why the write path refused a write: WHICH of the ceilings a write is admitted from

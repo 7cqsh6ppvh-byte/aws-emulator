@@ -32,10 +32,13 @@ const THROUGHPUT_EXCEEDED: &str = "The level of configured provisioned throughpu
                                    level with the UpdateTable API.";
 
 /// The payload bytes of the one large item every capacity row writes: a write costs one unit
-/// per 1 KB of the item, so an item of this size costs far more than a table provisioned for
-/// one write unit can hold in credit — which is what makes the FIRST write of it the one
-/// that drains the budget into deficit.
-const LARGE_PAYLOAD_BYTES: usize = 340 * 1024;
+/// per 1 KB of the item, so an item of this size costs far more units than a table provisioned
+/// for one write unit has accrued — while still being a draw the credit's own window COULD
+/// have covered (that window holds 300 seconds of the rate, and a TRANSACTIONAL write of an
+/// item is charged twice what a single-item write of it is), which is what makes the shortfall
+/// a deficit the next write meets rather than credit spent to nothing
+/// (`tests/all/spent_credit_is_not_a_debt.rs` holds the other side of that rule).
+const LARGE_PAYLOAD_BYTES: usize = 100 * 1024;
 
 /// Create a table provisioned for one read and one write unit and wait for it to settle.
 async fn one_unit_table(router: &smithy_server_runtime::MultiServiceRouter, name: &str) {

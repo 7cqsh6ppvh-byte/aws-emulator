@@ -1109,10 +1109,20 @@ fn write_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         .map(|statement| statement.table.as_str())
         .collect::<::std::collections::BTreeSet<&str>>()
     {
+        // What this table's draw is at LEAST: the transactional cost of the largest single
+        // item the transaction writes there, which the whole draw (the sum over its
+        // statements) is never less than — the bound the admission is settled against
+        // ([`crate::state::Table::write_admits`] says why), while the figure the call is
+        // billed is settled below out of the tables the writes landed in.
+        let draw = planned
+            .iter()
+            .filter(|statement| statement.table == table_name)
+            .map(transactional_draw)
+            .fold(0.0_f64, f64::max);
         if let Err(throttle) = store
             .active_table(region, table_name, now)
             .map_err(lift)?
-            .write_admits(now)
+            .write_admits(draw, now)
         {
             return Err(
                 ExecuteTransactionErrorModeled::ProvisionedThroughputExceededException(
@@ -1356,6 +1366,22 @@ impl Planned {
             (false, false) => Some(crate::state::CONDITION_FAILED_MESSAGE),
         }
     }
+}
+
+/// What ONE statement of a transaction draws on its table: the transactional cost of the item
+/// it writes ([`crate::state::transactional_write_units`]), weighed on the item the statement
+/// LEAVES or — for one that writes none — on the item its key held.
+///
+/// The bound the admission is settled against, and the units the per-partition-key ceiling is
+/// charged ([`crate::state::Table::key_write_admits`]); the figure the CALL is billed is the
+/// ledger's, read back out of the tables the writes landed in.
+fn transactional_draw(statement: &Planned) -> f64 {
+    crate::state::transactional_write_units(match &statement.write {
+        PlannedWrite::Put(item) => crate::state::item_size(item),
+        PlannedWrite::Delete | PlannedWrite::Check | PlannedWrite::Nothing => {
+            statement.before.as_ref().map_or(0, crate::state::item_size)
+        }
+    })
 }
 
 /// What one statement writes once every predicate has held.

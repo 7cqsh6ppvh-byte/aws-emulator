@@ -2458,8 +2458,8 @@ fn check_value_within_the_limits(
 ) -> Result<(), RequestError> {
     // The NAME first: a name no attribute can be stored under is refused before anything
     // about the value it was given, because the name is what the value would be held at.
-    if carries_an_over_long_attribute_name(name, value) {
-        return Err(refused(attribute_name_too_large_message(None)));
+    if let Some(message) = carried_attribute_name_refusal(name, value) {
+        return Err(refused(message));
     }
     if attribute_depth_exceeds(value, MAX_ATTRIBUTE_DEPTH) {
         return Err(nesting());
@@ -2471,25 +2471,24 @@ fn check_value_within_the_limits(
     Ok(())
 }
 
-/// Whether this request carried an attribute NAME no attribute could be stored under — one
-/// longer than [`MAX_ATTRIBUTE_NAME_BYTES`] — in `name` itself or in any MAP KEY the value
-/// nests.
+/// The sentence a name THIS REQUEST carried earns — in `name` itself or in any MAP KEY the
+/// value nests — or `None` when every one of them is a name an attribute can be held at.
 ///
-/// The model declares that bound on the shape every member carrying an attribute name
-/// targets (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeName")`),
-/// and the framework's validating walk reports a violation of it on a map's VALUES only: it
-/// treats a map's KEY as a segment of the path it reports a violation under, so no walk
-/// ahead of a handler can report the key at all. The keys of every map a request carries
-/// are therefore held to the bound HERE, where every value a request carries is admitted —
-/// an item's attributes, a nested map inside one, a value an expression binds, a parameter a
-/// statement carries — so one rule answers for all of them rather than one check per
-/// member.
+/// The rules are [`attribute_name_refusal`]'s, one bound and one non-emptiness, and this is
+/// where every name a VALUE carries reaches them: the model declares the bound on the shape
+/// every member carrying an attribute name targets (`smithy_query(query="shape",
+/// shape="com.amazonaws.dynamodb#AttributeName")`), and the framework's validating walk
+/// reports a violation of it on a map's VALUES only — it treats a map's KEY as a segment of
+/// the path it reports a violation under, so no walk ahead of a handler can report the key at
+/// all. The keys of every map a request carries are therefore held to the rules HERE, where
+/// every value a request carries is admitted — an item's attributes, a nested map inside one,
+/// a value an expression binds, a parameter a statement carries — so one rule answers for all
+/// of them rather than one check per member.
 ///
 /// The walk is ITERATIVE, over an explicit stack, for the reason [`value_members`] gives.
-/// Length is counted in BYTES, which is the unit the sentence states the bound in.
-fn carries_an_over_long_attribute_name(name: &str, value: &AttributeValue) -> bool {
-    if name.len() > MAX_ATTRIBUTE_NAME_BYTES {
-        return true;
+fn carried_attribute_name_refusal(name: &str, value: &AttributeValue) -> Option<String> {
+    if let Some(message) = attribute_name_refusal(name) {
+        return Some(message);
     }
     let mut pending = vec![value];
     while let Some(value) = pending.pop() {
@@ -2497,8 +2496,8 @@ fn carries_an_over_long_attribute_name(name: &str, value: &AttributeValue) -> bo
             AttributeValue::L(values) => pending.extend(values.iter()),
             AttributeValue::M(entries) => {
                 for (key, held) in entries {
-                    if key.len() > MAX_ATTRIBUTE_NAME_BYTES {
-                        return true;
+                    if let Some(message) = attribute_name_refusal(key) {
+                        return Some(message);
                     }
                     pending.push(held);
                 }
@@ -2506,7 +2505,7 @@ fn carries_an_over_long_attribute_name(name: &str, value: &AttributeValue) -> bo
             _ => {}
         }
     }
-    false
+    None
 }
 
 /// The same limits for a value an expression of a READ binds — a `Scan`'s or a

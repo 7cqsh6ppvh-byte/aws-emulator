@@ -1919,9 +1919,9 @@ impl Table {
     /// `ConsumedCapacity.ReadCapacityUnits` — which is why a read is held to it at all.
     ///
     /// A read the budget cannot cover takes nothing from it, so a throttled read is not
-    /// charged for work it was refused. What the budget is asked is whether it still has
-    /// capacity at this instant rather than whether it covers the whole draw, exactly as a
-    /// write's admission asks ([`Self::admit_item_write`]).
+    /// charged for work it was refused. What the budget is asked is whether it still holds
+    /// capacity a request can be served from rather than whether it covers the whole draw,
+    /// exactly as a write's admission asks ([`Self::admit_item_write`]).
     pub fn admit_read(&mut self, units: f64, now: SystemTime) -> Result<(), ReadThrottle> {
         self.admit_read_from(None, units, now)
     }
@@ -2044,11 +2044,15 @@ impl Table {
     ///
     /// Neither budget is debited unless BOTH admit the write: a throttled write does no
     /// work, so it consumes no capacity anywhere. What the TABLE's own ceiling asks is
-    /// whether it still has capacity at this instant, not whether it covers the whole draw
-    /// ([`CapacityBudget::has_capacity`]): the capacity a table is provisioned for is a
-    /// sustained rate, so one request is served while there is capacity and charged what it
-    /// consumed, which can leave the budget in deficit and throttle what comes after it
-    /// until the refill clears it.
+    /// whether it still holds capacity a request can be served from, not whether it covers
+    /// the whole draw ([`CapacityBudget::has_capacity`]): the capacity a table is provisioned
+    /// for is a sustained rate, so one request is served while credit stands behind it and
+    /// charged what it consumed — which can spend that credit whole
+    /// ([`CapacityBudget::spend`]) and throttle what comes after it until the refill has put
+    /// a unit back. A draw no credit of that rate could EVER cover is admitted whatever the
+    /// credit holds, because no amount of waiting would admit it and refusing it would mean
+    /// an item of that size could never be written to this table at all ([`Shortfall`] states
+    /// which surface answers it that way).
     pub fn admit_item_write(
         &mut self,
         partition: &AttributeValueKey,
@@ -2079,14 +2083,37 @@ impl Table {
         capacity: &WriteCapacity,
         now: SystemTime,
     ) -> Result<(), WriteThrottle> {
+        self.admit_one_item_write(partition, capacity, now, Shortfall::SpendsTheCredit)
+    }
+
+    /// The admission both of those entry points are, over what a draw the credit cannot cover
+    /// leaves behind ([`Shortfall`]).
+    fn admit_one_item_write(
+        &mut self,
+        partition: &AttributeValueKey,
+        capacity: &WriteCapacity,
+        now: SystemTime,
+        shortfall: Shortfall,
+    ) -> Result<(), WriteThrottle> {
         let total = capacity.total();
         let ceiling = self.write_ceiling();
         let partition_window = self.partition_burst_window();
-        if let Some((rate, throttle)) = ceiling {
-            if !self
-                .write_budget
+        // Whether the table's own ceiling has credit left for a request at all, which decides
+        // both whether this write needs the exemption below and WHICH ceiling a refusal names.
+        let table_has_capacity = ceiling.is_none_or(|(rate, _)| {
+            self.write_budget
                 .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
-            {
+        });
+        if let Some((rate, throttle)) = ceiling {
+            // A draw no credit of this rate could EVER cover is not a draw waiting for
+            // capacity: a budget holds at most one window's worth of its rate
+            // ([`burst_ceiling`]), so no amount of waiting would admit this one and refusing
+            // it would mean an item of that size could never be written to this table at all.
+            // It is therefore served whatever the credit holds — and charged in full, so what
+            // it costs the writes after it is the credit it spent ([`CapacityBudget::spend`]).
+            let waiting_would_never_admit = shortfall == Shortfall::SpendsTheCredit
+                && total > burst_ceiling(rate, BURST_CAPACITY_WINDOW);
+            if !waiting_would_never_admit && !table_has_capacity {
                 return Err(throttle);
             }
         }
@@ -2097,11 +2124,27 @@ impl Table {
             .key_write_budgets
             .covers(partition, capacity.table, now, partition_window)
         {
-            return Err(WriteThrottle::KeyRange);
+            // A table that is out of capacity reports its OWN ceiling rather than blaming the
+            // key, which is the rule the order of the two checks states: a write the
+            // exemption above carried past a spent credit is past the table's provisioning
+            // whatever the partition behind its key still had left, so that is the ceiling the
+            // refusal names.
+            return Err(match ceiling {
+                Some((_, throttle)) if !table_has_capacity => throttle,
+                _ => WriteThrottle::KeyRange,
+            });
         }
         if let Some((rate, _)) = ceiling {
-            self.write_budget
-                .take_borrowing(rate, BURST_CAPACITY_WINDOW, total, now);
+            match shortfall {
+                Shortfall::SpendsTheCredit => {
+                    self.write_budget
+                        .spend(rate, BURST_CAPACITY_WINDOW, total, now);
+                }
+                Shortfall::LeavesTheDeficit => {
+                    self.write_budget
+                        .take_borrowing(rate, BURST_CAPACITY_WINDOW, total, now);
+                }
+            }
         }
         self.key_write_budgets
             .take(partition, capacity.table, now, partition_window);
@@ -2136,10 +2179,10 @@ impl Table {
     /// Unlike [`Self::admit_item_write`] this answers nothing and refuses nothing: the
     /// request has already been decided, and the units were spent reading the item and
     /// turning the write down, so they are taken from the same two budgets an applied write
-    /// is admitted from whether or not those budgets have the room — a draw they are short
-    /// of leaves them in deficit by the shortfall, which repays at the rate in force
-    /// ([`CapacityBudget::take_borrowing`]), so the sustained rate either ceiling admits is
-    /// unchanged while the capacity this request consumed is still accounted.
+    /// is admitted from whether or not those budgets have the room — charged exactly as an
+    /// applied write of the same size is ([`CapacityBudget::spend`]), so the sustained rate
+    /// the ceiling admits is unchanged while the capacity this request consumed is still
+    /// accounted.
     pub fn charge_refused_item_write(
         &mut self,
         partition: &AttributeValueKey,
@@ -2148,7 +2191,7 @@ impl Table {
     ) {
         if let Some((rate, _)) = self.write_ceiling() {
             self.write_budget
-                .take_borrowing(rate, BURST_CAPACITY_WINDOW, capacity.total(), now);
+                .spend(rate, BURST_CAPACITY_WINDOW, capacity.total(), now);
         }
         let partition_window = self.partition_burst_window();
         self.key_write_budgets
@@ -2217,7 +2260,15 @@ impl Table {
         now: SystemTime,
         borrowing: Borrowing,
     ) -> Result<(), WriteThrottle> {
-        let Err(throttle) = self.admit_item_write(partition, capacity, now) else {
+        // The batch surface hands back what it did not do, so a draw this table's credit
+        // cannot cover leaves the DEFICIT here rather than spending the credit to nothing:
+        // what a caller resending its residue meets is the capacity that has refilled since,
+        // and a request past what the ceilings can ever hold is turned down below rather than
+        // served ahead of the provisioning that pays for it ([`Shortfall`] states the split).
+        let admitted =
+            self.admit_one_item_write(partition, capacity, now, Shortfall::LeavesTheDeficit);
+        let Err(throttle) = admitted else {
+            self.pending_consumed.charge_write(capacity, now);
             return Ok(());
         };
         if !self.can_ever_admit_item_write(capacity) {
@@ -2267,23 +2318,30 @@ impl Table {
         Ok(())
     }
 
-    /// Whether the write capacity this table is provisioned for admits a write at `now`,
-    /// WITHOUT taking any of it.
+    /// Whether the write capacity this table is provisioned for admits a write of `units` at
+    /// `now`, WITHOUT taking any of it — `units` being a lower bound on the capacity the
+    /// request will draw on this table.
     ///
     /// The write side of [`Self::read_admits`], and what lets a write spanning SEVERAL
-    /// tables be admitted all-or-nothing: a transaction is one write, and "the entire
+    /// tables be admitted all-or-nothing: a transactional write is one write, and "the entire
     /// transaction is rejected" when any part of it cannot be served, so no table is debited
     /// unless every one of them has capacity ([`Self::charge_write_capacity`] is what takes
-    /// it once they all do). What is asked is whether the table has capacity at this
-    /// instant, exactly as a single item write's admission asks
-    /// ([`Self::admit_item_write`]).
-    pub fn write_admits(&self, now: SystemTime) -> Result<(), WriteThrottle> {
+    /// it once they all do). What is asked is whether the table has capacity, not whether it
+    /// covers the whole draw, exactly as a single item write's admission asks
+    /// ([`Self::admit_item_write`]) — and, for the same reason that admission gives, a draw no
+    /// credit of this table's rate could EVER cover is admitted whatever the credit holds,
+    /// since no amount of waiting would admit it. `units` is only ever asked that question,
+    /// which is why a bound the caller can settle before the writes land is enough: the draw
+    /// is at least that figure, so one past what any credit could hold is past it however the
+    /// ledger later totals it.
+    pub fn write_admits(&self, units: f64, now: SystemTime) -> Result<(), WriteThrottle> {
         let Some((rate, throttle)) = self.write_ceiling() else {
             return Ok(());
         };
-        if self
-            .write_budget
-            .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
+        if units > burst_ceiling(rate, BURST_CAPACITY_WINDOW)
+            || self
+                .write_budget
+                .has_capacity(rate, BURST_CAPACITY_WINDOW, now)
         {
             Ok(())
         } else {
@@ -2292,19 +2350,19 @@ impl Table {
     }
 
     /// Charge `units` of write capacity against the budget this table's provisioned
-    /// throughput refills, which may leave it in deficit.
+    /// throughput refills.
     ///
     /// For the surfaces whose figure is settled only AFTER the writes have landed — a
     /// transactional ledger is read back out of the stored tables and then scaled — so the
-    /// capacity cannot be taken at admission. The draw is charged in full and repays at the
-    /// rate in force ([`CapacityBudget::take_borrowing`]), so the sustained rate this table
-    /// admits is exactly the rate it is provisioned for. Nothing is counted into the
-    /// consumption series here: the surface that settles the figure counts it
+    /// capacity cannot be taken at admission. The draw is charged in full, exactly as a
+    /// single-item write of the same size is ([`CapacityBudget::spend`]), so the sustained
+    /// rate this table admits is exactly the rate it is provisioned for. Nothing is counted
+    /// into the consumption series here: the surface that settles the figure counts it
     /// (`crate::state::charge_reported_ledger`).
     pub fn charge_write_capacity(&mut self, units: f64, now: SystemTime) {
         if let Some((rate, _)) = self.write_ceiling() {
             self.write_budget
-                .take_borrowing(rate, BURST_CAPACITY_WINDOW, units, now);
+                .spend(rate, BURST_CAPACITY_WINDOW, units, now);
         }
     }
 
