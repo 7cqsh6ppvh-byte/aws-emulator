@@ -207,6 +207,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The id the delete addresses is the attribute this service's persistence layer
+        // keys the instance's record by, and that layer weighs the attribute against its
+        // own schema BEFORE any configuration is resolved: an id it cannot hold is a fault
+        // of the REQUEST and not a configuration that is absent. The crate's one statement
+        // of that weighing, shared by every operation whose request carries a
+        // `connectInstanceId`.
+        if let Some(message) =
+            crate::state::instance_id_attribute_refusal(&input.connect_instance_id)
+        {
+            audit("ValidationException");
+            return Err(
+                DeleteConnectInstanceConfigErrorModeled::ValidationException(
+                    ValidationException {
+                        message,
+                        x_amz_error_type: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Whether the instance has a configuration is read at this instant, the same way
         // every other reader of one reads it, so the clock alone decides nothing
         // differently here; the store applies the rule and this handler only words it.

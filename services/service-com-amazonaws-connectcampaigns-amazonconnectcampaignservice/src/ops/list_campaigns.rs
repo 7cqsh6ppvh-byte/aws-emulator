@@ -183,6 +183,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // The instance the listing is filtered by is named by the attribute this
+            // service's persistence layer keys an instance's records by, and that layer
+            // weighs the attribute against its own schema BEFORE the instance is resolved:
+            // an id it cannot hold is a fault of the REQUEST and not an instance that is
+            // absent. The crate's one statement of that weighing, shared by every
+            // operation whose request carries a `connectInstanceId`.
+            if let Some(message) = crate::state::instance_id_attribute_refusal(&filter.value) {
+                return Err(ListCampaignsErrorModeled::ValidationException(
+                    ValidationException {
+                        message,
+                        x_amz_error_type: None,
+                    },
+                )
+                .into());
+            }
+
             // A listing filtered by an instance is a question about that instance, so the
             // instance has to be one Campaigns can be used with before the campaign store
             // is read at all: an id the account's Connect registry does not hold names

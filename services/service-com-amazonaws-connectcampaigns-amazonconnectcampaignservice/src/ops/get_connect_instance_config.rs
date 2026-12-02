@@ -159,6 +159,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // The id the read addresses is the attribute this service's persistence layer keys
+        // the instance's record by, and that layer weighs the attribute against its own
+        // schema BEFORE any record is resolved: an id it cannot hold is a fault of the
+        // REQUEST and not a configuration that is absent. The crate's one statement of
+        // that weighing, shared by every operation whose request carries a
+        // `connectInstanceId`.
+        if let Some(message) =
+            crate::state::instance_id_attribute_refusal(&input.connect_instance_id)
+        {
+            return Err(GetConnectInstanceConfigErrorModeled::ValidationException(
+                ValidationException {
+                    message,
+                    x_amz_error_type: None,
+                },
+            )
+            .into());
+        }
+
         // Onboarding is what configures an instance for Campaigns, so the configuration
         // is projected from the onboarding record and only once that job has finished:
         // an instance nobody onboarded and one whose job is still in progress both have

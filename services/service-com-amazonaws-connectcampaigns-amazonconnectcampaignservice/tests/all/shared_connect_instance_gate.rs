@@ -61,7 +61,8 @@ struct Case {
 
 /// The table every suite below is driven over: the uuid form a Connect instance id takes,
 /// the empty id the `InstanceId` length minimum admits, every punctuation character its
-/// pattern allows, the longest id its bound allows, and an instance the account holds in a
+/// pattern allows, the longest id this service's persistence layer can hold under the
+/// attribute it keys an instance's records by, and an instance the account holds in a
 /// region other than the one the request is signed for.
 fn cases() -> Vec<Case> {
     vec![
@@ -84,10 +85,10 @@ fn cases() -> Vec<Case> {
             instance: "a.b_c-D9".to_string(),
         },
         Case {
-            name: "256 characters (the length maximum)",
+            name: "36 characters (the attribute ceiling)",
             region: "ap-southeast-1",
             registered_in: "ap-southeast-1",
-            instance: "i".repeat(256),
+            instance: "i".repeat(36),
         },
         Case {
             name: "an instance held in another region than the request is signed for",

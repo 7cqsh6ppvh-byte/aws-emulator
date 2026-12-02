@@ -76,7 +76,7 @@ impl Answer {
 /// `CreateCampaign` mints a campaign only for an instance the account holds, so the
 /// router these cases drive starts with each of them in Amazon Connect's own instance
 /// registry; a case that needs an id the account does NOT hold names one of its own.
-/// The last entry is `InstanceId`'s 256-character maximum, built by [`long_instance`].
+/// The last entry is the longest id this service can hold, built by [`long_instance`].
 const INSTANCES: &[&str] = &[
     "inst-1",
     "inst-2",
@@ -87,10 +87,11 @@ const INSTANCES: &[&str] = &[
     "a.b_c-D9",
 ];
 
-/// An instance id of exactly 256 characters: `InstanceId`'s length maximum (len 0..256,
-/// pattern `^[a-zA-Z0-9_\-.]*$`).
+/// An instance id of exactly 36 characters: the ceiling this service's persistence layer
+/// admits for the attribute it keys an instance's records by, which is narrower than
+/// `InstanceId`'s modelled maximum (len 0..256, pattern `^[a-zA-Z0-9_\-.]*$`).
 fn long_instance() -> String {
-    "i".repeat(256)
+    "i".repeat(36)
 }
 
 fn service_router() -> MultiServiceRouter {
@@ -229,9 +230,9 @@ fn simple_request(name: &str, instance: &str) -> Value {
 /// The CreateCampaign bodies the round-trip test spans: one row per shape of input the
 /// rule generalises over — each dialer-config variant of the modelled `DialerConfig`
 /// union, an outbound call config with and without its optional members, a tagged and an
-/// untagged campaign, and the `name`/`connectInstanceId` length bounds the model
-/// declares (`name` 1..127, `connectInstanceId` 0..256). Every instance named here is
-/// one the router's account holds (see [`INSTANCES`]).
+/// untagged campaign, and the `name` length bound the model declares (1..127) beside the
+/// longest `connectInstanceId` this service can hold (36, see [`long_instance`]). Every
+/// instance named here is one the router's account holds (see [`INSTANCES`]).
 fn round_trip_rows() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -277,7 +278,7 @@ fn round_trip_rows() -> Vec<(&'static str, Value)> {
             }),
         ),
         (
-            "name at its 127-character maximum, connectInstanceId at its 256-character \
+            "name at its 127-character maximum, connectInstanceId at its 36-character \
              maximum",
             json!({
                 "name": "n".repeat(127),

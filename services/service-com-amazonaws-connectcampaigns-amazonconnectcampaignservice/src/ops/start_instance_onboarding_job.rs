@@ -12,6 +12,12 @@
 //! onboarding job has already FINISHED is answered with the modelled
 //! `ConflictException` (HTTP 409), also with nothing written.
 //!
+//! An id this service's persistence layer cannot hold at all is refused BEFORE that gate,
+//! with the modelled `ValidationException` (HTTP 400): the id is the attribute the
+//! instance's record is keyed by, so an id outside that attribute's range
+//! (`crate::state::instance_id_attribute_refusal`) is a fault of the request and never an
+//! absent instance.
+//!
 //! The operation is `@idempotent`, so a repeat of a start whose job has not finished is
 //! not a conflict: it reports that job's status and writes nothing, which is what makes
 //! a re-sent PUT — the normal reaction to a lost or timed-out answer — safe.
@@ -225,6 +231,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Err(refusal) = check_encryption_config(&input.encryption_config) {
             audit("ValidationException");
             return Err(refusal);
+        }
+
+        // The id the call addresses is the attribute this service's persistence layer keys
+        // the instance's record by, and that layer weighs the attribute against its own
+        // schema BEFORE any instance is resolved: an id it cannot hold names no record it
+        // could ever write, so the call is a fault of the REQUEST and not a question about
+        // an absent instance. The rule and its sentence are the crate's one statement of
+        // that weighing (`crate::state::instance_id_attribute_refusal`), shared by every
+        // operation whose request carries a `connectInstanceId`.
+        if let Some(message) =
+            crate::state::instance_id_attribute_refusal(&input.connect_instance_id)
+        {
+            audit("ValidationException");
+            return Err(StartInstanceOnboardingJobErrorModeled::ValidationException(
+                ValidationException {
+                    message,
+                    x_amz_error_type: None,
+                },
+            )
+            .into());
         }
 
         // Onboarding configures an EXISTING Amazon Connect instance for Campaigns, so an

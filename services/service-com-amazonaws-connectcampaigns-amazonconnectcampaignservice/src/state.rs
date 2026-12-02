@@ -1365,6 +1365,54 @@ pub fn missing_required_parameter_message(parameter: &str) -> String {
     format!("Missing required parameter {parameter}.")
 }
 
+/// The attribute this service's persistence layer keeps an Amazon Connect instance id in,
+/// as that layer names it in the refusal below.
+pub const INSTANCE_ID_ATTRIBUTE: &str = "INSTANCE_ID";
+
+/// The range, in CODEPOINTS, that layer's schema admits for [`INSTANCE_ID_ATTRIBUTE`]: an
+/// Amazon Connect instance id is the 36-character identifier Amazon Connect mints, and no
+/// record of this service can hold a longer one.
+///
+/// NARROWER than what `InstanceId` models (`@length` 0..256,
+/// `smithy_query(query="shape", shape="InstanceId")`), which the request walk weighs first —
+/// so an id between the two clears the modelled bound and is refused by this one.
+pub const INSTANCE_ID_ATTRIBUTE_RANGE: (usize, usize) = (0, 36);
+
+/// What this service answers when a value a request carries cannot be held by the attribute
+/// its persistence layer would store it under, because the value's length in CODEPOINTS is
+/// outside the range that layer's schema admits for the attribute.
+///
+/// FIXED text around TWO variable parts — the offending attribute's own name and the range
+/// it admits. Nothing of the request is named: the value that broke the range is not echoed
+/// back, so every refusal of this class reads the same for one attribute.
+pub fn attribute_length_out_of_range_message(attribute: &str, min: usize, max: usize) -> String {
+    format!(
+        "Invalid parameter.DataValidationException:ql.itemdb.schema.DataValidationException: \
+         attribute {attribute}: length (codepoints) out of range: does not conform to \
+         {min}..{max}"
+    )
+}
+
+/// The refusal owed to a request carrying `connect_instance_id`, or `None` when this
+/// service's persistence layer can hold that id.
+///
+/// The layer that stores and resolves this service's instance-keyed records weighs the id
+/// against its own schema ([`INSTANCE_ID_ATTRIBUTE_RANGE`]) BEFORE any instance or record is
+/// looked up, so an id it cannot hold is a fault of the REQUEST — answered with the
+/// modelled `ValidationException` (HTTP 400) carrying the sentence above — and never a
+/// resource that is absent. The one place this service decides that, so every operation
+/// whose request carries a `connectInstanceId` refuses the same ids the same way.
+///
+/// Length is counted in codepoints, as the sentence states and as the schema weighs it, not
+/// in the bytes the id encodes to.
+pub fn instance_id_attribute_refusal(connect_instance_id: &str) -> Option<String> {
+    let (min, max) = INSTANCE_ID_ATTRIBUTE_RANGE;
+    let codepoints = connect_instance_id.chars().count();
+    (!(min..=max).contains(&codepoints)).then(|| {
+        attribute_length_out_of_range_message(INSTANCE_ID_ATTRIBUTE, min, max)
+    })
+}
+
 /// What this service answers when the Amazon Connect instance a request asks it to
 /// onboard is not one the account holds: the id names no instance to onboard.
 ///

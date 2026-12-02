@@ -166,8 +166,8 @@ fn onboarded_rows() -> Vec<(&'static str, String, Value)> {
             json!({"enabled": false, "encryptionType": "KMS"}),
         ),
         (
-            "256 characters, a key with no type",
-            "k".repeat(256),
+            "36 characters (the attribute ceiling), a key with no type",
+            "k".repeat(36),
             json!({"enabled": true, "keyArn": KEY_ARN}),
         ),
     ]
@@ -203,7 +203,9 @@ async fn a_failed_job_is_deleted_and_the_instance_then_holds_none() {
     {
         let (form, _, config) = &configs[index % configs.len()];
         let case = format!("{failure_code} on {form}");
-        let instance = format!("failed-{}", failure_code.to_lowercase().replace('_', "-"));
+        // Each row runs on its own router, so the instance only has to be an id this
+        // service can hold: the failure code it stands for is named by the case.
+        let instance = format!("failed-job-{index}");
 
         let harness = router();
         onboard(&harness, &case, &instance, config).await;
@@ -369,7 +371,7 @@ async fn an_instance_with_no_onboarding_job_cannot_have_one_deleted() {
             "3d81c4a7-6b20-4f59-8e13-70c5a9d4e2b1".to_string(),
         ),
         ("every admitted punctuation", "q.r_s-T0".to_string()),
-        ("256 characters (the length maximum)", "y".repeat(256)),
+        ("36 characters (the attribute ceiling)", "y".repeat(36)),
     ];
 
     for (case, instance) in rows {

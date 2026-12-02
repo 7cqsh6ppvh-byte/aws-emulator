@@ -164,8 +164,8 @@ fn rows() -> Vec<(&'static str, String, HowItIsAbsent)> {
             HowItIsAbsent::OnboardedThenDeleted,
         ),
         (
-            "256 characters (the length maximum), onboarded and deleted twice",
-            "m".repeat(256),
+            "36 characters (the attribute ceiling), onboarded and deleted twice",
+            "m".repeat(36),
             HowItIsAbsent::OnboardedAndDeletedTwice,
         ),
     ]

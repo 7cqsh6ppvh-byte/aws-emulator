@@ -194,6 +194,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::reject_reserved_tag_keys(tags.keys().map(String::as_str))?;
         }
 
+        // The instance id the campaign is created for is the attribute this service's
+        // persistence layer keys an instance's records by, and that layer weighs the
+        // attribute against its own schema BEFORE the instance is resolved: an id it
+        // cannot hold is a fault of the REQUEST and not an instance that is absent. The
+        // crate's one statement of that weighing, shared by every operation whose request
+        // carries a `connectInstanceId`.
+        if let Some(message) =
+            crate::state::instance_id_attribute_refusal(&input.connect_instance_id)
+        {
+            return Err(CreateCampaignErrorModeled::ValidationException(ValidationException {
+                message,
+                x_amz_error_type: None,
+            })
+            .into());
+        }
+
         // A campaign belongs to an Amazon Connect instance that Campaigns can be used
         // with, and the account's Connect registry is the one record of which instances
         // those are: an id it does not hold names nothing to create a campaign for, so

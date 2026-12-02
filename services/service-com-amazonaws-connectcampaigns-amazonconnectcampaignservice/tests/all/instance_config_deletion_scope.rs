@@ -196,8 +196,8 @@ async fn an_accepted_config_delete_reaches_the_named_instance_only() {
             2,
         ),
         (
-            "256 characters (the length maximum), two others owning one campaign each",
-            "t".repeat(256),
+            "36 characters (the attribute ceiling), two others owning one campaign each",
+            "t".repeat(36),
             vec!["other-1", "other-2"],
             1,
         ),

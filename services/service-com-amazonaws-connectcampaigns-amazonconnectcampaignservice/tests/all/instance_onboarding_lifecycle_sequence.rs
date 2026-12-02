@@ -148,8 +148,8 @@ fn rows() -> Vec<(&'static str, String, Value, usize)> {
             3,
         ),
         (
-            "256 characters (the length maximum), a key with no type, one repeat delete",
-            "n".repeat(256),
+            "36 characters (the attribute ceiling), a key with no type, one repeat delete",
+            "n".repeat(36),
             json!({"enabled": true, "keyArn": KEY_ARN}),
             1,
         ),

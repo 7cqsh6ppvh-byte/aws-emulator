@@ -115,11 +115,12 @@ async fn stored_campaign_count(router: &Harness) -> usize {
         .map_or(0, Vec::len)
 }
 
-/// Connect instance ids the account does not hold, spanning `InstanceId` (len 0..256,
-/// pattern `^[a-zA-Z0-9_\-.]*$`, from
-/// `smithy_query(query="shape", shape="InstanceId")`): the uuid form a Connect instance
-/// id takes, the empty id the length minimum admits, every punctuation character the
-/// pattern allows, and the longest id the bound allows.
+/// Connect instance ids the account does not hold, spanning what this service can hold in
+/// a `connectInstanceId` — `InstanceId` (len 0..256, pattern `^[a-zA-Z0-9_\-.]*$`, from
+/// `smithy_query(query="shape", shape="InstanceId")`) as far as the 36-codepoint ceiling
+/// its persistence layer admits for that attribute: the uuid form a Connect instance id
+/// takes, the empty id the length minimum admits, every punctuation character the pattern
+/// allows, and the longest id that ceiling admits.
 fn unheld_instances() -> Vec<(&'static str, String)> {
     vec![
         (
@@ -131,7 +132,7 @@ fn unheld_instances() -> Vec<(&'static str, String)> {
             "every punctuation character the pattern admits",
             "a.b_c-D9".to_string(),
         ),
-        ("256 characters (the length maximum)", "i".repeat(256)),
+        ("36 characters (the attribute ceiling)", "i".repeat(36)),
     ]
 }
 

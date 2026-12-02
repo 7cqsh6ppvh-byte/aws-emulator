@@ -195,6 +195,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The id the delete addresses is the attribute this service's persistence layer
+        // keys the instance's record by, and that layer weighs the attribute against its
+        // own schema BEFORE any record is resolved: an id it cannot hold is a fault of the
+        // REQUEST and not a record that is absent. The crate's one statement of that
+        // weighing, shared by every operation whose request carries a `connectInstanceId`.
+        if let Some(message) =
+            crate::state::instance_id_attribute_refusal(&input.connect_instance_id)
+        {
+            audit("ValidationException");
+            return Err(
+                DeleteInstanceOnboardingJobErrorModeled::ValidationException(
+                    ValidationException {
+                        message,
+                        x_amz_error_type: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The status the rule is judged against is the one the record reports at this
         // instant, so the store decides the outcome and this handler only words it.
         let now = ::std::time::SystemTime::now();

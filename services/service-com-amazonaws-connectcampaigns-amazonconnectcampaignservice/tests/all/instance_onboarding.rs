@@ -161,10 +161,11 @@ fn service_key_config() -> Value {
 
 /// Instance ids and encryption configs spanning what the rule generalises over:
 /// `InstanceId` (len 0..256, pattern `^[a-zA-Z0-9_\-.]*$`, from
-/// `smithy_query(query="shape", shape="InstanceId")`) — the shortest id a path label can
-/// carry, the uuid form a Connect instance id takes, every punctuation character the
-/// pattern admits, the longest id the bound allows — each paired with a different
-/// `EncryptionConfig` form.
+/// `smithy_query(query="shape", shape="InstanceId")`) as far as the 36-codepoint ceiling
+/// this service's persistence layer admits for the attribute it keys an instance's records
+/// by — the shortest id a path label can carry, the uuid form a Connect instance id takes,
+/// every punctuation character the pattern admits, the longest id that ceiling admits —
+/// each paired with a different `EncryptionConfig` form.
 fn onboarding_rows() -> Vec<(&'static str, String, Value)> {
     vec![
         (
@@ -183,8 +184,8 @@ fn onboarding_rows() -> Vec<(&'static str, String, Value)> {
             json!({"enabled": false, "encryptionType": "KMS"}),
         ),
         (
-            "256 characters, a key with no type",
-            "i".repeat(256),
+            "36 characters (the attribute ceiling), a key with no type",
+            "i".repeat(36),
             json!({"enabled": true, "keyArn": KEY_ARN}),
         ),
     ]
@@ -371,7 +372,7 @@ async fn an_instance_with_no_onboarding_job_is_not_found() {
             format!("{onboarded}-2"),
         ),
         ("the uuid form", "7c3ad1e9-55b0-4a62-8f31-20d4e6b7c900".to_string()),
-        ("256 characters (the length maximum)", "z".repeat(256)),
+        ("36 characters (the attribute ceiling)", "z".repeat(36)),
     ];
 
     for (case, instance) in rows {
@@ -410,7 +411,8 @@ async fn onboarding_requires_an_instance_the_account_holds() {
 
     // Ids the account's Connect registry does not hold, spanning `InstanceId`: the uuid
     // form, the shortest id a path label can carry, every punctuation character the
-    // pattern admits, the longest id the bound allows — plus an id the account HELD and
+    // pattern admits, the longest id this service's attribute ceiling admits — plus an id
+    // the account HELD and
     // has since given up, because the gate is the registry's present contents and not
     // the id's shape or history.
     let surrendered = "surrendered-instance";
@@ -424,7 +426,7 @@ async fn onboarding_requires_an_instance_the_account_holds() {
         ("the uuid form", "3f9c1a2b-4d5e-6f70-8192-a3b4c5d6e7f8".to_string()),
         ("one character", "q".to_string()),
         ("every admitted punctuation", "x.y_z-W8".to_string()),
-        ("256 characters (the length maximum)", "m".repeat(256)),
+        ("36 characters (the attribute ceiling)", "m".repeat(36)),
         ("an id the account held and gave up", surrendered.to_string()),
     ];
 
@@ -500,8 +502,8 @@ async fn a_repeat_start_while_the_job_runs_reports_that_job() {
             3,
         ),
         (
-            "256 characters, a key with no type, re-sent twice",
-            "i".repeat(256),
+            "36 characters (the attribute ceiling), a key with no type, re-sent twice",
+            "i".repeat(36),
             json!({"enabled": true, "keyArn": KEY_ARN}),
             2,
         ),
@@ -609,8 +611,9 @@ async fn an_instance_whose_onboarding_has_finished_is_not_onboarded_again() {
             1,
         ),
         (
-            "a key with no type, re-sent twice, under a 256-character instance id",
-            "i".repeat(256),
+            "a key with no type, re-sent twice, under an instance id at the attribute \
+             ceiling",
+            "i".repeat(36),
             json!({"enabled": true, "keyArn": KEY_ARN}),
             2,
         ),

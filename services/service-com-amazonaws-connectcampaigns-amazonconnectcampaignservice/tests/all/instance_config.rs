@@ -245,10 +245,12 @@ fn service_key_config() -> Value {
 
 /// Instance ids and encryption configs spanning what the rule generalises over:
 /// `InstanceId` (len 0..256, pattern `^[a-zA-Z0-9_\-.]*$`, from
-/// `smithy_query(query="shape", shape="InstanceId")`) — the shortest id a path label can
-/// carry, the uuid form a Connect instance id takes, every punctuation character the
-/// pattern admits, the longest id the bound allows — each paired with a different
-/// `EncryptionConfig` form (`smithy_query(query="shape", shape="EncryptionConfig")`).
+/// `smithy_query(query="shape", shape="InstanceId")`) as far as the 36-codepoint ceiling
+/// this service's persistence layer admits for the attribute it keys an instance's records
+/// by — the shortest id a path label can carry, the uuid form a Connect instance id takes,
+/// every punctuation character the pattern admits, the longest id that ceiling admits —
+/// each paired with a different `EncryptionConfig` form
+/// (`smithy_query(query="shape", shape="EncryptionConfig")`).
 fn config_rows() -> Vec<(&'static str, String, Value)> {
     vec![
         (
@@ -267,8 +269,8 @@ fn config_rows() -> Vec<(&'static str, String, Value)> {
             json!({"enabled": false, "encryptionType": "KMS"}),
         ),
         (
-            "256 characters, a key with no type",
-            "i".repeat(256),
+            "36 characters (the attribute ceiling), a key with no type",
+            "i".repeat(36),
             json!({"enabled": true, "keyArn": KEY_ARN}),
         ),
     ]
@@ -432,7 +434,7 @@ async fn an_instance_nobody_onboarded_has_no_config() {
         ),
         ("one character", "q".to_string()),
         ("every admitted punctuation", "x.y_z-W8".to_string()),
-        ("256 characters (the length maximum)", "z".repeat(256)),
+        ("36 characters (the attribute ceiling)", "z".repeat(36)),
     ];
 
     for (case, instance) in rows {
@@ -758,7 +760,7 @@ async fn an_instance_with_no_config_has_none_to_delete() {
         ),
         ("one character", "q".to_string()),
         ("every admitted punctuation", "x.y_z-W8".to_string()),
-        ("256 characters (the length maximum)", "z".repeat(256)),
+        ("36 characters (the attribute ceiling)", "z".repeat(36)),
     ];
 
     for (case, instance) in rows {
