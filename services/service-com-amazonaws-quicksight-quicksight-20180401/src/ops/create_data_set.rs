@@ -398,7 +398,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ingestion_status: crate::state::INGESTION_STATUS_INITIALIZED.to_string(),
                     created_time,
                     request_source: crate::state::INGESTION_REQUEST_SOURCE_MANUAL.to_string(),
+                    // The refresh that first loads the data set into SPICE.
+                    request_type: crate::state::INGESTION_REQUEST_TYPE_INITIAL_INGESTION
+                        .to_string(),
                     completes_at: now + crate::state::INGESTION_DURATION,
+                    terminal_status: crate::state::INGESTION_STATUS_COMPLETED.to_string(),
                 },
             );
             (Some(ingestion_id), Some(ingestion_arn))

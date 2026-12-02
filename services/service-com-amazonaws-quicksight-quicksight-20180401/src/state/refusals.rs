@@ -38,7 +38,7 @@
 
 use std::fmt::Write as _;
 
-use super::{data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, theme_arn};
+use super::{data_set_arn, data_source_arn, dashboard_arn, dashboard_version_arn, folder_arn, ingestion_arn, theme_arn};
 
 /// The resource kind a folder refusal names.
 const FOLDER: &str = "Folder";
@@ -202,6 +202,77 @@ pub fn dashboard_alias_not_found_message(
 /// the status that data source is in now. No trailing period.
 pub fn data_source_status_message(data_source_arn: &str, status: &str) -> String {
     format!("{DATA_SOURCE} {data_source_arn} is in status {status}")
+}
+
+/// The resource kind an ingestion message names, as the service's own `Ingestion` shape
+/// spells it.
+const INGESTION: &str = "Ingestion";
+
+/// The conflict `CreateIngestion` reports for an `IngestionId` the data set already
+/// holds an ingestion under.
+pub fn ingestion_exists_message(
+    region: &str,
+    aws_account_id: &str,
+    data_set_id: &str,
+    ingestion_id: &str,
+) -> String {
+    arn_exists_message(
+        INGESTION,
+        &ingestion_arn(region, aws_account_id, data_set_id, ingestion_id),
+    )
+}
+
+/// The miss an ingestion operation reports for an `IngestionId` the data set holds no
+/// ingestion under — the same text whether the call reads the ingestion or cancels it.
+pub fn ingestion_not_found_message(
+    region: &str,
+    aws_account_id: &str,
+    data_set_id: &str,
+    ingestion_id: &str,
+) -> String {
+    arn_not_found_message(
+        INGESTION,
+        &ingestion_arn(region, aws_account_id, data_set_id, ingestion_id),
+    )
+}
+
+/// The refusal a cancel reports for an ingestion that has already reached a terminal
+/// status: the ingestion by its own ARN, and the status it is in now — the same
+/// template a data-set write renders for a data source whose status forbids the call
+/// ([`data_source_status_message`]). No trailing period.
+pub fn ingestion_status_message(ingestion_arn: &str, status: &str) -> String {
+    format!("{INGESTION} {ingestion_arn} is in status {status}")
+}
+
+/// The sentence a refresh of a data set that is not held in SPICE is refused with.
+///
+/// An ingestion loads a data set's rows into SPICE, so what forbids the call is the
+/// import mode the data set is in, and the refusal states it the way QuickSight states
+/// a refusal another resource's state causes ([`data_source_status_message`], whose
+/// text a recording of the service fixed): the resource kind, its own ARN, and the
+/// state it is in — here the import mode, read off the stored data set. No trailing
+/// period.
+pub fn data_set_import_mode_message(data_set_arn: &str, import_mode: &str) -> String {
+    format!("{DATA_SET} {data_set_arn} is in import mode {import_mode}")
+}
+
+/// The per-data-set allowance `CreateIngestion` reports once a data set has had every
+/// manual refresh its account's edition allows in a 24-hour period.
+///
+/// The exhausted resource is the data set being refreshed, so the sentence carries the
+/// allowance, the edition it belongs to and that data set's ARN. No trailing period.
+pub fn manual_refresh_limit_message(
+    region: &str,
+    aws_account_id: &str,
+    data_set_id: &str,
+    edition: &str,
+    max: usize,
+) -> String {
+    format!(
+        "Reached max limit of {max} manual refreshes in a 24-hour period for {edition} edition \
+         dataSet {}",
+        data_set_arn(region, aws_account_id, data_set_id)
+    )
 }
 
 /// The per-data-set ceiling `CreateRefreshSchedule` reports once a data set already

@@ -19,6 +19,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_quicksight_quicksight_20180401::state as qs_state;
 use service_com_amazonaws_quicksight_quicksight_20180401::EmulatedService;
 
 /// The account every case uses unless it is about account keying. This is the
@@ -1367,4 +1368,724 @@ fn an_ingestions_completion_is_due_within_the_chosen_span() {
         SystemTime::now() + span > SystemTime::now(),
         "the span must move the due instant forward"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Ingestions: the refresh of ONE data set — the call that starts it, the read
+// that reports it and the cancel that stops it.
+//
+// The rule these cases assert: an ingestion is a child of one data set,
+// identified by `(AwsAccountId, DataSetId, IngestionId)`; an ingestion loads a
+// data set's rows into SPICE, so `CreateIngestion` mints and starts one only for
+// a data set held in SPICE and refuses a call naming a data set in any other
+// import mode. A started refresh begins in a non-terminal status and the clock
+// then carries it to `COMPLETED`, or to `CANCELLED` when a cancel takes it out
+// of flight, and every read and cancel answers from that one stored record. So
+// each row varies what the rule generalises over — the import mode, the
+// ingestion type, the form of the ids, the data set, the account and the
+// account's edition — rather than re-running one recorded call.
+// ---------------------------------------------------------------------------
+
+/// A data set's ingestion ARN in [`REGION`].
+fn ingestion_arn(account: &str, data_set_id: &str, ingestion_id: &str) -> String {
+    format!("arn:aws:quicksight:{REGION}:{account}:dataset/{data_set_id}/ingestion/{ingestion_id}")
+}
+
+/// A data set's ARN in [`REGION`].
+fn data_set_arn(account: &str, data_set_id: &str) -> String {
+    format!("arn:aws:quicksight:{REGION}:{account}:dataset/{data_set_id}")
+}
+
+/// `PUT /accounts/{account}/data-sets/{data_set_id}/ingestions/{ingestion_id}`, with
+/// `IngestionType` left out of the body when the row names none.
+async fn create_ingestion(
+    harness: &Harness,
+    account: &str,
+    data_set_id: &str,
+    ingestion_id: &str,
+    ingestion_type: Option<&str>,
+) -> (u16, Value) {
+    let mut body = json!({});
+    if let Some(ingestion_type) = ingestion_type {
+        body["IngestionType"] = json!(ingestion_type);
+    }
+    harness
+        .call(
+            "PUT",
+            &format!("/accounts/{account}/data-sets/{data_set_id}/ingestions/{ingestion_id}"),
+            Some(body),
+        )
+        .await
+}
+
+async fn describe_ingestion(
+    harness: &Harness,
+    account: &str,
+    data_set_id: &str,
+    ingestion_id: &str,
+) -> (u16, Value) {
+    harness
+        .call(
+            "GET",
+            &format!("/accounts/{account}/data-sets/{data_set_id}/ingestions/{ingestion_id}"),
+            None,
+        )
+        .await
+}
+
+async fn cancel_ingestion(
+    harness: &Harness,
+    account: &str,
+    data_set_id: &str,
+    ingestion_id: &str,
+) -> (u16, Value) {
+    harness
+        .call(
+            "DELETE",
+            &format!("/accounts/{account}/data-sets/{data_set_id}/ingestions/{ingestion_id}"),
+            None,
+        )
+        .await
+}
+
+/// Create a data source and a data set of `import_mode` under `account`, so a row has a
+/// data set to refresh. The source carries no `DataSourceParameters`, so it describes no
+/// connection to test.
+async fn data_set_to_refresh(
+    harness: &Harness,
+    account: &str,
+    data_set_id: &str,
+    import_mode: &str,
+) {
+    let source_arn = harness
+        .data_source_fixture(account, &format!("src-{data_set_id}"), "ATHENA")
+        .await;
+    let (status, body) = harness
+        .create_data_set(
+            account,
+            data_set_id,
+            "Sales",
+            import_mode,
+            relational_table_map(&source_arn),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "fixture {data_set_id} ({import_mode}): create returned {status} with {body}"
+    );
+}
+
+/// Bring the terminal transition the clock owes one ingestion forward, so a case can
+/// observe the status it ends in without waiting out the span.
+fn settle_ingestion(harness: &Harness, account: &str, data_set_id: &str, ingestion_id: &str) {
+    let state = qs_state::service_state(&*harness.engine).expect("the QuickSight store");
+    let mut store = state.lock();
+    let record = store
+        .ingestion_mut(account, data_set_id, ingestion_id)
+        .unwrap_or_else(|| panic!("case {ingestion_id:?}: the created ingestion is not stored"));
+    record.completes_at = SystemTime::now() - Duration::from_millis(1);
+}
+
+/// The status one stored ingestion reports at the instant it started — the status a
+/// caller acting straight after the create sees, read off the stored due instant rather
+/// than off the wall clock.
+fn ingestion_status_at_start(
+    harness: &Harness,
+    account: &str,
+    data_set_id: &str,
+    ingestion_id: &str,
+) -> String {
+    let state = qs_state::service_state(&*harness.engine).expect("the QuickSight store");
+    let store = state.lock();
+    let record = store
+        .ingestion(account, data_set_id, ingestion_id)
+        .unwrap_or_else(|| panic!("case {ingestion_id:?}: the created ingestion is not stored"));
+    record
+        .status_at(record.completes_at - qs_state::INGESTION_DURATION)
+        .to_string()
+}
+
+/// One refresh of one data set, and what the ingestion it starts must report.
+struct IngestionCase {
+    /// The data set the row refreshes, created by the row itself.
+    data_set_id: &'static str,
+    /// Its `ImportMode`, which decides the status the refresh ends in.
+    import_mode: &'static str,
+    /// The `IngestionId` the row addresses, varied over the forms the model's pattern
+    /// (`^[a-zA-Z0-9-_]+$`, 1..128) allows.
+    ingestion_id: String,
+    /// The `IngestionType` the request names, or `None` to leave the member out.
+    ingestion_type: Option<&'static str>,
+    /// The `IngestionRequestType` the ingestion must then report.
+    expected_request_type: &'static str,
+}
+
+/// Rows spanning both members of `IngestionType` plus a request that names no type at
+/// all, over `IngestionId`s of different forms (a dash, an underscore, mixed case, the
+/// model's minimum and maximum length). Catalog source:
+/// `smithy_query(query="shape", shape="IngestionType")`; the id's form is what
+/// `IngestionId`'s own `@pattern` (`^[a-zA-Z0-9-_]+$`, 1..128) allows.
+fn ingestion_cases() -> Vec<IngestionCase> {
+    vec![
+        IngestionCase {
+            data_set_id: "dset-spice-default",
+            import_mode: "SPICE",
+            ingestion_id: "ing-1".to_string(),
+            ingestion_type: None,
+            expected_request_type: "FULL_REFRESH",
+        },
+        IngestionCase {
+            data_set_id: "dset-spice-full",
+            import_mode: "SPICE",
+            ingestion_id: "Ingestion_2".to_string(),
+            ingestion_type: Some("FULL_REFRESH"),
+            expected_request_type: "FULL_REFRESH",
+        },
+        IngestionCase {
+            data_set_id: "dset-spice-incremental",
+            import_mode: "SPICE",
+            // The model's maximum `IngestionId` length.
+            ingestion_id: "i".repeat(128),
+            ingestion_type: Some("INCREMENTAL_REFRESH"),
+            expected_request_type: "INCREMENTAL_REFRESH",
+        },
+        IngestionCase {
+            data_set_id: "dset-spice-short-id",
+            import_mode: "SPICE",
+            // The model's minimum `IngestionId` length.
+            ingestion_id: "i".to_string(),
+            ingestion_type: Some("FULL_REFRESH"),
+            expected_request_type: "FULL_REFRESH",
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_started_ingestion_reads_back_and_completes_when_the_clock_owes_it() {
+    let harness = Harness::new();
+
+    for case in ingestion_cases() {
+        let IngestionCase {
+            data_set_id,
+            import_mode,
+            ingestion_id,
+            ingestion_type,
+            expected_request_type,
+        } = case;
+        let name = format!("{data_set_id}/{ingestion_type:?}");
+        data_set_to_refresh(&harness, ACCOUNT, data_set_id, import_mode).await;
+
+        let (status, body) =
+            create_ingestion(&harness, ACCOUNT, data_set_id, &ingestion_id, ingestion_type).await;
+        assert_eq!(
+            status, 200,
+            "case {name}: create expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Arn"],
+            json!(ingestion_arn(ACCOUNT, data_set_id, &ingestion_id)),
+            "case {name}: create must report the ARN of the ingestion it started: {body}"
+        );
+        assert_eq!(
+            body["IngestionId"],
+            json!(ingestion_id),
+            "case {name}: create echoed the wrong IngestionId: {body}"
+        );
+        assert_eq!(
+            body["IngestionStatus"],
+            json!("INITIALIZED"),
+            "case {name}: a refresh starts in a non-terminal status: {body}"
+        );
+
+        // A caller acting at the instant the refresh started still sees that
+        // non-terminal status: the span the clock owes it is not zero.
+        assert_eq!(
+            ingestion_status_at_start(&harness, ACCOUNT, data_set_id, &ingestion_id),
+            "INITIALIZED",
+            "case {name}: at the start instant the ingestion is already over"
+        );
+
+        // Read back before the transition falls due: the record is there, reporting the
+        // status it was started in.
+        let (status, body) = describe_ingestion(&harness, ACCOUNT, data_set_id, &ingestion_id).await;
+        assert_eq!(
+            status, 200,
+            "case {name}: describe expected 200, got {status} with {body}"
+        );
+        let ingestion = &body["Ingestion"];
+        assert_eq!(
+            ingestion["Arn"],
+            json!(ingestion_arn(ACCOUNT, data_set_id, &ingestion_id)),
+            "case {name}: describe reported the wrong Arn: {body}"
+        );
+        assert_eq!(
+            ingestion["IngestionId"],
+            json!(ingestion_id),
+            "case {name}: describe reported the wrong IngestionId: {body}"
+        );
+        assert_eq!(
+            ingestion["RequestSource"],
+            json!("MANUAL"),
+            "case {name}: a refresh the caller asked for has a MANUAL request source: {body}"
+        );
+        assert_eq!(
+            ingestion["RequestType"],
+            json!(expected_request_type),
+            "case {name}: describe reported the wrong RequestType: {body}"
+        );
+        assert_epoch_timestamp(&name, "Ingestion.CreatedTime", &ingestion["CreatedTime"]);
+        assert_eq!(
+            ingestion["ErrorInfo"],
+            Value::Null,
+            "case {name}: a refresh that is running reports no ErrorInfo: {body}"
+        );
+
+        // Once the clock owes the transition, the read reports the status the refresh
+        // ends in.
+        settle_ingestion(&harness, ACCOUNT, data_set_id, &ingestion_id);
+        let (status, body) = describe_ingestion(&harness, ACCOUNT, data_set_id, &ingestion_id).await;
+        assert_eq!(
+            status, 200,
+            "case {name}: describe after the span expected 200, got {status} with {body}"
+        );
+        let ingestion = &body["Ingestion"];
+        assert_eq!(
+            ingestion["IngestionStatus"],
+            json!("COMPLETED"),
+            "case {name}: expected the refresh to end COMPLETED: {body}"
+        );
+        assert_eq!(
+            ingestion["ErrorInfo"],
+            Value::Null,
+            "case {name}: a refresh that loaded its rows reports no ErrorInfo: {body}"
+        );
+    }
+}
+
+/// The `DataSetImportMode` members a data set can be in, and whether a refresh of one
+/// has rows to load. Catalog source:
+/// `smithy_query(query="shape", shape="DataSetImportMode")`.
+const IMPORT_MODES: &[(&str, bool)] = &[("SPICE", true), ("DIRECT_QUERY", false)];
+
+#[tokio::test]
+async fn a_refresh_of_a_data_set_that_is_not_held_in_spice_is_refused() {
+    let harness = Harness::new();
+
+    for (import_mode, refreshable) in IMPORT_MODES {
+        let data_set_id = &format!("dset-{}", import_mode.to_lowercase());
+        data_set_to_refresh(&harness, ACCOUNT, data_set_id, import_mode).await;
+
+        // Rows: with and without an `IngestionType`, so what decides the answer is the
+        // import mode the data set is in and nothing the request names.
+        for ingestion_type in [None, Some("FULL_REFRESH"), Some("INCREMENTAL_REFRESH")] {
+            let case = format!("{import_mode}/{ingestion_type:?}");
+            let ingestion_id = format!("ing-{}", ingestion_type.unwrap_or("none"));
+            let (status, body) =
+                create_ingestion(&harness, ACCOUNT, data_set_id, &ingestion_id, ingestion_type)
+                    .await;
+            if *refreshable {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: a data set held in SPICE can be refreshed, got {status} with {body}"
+                );
+                continue;
+            }
+            assert_eq!(
+                status, 400,
+                "case {case}: refreshing a data set not held in SPICE expected 400, got {status} with {body}"
+            );
+            assert_eq!(
+                body["Message"],
+                json!(format!(
+                    "DataSet {} is in import mode {import_mode}",
+                    data_set_arn(ACCOUNT, data_set_id)
+                )),
+                "case {case}: the refusal must name the data set and the import mode it is in: {body}"
+            );
+
+            // The refused call started nothing: there is no ingestion to read.
+            let (status, read) =
+                describe_ingestion(&harness, ACCOUNT, data_set_id, &ingestion_id).await;
+            assert_eq!(
+                status, 404,
+                "case {case}: a refused refresh must start no ingestion, got {status} with {read}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_ingestion_id_the_data_set_already_holds_is_refused_and_changes_nothing() {
+    let harness = Harness::new();
+    data_set_to_refresh(&harness, ACCOUNT, "dset-1", "SPICE").await;
+    data_set_to_refresh(&harness, ACCOUNT, "dset-2", "SPICE").await;
+    data_set_to_refresh(&harness, OTHER_ACCOUNT, "dset-1", "SPICE").await;
+
+    let (status, body) =
+        create_ingestion(&harness, ACCOUNT, "dset-1", "ing-1", Some("FULL_REFRESH")).await;
+    assert_eq!(status, 200, "the first create: got {status} with {body}");
+
+    // Rows: the same id again, with and without a different IngestionType — neither may
+    // replace the ingestion already running under that id.
+    for ingestion_type in [None, Some("INCREMENTAL_REFRESH")] {
+        let (status, body) =
+            create_ingestion(&harness, ACCOUNT, "dset-1", "ing-1", ingestion_type).await;
+        assert_eq!(
+            status, 409,
+            "case {ingestion_type:?}: an id the data set holds expected 409, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(format!(
+                "Ingestion {} already exists",
+                ingestion_arn(ACCOUNT, "dset-1", "ing-1")
+            )),
+            "case {ingestion_type:?}: the conflict must name the ingestion by its ARN: {body}"
+        );
+        assert_eq!(
+            body["ResourceType"],
+            json!("INGESTION"),
+            "case {ingestion_type:?}: the conflict is about an ingestion: {body}"
+        );
+
+        let (_, read) = describe_ingestion(&harness, ACCOUNT, "dset-1", "ing-1").await;
+        assert_eq!(
+            read["Ingestion"]["RequestType"],
+            json!("FULL_REFRESH"),
+            "case {ingestion_type:?}: the refused create must not have changed the record: {read}"
+        );
+    }
+
+    // The identity is the triple, so the same id is free under another data set and
+    // under another account.
+    for (account, data_set_id) in [(ACCOUNT, "dset-2"), (OTHER_ACCOUNT, "dset-1")] {
+        let (status, body) = create_ingestion(&harness, account, data_set_id, "ing-1", None).await;
+        assert_eq!(
+            status, 200,
+            "case {account}/{data_set_id}: the same id elsewhere expected 200, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Arn"],
+            json!(ingestion_arn(account, data_set_id, "ing-1")),
+            "case {account}/{data_set_id}: the ARN must name the data set it refreshes: {body}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_ingestion_call_on_a_data_set_the_account_does_not_hold_is_refused() {
+    let harness = Harness::new();
+    data_set_to_refresh(&harness, OTHER_ACCOUNT, "dset-elsewhere", "SPICE").await;
+
+    // Rows: a data set this account never created, and one another account holds.
+    for data_set_id in ["dset-missing", "dset-elsewhere"] {
+        let expected = json!(format!(
+            "DataSet {} is not found",
+            data_set_arn(ACCOUNT, data_set_id)
+        ));
+        let (status, body) = create_ingestion(&harness, ACCOUNT, data_set_id, "ing-1", None).await;
+        assert_eq!(
+            status, 404,
+            "case {data_set_id}: create expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"], expected,
+            "case {data_set_id}: create must name the data set the path addressed: {body}"
+        );
+        let (status, body) = describe_ingestion(&harness, ACCOUNT, data_set_id, "ing-1").await;
+        assert_eq!(
+            status, 404,
+            "case {data_set_id}: describe expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"], expected,
+            "case {data_set_id}: describe must name the data set the path addressed: {body}"
+        );
+        let (status, body) = cancel_ingestion(&harness, ACCOUNT, data_set_id, "ing-1").await;
+        assert_eq!(
+            status, 404,
+            "case {data_set_id}: cancel expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"], expected,
+            "case {data_set_id}: cancel must name the data set the path addressed: {body}"
+        );
+    }
+
+    // Nothing was stored for any of those calls.
+    let state = qs_state::service_state(&*harness.engine).expect("the QuickSight store");
+    let held: Vec<String> = state
+        .lock()
+        .ingestions
+        .keys()
+        .filter(|(account, _, _)| account == ACCOUNT)
+        .map(|(_, data_set, ingestion)| format!("{data_set}/{ingestion}"))
+        .collect();
+    assert!(
+        held.is_empty(),
+        "a refused create must store nothing, left: {held:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_read_or_cancel_of_an_ingestion_the_data_set_does_not_hold_is_refused() {
+    let harness = Harness::new();
+    data_set_to_refresh(&harness, ACCOUNT, "dset-spice", "SPICE").await;
+    data_set_to_refresh(&harness, ACCOUNT, "dset-direct", "DIRECT_QUERY").await;
+    data_set_to_refresh(&harness, ACCOUNT, "dset-sibling", "SPICE").await;
+    let (status, body) = create_ingestion(&harness, ACCOUNT, "dset-sibling", "ing-held", None).await;
+    assert_eq!(status, 200, "fixture ingestion: got {status} with {body}");
+
+    // Rows: an id no data set holds, on a SPICE data set and on a direct-query one; and
+    // an id a SIBLING data set of the same account holds, which this one does not.
+    for (data_set_id, ingestion_id) in [
+        ("dset-spice", "ing-unknown"),
+        ("dset-direct", "ing-unknown"),
+        ("dset-spice", "ing-held"),
+    ] {
+        let case = format!("{data_set_id}/{ingestion_id}");
+        let expected = json!(format!(
+            "Ingestion {} is not found",
+            ingestion_arn(ACCOUNT, data_set_id, ingestion_id)
+        ));
+        let (status, body) = describe_ingestion(&harness, ACCOUNT, data_set_id, ingestion_id).await;
+        assert_eq!(
+            status, 404,
+            "case {case}: describe expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"], expected,
+            "case {case}: describe must name the ingestion the path addressed: {body}"
+        );
+        assert_eq!(
+            body["ResourceType"],
+            json!("INGESTION"),
+            "case {case}: the miss is about an ingestion: {body}"
+        );
+        let (status, body) = cancel_ingestion(&harness, ACCOUNT, data_set_id, ingestion_id).await;
+        assert_eq!(
+            status, 404,
+            "case {case}: cancel expected 404, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"], expected,
+            "case {case}: cancel must name the ingestion the path addressed: {body}"
+        );
+    }
+
+    // The ingestion the sibling data set holds is untouched by any of that.
+    let (status, body) = describe_ingestion(&harness, ACCOUNT, "dset-sibling", "ing-held").await;
+    assert_eq!(
+        status, 200,
+        "the held ingestion must still read back, got {status} with {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_stops_an_ingestion_in_flight_and_is_refused_once_it_is_over() {
+    let harness = Harness::new();
+    data_set_to_refresh(&harness, ACCOUNT, "dset-spice", "SPICE").await;
+
+    // An ingestion still in flight stops, and stays stopped: the completion the clock
+    // owed it is no longer owed.
+    let (status, body) = create_ingestion(&harness, ACCOUNT, "dset-spice", "ing-cancel", None).await;
+    assert_eq!(status, 200, "the create: got {status} with {body}");
+    let (status, body) = cancel_ingestion(&harness, ACCOUNT, "dset-spice", "ing-cancel").await;
+    assert_eq!(status, 200, "the cancel expected 200, got {status} with {body}");
+    assert_eq!(
+        body["Arn"],
+        json!(ingestion_arn(ACCOUNT, "dset-spice", "ing-cancel")),
+        "the cancel must report the ingestion's own ARN: {body}"
+    );
+    assert_eq!(
+        body["IngestionId"],
+        json!("ing-cancel"),
+        "the cancel must report the ingestion's own id: {body}"
+    );
+    let (_, body) = describe_ingestion(&harness, ACCOUNT, "dset-spice", "ing-cancel").await;
+    assert_eq!(
+        body["Ingestion"]["IngestionStatus"],
+        json!("CANCELLED"),
+        "a cancelled ingestion reports CANCELLED: {body}"
+    );
+    settle_ingestion(&harness, ACCOUNT, "dset-spice", "ing-cancel");
+    let (_, body) = describe_ingestion(&harness, ACCOUNT, "dset-spice", "ing-cancel").await;
+    assert_eq!(
+        body["Ingestion"]["IngestionStatus"],
+        json!("CANCELLED"),
+        "a cancelled ingestion must not later report a completion: {body}"
+    );
+
+    // Rows: each terminal status an ingestion can already be in when a cancel arrives —
+    // one that ran to completion, and one already cancelled.
+    let (status, body) = create_ingestion(&harness, ACCOUNT, "dset-spice", "ing-done", None).await;
+    assert_eq!(status, 200, "the completed fixture: got {status} with {body}");
+    settle_ingestion(&harness, ACCOUNT, "dset-spice", "ing-done");
+
+    for (data_set_id, ingestion_id, expected_status) in [
+        ("dset-spice", "ing-done", "COMPLETED"),
+        ("dset-spice", "ing-cancel", "CANCELLED"),
+    ] {
+        let case = format!("{ingestion_id} ({expected_status})");
+        let (status, body) = cancel_ingestion(&harness, ACCOUNT, data_set_id, ingestion_id).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: cancelling an ingestion that is over expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(format!(
+                "Ingestion {} is in status {expected_status}",
+                ingestion_arn(ACCOUNT, data_set_id, ingestion_id)
+            )),
+            "case {case}: the refusal must name the ingestion and the status it is in: {body}"
+        );
+        let (_, read) = describe_ingestion(&harness, ACCOUNT, data_set_id, ingestion_id).await;
+        assert_eq!(
+            read["Ingestion"]["IngestionStatus"],
+            json!(expected_status),
+            "case {case}: the refused cancel must not have changed the status: {read}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_ingestion_type_outside_the_models_enum_is_refused_and_stores_nothing() {
+    let harness = Harness::new();
+    data_set_to_refresh(&harness, ACCOUNT, "dset-spice", "SPICE").await;
+
+    // Rows: a type that is not a member, one differing only in case, and one that only
+    // prefixes a member. The catalog is `IngestionType`'s two members; source:
+    // `smithy_query(query="shape", shape="IngestionType")`.
+    for ingestion_type in ["PARTIAL_REFRESH", "full_refresh", "FULL"] {
+        let (status, body) = create_ingestion(
+            &harness,
+            ACCOUNT,
+            "dset-spice",
+            "ing-1",
+            Some(ingestion_type),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {ingestion_type}: expected 400 for a type outside the enum, got {status} with {body}"
+        );
+        let (status, read) = describe_ingestion(&harness, ACCOUNT, "dset-spice", "ing-1").await;
+        assert_eq!(
+            status, 404,
+            "case {ingestion_type}: a refused create must store nothing, got {status} with {read}"
+        );
+    }
+
+    // Both members of the enum are accepted, so the refusal above is about the value
+    // and not about the member being read at all.
+    for (ingestion_type, ingestion_id) in [
+        ("FULL_REFRESH", "ing-full"),
+        ("INCREMENTAL_REFRESH", "ing-incremental"),
+    ] {
+        let (status, body) = create_ingestion(
+            &harness,
+            ACCOUNT,
+            "dset-spice",
+            ingestion_id,
+            Some(ingestion_type),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {ingestion_type}: expected 200 for a member of the enum, got {status} with {body}"
+        );
+    }
+}
+
+/// The account editions and the manual refreshes each allows one data set in a 24-hour
+/// period. Source: the `CreateIngestion` documentation — "You can manually refresh
+/// datasets in an Enterprise edition account 32 times in a 24-hour period. You can
+/// manually refresh datasets in a Standard edition account 8 times in a 24-hour period."
+const MANUAL_REFRESH_ALLOWANCES: &[(&str, usize)] = &[("ENTERPRISE", 32), ("STANDARD", 8)];
+
+#[tokio::test]
+async fn the_manual_refresh_allowance_bounds_one_data_sets_refreshes_per_24_hours() {
+    for (edition, allowance) in MANUAL_REFRESH_ALLOWANCES {
+        let harness = Harness::new();
+        // The account edition is the account's own, so each row signs one up — except
+        // the Enterprise row, which asserts the edition an account that never signed up
+        // reports.
+        let account = "100000000007";
+        if *edition != "ENTERPRISE" {
+            let (status, body) = harness
+                .call(
+                    "POST",
+                    &format!("/account/{account}"),
+                    Some(json!({
+                        "AccountName": "refresh-allowance",
+                        "AuthenticationMethod": "IAM_ONLY",
+                        "NotificationEmail": "ops@example.com",
+                        "Edition": edition,
+                    })),
+                )
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {edition}: the sign-up got {status} with {body}"
+            );
+        }
+        // A data set's own create starts its first load rather than a refresh of it, so
+        // the count this allowance bounds starts at zero for a data set nobody has
+        // refreshed.
+        data_set_to_refresh(&harness, account, "dset-1", "SPICE").await;
+        data_set_to_refresh(&harness, account, "dset-2", "SPICE").await;
+
+        for n in 0..*allowance {
+            let (status, body) =
+                create_ingestion(&harness, account, "dset-1", &format!("ing-{n:03}"), None).await;
+            assert_eq!(
+                status, 200,
+                "case {edition}: refresh {n} of {allowance} expected 200, got {status} with {body}"
+            );
+        }
+
+        let (status, body) = create_ingestion(&harness, account, "dset-1", "ing-over", None).await;
+        assert_eq!(
+            status, 409,
+            "case {edition}: the refresh past the allowance expected 409, got {status} with {body}"
+        );
+        assert_eq!(
+            body["Message"],
+            json!(format!(
+                "Reached max limit of {allowance} manual refreshes in a 24-hour period for \
+                 {edition} edition dataSet {}",
+                data_set_arn(account, "dset-1")
+            )),
+            "case {edition}: the refusal must name the allowance, the edition and the data set: {body}"
+        );
+
+        // The allowance is one data set's, so a sibling data set of the same account is
+        // untouched by it.
+        let (status, body) = create_ingestion(&harness, account, "dset-2", "ing-000", None).await;
+        assert_eq!(
+            status, 200,
+            "case {edition}: a sibling data set keeps its own allowance, got {status} with {body}"
+        );
+
+        // The period is the trailing 24 hours: refreshes older than that no longer count
+        // against it.
+        {
+            let state = qs_state::service_state(&*harness.engine).expect("the QuickSight store");
+            let mut store = state.lock();
+            let long_ago = qs_state::now_timestamp(
+                SystemTime::now() - qs_state::MANUAL_REFRESH_WINDOW - Duration::from_secs(60),
+            );
+            for ((_, data_set_id, _), record) in store.ingestions.iter_mut() {
+                if data_set_id == "dset-1" {
+                    record.created_time = long_ago;
+                }
+            }
+        }
+        let (status, body) = create_ingestion(&harness, account, "dset-1", "ing-after", None).await;
+        assert_eq!(
+            status, 200,
+            "case {edition}: once the period has passed the refresh is allowed, got {status} with {body}"
+        );
+    }
 }

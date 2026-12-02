@@ -50,9 +50,10 @@ use crate::ops::types::{
     CustomInstructions,
     DataPrepConfiguration, DataSet, DataSetSummary, DataSetUsageConfiguration, DataSource,
     User,
-    DataSourceErrorInfo, DataSourceParameters, DatasetParameter, FieldFolder, Folder, Group,
+    DataSourceErrorInfo, DataSourceParameters, DatasetParameter, FieldFolder, Folder,
+    Group,
     GroupMember,
-    IAMPolicyAssignment, InputColumn, LogicalTable, NamespaceInfoV2, OutputColumn,
+    IAMPolicyAssignment, Ingestion, InputColumn, LogicalTable, NamespaceInfoV2, OutputColumn,
     PerformanceConfiguration, PhysicalTable, RefreshFrequency, RefreshSchedule,
     ReportedDataSource, ReportedIamPolicyAssignment,
     ResourcePermission,
@@ -248,6 +249,61 @@ impl ComAmazonawsQuicksightQuicksight20180401State {
             data_set_id.to_string(),
             schedule_id.to_string(),
         ))
+    }
+
+    /// The ingestion `data_set_id` holds under `ingestion_id`, if any — the stored
+    /// record an ingestion read answers from.
+    pub fn ingestion(
+        &self,
+        aws_account_id: &str,
+        data_set_id: &str,
+        ingestion_id: &str,
+    ) -> Option<&IngestionRecord> {
+        self.ingestions.get(&(
+            aws_account_id.to_string(),
+            data_set_id.to_string(),
+            ingestion_id.to_string(),
+        ))
+    }
+
+    /// The same record, for the call that takes an ingestion out of flight.
+    pub fn ingestion_mut(
+        &mut self,
+        aws_account_id: &str,
+        data_set_id: &str,
+        ingestion_id: &str,
+    ) -> Option<&mut IngestionRecord> {
+        self.ingestions.get_mut(&(
+            aws_account_id.to_string(),
+            data_set_id.to_string(),
+            ingestion_id.to_string(),
+        ))
+    }
+
+    /// How many manual refreshes `data_set_id` has been given since `since` — what the
+    /// account edition's 24-hour allowance ([`manual_refreshes_per_window`]) is checked
+    /// against.
+    ///
+    /// A manual refresh is one a caller asked for: an ingestion a refresh schedule
+    /// started is not one, and neither is the data set's own first load, which is the
+    /// ingestion its create starts rather than a refresh of it.
+    pub fn manual_refreshes_since(
+        &self,
+        aws_account_id: &str,
+        data_set_id: &str,
+        since: SystemTime,
+    ) -> usize {
+        let since = now_timestamp(since).secs();
+        self.ingestions
+            .iter()
+            .filter(|((account, data_set, _), record)| {
+                account == aws_account_id
+                    && data_set == data_set_id
+                    && record.request_source == INGESTION_REQUEST_SOURCE_MANUAL
+                    && record.request_type != INGESTION_REQUEST_TYPE_INITIAL_INGESTION
+                    && record.created_time.secs() >= since
+            })
+            .count()
     }
 
     /// How many themes `aws_account_id` holds — what [`MAX_THEMES_PER_ACCOUNT`] is
@@ -1104,7 +1160,8 @@ impl DataSetRecord {
 }
 
 /// A stored ingestion: the SPICE refresh `CreateDataSet` starts for an
-/// `ImportMode=SPICE` data set, so the `IngestionId` it returns names a real object.
+/// `ImportMode=SPICE` data set or `CreateIngestion` starts on request, so the
+/// `IngestionId` either of them returns names a real object.
 #[derive(Debug, Clone)]
 pub struct IngestionRecord {
     pub arn: String,
@@ -1115,25 +1172,70 @@ pub struct IngestionRecord {
     pub ingestion_status: String,
     pub created_time: DateTime,
     pub request_source: String,
-    /// When the clock owes this ingestion its move to `COMPLETED`. Stored rather than
-    /// waited on: a reader materialises the transition the clock has already made due.
+    /// The `IngestionRequestType` this refresh was started as: the initial load of a
+    /// data set, or the kind of refresh the caller asked for.
+    pub request_type: String,
+    /// When the clock owes this ingestion its move to [`IngestionRecord::terminal_status`].
+    /// Stored rather than waited on: a reader materialises the transition the clock has
+    /// already made due.
     pub completes_at: SystemTime,
+    /// The terminal `IngestionStatus` the clock owes this ingestion: `COMPLETED` for a
+    /// refresh left to run, `CANCELLED` once a cancel took it out of flight.
+    pub terminal_status: String,
 }
 
-/// How long an emulated SPICE ingestion takes to complete. Chosen (QuickSight
-/// publishes no duration): long enough that a caller acting straight after
-/// `CreateDataSet` still observes the non-terminal status, short enough to be over by
-/// the time anything polls.
+/// How long an emulated SPICE ingestion runs before the clock owes it its terminal
+/// status. Chosen (QuickSight publishes no duration): long enough that a caller acting
+/// straight after the call that started the ingestion still observes the non-terminal
+/// status, short enough to be over by the time anything polls.
 pub const INGESTION_DURATION: Duration = Duration::from_millis(500);
 
 impl IngestionRecord {
     /// This ingestion's status as of `now`: the stored non-terminal status until the
-    /// completion the clock owes falls due, `COMPLETED` from then on.
+    /// transition the clock owes falls due, its terminal status from then on.
     pub fn status_at(&self, now: SystemTime) -> &str {
-        if now >= self.completes_at {
-            INGESTION_STATUS_COMPLETED
+        if self.is_terminal_at(now) {
+            &self.terminal_status
         } else {
             &self.ingestion_status
+        }
+    }
+
+    /// Whether the transition the clock owes this ingestion has fallen due as of `now` —
+    /// what makes a cancel too late to stop it.
+    pub fn is_terminal_at(&self, now: SystemTime) -> bool {
+        now >= self.completes_at
+    }
+
+    /// Take this ingestion out of flight as of `now`, which is what a cancel does: it
+    /// stops in `CANCELLED`, with no transition left owed to it.
+    pub fn cancel(&mut self, now: SystemTime) {
+        self.ingestion_status = INGESTION_STATUS_CANCELLED.to_string();
+        self.terminal_status = INGESTION_STATUS_CANCELLED.to_string();
+        self.completes_at = now;
+    }
+
+    /// The modelled `Ingestion` structure this record describes as of `now`.
+    ///
+    /// `ErrorInfo` is unset: a refresh is only ever started for a data set it can run
+    /// against — `CreateIngestion` refuses the call otherwise — so no ingestion held
+    /// here has a failure to report. The measured members (`RowInfo`,
+    /// `IngestionTimeInSeconds`, `IngestionSizeInBytes`) are unset too: nothing is
+    /// loaded into an emulated SPICE store, so there are no rows and no bytes to
+    /// report, and `QueueInfo` likewise — an ingestion here waits on no other one.
+    pub fn to_ingestion(&self, now: SystemTime) -> Ingestion {
+        Ingestion {
+            arn: self.arn.clone(),
+            ingestion_id: Some(self.ingestion_id.clone()),
+            ingestion_status: self.status_at(now).to_string(),
+            error_info: None,
+            row_info: None,
+            queue_info: None,
+            created_time: self.created_time,
+            ingestion_time_in_seconds: None,
+            ingestion_size_in_bytes: None,
+            request_source: Some(self.request_source.clone()),
+            request_type: Some(self.request_type.clone()),
         }
     }
 }
@@ -1143,9 +1245,53 @@ impl IngestionRecord {
 pub const INGESTION_STATUS_INITIALIZED: &str = "INITIALIZED";
 /// The terminal `IngestionStatus` of an ingestion that loaded its rows.
 pub const INGESTION_STATUS_COMPLETED: &str = "COMPLETED";
+/// The terminal `IngestionStatus` of an ingestion a caller stopped.
+pub const INGESTION_STATUS_CANCELLED: &str = "CANCELLED";
 /// `IngestionRequestSource` for an ingestion a caller's own request started, as
 /// opposed to one a refresh schedule started.
 pub const INGESTION_REQUEST_SOURCE_MANUAL: &str = "MANUAL";
+/// The `IngestionRequestType` of the refresh that first loads a data set, which is the
+/// one a SPICE data set's own create starts (model enum
+/// `com.amazonaws.quicksight#IngestionRequestType`).
+pub const INGESTION_REQUEST_TYPE_INITIAL_INGESTION: &str = "INITIAL_INGESTION";
+/// The `IngestionType` naming a refresh of every row of a data set (model enum
+/// `com.amazonaws.quicksight#IngestionType`), and the `IngestionRequestType` reported
+/// for it. It is what a manual refresh that names no type does.
+pub const INGESTION_TYPE_FULL_REFRESH: &str = "FULL_REFRESH";
+
+/// The `ExceptionResourceType` an ingestion refusal names (model enum
+/// `com.amazonaws.quicksight#ExceptionResourceType`).
+pub const EXCEPTION_RESOURCE_TYPE_INGESTION: &str = "INGESTION";
+
+/// How long a 24-hour period of manual refreshes is: the window `CreateIngestion`'s
+/// documentation measures its allowance over — "Each 24-hour period is measured starting
+/// 24 hours before the current date and time".
+pub const MANUAL_REFRESH_WINDOW: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How many times a data set may be refreshed manually inside [`MANUAL_REFRESH_WINDOW`]
+/// from a Standard edition account: `CreateIngestion`'s documentation states "You can
+/// manually refresh datasets in a Standard edition account 8 times in a 24-hour period".
+pub const MANUAL_REFRESHES_PER_WINDOW_STANDARD: usize = 8;
+
+/// The same allowance for an Enterprise edition account: `CreateIngestion`'s
+/// documentation states "You can manually refresh datasets in an Enterprise edition
+/// account 32 times in a 24-hour period".
+pub const MANUAL_REFRESHES_PER_WINDOW_ENTERPRISE: usize = 32;
+
+/// The `Edition` member naming the Standard edition, whose manual-refresh allowance is
+/// the smaller of the two (model enum `com.amazonaws.quicksight#Edition`).
+pub const EDITION_STANDARD: &str = "STANDARD";
+
+/// The manual refreshes one data set may have in a 24-hour period, by the edition the
+/// account is subscribed to ([`MANUAL_REFRESHES_PER_WINDOW_STANDARD`],
+/// [`MANUAL_REFRESHES_PER_WINDOW_ENTERPRISE`]).
+pub fn manual_refreshes_per_window(edition: &str) -> usize {
+    if edition == EDITION_STANDARD {
+        MANUAL_REFRESHES_PER_WINDOW_STANDARD
+    } else {
+        MANUAL_REFRESHES_PER_WINDOW_ENTERPRISE
+    }
+}
 
 /// A stored refresh schedule: the `RefreshSchedule` a create persisted under one data
 /// set, which is what every later refresh-schedule read reports.

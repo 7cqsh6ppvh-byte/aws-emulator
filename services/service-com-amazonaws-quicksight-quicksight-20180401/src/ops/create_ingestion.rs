@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateIngestion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateIngestion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateIngestion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starts a refresh of one data set and reports the ingestion it created.
+//!
+//! What the service does here is mint an ingestion under
+//! `(AwsAccountId, DataSetId, IngestionId)` and start it: the call answers with the
+//! non-terminal status the refresh begins in, and the ingestion reaches its terminal
+//! status when the clock owes it ([`crate::state::IngestionRecord`]). An ingestion
+//! loads a data set's rows into SPICE, so a data set that is not held in SPICE has no
+//! rows for one to load and the call is refused.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +170,190 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateIngestion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateIngestionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateIngestion"))
+        let region = crate::state::request_region(ctx.parts());
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateIngestionErrorModeled::InternalFailureException(
+                InternalFailureException {
+                    message: Some("the QuickSight store is unavailable".to_string()),
+                    request_id: Some(crate::state::next_request_id()),
+                },
+            )
+            .into());
+        };
+
+        let request_id = crate::state::next_request_id();
+
+        // `IngestionType` is a modelled enum: only a member of it names a type of
+        // refresh. The catalog is the generated one, straight from the model. A request
+        // that names none asks for a refresh of every row.
+        let ingestion_type = input
+            .ingestion_type
+            .clone()
+            .unwrap_or_else(|| crate::state::INGESTION_TYPE_FULL_REFRESH.to_string());
+        if !INGESTION_TYPE_VALUES.contains(&ingestion_type.as_str()) {
+            return Err(CreateIngestionErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(format!(
+                        "IngestionType must be one of {}; got {ingestion_type}.",
+                        INGESTION_TYPE_VALUES.join(", ")
+                    )),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        let now = std::time::SystemTime::now();
+        let created_time = crate::state::now_timestamp(now);
+        let mut store = state.lock();
+
+        // An ingestion is a child of one data set, so a data set this account does not
+        // hold cannot be refreshed.
+        let Some(data_set) = store
+            .data_sets
+            .get(&(input.aws_account_id.clone(), input.data_set_id.clone()))
+        else {
+            return Err(CreateIngestionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::data_set_not_found_message(
+                        &region,
+                        &input.aws_account_id,
+                        &input.data_set_id,
+                    )),
+                    resource_type: Some("DATA_SET".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        };
+        let import_mode = data_set.import_mode.clone();
+
+        // An ingestion loads a data set's rows into SPICE, so only a data set held in
+        // SPICE has rows for one to load: the import mode the data set is in is what
+        // decides whether it can be refreshed at all.
+        if import_mode != crate::state::IMPORT_MODE_SPICE {
+            return Err(CreateIngestionErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException {
+                    message: Some(crate::state::data_set_import_mode_message(
+                        &crate::state::data_set_arn(
+                            &region,
+                            &input.aws_account_id,
+                            &input.data_set_id,
+                        ),
+                        &import_mode,
+                    )),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        let key = (
+            input.aws_account_id.clone(),
+            input.data_set_id.clone(),
+            input.ingestion_id.clone(),
+        );
+        if store.ingestions.contains_key(&key) {
+            return Err(CreateIngestionErrorModeled::ResourceExistsException(
+                ResourceExistsException {
+                    message: Some(crate::state::ingestion_exists_message(
+                        &region,
+                        &input.aws_account_id,
+                        &input.data_set_id,
+                        &input.ingestion_id,
+                    )),
+                    resource_type: Some(
+                        crate::state::EXCEPTION_RESOURCE_TYPE_INGESTION.to_string(),
+                    ),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // A data set may be refreshed manually only so many times in a 24-hour period,
+        // and how many depends on the edition its account is subscribed to.
+        let edition = store
+            .account_info(&input.aws_account_id)
+            .edition
+            .unwrap_or_else(|| crate::state::DEFAULT_EDITION.to_string());
+        let allowance = crate::state::manual_refreshes_per_window(&edition);
+        // The trailing 24 hours. `checked_sub` rather than `-`: the subtraction is
+        // infallible for any real clock reading, and a clock that made it fail must not
+        // take the request down with it.
+        let window_start = now
+            .checked_sub(crate::state::MANUAL_REFRESH_WINDOW)
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        if store.manual_refreshes_since(&input.aws_account_id, &input.data_set_id, window_start)
+            >= allowance
+        {
+            return Err(CreateIngestionErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(crate::state::manual_refresh_limit_message(
+                        &region,
+                        &input.aws_account_id,
+                        &input.data_set_id,
+                        &edition,
+                        allowance,
+                    )),
+                    resource_type: Some("DATA_SET".to_string()),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        // Both halves of the store key come from the request, so what bounds this map
+        // for the process is its total size — the same ceiling `CreateDataSet` checks.
+        if store.ingestions.len() >= crate::state::MAX_INGESTIONS {
+            return Err(CreateIngestionErrorModeled::LimitExceededException(
+                LimitExceededException {
+                    message: Some(format!(
+                        "This QuickSight emulator holds the maximum of {} ingestions.",
+                        crate::state::MAX_INGESTIONS
+                    )),
+                    resource_type: Some(
+                        crate::state::EXCEPTION_RESOURCE_TYPE_INGESTION.to_string(),
+                    ),
+                    request_id: Some(request_id),
+                },
+            )
+            .into());
+        }
+
+        let arn = crate::state::ingestion_arn(
+            &region,
+            &input.aws_account_id,
+            &input.data_set_id,
+            &input.ingestion_id,
+        );
+
+        // Only a SPICE data set reaches here, so the refresh this call starts has rows
+        // to load and the clock owes it a completion.
+        let ingestion_status = crate::state::INGESTION_STATUS_INITIALIZED.to_string();
+        store.ingestions.insert(
+            key,
+            crate::state::IngestionRecord {
+                arn: arn.clone(),
+                ingestion_id: input.ingestion_id.clone(),
+                ingestion_status: ingestion_status.clone(),
+                created_time,
+                // The caller's own request started this refresh, not a schedule.
+                request_source: crate::state::INGESTION_REQUEST_SOURCE_MANUAL.to_string(),
+                // `IngestionRequestType` has a member per `IngestionType`, so the type
+                // the request asked for is the type the ingestion reports.
+                request_type: ingestion_type,
+                completes_at: now + crate::state::INGESTION_DURATION,
+                terminal_status: crate::state::INGESTION_STATUS_COMPLETED.to_string(),
+            },
+        );
+
+        Ok(CreateIngestionOutput {
+            arn: Some(arn),
+            ingestion_id: Some(input.ingestion_id),
+            ingestion_status: Some(ingestion_status),
+            request_id: Some(request_id),
+            status: 200,
+        })
     }
 }
