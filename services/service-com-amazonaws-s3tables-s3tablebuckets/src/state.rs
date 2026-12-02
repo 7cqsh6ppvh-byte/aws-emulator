@@ -1208,6 +1208,16 @@ pub struct Table {
     /// channel of a table nothing has written to is refused rather than answered
     /// with an empty one ([`channels`]).
     pub channel: Option<Channel>,
+    /// The table's OWN resource-based policy document, `None` until a put sets one
+    /// on it: a table carries no policy until a caller attaches one, so a read of
+    /// a table that has none is refused rather than answered with an empty
+    /// document, and a delete of one that has none is the no-op its `@idempotent`
+    /// trait describes. It is independent of the policy the bucket holding the
+    /// table carries ([`TableBucket::policy`]), so attaching one leaves the other
+    /// alone, and it is held in the one layout an attached policy document is
+    /// reported in (`service_common::iam_policy::canonical_document`, applied by
+    /// the put), so every read answers the same text.
+    pub policy: Option<String>,
     pub tags: BTreeMap<String, String>,
 }
 
@@ -1750,6 +1760,12 @@ pub const REGION_MISMATCH_MESSAGE: &str =
 /// nothing from the request, as [`BUCKET_NOT_FOUND_MESSAGE`] does for the
 /// bucket itself.
 pub const BUCKET_POLICY_NOT_FOUND_MESSAGE: &str = "The specified bucket policy does not exist.";
+
+/// How this service states a TABLE that has no resource-based policy: the
+/// `NotFoundException` (HTTP 404) the table policy operations model, which is
+/// [`BUCKET_POLICY_NOT_FOUND_MESSAGE`] for the resource one level down. FIXED
+/// text, naming the class of the failure and taking nothing from the request.
+pub const TABLE_POLICY_NOT_FOUND_MESSAGE: &str = "The specified table policy does not exist.";
 
 /// How this service states a resource-based policy document it will not attach:
 /// text that is not a resource policy at all (not JSON, no statement, a

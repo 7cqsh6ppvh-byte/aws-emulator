@@ -168,6 +168,21 @@ pub const IVS_MIN_VIDEO_RESOLUTION: i64 = 2;
 /// See [`IVS_MIN_VIDEO_BITRATE`].
 pub const IVS_MAX_VIDEO_RESOLUTION: i64 = 1_920;
 
+/// The bounds the `AWS::S3Tables::Table` schema admits a `Compaction`'s `TargetFileSizeMB` in.
+///
+/// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
+/// reference" publishes for the member, which the type's registry schema carries as its
+/// `minimum`/`maximum`, and which is the window Amazon S3 Tables itself publishes for a
+/// compaction target file size ("minimum value: 64 MB, maximum value: 512 MB"). That service's
+/// own API types the member the property is passed to as a plain positive integer
+/// (`IcebergCompactionSettings$targetFileSizeMB`, `@range(1..2147483647)` in
+/// `smithy_query(query="shape", shape="IcebergCompactionSettings")` of the
+/// `com-amazonaws-s3tables-s3tablebuckets` model), so a declaration outside the window is one
+/// the schema refuses before any create or maintenance put is made for the table.
+pub const S3TABLES_MIN_TARGET_FILE_SIZE_MB: i64 = 64;
+/// See [`S3TABLES_MIN_TARGET_FILE_SIZE_MB`].
+pub const S3TABLES_MAX_TARGET_FILE_SIZE_MB: i64 = 512;
+
 /// The properties this stage knows a schema-stated numeric bound of.
 ///
 /// Source for each row: the bound the resource type's REGISTRY SCHEMA states for the property,
@@ -257,6 +272,14 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["ShardCount"],
         minimum: Some(KINESIS_STREAM_MIN_SHARD_COUNT),
         maximum: None,
+    },
+    // The file size an `AWS::S3Tables::Table`'s `Compaction` compacts the table towards,
+    // nested one level down inside that structured property.
+    RangedProperty {
+        resource_type: crate::state::template::S3TABLES_TABLE,
+        property: &["Compaction", "TargetFileSizeMB"],
+        minimum: Some(S3TABLES_MIN_TARGET_FILE_SIZE_MB),
+        maximum: Some(S3TABLES_MAX_TARGET_FILE_SIZE_MB),
     },
 ];
 

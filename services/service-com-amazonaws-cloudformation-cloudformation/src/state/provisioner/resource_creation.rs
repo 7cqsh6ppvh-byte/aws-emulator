@@ -148,9 +148,20 @@ impl Provisioner {
             // `AWS::S3Tables::Namespace` publishes no `Tags` property and `CreateNamespace`
             // takes none, so no tags are propagated to a namespace.
             Self::S3TablesNamespace => create_namespace(ctx, region, resource).await,
-            // `AWS::S3Tables::Table` publishes no `Tags` property, so no tags are propagated
-            // to a table — `CreateTable` takes a tag map the type does not declare.
-            Self::S3TablesTable => create_table(ctx, region, resource).await,
+            // `CreateTable` takes a tag MAP of its own, so a table a stack creates carries the
+            // tags CloudFormation gives it the same way the table bucket above does.
+            Self::S3TablesTable => create_table(ctx, region, resource, propagated).await,
+            // Neither policy type publishes a `Tags` property, and neither put takes a tag
+            // member: a resource policy is no taggable resource, so no tags are propagated to
+            // one. Boxed for the reason the bucket's arms above are: each reaches Amazon S3
+            // Tables over that service's own wire, and the table policy's arm reads the table
+            // back to find the place its put is addressed by.
+            Self::S3TablesTableBucketPolicy => {
+                Box::pin(put_table_bucket_policy(ctx, region, resource)).await
+            }
+            Self::S3TablesTablePolicy => {
+                Box::pin(put_table_policy(ctx, region, resource)).await
+            }
             Self::S3VectorsVectorBucket => {
                 create_vector_bucket(ctx, region, resource, propagated).await
             }
@@ -1806,7 +1817,15 @@ impl Provisioner {
         // the owning service but simply never recorded, so the resource carries the stack's own
         // tags and the declaration's and nothing else. `AWS::CloudHSM::Cluster` is one: a
         // cluster a stack creates carries exactly the tags a client can see it asked for.
-        let carries_no_system_tags = matches!(self, Self::CloudHsmCluster);
+        // The two taggable Amazon S3 Tables types are in that position too: a table bucket and
+        // a table a stack creates carry the stack's own tags alone, which is what that
+        // service's own `ListTagsForResource` answers for the handle the stack publishes (in
+        // the behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `cloudformation__s3tables.deploy-s3tables-resource-types-read-back-and-removed`).
+        let carries_no_system_tags = matches!(
+            self,
+            Self::CloudHsmCluster | Self::S3TablesTableBucket | Self::S3TablesTable
+        );
         // ...and a type whose PROVIDER applies only the tag set the declaration's own tag
         // property states takes none of the propagated tags at all, rather than all but the
         // three: CloudFormation hands a resource provider the stack's tags beside its own, and a

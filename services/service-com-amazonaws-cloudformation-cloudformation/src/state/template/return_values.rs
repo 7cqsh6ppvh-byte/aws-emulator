@@ -2205,6 +2205,16 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         }
         CODEPIPELINE_CUSTOM_ACTION_TYPE => CODEPIPELINE_ACTION_TYPE_IDENTITY,
         S3TABLES_NAMESPACE => S3TABLES_NAMESPACE_IDENTITY,
+        // The two Amazon S3 Tables POLICY types, each identified by the ONE resource whose
+        // policy it is: a table bucket policy by the `TableBucketARN` of its bucket, a table
+        // policy by the `TableARN` of its table. Neither is a resource of that service's own —
+        // a policy IS the document `PutTableBucketPolicy`/`PutTablePolicy` attach, their reads
+        // answer and their deletes take away — so nothing mints an id for one and the type
+        // declares no name: what identifies the policy is the resource it is on, which is the
+        // single part its schema declares as its primary identifier and what its `Ref` returns
+        // ([`S3TABLES_TABLE_BUCKET_POLICY`]).
+        S3TABLES_TABLE_BUCKET_POLICY => S3TABLES_TABLE_BUCKET_POLICY_IDENTITY,
+        S3TABLES_TABLE_POLICY => S3TABLES_TABLE_POLICY_IDENTITY,
         // An `AWS::Location::TrackerConsumer` is `<TrackerName>|<ConsumerArn>`: the
         // association is no resource of Amazon Location's own — that service mints no
         // identifier for one, every call on it naming the tracker and the geofence collection

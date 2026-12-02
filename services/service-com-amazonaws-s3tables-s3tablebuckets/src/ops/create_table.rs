@@ -998,6 +998,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A fresh table streams nothing: the first `PutRows` write is what
             // opens its channel.
             channel: None,
+            // `CreateTable` takes no policy member: a table carries a
+            // resource-based policy only once `PutTablePolicy` attaches one.
+            policy: None,
             tags,
         };
 

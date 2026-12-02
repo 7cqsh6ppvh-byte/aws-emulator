@@ -703,6 +703,8 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             // A fresh table streams nothing: the first `PutRows` write is what
             // opens its channel.
             channel: None,
+            // And it carries no resource-based policy until a put attaches one.
+            policy: None,
             tags,
         };
 

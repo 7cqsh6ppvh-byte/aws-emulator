@@ -1738,6 +1738,30 @@ pub const S3TABLES_BUCKET_SEGMENT: &str = "bucket/";
 /// the upper-case `ARN` its own model spells the member with (`TableBucketARN`).
 pub const S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE: &str = "TableBucketARN";
 
+/// The two types that carry an Amazon S3 Tables RESOURCE POLICY: the document attached to a
+/// table BUCKET, which `PutTableBucketPolicy` writes and `DeleteTableBucketPolicy` removes,
+/// and the one attached to a TABLE, which `PutTablePolicy` writes and `DeleteTablePolicy`
+/// removes.
+///
+/// Neither is a resource of that service's own — a policy IS the document on the bucket or on
+/// the table — so neither type publishes an `Fn::GetAtt` value and nothing mints an identifier
+/// for one: what identifies a policy is the resource whose policy it is, the single part its
+/// schema declares as its primary identifier ([`S3TABLES_TABLE_BUCKET_POLICY_IDENTITY`],
+/// [`S3TABLES_TABLE_POLICY_IDENTITY`]) and what its `Ref` returns — the parent's own ARN,
+/// which is also what every call of that service on the policy takes.
+pub const S3TABLES_TABLE_BUCKET_POLICY: &str = "AWS::S3Tables::TableBucketPolicy";
+pub const S3TABLES_TABLE_POLICY: &str = "AWS::S3Tables::TablePolicy";
+
+/// The property each policy type carries the document itself in, which is the
+/// `resourcePolicy` member of the put that attaches it.
+pub const S3TABLES_RESOURCE_POLICY_PROPERTY: &str = "ResourcePolicy";
+
+/// The ONE property each policy type names the resource whose policy it is by, which is that
+/// type's whole primary identifier ([`super::composite_identity_properties`]).
+pub const S3TABLES_TABLE_BUCKET_POLICY_IDENTITY: &[&str] = &[S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE];
+/// See [`S3TABLES_TABLE_BUCKET_POLICY_IDENTITY`].
+pub const S3TABLES_TABLE_POLICY_IDENTITY: &[&str] = &[S3TABLES_TABLE_ARN_ATTRIBUTE];
+
 /// The types of the two Amazon S3 Vectors resources a stack creates. The middle segment is
 /// that model's own sdk identity (`smithy_query(query="service_info",
 /// model_path="services/service-com-amazonaws-s3vectors-s3vectors/smithy-model/\

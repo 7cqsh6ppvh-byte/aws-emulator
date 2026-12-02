@@ -824,8 +824,6 @@ enum Refused {
     /// A `TableName` outside the published form (`TableName`: pattern `^[0-9a-z_]*$`, 1 to 255
     /// characters), which that service itself refuses.
     Name(String),
-    /// A compaction target file size outside the bounds that service publishes for one.
-    TargetFileSize(u64),
     /// Both ways of stating a table's metadata at once, which state the same thing twice.
     MetadataAndWithout,
     /// A `WithoutMetadata` value the property does not admit.
@@ -838,7 +836,6 @@ impl Refused {
     fn name(&self) -> String {
         match self {
             Self::Name(name) => name.clone(),
-            Self::TargetFileSize(_) => "compacted".to_string(),
             Self::MetadataAndWithout => "both_ways".to_string(),
             Self::WithoutMetadataValue(_) => "no_metadata".to_string(),
         }
@@ -858,16 +855,6 @@ impl Refused {
                 members.insert(
                     "WithoutMetadata".to_string(),
                     Value::String(WITHOUT_METADATA.to_string()),
-                );
-            }
-            Self::TargetFileSize(target) => {
-                members.insert(
-                    "WithoutMetadata".to_string(),
-                    Value::String(WITHOUT_METADATA.to_string()),
-                );
-                members.insert(
-                    "Compaction".to_string(),
-                    json!({ "Status": "enabled", "TargetFileSizeMB": target }),
                 );
             }
             Self::MetadataAndWithout => {
@@ -896,10 +883,15 @@ impl Refused {
 /// the namespace.
 ///
 /// The rows are the ways a declaration leaves what the deployment will carry to that service:
-/// a name outside the published form in each of the three ways one can be, a compaction target
-/// file size one MB under the published minimum, a declaration that states the table's
-/// metadata both ways at once, and one whose `WithoutMetadata` is a value the property does not
-/// admit.
+/// a name outside the published form in each of the three ways one can be, a declaration that
+/// states the table's metadata both ways at once, and one whose `WithoutMetadata` is a value
+/// the property does not admit.
+///
+/// A compaction target file size outside the window the type's schema states is NOT one of
+/// them: that bound is CloudFormation's own, enforced before anything is deployed, so the
+/// stack reports the validation summary rather than this service's refusal — which is what
+/// `cloudformation_s3tables_policies_tags_and_compaction_bounds.rs` asserts over that whole
+/// range.
 #[tokio::test]
 async fn a_table_the_owning_service_refuses_fails_the_stack() {
     let router = build_router();
@@ -918,10 +910,6 @@ async fn a_table_the_owning_service_refuses_fails_the_stack() {
         (
             "a table name one character past the published maximum",
             Refused::Name(table_name_of(TABLE_NAME_MAX + 1)),
-        ),
-        (
-            "a compaction target file size one MB under the published minimum",
-            Refused::TargetFileSize(TARGET_FILE_SIZE_MIN_MB - 1),
         ),
         (
             "a declaration stating the table's metadata both ways at once",

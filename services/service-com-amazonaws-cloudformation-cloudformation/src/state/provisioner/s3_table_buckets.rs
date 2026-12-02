@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The per-type provisioning arms of Amazon S3 Tables: the `AWS::S3Tables::TableBucket` a
-//! stack creates there, the `AWS::S3Tables::Namespace` it creates INSIDE one, and the
-//! `AWS::S3Tables::Table` it creates inside that namespace. One file of [`super`]'s per-type
-//! arms, dispatched to by its `Provisioner`.
+//! stack creates there, the `AWS::S3Tables::Namespace` it creates INSIDE one, the
+//! `AWS::S3Tables::Table` it creates inside that namespace, and the two RESOURCE POLICIES it
+//! attaches to a bucket and to a table (`AWS::S3Tables::TableBucketPolicy`,
+//! `AWS::S3Tables::TablePolicy`). One file of [`super`]'s per-type arms, dispatched to by its
+//! `Provisioner`.
 //!
 //! This is the THIRD bucket variant, beside Amazon S3's own bucket
 //! ([`super::data_and_storage`]) and the Amazon S3 Vectors vector bucket
@@ -724,10 +726,18 @@ const S3TABLES_SNAPSHOT_MANAGEMENT: &str = "SnapshotManagement";
 /// publishes for them ([`put_table_maintenance`]), made right after the create, so the table
 /// a completed stack publishes runs the compaction and the snapshot management its
 /// declaration asked for.
+///
+/// The tags CloudFormation gives the resource travel on that create, which takes a tag MAP of
+/// its own (`CreateTable$tags`, "a map of user-defined tags that you would like to apply to
+/// the table that you are creating") — merged through the ONE reading of the declared and the
+/// propagated halves this provisioner has ([`tags_of`]), exactly as the table bucket's create
+/// above does it — so `s3tables ListTagsForResource` on the ARN the stack publishes answers
+/// with the stack's own tags.
 pub(super) async fn create_table(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     resource: &StoredResource,
+    propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     refuse_unmapped_properties(resource, S3TABLES_TABLE_PROPERTIES)?;
     let (table_bucket_arn, namespace, name) = table_place(resource)?;
@@ -739,6 +749,10 @@ pub(super) async fn create_table(
     );
     if let Some(metadata) = declared_table_metadata(resource)? {
         request.insert("metadata".to_string(), metadata);
+    }
+    let tags = tags_as_map(&tags_of(&resource.properties, propagated));
+    if !tags.is_empty() {
+        request.insert("tags".to_string(), Value::Object(tags));
     }
     let answered = call_rest_json_named(
         ctx,
@@ -1186,5 +1200,367 @@ fn table_uri(table_bucket_arn: &str, namespace: &str, name: &str) -> String {
         "{}/{}",
         namespace_tables_uri(table_bucket_arn, namespace),
         percent_encoded(name)
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Amazon S3 Tables: AWS::S3Tables::TableBucketPolicy and AWS::S3Tables::TablePolicy
+// ---------------------------------------------------------------------------
+
+/// The segment the resource policy of a table bucket or of a table hangs off, which is the
+/// last segment of every URI Amazon S3 Tables binds a policy call to
+/// (`/buckets/{tableBucketARN}/policy`, `/tables/{tableBucketARN}/{namespace}/{name}/policy`).
+const S3TABLES_POLICY_SEGMENT: &str = "policy";
+
+/// The member each of those puts takes the document as (`resourcePolicy`, `@required`), and
+/// the one each of the reads answers it under.
+const S3TABLES_RESOURCE_POLICY_MEMBER: &str = "resourcePolicy";
+
+/// The operations these arms call, as Amazon S3 Tables' own model names them.
+const S3TABLES_PUT_TABLE_BUCKET_POLICY: &str = "PutTableBucketPolicy";
+const S3TABLES_PUT_TABLE_POLICY: &str = "PutTablePolicy";
+
+/// Every property `AWS::S3Tables::TableBucketPolicy` publishes: the table bucket whose policy
+/// the resource IS — which is its own identity ([`super::template::composite_identity_properties`])
+/// and the `tableBucketARN` label the put is bound to — and the document itself.
+const S3TABLES_TABLE_BUCKET_POLICY_PROPERTIES: &[&str] = &[
+    S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE,
+    S3TABLES_RESOURCE_POLICY_PROPERTY,
+];
+
+/// Every property `AWS::S3Tables::TablePolicy` publishes, which is that pair for a TABLE: the
+/// ARN of the table whose policy it is, and the document.
+const S3TABLES_TABLE_POLICY_PROPERTIES: &[&str] =
+    &[S3TABLES_TABLE_ARN_ATTRIBUTE, S3TABLES_RESOURCE_POLICY_PROPERTY];
+
+/// Attach the policy an `AWS::S3Tables::TableBucketPolicy` declares to the table bucket its
+/// `TableBucketARN` names, so a client that deployed the stack reads the document the template
+/// declared out of `GetTableBucketPolicy` rather than a bucket carrying no policy at all.
+///
+/// The resource IS that bucket's policy: `PutTableBucketPolicy` "creates a new maintenance
+/// configuration or replaces" nothing of the sort — it "attaches a resource-based policy
+/// document" to the bucket the call addresses — so the bucket's ARN is what identifies the
+/// resource ([`super::template::composite_identity_properties`]) and what every call of this
+/// arm takes.
+pub(super) async fn put_table_bucket_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Created, Refusal> {
+    refuse_unmapped_properties(resource, S3TABLES_TABLE_BUCKET_POLICY_PROPERTIES)?;
+    set_table_bucket_policy(ctx, region, &resource.properties).await
+}
+
+/// `PutTableBucketPolicy` with the bucket and the document `properties` declares — the call
+/// behind both this type's create and its update: the put replaces whatever policy the bucket
+/// already carries, which is exactly what a changed declaration asks for.
+pub(super) async fn set_table_bucket_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    properties: &Value,
+) -> Result<Created, Refusal> {
+    let table_bucket_arn = declared_policy_target(properties, S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE)?;
+    let document = declared_resource_policy(properties)?;
+    call_rest_json_named(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        S3TABLES_PUT_TABLE_BUCKET_POLICY,
+        "PUT",
+        &table_bucket_policy_uri(&table_bucket_arn),
+        Some(&serde_json::json!({ S3TABLES_RESOURCE_POLICY_MEMBER: document })),
+    )
+    .await?;
+    Ok(Created::default())
+}
+
+/// Remove the policy a stack attached from the table bucket it named. A bucket that carries no
+/// policy, and a bucket Amazon S3 Tables no longer holds, are both already in the state the
+/// delete asks for (`NotFoundException`, judged on the CODE).
+pub(super) async fn delete_table_bucket_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<(), Refusal> {
+    let table_bucket_arn =
+        declared_policy_target(&resource.properties, S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE)?;
+    match call_rest_json(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        "DELETE",
+        &table_bucket_policy_uri(&table_bucket_arn),
+        None,
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(refusal) if refusal.code == S3TABLES_NOT_FOUND => Ok(()),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The policy the table bucket carries NOW, for drift detection: the document
+/// `GetTableBucketPolicy` answers, reported under the property name this type spells it with.
+/// A bucket that carries no policy, or that Amazon S3 Tables no longer holds, is a resource
+/// that is gone.
+pub(super) async fn describe_table_bucket_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Option<Value>, Refusal> {
+    let table_bucket_arn =
+        declared_policy_target(&resource.properties, S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE)?;
+    let answered = match call_rest_json(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        "GET",
+        &table_bucket_policy_uri(&table_bucket_arn),
+        None,
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(refusal) if refusal.code == S3TABLES_NOT_FOUND => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    Ok(Some(reported_policy(
+        S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE,
+        &table_bucket_arn,
+        &answered,
+    )))
+}
+
+/// Attach the policy an `AWS::S3Tables::TablePolicy` declares to the table its `TableARN`
+/// names, so a client that deployed the stack reads the document the template declared out of
+/// `GetTablePolicy`.
+///
+/// `PutTablePolicy` addresses a table by PLACE — the three `@httpLabel`s of its URI — while
+/// this type names the table by the ARN that service minted for it, which is the resource's own
+/// identity. So the place is read off the table itself ([`table_policy_place`]): the bucket its
+/// ARN nests inside, and the namespace and name `GetTable` reports for it.
+pub(super) async fn put_table_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Created, Refusal> {
+    refuse_unmapped_properties(resource, S3TABLES_TABLE_POLICY_PROPERTIES)?;
+    set_table_policy(ctx, region, &resource.properties).await
+}
+
+/// `PutTablePolicy` with the table and the document `properties` declares — the call behind
+/// both this type's create and its update, which replaces whatever policy the table already
+/// carries.
+///
+/// A table Amazon S3 Tables does not hold is the refusal that service answers a policy call on
+/// one with, rather than a success: a resource is reported created only where the policy really
+/// landed on a table.
+pub(super) async fn set_table_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    properties: &Value,
+) -> Result<Created, Refusal> {
+    let document = declared_resource_policy(properties)?;
+    let table_arn = declared_policy_target(properties, S3TABLES_TABLE_ARN_ATTRIBUTE)?;
+    let (table_bucket_arn, namespace, name) = table_policy_place(ctx, region, &table_arn)
+        .await?
+        .ok_or_else(|| Refusal {
+            code: S3TABLES_NOT_FOUND.to_string(),
+            message: S3TABLES_TABLE_POLICY_NO_TABLE.to_string(),
+        })?;
+    call_rest_json_named(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        S3TABLES_PUT_TABLE_POLICY,
+        "PUT",
+        &table_policy_uri(&table_bucket_arn, &namespace, &name),
+        Some(&serde_json::json!({ S3TABLES_RESOURCE_POLICY_MEMBER: document })),
+    )
+    .await?;
+    Ok(Created::default())
+}
+
+/// How this provisioner states a table policy whose table Amazon S3 Tables does not hold: the
+/// resource is that table's policy, so there is nothing to attach it to. The sentence carries
+/// nothing of the request.
+const S3TABLES_TABLE_POLICY_NO_TABLE: &str =
+    "Amazon S3 Tables holds no table for the TableARN this policy is declared on";
+
+/// Remove the policy a stack attached from the table it named. A table that carries no policy,
+/// and a table — or a bucket — Amazon S3 Tables no longer holds, are each already in the state
+/// the delete asks for.
+pub(super) async fn delete_table_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<(), Refusal> {
+    let table_arn = declared_policy_target(&resource.properties, S3TABLES_TABLE_ARN_ATTRIBUTE)?;
+    let Some((table_bucket_arn, namespace, name)) =
+        table_policy_place(ctx, region, &table_arn).await?
+    else {
+        return Ok(());
+    };
+    match call_rest_json(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        "DELETE",
+        &table_policy_uri(&table_bucket_arn, &namespace, &name),
+        None,
+    )
+    .await
+    {
+        Ok(_) => Ok(()),
+        Err(refusal) if refusal.code == S3TABLES_NOT_FOUND => Ok(()),
+        Err(refusal) => Err(refusal),
+    }
+}
+
+/// The policy the table carries NOW, for drift detection: the document `GetTablePolicy`
+/// answers. A table that carries no policy, or that Amazon S3 Tables no longer holds, is a
+/// resource that is gone.
+pub(super) async fn describe_table_policy(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+) -> Result<Option<Value>, Refusal> {
+    let table_arn = declared_policy_target(&resource.properties, S3TABLES_TABLE_ARN_ATTRIBUTE)?;
+    let Some((table_bucket_arn, namespace, name)) =
+        table_policy_place(ctx, region, &table_arn).await?
+    else {
+        return Ok(None);
+    };
+    let answered = match call_rest_json(
+        ctx,
+        S3TABLES_SIGNING_NAME,
+        region,
+        "GET",
+        &table_policy_uri(&table_bucket_arn, &namespace, &name),
+        None,
+    )
+    .await
+    {
+        Ok(answer) => answer,
+        Err(refusal) if refusal.code == S3TABLES_NOT_FOUND => return Ok(None),
+        Err(refusal) => return Err(refusal),
+    };
+    Ok(Some(reported_policy(
+        S3TABLES_TABLE_ARN_ATTRIBUTE,
+        &table_arn,
+        &answered,
+    )))
+}
+
+/// The place Amazon S3 Tables addresses the table of `table_arn` by: the ARN of the bucket that
+/// ARN nests inside ([`table_bucket_arn_of`]), and the namespace and the name `GetTable`
+/// reports for the table.
+///
+/// `None` for a table that service does not hold, and for a value that is no table ARN at all —
+/// neither names a table a policy call could address.
+async fn table_policy_place(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    table_arn: &str,
+) -> Result<Option<(String, String, String)>, Refusal> {
+    let Some(table_bucket_arn) = table_bucket_arn_of(table_arn) else {
+        return Ok(None);
+    };
+    let Some(record) = read_table(ctx, region, table_arn).await? else {
+        return Ok(None);
+    };
+    let (Some(namespace), Some(name)) = (
+        answered_namespace(&record),
+        record.get("name").and_then(Value::as_str),
+    ) else {
+        return Err(Refusal {
+            code: "InternalFailure".to_string(),
+            message: format!(
+                "Amazon S3 Tables answered {S3TABLES_GET_TABLE} without the table's place"
+            ),
+        });
+    };
+    Ok(Some((
+        table_bucket_arn.to_string(),
+        namespace,
+        name.to_string(),
+    )))
+}
+
+/// The ARN of the table bucket a table's own ARN nests inside: a table ARN is
+/// `…:bucket/<bucket>/table/<id>`, so the bucket's ARN is that ARN up to the table segment —
+/// which is the `tableBucketARN` every call that addresses the table by place takes.
+///
+/// `None` for a value that carries no such segment, which is no table ARN.
+fn table_bucket_arn_of(table_arn: &str) -> Option<&str> {
+    let (bucket, _) = table_arn.rsplit_once(S3TABLES_TABLE_SEGMENT)?;
+    bucket.strip_suffix('/')
+}
+
+/// The document a declared policy carries, as the TEXT its put takes: a template states a
+/// policy either as the document itself or as the text of one, and that member is a string
+/// ([`document_text`]).
+///
+/// A declaration carrying none states no policy to attach, so there is no resource to write and
+/// it is refused here rather than with a request Amazon S3 Tables would reject.
+fn declared_resource_policy(properties: &Value) -> Result<String, Refusal> {
+    properties
+        .get(S3TABLES_RESOURCE_POLICY_PROPERTY)
+        .and_then(document_text)
+        .filter(|document| !document.is_empty())
+        .ok_or_else(|| Refusal {
+            code: MISSING_PROPERTY_CODE.to_string(),
+            message: format!(
+                "an Amazon S3 Tables policy resource declares the \
+                 {S3TABLES_RESOURCE_POLICY_PROPERTY} the resource is to carry."
+            ),
+        })
+}
+
+/// The resource a declared policy belongs to, read off the one property that names it: the
+/// policy IS that resource's, so a declaration naming none describes no policy at all.
+fn declared_policy_target(properties: &Value, property: &str) -> Result<String, Refusal> {
+    properties
+        .get(property)
+        .and_then(scalar_text)
+        .filter(|handle| !handle.is_empty())
+        .ok_or_else(|| Refusal {
+            code: MISSING_PROPERTY_CODE.to_string(),
+            message: format!(
+                "an Amazon S3 Tables policy resource declares the {property} whose policy it is."
+            ),
+        })
+}
+
+/// One policy read as the property document its type declares: the handle the read was
+/// addressed by, and the document the service answered — as the document itself where it is
+/// JSON, which is how a template states it.
+fn reported_policy(property: &str, handle: &str, answered: &Value) -> Value {
+    let document = answered
+        .get(S3TABLES_RESOURCE_POLICY_MEMBER)
+        .and_then(Value::as_str)
+        .and_then(|text| serde_json::from_str(text).ok())
+        .unwrap_or(Value::Null);
+    serde_json::json!({
+        property: handle,
+        S3TABLES_RESOURCE_POLICY_PROPERTY: document,
+    })
+}
+
+/// The URI a table bucket's POLICY is bound to (`/buckets/{tableBucketARN}/policy`).
+fn table_bucket_policy_uri(table_bucket_arn: &str) -> String {
+    format!(
+        "{}/{S3TABLES_POLICY_SEGMENT}",
+        table_bucket_uri(table_bucket_arn)
+    )
+}
+
+/// The URI a table's POLICY is bound to
+/// (`/tables/{tableBucketARN}/{namespace}/{name}/policy`).
+fn table_policy_uri(table_bucket_arn: &str, namespace: &str, name: &str) -> String {
+    format!(
+        "{}/{S3TABLES_POLICY_SEGMENT}",
+        table_uri(table_bucket_arn, namespace, name)
     )
 }

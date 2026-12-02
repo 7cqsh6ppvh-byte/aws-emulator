@@ -149,6 +149,14 @@ impl Provisioner {
             Self::S3TablesTable => {
                 describe_table(ctx, region, physical_resource_id).await
             }
+            // A policy resource's configuration is the document the named bucket or table
+            // carries now, read back from Amazon S3 Tables.
+            Self::S3TablesTableBucketPolicy => {
+                describe_table_bucket_policy(ctx, region, resource).await
+            }
+            Self::S3TablesTablePolicy => {
+                Box::pin(describe_table_policy(ctx, region, resource)).await
+            }
             Self::S3VectorsVectorBucket => {
                 describe_vector_bucket(ctx, region, physical_resource_id).await
             }

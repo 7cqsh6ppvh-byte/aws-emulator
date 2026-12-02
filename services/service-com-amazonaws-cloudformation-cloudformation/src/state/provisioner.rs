@@ -563,8 +563,10 @@ use super::template::{
     ROUTE53_CIDR_COLLECTION, ROUTE53_DELEGATION_SET, ROUTE53_TRAFFIC_POLICY,
     ROUTE53_RECORD_SET, ROUTE53_RECORD_SET_GROUP,
     S3TABLES_BUCKET_SEGMENT, S3TABLES_NAMESPACE, S3TABLES_NAMESPACE_IDENTITY,
-    S3TABLES_NAMESPACE_PROPERTY, S3TABLES_TABLE,
+    S3TABLES_NAMESPACE_PROPERTY, S3TABLES_RESOURCE_POLICY_PROPERTY, S3TABLES_TABLE,
+    S3TABLES_TABLE_ARN_ATTRIBUTE, S3TABLES_TABLE_SEGMENT,
     S3TABLES_TABLE_BUCKET, S3TABLES_TABLE_BUCKET_ARN_ATTRIBUTE,
+    S3TABLES_TABLE_BUCKET_POLICY, S3TABLES_TABLE_POLICY,
     S3TABLES_TABLE_NAME_PROPERTY, S3TABLES_TABLE_VERSION_TOKEN_ATTRIBUTE,
     S3TABLES_TABLE_WAREHOUSE_LOCATION_ATTRIBUTE,
     S3VECTORS_BUCKET_SEGMENT, S3VECTORS_INDEX,
@@ -853,6 +855,17 @@ pub(super) enum Provisioner {
     /// so the arms read that triple off the declaration and report the ARN the create
     /// answered.
     S3TablesTable,
+    /// `AWS::S3Tables::TableBucketPolicy`: not a resource of Amazon S3 Tables' own but the
+    /// resource POLICY of the table bucket it names, which `PutTableBucketPolicy` attaches and
+    /// `DeleteTableBucketPolicy` removes — the bucket-policy rule
+    /// ([`Provisioner::S3BucketPolicy`]) for the service that keys its buckets by ARN, so the
+    /// bucket's ARN is this resource's own identity and what every call of the arm takes.
+    S3TablesTableBucketPolicy,
+    /// `AWS::S3Tables::TablePolicy`: the same resource policy for one TABLE, which
+    /// `PutTablePolicy` attaches and `DeleteTablePolicy` removes. Those calls address the table
+    /// by PLACE while the type names it by the ARN Amazon S3 Tables minted, so the arm reads
+    /// the place off that service's own record of the table.
+    S3TablesTablePolicy,
     S3VectorsVectorBucket,
     S3VectorsIndex,
     EmrCluster,
@@ -2119,6 +2132,8 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
         S3TABLES_TABLE_BUCKET => Some(Provisioner::S3TablesTableBucket),
         S3TABLES_NAMESPACE => Some(Provisioner::S3TablesNamespace),
         S3TABLES_TABLE => Some(Provisioner::S3TablesTable),
+        S3TABLES_TABLE_BUCKET_POLICY => Some(Provisioner::S3TablesTableBucketPolicy),
+        S3TABLES_TABLE_POLICY => Some(Provisioner::S3TablesTablePolicy),
         S3VECTORS_VECTOR_BUCKET => Some(Provisioner::S3VectorsVectorBucket),
         S3VECTORS_INDEX => Some(Provisioner::S3VectorsIndex),
         EMR_CLUSTER => Some(Provisioner::EmrCluster),
@@ -2609,6 +2624,12 @@ impl Provisioner {
             // by place takes — the bucket, the namespace and the table's own name — which the
             // resource's own declaration carries.
             Self::S3TablesTable => delete_table(ctx, region, resource).await,
+            // Each policy is the named RESOURCE's, and only the resource's own declaration
+            // says which bucket or table that is.
+            Self::S3TablesTableBucketPolicy => {
+                delete_table_bucket_policy(ctx, region, resource).await
+            }
+            Self::S3TablesTablePolicy => delete_table_policy(ctx, region, resource).await,
             Self::S3VectorsVectorBucket => {
                 delete_vector_bucket(ctx, region, physical_resource_id).await
             }

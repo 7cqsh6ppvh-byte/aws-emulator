@@ -485,6 +485,15 @@ impl Provisioner {
             // which keeps the ARN that is its physical id and everything it holds — rather
             // than replacing it ([`update_table`]).
             Self::S3TablesTable => update_table(ctx, region, resource, declared).await,
+            // Each policy put "attaches a resource-based policy document" to the bucket or the
+            // table it addresses, replacing the document that resource carries — so the call
+            // that attached the policy is the call that applies a changed declaration to it.
+            Self::S3TablesTableBucketPolicy => set_table_bucket_policy(ctx, region, declared)
+                .await
+                .map(Some),
+            Self::S3TablesTablePolicy => {
+                Box::pin(set_table_policy(ctx, region, declared)).await.map(Some)
+            }
             // Amazon EC2 Auto Scaling's own `UpdateAutoScalingGroup` is the call that
             // "updates the configuration for the specified Auto Scaling group", so a changed
             // declaration reaches the group through it — under the name the group was created
