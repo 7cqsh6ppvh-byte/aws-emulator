@@ -25,7 +25,7 @@
 //! * its identity is the assumed-role session AWS reports for such a call —
 //!   `arn:<partition>:sts::<account>:assumed-role/<role name>/<session name>`, under the
 //!   session name API Gateway opens an integration role's session with
-//!   ([`SESSION_NAME`]) — which is the principal a refusal the integrated service answers
+//!   ([`session_name`]) — which is the principal a refusal the integrated service answers
 //!   names, so a client reads back the role its own integration was performed as;
 //! * it belongs to the ROLE rather than to one request: one session is held per role and
 //!   re-minted once the clock has brought it close enough to its expiry that a call could
@@ -56,13 +56,26 @@ use ::emulator_server::CredentialStore;
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
 
-/// The session name API Gateway opens an integration role's session under, which is what a
-/// refusal the integrated service answers names as the principal: a call made for one of this
-/// gateway's integrations reports
-/// `arn:<partition>:sts::<account>:assumed-role/<role name>/BackplaneAssumeRoleSession`. It
-/// names the GATEWAY's own assumption rather than any one api, which is why one session is
-/// held per role.
-const SESSION_NAME: &str = "BackplaneAssumeRoleSession";
+/// The session name API Gateway opens an integration role's session under: a run of DIGITS,
+/// which is the instant it opened that session at, in milliseconds since the epoch.
+///
+/// A call made for one of this gateway's integrations reports
+/// `arn:<partition>:sts::<account>:assumed-role/<role name>/<digits>` as its principal, which
+/// is what a refusal the integrated service answers NAMES — so the session name is part of a
+/// sentence a client reads back, and its form is a fact about this gateway. RECORDED: an HTTP
+/// api's first-class integration is refused for a numerically named session; the fixed name a
+/// REST api's own backplane opens one under belongs to that other gateway and is stated there.
+///
+/// It names the ASSUMPTION rather than any one api or request, which is why one session is held
+/// per role: the name is decided when the session is minted and stands for as long as that
+/// session is used again.
+fn session_name(opened_at: SystemTime) -> String {
+    opened_at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .to_string()
+}
 
 /// How long a minted session lasts.
 ///
@@ -239,11 +252,12 @@ fn mint<Eng: Send + Sync + 'static>(
     now: SystemTime,
 ) -> Option<Held> {
     let registry = sts_store::service_state(engine)?;
+    let session = session_name(now);
     let identity = sts_store::Identity {
-        user_id: format!("{}:{SESSION_NAME}", role.id),
+        user_id: format!("{}:{session}", role.id),
         account: role.account.clone(),
         arn: format!(
-            "arn:{}:sts::{}:assumed-role/{}/{SESSION_NAME}",
+            "arn:{}:sts::{}:assumed-role/{}/{session}",
             role.partition, role.account, role.name
         ),
     };

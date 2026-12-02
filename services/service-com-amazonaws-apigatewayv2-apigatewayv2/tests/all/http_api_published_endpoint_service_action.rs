@@ -35,8 +35,8 @@ use serde_json::json;
 
 use crate::http_api_published_invoke_address::{announced_parts, expected_announced_parts};
 use crate::http_api_service_action_integration::{
-    grant, subtype_integration, Emulator, ACCESS_DENIED, ACTION_REFUSED, BUS, PUT_EVENTS_ACTION,
-    ROLE_NAME, SESSION_NAME,
+    grant, names_a_session_of, subtype_integration, Emulator, ACCESS_DENIED, ACTION_REFUSED, BUS,
+    PUT_EVENTS_ACTION, ROLE_NAME,
 };
 
 /// The first-class action the route below performs: the publication of an event onto the bus
@@ -270,10 +270,9 @@ async fn the_published_api_endpoint_drives_the_subtype_route_end_to_end() {
                  {answered}"
             );
             let detail = answered["Message"].as_str().unwrap_or_default();
-            let session = format!("assumed-role/{ROLE_NAME}/{SESSION_NAME}");
             assert!(
-                detail.contains(&session) && detail.contains(PUT_EVENTS_ACTION),
-                "case {case:?}: expected a refusal naming {session:?} and \
+                names_a_session_of(detail, ROLE_NAME) && detail.contains(PUT_EVENTS_ACTION),
+                "case {case:?}: expected a refusal naming a session of {ROLE_NAME:?} and \
                  {PUT_EVENTS_ACTION:?}, got {answered}"
             );
             assert!(

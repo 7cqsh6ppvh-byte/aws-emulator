@@ -51,16 +51,31 @@
 //! element names are the action's own, the members are the ones its output shape declares, in
 //! the order it declares them, and every value in it — the digests, the ids, the handles, the
 //! bodies, the request named — is what Amazon SQS answered the call with.
+//!
+//! # The form a REFUSAL is reported in
+//!
+//! One interface states both halves of what it answers, so a call that interface REFUSED is
+//! reported as the fault IT states: the `<ErrorResponse>` envelope carrying the refusal's
+//! `Type`, `Code` and `Message` beside the `RequestId`, in the same namespace its successful
+//! documents carry, under the same media type ([`query_fault`]). A client fronting a queue
+//! with an HTTP api parses one wire for both — an authorization refusal and a parameter the
+//! queue api will not take reach it as the document it reads either off, rather than as a body
+//! it cannot parse at all — and the status, the class and the sentence stay Amazon SQS's own
+//! ([`StatedFault`]): this module restates the fault that service stated, in that interface's
+//! form, and words nothing of it.
 
 use ::base64::Engine as _;
 use aws_sdk_sqs::operation::RequestId as _;
-use aws_sdk_sqs::types::{Message, MessageAttributeValue};
+use aws_sdk_sqs::types::{
+    Message, MessageAttributeValue, MessageSystemAttributeName, MessageSystemAttributeNameForSends,
+    MessageSystemAttributeValue, QueueAttributeName,
+};
 use aws_smithy_schema_server::xml_escape;
 use smithy_server_runtime::OperationContext;
 
 use super::credentials::SigningIdentity;
 use super::parameters::Mapped;
-use super::{Performed, Unperformed};
+use super::{Performed, StatedFault, Unperformed};
 
 /// The `IntegrationSubtype` that names each of these actions, taken from the catalog that
 /// states which subtypes are first-class (`crate::state::integration_subtype`), so the value
@@ -72,16 +87,18 @@ pub const DELETE_MESSAGE_SUBTYPE: &str = crate::state::integration_subtype::SQS_
 pub const PURGE_QUEUE_SUBTYPE: &str = crate::state::integration_subtype::SQS_PURGE_QUEUE.name;
 
 /// Every parameter an integration may map onto the send: the members of
-/// `SendMessageRequest` this emulator carries into the call.
+/// `SendMessageRequest`, which are what this emulator carries into the call.
 ///
-/// The two attribute MAPS the operation also declares (`MessageAttributes`,
-/// `MessageSystemAttributes`) are not among them, so an integration mapping one is reported
-/// rather than sent without it ([`Mapped::beyond`]).
+/// The two attribute MAPS among them (`MessageAttributes`, `MessageSystemAttributes`) are
+/// mapped as the JSON documents those members are ([`attributes`]), the way every other
+/// structured parameter of a first-class action is.
 pub const SEND_MESSAGE_PARAMETERS: &[&str] = &[
     "DelaySeconds",
+    "MessageAttributes",
     "MessageBody",
     "MessageDeduplicationId",
     "MessageGroupId",
+    "MessageSystemAttributes",
     "QueueUrl",
 ];
 
@@ -91,15 +108,17 @@ pub const SEND_MESSAGE_PARAMETERS: &[&str] = &[
 pub const SEND_MESSAGE_REQUIRED_PARAMETERS: &[&str] =
     crate::state::integration_subtype::SQS_SEND_MESSAGE.required_parameters;
 
-/// Every parameter an integration may map onto the receive: the SCALAR members of
-/// `ReceiveMessageRequest` this emulator carries into the call.
+/// Every parameter an integration may map onto the receive: the members of
+/// `ReceiveMessageRequest`, which are what this emulator carries into the call.
 ///
-/// The three name LISTS the operation also declares (`AttributeNames`,
-/// `MessageSystemAttributeNames`, `MessageAttributeNames`) are not among them — a mapping
-/// supplies one value per parameter, not a list — so an integration mapping one is reported
-/// rather than read without it ([`Mapped::beyond`]), the way the send's attribute maps are.
+/// The three name LISTS among them (`AttributeNames`, `MessageSystemAttributeNames`,
+/// `MessageAttributeNames`) are mapped as the JSON lists those members are ([`names`]), the
+/// way every other structured parameter of a first-class action is.
 pub const RECEIVE_MESSAGE_PARAMETERS: &[&str] = &[
+    "AttributeNames",
     "MaxNumberOfMessages",
+    "MessageAttributeNames",
+    "MessageSystemAttributeNames",
     "QueueUrl",
     "ReceiveRequestAttemptId",
     "VisibilityTimeout",
@@ -151,6 +170,20 @@ const MAX_NUMBER_OF_MESSAGES: &str = "MaxNumberOfMessages";
 const VISIBILITY_TIMEOUT: &str = "VisibilityTimeout";
 const WAIT_TIME_SECONDS: &str = "WaitTimeSeconds";
 const RECEIVE_REQUEST_ATTEMPT_ID: &str = "ReceiveRequestAttemptId";
+const MESSAGE_ATTRIBUTES: &str = "MessageAttributes";
+const MESSAGE_SYSTEM_ATTRIBUTES: &str = "MessageSystemAttributes";
+const ATTRIBUTE_NAMES: &str = "AttributeNames";
+const MESSAGE_SYSTEM_ATTRIBUTE_NAMES: &str = "MessageSystemAttributeNames";
+const MESSAGE_ATTRIBUTE_NAMES: &str = "MessageAttributeNames";
+
+/// The members of one attribute value, spelled as the structure that carries it declares them
+/// (`smithy_query(query="shape", shape="MessageAttributeValue")`): the type it declares, which
+/// that structure marks required, the two values it may carry and the two lists it reserves.
+const DATA_TYPE: &str = "DataType";
+const STRING_VALUE: &str = "StringValue";
+const BINARY_VALUE: &str = "BinaryValue";
+const STRING_LIST_VALUES: &str = "StringListValues";
+const BINARY_LIST_VALUES: &str = "BinaryListValues";
 
 /// The namespace the query interface of the queue api states its documents in: the
 /// `doc/{api version}` namespace it publishes, for the api version the model declares
@@ -181,6 +214,173 @@ fn integer(value: &str, parameter: &str) -> Result<i32, Unperformed> {
     })
 }
 
+/// One attribute of a message as a mapped document states it: the type the structure that
+/// carries it marks required, and whichever of its values that document carries.
+///
+/// The members are the same for both attribute maps of the send — `MessageAttributeValue` and
+/// `MessageSystemAttributeValue` declare the same five — so one reading serves both, and each
+/// call builds the type its own member targets from it.
+#[derive(Debug, Clone)]
+struct Attribute {
+    data_type: String,
+    string_value: Option<String>,
+    binary_value: Option<Vec<u8>>,
+    string_list_values: Vec<String>,
+    binary_list_values: Vec<Vec<u8>>,
+}
+
+/// The entries a mapped MAP parameter states: the JSON object that member is, one entry per
+/// pair.
+///
+/// A mapping resolves one value per parameter, and a value selected out of the request that is
+/// not itself text is carried as the JSON it is (`super::parameters`), so a member whose
+/// modelled type is a MAP takes that document — read here as the map it is, exactly as the
+/// sibling actions read a mapped LIST ([`names`]).
+///
+/// A value that is no object of attribute values is not a map the action can be called with,
+/// so the request is reported rather than sent without what the integration asked to send.
+fn attributes(value: &str, parameter: &str) -> Result<Vec<(String, Attribute)>, Unperformed> {
+    let unreadable = |detail: String| {
+        Unperformed::NotPerformed(format!(
+            "the integration maps a {parameter} this action cannot be called with: {detail}"
+        ))
+    };
+    let document = ::serde_json::from_str::<::serde_json::Value>(value)
+        .map_err(|error| unreadable(error.to_string()))?;
+    let ::serde_json::Value::Object(entries) = document else {
+        return Err(unreadable("it states no map of attributes".to_string()));
+    };
+    entries
+        .into_iter()
+        .map(|(name, stated)| {
+            let attribute = attribute(&stated)
+                .ok_or_else(|| unreadable(format!("its {name} entry is not an attribute value")))?;
+            Ok((name, attribute))
+        })
+        .collect()
+}
+
+/// One entry of such a map, or `None` for a value that is no attribute at all: one stating no
+/// `DataType`, which the structure marks required, or one whose blob is not the base64 this
+/// wire states a blob in.
+fn attribute(stated: &::serde_json::Value) -> Option<Attribute> {
+    let data_type = stated.get(DATA_TYPE)?.as_str()?.to_string();
+    let binary_value = match stated.get(BINARY_VALUE) {
+        None | Some(::serde_json::Value::Null) => None,
+        Some(value) => Some(blob(value)?),
+    };
+    let mut binary_list_values = Vec::new();
+    for listed in listed(stated.get(BINARY_LIST_VALUES)) {
+        binary_list_values.push(blob(listed)?);
+    }
+    Some(Attribute {
+        data_type,
+        string_value: stated
+            .get(STRING_VALUE)
+            .and_then(::serde_json::Value::as_str)
+            .map(str::to_string),
+        binary_value,
+        string_list_values: listed(stated.get(STRING_LIST_VALUES))
+            .iter()
+            .filter_map(|listed| listed.as_str().map(str::to_string))
+            .collect(),
+        binary_list_values,
+    })
+}
+
+/// The bytes a stated blob carries: the base64 this wire states one in, which is the same
+/// encoding the receive's answer writes a blob back out as ([`attribute_value`]).
+fn blob(stated: &::serde_json::Value) -> Option<Vec<u8>> {
+    ::base64::engine::general_purpose::STANDARD
+        .decode(stated.as_str()?)
+        .ok()
+}
+
+/// One built attribute value, or the reason the action cannot be called with it: the only
+/// member either structure marks required is the `DataType`, which every entry states, so a
+/// build that still fails is a value the action cannot take.
+fn built<Value, Error: ::std::fmt::Display>(
+    built: Result<Value, Error>,
+    parameter: &str,
+) -> Result<Value, Unperformed> {
+    built.map_err(|error| {
+        Unperformed::NotPerformed(format!(
+            "the integration maps a {parameter} this action cannot be called with: {error}"
+        ))
+    })
+}
+
+/// The elements of a stated list, and none for a value that is no list.
+fn listed(stated: Option<&::serde_json::Value>) -> &[::serde_json::Value] {
+    stated
+        .and_then(::serde_json::Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The names a mapped LIST parameter states: the JSON list that member is. A value that is no
+/// list names ONE name, which is the single-entry case of the same member — the reading a
+/// mapped list gets wherever a first-class action takes one (`super::eventbridge`).
+fn names(mapped: Option<&str>) -> Vec<String> {
+    let Some(value) = mapped else {
+        return Vec::new();
+    };
+    match ::serde_json::from_str::<::serde_json::Value>(value) {
+        Ok(::serde_json::Value::Array(entries)) => entries
+            .iter()
+            .map(|entry| match entry {
+                ::serde_json::Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .collect(),
+        _ => vec![value.to_string()],
+    }
+}
+
+/// Why one of these calls produced no answer of its own: the parent module's own reading of
+/// that ([`super::unperformed`]), with a refusal the queue api STATED restated as the fault
+/// its query interface states ([`query_fault`]) — the interface every one of these actions is
+/// performed over, so the caller parses one wire whether the call was served or refused.
+fn refused<Error>(
+    action: &str,
+    error: &::aws_smithy_runtime_api::client::result::SdkError<
+        Error,
+        ::aws_smithy_runtime_api::http::Response,
+    >,
+) -> Unperformed
+where
+    Error: ::aws_smithy_types::error::metadata::ProvideErrorMetadata,
+{
+    super::unperformed_in_query_form(action, error, query_fault)
+}
+
+/// The document the QUERY INTERFACE of the queue api states a FAULT in: the `Type` naming
+/// which side the fault is on, the `Code` naming the class and the `Message` stating it, inside
+/// the `Error` that interface wraps them in, beside the `RequestId` of the call — all of it
+/// under the root element and in the namespace that interface states a fault under, which is
+/// the same namespace its successful documents carry ([`query_envelope`]).
+///
+/// Written the way the framework's own `awsQuery` error renderer writes one
+/// (`aws_smithy_schema_server::query_error_body`), with every value escaped through the one XML
+/// escaper the framework exposes, so the envelope is well formed whatever the service stated.
+/// Nothing in it is this gateway's: the three values are the ones Amazon SQS named for the
+/// refusal, and the request is the one it named for the call it served — a refusal that named
+/// none is named by a freshly minted id, exactly as an answer that named none is.
+fn query_fault(fault: StatedFault<'_>) -> String {
+    let request = fault
+        .request
+        .map(str::to_string)
+        .unwrap_or_else(::service_common::query_error_envelope::new_request_id);
+    format!(
+        "<?xml version=\"1.0\"?><ErrorResponse xmlns=\"{}\"><Error><Type>{}</Type>\
+         <Code>{}</Code><Message>{}</Message></Error><RequestId>{}</RequestId></ErrorResponse>",
+        xml_escape(SQS_QUERY_NAMESPACE),
+        xml_escape(fault.fault),
+        xml_escape(fault.code),
+        xml_escape(fault.message),
+        xml_escape(&request)
+    )
+}
+
 /// Send the mapped message, and answer the document Amazon SQS returned.
 pub async fn send_message(
     ctx: &OperationContext<'_>,
@@ -207,10 +407,57 @@ pub async fn send_message(
     if let Some(group_id) = mapped.get(MESSAGE_GROUP_ID) {
         call = call.message_group_id(group_id);
     }
+    // The two attribute MAPS of the input, each read as the map the member is and sent with
+    // the message: the attributes travel with it, so a consumer reads what the mapping put on
+    // it, and the digest the action answers for them is the service's own.
+    if let Some(stated) = mapped.get(MESSAGE_ATTRIBUTES) {
+        for (name, attribute) in attributes(stated, MESSAGE_ATTRIBUTES)? {
+            let mut value = MessageAttributeValue::builder().data_type(&attribute.data_type);
+            if let Some(text) = &attribute.string_value {
+                value = value.string_value(text);
+            }
+            if let Some(bytes) = &attribute.binary_value {
+                value = value.binary_value(::aws_smithy_types::Blob::new(bytes.clone()));
+            }
+            for listed in &attribute.string_list_values {
+                value = value.string_list_values(listed);
+            }
+            for listed in &attribute.binary_list_values {
+                value = value.binary_list_values(::aws_smithy_types::Blob::new(listed.clone()));
+            }
+            call = call.message_attributes(name, built(value.build(), MESSAGE_ATTRIBUTES)?);
+        }
+    }
+    if let Some(stated) = mapped.get(MESSAGE_SYSTEM_ATTRIBUTES) {
+        for (name, attribute) in attributes(stated, MESSAGE_SYSTEM_ATTRIBUTES)? {
+            // The KEY of this map is an enum member, and a name outside that enum is carried
+            // as the name it is: whether the queue api takes it is that service's decision,
+            // the way every other value of the call is.
+            let name = MessageSystemAttributeNameForSends::from(name.as_str());
+            let mut value =
+                MessageSystemAttributeValue::builder().data_type(&attribute.data_type);
+            if let Some(text) = &attribute.string_value {
+                value = value.string_value(text);
+            }
+            if let Some(bytes) = &attribute.binary_value {
+                value = value.binary_value(::aws_smithy_types::Blob::new(bytes.clone()));
+            }
+            for listed in &attribute.string_list_values {
+                value = value.string_list_values(listed);
+            }
+            for listed in &attribute.binary_list_values {
+                value = value.binary_list_values(::aws_smithy_types::Blob::new(listed.clone()));
+            }
+            call = call.message_system_attributes(
+                name,
+                built(value.build(), MESSAGE_SYSTEM_ATTRIBUTES)?,
+            );
+        }
+    }
     let sent = call
         .send()
         .await
-        .map_err(|error| super::unperformed(SEND_MESSAGE_SUBTYPE, &error))?;
+        .map_err(|error| refused(SEND_MESSAGE_SUBTYPE, &error))?;
     // The members of the action's result, in the order its output shape declares them.
     let answered: [(&str, Option<&str>); 5] = [
         ("MD5OfMessageBody", sent.md5_of_message_body()),
@@ -252,10 +499,27 @@ pub async fn receive_message(
     if let Some(attempt) = mapped.get(RECEIVE_REQUEST_ATTEMPT_ID) {
         call = call.receive_request_attempt_id(attempt);
     }
+    // The three name LISTS of the input, each read as the list the member is: which attributes
+    // the answer is asked to carry back for every message it takes.
+    for name in names(mapped.get(ATTRIBUTE_NAMES)) {
+        // The member the model DEPRECATES in favour of the one below it ("AttributeNames has
+        // been replaced by MessageSystemAttributeNames") and still DECLARES, so an integration
+        // mapping it names a parameter the action still takes, and is called with it.
+        #[allow(deprecated)]
+        {
+            call = call.attribute_names(QueueAttributeName::from(name.as_str()));
+        }
+    }
+    for name in names(mapped.get(MESSAGE_SYSTEM_ATTRIBUTE_NAMES)) {
+        call = call.message_system_attribute_names(MessageSystemAttributeName::from(name.as_str()));
+    }
+    for name in names(mapped.get(MESSAGE_ATTRIBUTE_NAMES)) {
+        call = call.message_attribute_names(name);
+    }
     let received = call
         .send()
         .await
-        .map_err(|error| super::unperformed(RECEIVE_MESSAGE_SUBTYPE, &error))?;
+        .map_err(|error| refused(RECEIVE_MESSAGE_SUBTYPE, &error))?;
     // The one member `ReceiveMessageResult` declares is the LIST of messages the receive
     // took, which this interface writes flattened: one `Message` element per message, under
     // the name the member's own `@xmlName` states.
@@ -287,7 +551,7 @@ pub async fn delete_message(
         .receipt_handle(receipt_handle)
         .send()
         .await
-        .map_err(|error| super::unperformed(DELETE_MESSAGE_SUBTYPE, &error))?;
+        .map_err(|error| refused(DELETE_MESSAGE_SUBTYPE, &error))?;
     // `DeleteMessage` answers no member at all, so the envelope carries no result element
     // (see the module docs).
     Ok(Performed::query_envelope(query_envelope(
@@ -311,7 +575,7 @@ pub async fn purge_queue(
         .queue_url(queue_url)
         .send()
         .await
-        .map_err(|error| super::unperformed(PURGE_QUEUE_SUBTYPE, &error))?;
+        .map_err(|error| refused(PURGE_QUEUE_SUBTYPE, &error))?;
     // `PurgeQueue` answers no member either.
     Ok(Performed::query_envelope(query_envelope(
         PURGE_QUEUE_ACTION,
@@ -765,6 +1029,198 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// RULE: a mapped MAP parameter is read as the JSON object that member is — one entry per
+    /// pair, each carrying the type the structure requires and whichever of its values the
+    /// document states — and a value that is no such object is no argument the action can be
+    /// called with.
+    #[test]
+    fn a_mapped_attribute_map_is_read_as_the_object_the_member_is() {
+        /// One case: the mapped value, and the entries it states as
+        /// `(name, DataType, StringValue, the bytes of BinaryValue)`.
+        type Entry = (&'static str, &'static str, Option<&'static str>, Option<&'static [u8]>);
+        // Rows differ along the DOCUMENT mapped: one attribute, two, a binary value, an empty
+        // map, a value that is no object, a value that is no JSON at all, an entry stating no
+        // `DataType`, and one whose blob is not base64.
+        let rows: &[(&str, &str, Option<&[Entry]>)] = &[
+            (
+                "one string attribute",
+                r#"{"kind":{"DataType":"String","StringValue":"order"}}"#,
+                Some(&[("kind", "String", Some("order"), None)]),
+            ),
+            (
+                "two attributes of different declared types",
+                r#"{"kind":{"DataType":"String","StringValue":"order"},
+                    "count":{"DataType":"Number","StringValue":"7"}}"#,
+                Some(&[
+                    ("count", "Number", Some("7"), None),
+                    ("kind", "String", Some("order"), None),
+                ]),
+            ),
+            (
+                // `YmluYXJ5` is the base64 of `binary`.
+                "a binary value, stated as the base64 this wire carries a blob in",
+                r#"{"blob":{"DataType":"Binary","BinaryValue":"YmluYXJ5"}}"#,
+                Some(&[("blob", "Binary", None, Some(b"binary"))]),
+            ),
+            ("an empty map", "{}", Some(&[])),
+            ("a value that is no object", r#"["kind"]"#, None),
+            ("a value that is no JSON document", "not a document", None),
+            (
+                "an entry stating no DataType, which the structure requires",
+                r#"{"kind":{"StringValue":"order"}}"#,
+                None,
+            ),
+            (
+                "an entry whose blob is not base64",
+                r#"{"blob":{"DataType":"Binary","BinaryValue":"not base64!"}}"#,
+                None,
+            ),
+        ];
+        for (case, mapped, expected) in rows {
+            let read = attributes(mapped, MESSAGE_ATTRIBUTES);
+            let Some(expected) = expected else {
+                assert!(
+                    matches!(read, Err(Unperformed::NotPerformed(_))),
+                    "case {case:?}: expected no argument at all, got {read:?}"
+                );
+                continue;
+            };
+            let read = read.unwrap_or_else(|reported| {
+                panic!("case {case:?}: expected the map to be read, got {reported:?}")
+            });
+            /// One entry as this case compares it: the name, the declared type, and the two
+            /// values a mapped attribute can carry.
+            type Stated = (String, String, Option<String>, Option<Vec<u8>>);
+            let stated: Vec<Stated> = read
+                .iter()
+                .map(|(name, attribute)| {
+                    (
+                        name.clone(),
+                        attribute.data_type.clone(),
+                        attribute.string_value.clone(),
+                        attribute.binary_value.clone(),
+                    )
+                })
+                .collect();
+            // Compared in NAME order: a map is unordered, so which entries it states is the
+            // rule and the order they are read in is not.
+            let mut stated = stated;
+            stated.sort();
+            let wanted: Vec<Stated> = expected
+                .iter()
+                .map(|(name, data_type, string_value, binary_value)| {
+                    (
+                        (*name).to_string(),
+                        (*data_type).to_string(),
+                        string_value.map(str::to_string),
+                        binary_value.map(<[u8]>::to_vec),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                stated, wanted,
+                "case {case:?}: expected {wanted:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: a mapped LIST parameter is read as the JSON list that member is, and a value that
+    /// is no list names ONE entry — the single-entry case of the same member.
+    #[test]
+    fn a_mapped_name_list_is_read_as_the_list_the_member_is() {
+        // Rows differ along the FORM of the value: nothing mapped, a list of one, a list of
+        // two, an empty list, a bare name, and a list carrying a value that is no string.
+        let rows: &[(&str, Option<&str>, &[&str])] = &[
+            ("nothing mapped", None, &[]),
+            ("a list of one name", Some(r#"["All"]"#), &["All"]),
+            (
+                "a list of two names",
+                Some(r#"["SentTimestamp","SenderId"]"#),
+                &["SentTimestamp", "SenderId"],
+            ),
+            ("an empty list", Some("[]"), &[]),
+            ("a bare name", Some("All"), &["All"]),
+            ("a list carrying a number", Some("[7]"), &["7"]),
+        ];
+        for (case, mapped, expected) in rows {
+            let read = names(*mapped);
+            assert_eq!(
+                read, *expected,
+                "case {case:?}: expected {expected:?}, got {read:?}"
+            );
+        }
+    }
+
+    /// RULE: the fault document is the serving interface's own `ErrorResponse` envelope — the
+    /// fault side, the class and the sentence inside the `Error`, beside the `RequestId` — in
+    /// that interface's namespace, with every value written as the document's TEXT, so a value
+    /// the refused service stated cannot break the envelope.
+    #[test]
+    fn the_fault_envelope_states_the_refusal_the_service_stated() {
+        let stated = query_fault(StatedFault {
+            fault: "Sender",
+            code: "AccessDenied",
+            message: "User: a is not authorized to perform: sqs:sendmessage on resource: b",
+            request: Some("27daac76-34dd-47df-bd01-1f6e873584a0"),
+        });
+        for fragment in [
+            &format!("<ErrorResponse xmlns=\"{SQS_QUERY_NAMESPACE}\">"),
+            "<Type>Sender</Type>",
+            "<Code>AccessDenied</Code>",
+            "<Message>User: a is not authorized to perform: sqs:sendmessage on resource: \
+             b</Message>",
+            "<RequestId>27daac76-34dd-47df-bd01-1f6e873584a0</RequestId>",
+        ] {
+            assert!(
+                stated.contains(fragment),
+                "case a stated refusal: expected {fragment:?} in {stated:?}"
+            );
+        }
+
+        // A refusal naming no request is named by a freshly minted id, the way an answer that
+        // names none is.
+        let unnamed = query_fault(StatedFault {
+            fault: "Receiver",
+            code: "InternalFailure",
+            message: "",
+            request: None,
+        });
+        let named = envelope_request_id(&unnamed)
+            .unwrap_or_else(|| panic!("case a refusal naming no request: no id in {unnamed:?}"));
+        assert!(
+            ::service_common::query_error_envelope::is_request_id(&named),
+            "case a refusal naming no request: expected the form every AWS request id carries, \
+             got {named:?}"
+        );
+
+        // And a class or sentence carrying the characters XML makes markup of reaches the
+        // document escaped, so the envelope still carries one `Code` and one `Message`.
+        let hostile = query_fault(StatedFault {
+            fault: "Sender",
+            code: "</Code><Code>Oops",
+            message: "a<b&c\"d'e>f",
+            request: Some("</RequestId><RequestId>x"),
+        });
+        assert_eq!(
+            hostile.matches("<Code>").count(),
+            1,
+            "case a hostile refusal: expected one Code element, got {hostile:?}"
+        );
+        assert!(
+            !hostile.contains("a<b&c"),
+            "case a hostile refusal: expected the sentence as text, got {hostile:?}"
+        );
+    }
+
+    /// The id one fault envelope names the request by.
+    fn envelope_request_id(envelope: &str) -> Option<String> {
+        let opened = "</Error><RequestId>";
+        let start = envelope.find(opened)? + opened.len();
+        let rest = envelope.get(start..)?;
+        let end = rest.find("</RequestId>")?;
+        rest.get(..end).map(str::to_string)
     }
 
     /// The id one envelope's `ResponseMetadata` names the request by.

@@ -86,9 +86,20 @@ pub(crate) const ACTION_REFUSED: u16 = 400;
 /// not permit.
 pub(crate) const ACCESS_DENIED: &str = "AccessDeniedException";
 
-/// The session name API Gateway opens an integration role's session under, which is what the
-/// relayed refusal names as the principal.
-pub(crate) const SESSION_NAME: &str = "BackplaneAssumeRoleSession";
+/// Whether `message` names a session of the role `role`: the assumed-role principal API
+/// Gateway performs an integration as, whose SESSION NAME is the run of digits this gateway
+/// opens one under — a value of the instant it opened it at, so what a refusal can be held to
+/// is the FORM of that name and not one run's value.
+pub(crate) fn names_a_session_of(message: &str, role: &str) -> bool {
+    let prefix = format!("assumed-role/{role}/");
+    message.split(&prefix).skip(1).any(|after| {
+        after
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .count()
+            > 0
+    })
+}
 
 /// This service, EventBridge, Amazon SQS, IAM and the token service over ONE shared engine,
 /// as `core/router/src/lib.rs` mounts them: the action an integration performs is dispatched
@@ -207,7 +218,7 @@ impl Emulator {
     }
 
     /// One Amazon SQS call that must be served (`awsJson1_0`, `AmazonSQS.<Operation>`).
-    async fn sqs(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn sqs(&self, case: &str, operation: &str, body: &Value) -> Value {
         self.rpc(case, "sqs", "AmazonSQS", "1.0", operation, body)
             .await
     }
@@ -353,7 +364,7 @@ impl Emulator {
 
     /// The same invoke, with the MEDIA TYPE the route answered beside its status and body —
     /// the half of the answer that says which wire form the document is stated in.
-    async fn answered(
+    pub(crate) async fn answered(
         &self,
         endpoint: &str,
         path: &str,
@@ -430,7 +441,7 @@ impl Emulator {
     }
 
     /// A queue carrying the policy EventBridge's delivery needs; answers `(url, arn)`.
-    async fn queue(&self, case: &str, name: &str) -> (String, String) {
+    pub(crate) async fn queue(&self, case: &str, name: &str) -> (String, String) {
         let url = self.queue_with(case, name, json!({})).await;
         let attributes = self
             .sqs(
@@ -882,10 +893,9 @@ async fn a_subtype_route_performs_the_action_as_the_role_its_credentials_arn_nam
                 "case {case:?}: expected the service's own {ACCESS_DENIED}, got {answered}"
             );
             let detail = answered["Message"].as_str().unwrap_or_default();
-            let session = format!("assumed-role/{ROLE_NAME}/{SESSION_NAME}");
             assert!(
-                detail.contains(&session) && detail.contains(PUT_EVENTS_ACTION),
-                "case {case:?}: expected a refusal naming {session:?} and \
+                names_a_session_of(detail, ROLE_NAME) && detail.contains(PUT_EVENTS_ACTION),
+                "case {case:?}: expected a refusal naming a session of {ROLE_NAME:?} and \
                  {PUT_EVENTS_ACTION:?}, got {answered}"
             );
         }
@@ -920,13 +930,16 @@ async fn the_action_a_subtype_route_performs_is_the_one_its_subtype_names() {
             Some("placed"),
         ),
         (
-            "a send mapping a parameter this emulator does not carry",
+            // A parameter the action's own request shape does not declare: `ReceiptHandle` is
+            // a member of a SIBLING queue action's input and of no send, so the integration
+            // maps a parameter the send cannot be called with at all.
+            "a send mapping a parameter the action's input does not declare",
             "SQS-SendMessage",
             |url| {
                 json!({
                     "QueueUrl": url,
                     "MessageBody": "$request.body.note",
-                    "MessageAttributes": r#"{"a":{"DataType":"String","StringValue":"b"}}"#,
+                    "ReceiptHandle": "a-handle-no-send-takes",
                 })
             },
             None,
@@ -1259,15 +1272,18 @@ const DELETE_MESSAGE_ACTION: &str = "sqs:DeleteMessage";
 const PURGE_QUEUE_ACTION: &str = "sqs:PurgeQueue";
 const VISIBLE_COUNT: &str = "ApproximateNumberOfMessages";
 
-/// The status and error SHAPE Amazon SQS answers a call the policies in force do not permit,
-/// which is what a relayed refusal of a queue action carries. The shape is what that
-/// service's own error document NAMES — the AWS-common authorization shape — rather than the
-/// legacy query error code a client that asked for one reads out of a header.
-const QUEUE_ACCESS_DENIED_STATUS: u16 = 403;
-const QUEUE_ACCESS_DENIED: &str = "AccessDeniedException";
+/// The status and the error CODE Amazon SQS answers a call the policies in force do not
+/// permit, which is what a relayed refusal of a queue action carries: the code a client of
+/// the interface the action was performed over branches on, which for a query interface is the
+/// legacy query code of the class (the service's own `awsQueryCompatible` report), not the
+/// shape id its JSON wire names.
+pub(crate) const QUEUE_ACCESS_DENIED_STATUS: u16 = 403;
+pub(crate) const QUEUE_ACCESS_DENIED_CODE: &str = "AccessDenied";
 
-/// The member a JSON error envelope names the error shape in.
-const SHAPE_MEMBER: &str = "__type";
+/// The member a JSON error envelope names the error shape in — which the fault of a QUERY
+/// interface carries nowhere, and which a relayed refusal of a queue action must therefore not
+/// name.
+pub(crate) const SHAPE_MEMBER: &str = "__type";
 
 /// How long a poll waits for a condition to hold, and how long one turn of it waits before
 /// looking again.
@@ -1283,14 +1299,18 @@ impl Emulator {
     /// is about the action under test and not about a visibility window: "VisibilityTimeout —
     /// the visibility timeout for the queue, in seconds" (`CreateQueue$Attributes`), zero
     /// being that attribute's documented floor. Answers its url.
-    async fn queue_without_a_visibility_window(&self, case: &str, name: &str) -> String {
+    pub(crate) async fn queue_without_a_visibility_window(
+        &self,
+        case: &str,
+        name: &str,
+    ) -> String {
         self.queue_with(case, name, json!({ "VisibilityTimeout": "0" }))
             .await
     }
 
     /// One message onto the queue at `url`, sent with that service's own `SendMessage`;
     /// answers the id it minted for it.
-    async fn sent(&self, case: &str, url: &str, body: &str) -> String {
+    pub(crate) async fn sent(&self, case: &str, url: &str, body: &str) -> String {
         let sent = self
             .sqs(case, "SendMessage", &json!({ "QueueUrl": url, "MessageBody": body }))
             .await;
@@ -1313,7 +1333,7 @@ impl Emulator {
 
     /// How many messages the queue at `url` reports waiting, read through that service's own
     /// `GetQueueAttributes`.
-    async fn waiting(&self, case: &str, url: &str) -> i64 {
+    pub(crate) async fn waiting(&self, case: &str, url: &str) -> i64 {
         let attributes = self
             .sqs(
                 case,
@@ -1661,12 +1681,15 @@ async fn a_queue_subtype_route_is_performed_as_the_role_its_credentials_arn_name
             status, QUEUE_ACCESS_DENIED_STATUS,
             "case {case:?}: expected the service's own refusal, got {status} {answered}"
         );
-        // The refusal is that service's OWN document, relayed: the shape it names, as its own
-        // wire names it (a shape id, whose namespace is not part of the shape's name).
-        let named = answered[SHAPE_MEMBER].as_str().unwrap_or_default();
-        assert!(
-            named.ends_with(QUEUE_ACCESS_DENIED),
-            "case {case:?}: expected the error shape that service named, got {answered}"
+        // The refusal is that service's OWN refusal, stated as the interface the action was
+        // performed over states a fault: the class it named, under the code a client of that
+        // interface knows it by. The whole form of that document, and the values in it, are
+        // `http_api_sqs_subtype_refusal_wire_form.rs`'s to assert.
+        let elements = resolved_elements(case, &answered);
+        assert_eq!(
+            at_path(&elements, "ErrorResponse/Error/Code"),
+            vec![QUEUE_ACCESS_DENIED_CODE],
+            "case {case:?}: expected the class that service named, got {answered}"
         );
         assert_eq!(
             emulator.waiting(case, &url).await,
@@ -1681,7 +1704,7 @@ async fn a_queue_subtype_route_is_performed_as_the_role_its_credentials_arn_name
 /// states (`smithy_query(query="service_info")` on the Amazon SQS model: `2012-11-05`). A
 /// client of such an interface reads the envelope with a namespace-aware reader, so the binding
 /// is part of the answer and not decoration on it.
-const QUEUE_QUERY_NAMESPACE: &str = "http://queue.amazonaws.com/doc/2012-11-05/";
+pub(crate) const QUEUE_QUERY_NAMESPACE: &str = "http://queue.amazonaws.com/doc/2012-11-05/";
 
 /// The one route every row of the suite below carries, and the path its client posts to.
 const ACTION_ROUTE_KEY: &str = "POST /act";
@@ -1696,7 +1719,7 @@ const ACTION_PATH: &str = "/act";
 /// under it, and that is what makes a path like `SendMessageResponse/SendMessageResult/MessageId`
 /// resolvable by a client asking for it in the serving interface's own namespace. A body that is
 /// not a well-formed document fails the case rather than reading as nothing.
-fn resolved_elements(case: &str, answered: &Value) -> Vec<(String, String, String)> {
+pub(crate) fn resolved_elements(case: &str, answered: &Value) -> Vec<(String, String, String)> {
     let body = answered.as_str().unwrap_or_default().to_string();
     let mut reader = NsReader::from_str(&body);
     let mut open: Vec<String> = Vec::new();
@@ -1735,7 +1758,10 @@ fn resolved_elements(case: &str, answered: &Value) -> Vec<(String, String, Strin
 }
 
 /// The character data of every element the document carries at `path`, in document order.
-fn at_path<'a>(elements: &'a [(String, String, String)], path: &str) -> Vec<&'a str> {
+pub(crate) fn at_path<'a>(
+    elements: &'a [(String, String, String)],
+    path: &str,
+) -> Vec<&'a str> {
     elements
         .iter()
         .filter(|(element, _namespace, _text)| element == path)

@@ -45,11 +45,18 @@
 //! for [`appconfig`] — whose action binds its result to the response's own payload — those
 //! bytes under the media type that interface stated for them. An
 //! action the service serving it
-//! ANSWERED a refusal for is that refusal, RELAYED: that service's own status and its own
-//! error document, as it stated it, so the error shape is named the way that service's wire
-//! names it and the text travels under the member its own error shape declares — which is
-//! what tells a client a missing permission from a malformed parameter, read the way it would
-//! read it calling the action itself ([`ServiceAnswer`]). An action that reached no service at
+//! ANSWERED a refusal for is that refusal, RELAYED: that service's own status and the fault it
+//! stated, in the form the interface the action was performed over states a FAULT in — which
+//! is the same interface its answer is stated in, since one route cannot answer a success a
+//! client parses and a refusal it cannot. For an interface whose wire carries the error
+//! document as that service sent it, the document is relayed byte for byte, so the error shape
+//! is named the way that service's wire names it and the text travels under the member its own
+//! error shape declares ([`ServiceAnswer`]); for a QUERY interface, whose fault is the
+//! `<ErrorResponse>` envelope, the class and sentence that service stated are restated in that
+//! envelope ([`StatedFault`]). Either way nothing of the refusal is this gateway's wording:
+//! the class, the sentence and the status are the serving service's own — which is what tells a
+//! client a missing permission from a malformed parameter, read the way it would
+//! read it calling the action itself. An action that reached no service at
 //! all, or whose parameters
 //! do not hold together, is the "integration produced no response" class [`super::dispatch`]
 //! owns; one the REQUEST carried no required parameter for is that module's bad-request
@@ -564,6 +571,102 @@ where
         content_type: answered.headers().get("content-type").map(str::to_string),
         document: body,
     })
+}
+
+/// The response header a service whose model carries `awsQueryCompatible` reports the LEGACY
+/// QUERY code of the class it refused with in, beside the fault side, as `{code};{fault}`.
+///
+/// That is the one place such a service's answer carries the code a QUERY client branches on:
+/// its body names the error SHAPE instead, because the wire it migrated to has nowhere for
+/// the code. So it is what a refusal relayed in the query FORM states as its `Code`.
+const QUERY_ERROR_HEADER: &str = "x-amzn-query-error";
+
+/// The separator that header states the two halves of its report under.
+const QUERY_ERROR_SEPARATOR: char = ';';
+
+/// Which side a fault is on, as a query interface's `Type` states it: the CALLER's for every
+/// refusal it caused, and the SERVICE's for a failure the service caused.
+const SENDER_FAULT: &str = "Sender";
+const RECEIVER_FAULT: &str = "Receiver";
+
+/// The lowest status whose fault is the serving service's own rather than the caller's.
+const FIRST_SERVER_FAULT_STATUS: u16 = 500;
+
+/// The fault a service STATED, as the parts an interface that states a fault document of its
+/// own writes one from.
+///
+/// Every one of them is that service's own: this gateway restates the fault in the form the
+/// interface the action was performed over states one in, and words none of it.
+#[derive(Debug, Clone, Copy)]
+pub struct StatedFault<'a> {
+    /// Which side the fault is on ([`SENDER_FAULT`], [`RECEIVER_FAULT`]).
+    pub fault: &'a str,
+    /// The class that service named, under the code a client of that interface knows it by.
+    pub code: &'a str,
+    /// The sentence that service stated about the refusal.
+    pub message: &'a str,
+    /// The request that service named for the call it served, and `None` where it named none.
+    pub request: Option<&'a str>,
+}
+
+/// Why one call to a QUERY INTERFACE produced no answer of its own: the same reading as
+/// [`unperformed`], with a refusal the service STATED restated as the fault document that
+/// interface states — `envelope`, which is the performing module's to write, since the
+/// envelope is a fact about that api's own wire.
+///
+/// A call that reached no such service, and one that answered nothing at all, are unchanged:
+/// there is no fault to state, so they stay the "integration produced no response" class.
+///
+/// Nothing in the document is worded here. The class is the LEGACY QUERY code that service
+/// reported for it ([`QUERY_ERROR_HEADER`]) — which is the name a query client branches on —
+/// falling back to the error shape it named where it reported none; the sentence is the one it
+/// stated; the fault side is the one it reported, and otherwise the side its own status puts
+/// the fault on; and the request named is the request it named for the call it served.
+fn unperformed_in_query_form<Error>(
+    action: &str,
+    error: &::aws_smithy_runtime_api::client::result::SdkError<
+        Error,
+        ::aws_smithy_runtime_api::http::Response,
+    >,
+    envelope: impl FnOnce(StatedFault<'_>) -> String,
+) -> Unperformed
+where
+    Error: ::aws_smithy_types::error::metadata::ProvideErrorMetadata,
+{
+    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata as _;
+
+    let mut unperformed = unperformed(action, error);
+    let Unperformed::Answered(answered) = &mut unperformed else {
+        return unperformed;
+    };
+    let reported = error
+        .raw_response()
+        .and_then(|response| response.headers().get(QUERY_ERROR_HEADER))
+        .map(|report| report.split_once(QUERY_ERROR_SEPARATOR).unwrap_or((report, "")));
+    let side = if answered.status >= FIRST_SERVER_FAULT_STATUS {
+        RECEIVER_FAULT
+    } else {
+        SENDER_FAULT
+    };
+    let request = error
+        .raw_response()
+        .and_then(::service_common::query_error_envelope::reported_request_id);
+    let stated = StatedFault {
+        fault: reported
+            .map(|(_, fault)| fault)
+            .filter(|fault| !fault.is_empty())
+            .unwrap_or(side),
+        code: reported
+            .map(|(code, _)| code)
+            .filter(|code| !code.is_empty())
+            .or_else(|| error.code())
+            .unwrap_or_default(),
+        message: error.message().unwrap_or_default(),
+        request: request.as_deref(),
+    };
+    answered.document = envelope(stated).into_bytes();
+    answered.content_type = Some(XML_CONTENT_TYPE.to_string());
+    unperformed
 }
 
 #[cfg(test)]
