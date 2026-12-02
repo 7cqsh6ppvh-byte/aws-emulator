@@ -70,7 +70,7 @@ const NAME_MAX_LEN: usize = 256;
 
 /// A router plus the shared engine it was built on, so a case can observe the state the
 /// handlers read — the engine the router hands every operation, never a second one.
-fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn router_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -942,7 +942,7 @@ fn date_time_string(at: std::time::SystemTime) -> String {
 }
 
 /// An instant `lead` ahead of now, in that same form.
-fn date_time_in(lead: std::time::Duration) -> String {
+pub(crate) fn date_time_in(lead: std::time::Duration) -> String {
     date_time_string(std::time::SystemTime::now() + lead)
 }
 
@@ -952,7 +952,7 @@ fn date_time_ago(lead: std::time::Duration) -> String {
 }
 
 /// Seed a group whose own session plan is `dl_dr`/`dl_freq`, and return its `Id`.
-async fn seed_group(router: &MultiServiceRouter, dl_dr: i64, dl_freq: i64) -> String {
+pub(crate) async fn seed_group(router: &MultiServiceRouter, dl_dr: i64, dl_freq: i64) -> String {
     let (status, created) = create_group(
         router,
         json!({
@@ -976,7 +976,7 @@ async fn seed_group(router: &MultiServiceRouter, dl_dr: i64, dl_freq: i64) -> St
         .to_string()
 }
 
-async fn start_session(
+pub(crate) async fn start_session(
     router: &MultiServiceRouter,
     id: &str,
     lorawan: Value,

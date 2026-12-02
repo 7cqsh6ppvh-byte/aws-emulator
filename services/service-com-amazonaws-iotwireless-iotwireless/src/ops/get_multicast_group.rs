@@ -189,10 +189,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: Some(group.id.clone()),
             name: group.name.clone(),
             description: group.description.clone(),
-            // `MulticastGroupStatus` is the group's service-assigned lifecycle state, kept
-            // on the record the create wrote, so the read reports where the group stands
-            // rather than leaving a poller with nothing to observe.
-            status: Some(group.status.clone()),
+            // `MulticastGroupStatus` is the group's service-assigned lifecycle state: the
+            // status its own operations wrote, advanced by the clock where the clock owes a
+            // transition — a scheduled session opens at its start instant and closes when
+            // its timeout has elapsed with nobody calling, so the read reports where the
+            // group stands now rather than where the last call left it.
+            status: Some(group.reported_status(::std::time::SystemTime::now())),
             lo_ra_wan: Some(lorawan),
             created_at: Some(::aws_smithy_types::DateTime::from(group.created_at)),
         })

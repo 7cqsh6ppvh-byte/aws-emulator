@@ -241,6 +241,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // written only by `StartMulticastGroupSession`, which is what moves the
             // status above too.
             session: None,
+            // A group this call is minting has carried no multicast downlink yet; the log
+            // is grown only by `SendDataToMulticastGroup`, and only while a session is open.
+            sent_downlinks: ::std::collections::VecDeque::new(),
         };
         let output = CreateMulticastGroupOutput {
             arn: Some(group.arn.clone()),

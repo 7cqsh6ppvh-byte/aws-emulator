@@ -37,7 +37,13 @@ pub use firmware_image::*;
 /// queue keeps, and the two ways a message leaves it. One concern, so the records below
 /// hold the device and that module holds what queueing a downlink for one is.
 mod downlink_queue;
+/// The multicast downlink a group's open session carries: the message a served send
+/// records, the bounded log that keeps them, and the sentence a send the group's state does
+/// not admit is refused with. One concern, so the records below hold the group and that
+/// module holds what broadcasting to one is.
+mod multicast_downlink;
 pub use downlink_queue::*;
+pub use multicast_downlink::*;
 pub use instants::*;
 pub use sessions::*;
 
@@ -1231,6 +1237,14 @@ pub struct MulticastGroup {
     /// `StartMulticastGroupSession` and reported by `GetMulticastGroupSession`. `None`
     /// until a session is accepted, which is also what [`Self::status`] reports.
     pub session: Option<MulticastSession>,
+    /// The multicast downlinks this group's sessions have carried, oldest first, bounded by
+    /// [`MAX_MULTICAST_DOWNLINK_LOG`].
+    ///
+    /// Written only through [`Self::record_multicast_downlink`], which mints each message's
+    /// id and evicts the oldest entry once the log is full, so nothing can grow it past
+    /// that ceiling or record a message with no id; read through
+    /// [`Self::sent_multicast_downlinks`].
+    pub sent_downlinks: VecDeque<SentMulticastMessage>,
 }
 
 /// The `MulticastGroupStatus` a created multicast group carries: the group exists, and
@@ -1535,7 +1549,7 @@ pub const FUOTA_TASK_RESOURCE_TYPE: &str = "FuotaTask";
 /// reader, and the association operations that resolve one — refuses a missing one with
 /// the same body.
 pub fn multicast_group_not_found(id: &str) -> ResourceNotFoundException {
-    resource_not_found("MulticastGroup", id)
+    resource_not_found(MULTICAST_GROUP_RESOURCE_TYPE, id)
 }
 
 /// A network analyzer configuration: the trace settings, and the wireless devices,

@@ -58,6 +58,35 @@ impl MulticastGroup {
         }
     }
 
+    /// Whether a multicast session is OPEN on this group at `now` — the one state in which
+    /// the group's devices are listening for a multicast downlink.
+    #[must_use]
+    pub fn session_is_open(&self, now: SystemTime) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| session.is_open(now))
+    }
+
+    /// The `MulticastGroupStatus` this group reports at `now`.
+    ///
+    /// The stored status is what the group's own operations wrote, and the CLOCK owes the
+    /// rest of the lifecycle: a scheduled session opens by itself once its start instant
+    /// arrives, so a group whose session is open reports
+    /// [`MULTICAST_GROUP_STATUS_IN_SESSION`] with nobody having called, and one whose
+    /// session has since closed reports [`MULTICAST_GROUP_STATUS_PENDING`] — the state a
+    /// group with no session open is in, the same one a cancel leaves it in. Derived rather
+    /// than stored, so reporting it changes nothing a later caller sees.
+    #[must_use]
+    pub fn reported_status(&self, now: SystemTime) -> String {
+        match self.session.as_ref() {
+            Some(session) if session.is_open(now) => MULTICAST_GROUP_STATUS_IN_SESSION.to_string(),
+            Some(session) if now >= session.end_time() => {
+                MULTICAST_GROUP_STATUS_PENDING.to_string()
+            }
+            _ => self.status.clone(),
+        }
+    }
+
     /// The whole multicast session scheduled on this group, as its session reader reports
     /// it.
     ///
@@ -97,6 +126,46 @@ pub struct MulticastSession {
     pub session_timeout: i32,
     pub ping_slot_period: Option<i32>,
 }
+
+impl MulticastSession {
+    /// The instant this session CLOSES: the instant it opens at plus the `SessionTimeout`
+    /// it was scheduled with, which the model counts in SECONDS — `SessionTimeout` is an
+    /// integer in 60..172800 (`smithy_query(query="shape",
+    /// shape="LoRaWANMulticastSession")`), one minute to the same 48 hours the schedule
+    /// window itself spans.
+    ///
+    /// The conversion and the addition are both total, so neither a stored session nor a
+    /// request value can panic here: the modelled floor is positive, so a negative value
+    /// could only come from a model that dropped the range and is read as no session length
+    /// at all, and an instant the platform's clock type cannot represent a close for is read
+    /// as closing the moment it opens rather than as a session that never ends.
+    #[must_use]
+    pub fn end_time(&self) -> SystemTime {
+        self.start_time
+            .checked_add(Duration::from_secs(
+                u64::try_from(self.session_timeout).unwrap_or(0),
+            ))
+            .unwrap_or(self.start_time)
+    }
+
+    /// Whether this session is OPEN at `now`: the clock has reached the instant it was
+    /// scheduled to open at and has not yet reached the instant it closes at.
+    #[must_use]
+    pub fn is_open(&self, now: SystemTime) -> bool {
+        now >= self.start_time && now < self.end_time()
+    }
+}
+
+/// The `MulticastGroupStatus` a group carries while the session scheduled on it is OPEN:
+/// what a group reports from its session's start instant until that session's
+/// `SessionTimeout` has elapsed, which is the state its devices are reachable by a
+/// multicast downlink in.
+///
+/// `MulticastGroupStatus` is a plain string in the model, like
+/// [`MULTICAST_GROUP_STATUS_PENDING`] and [`MULTICAST_GROUP_STATUS_SESSION_WAITING`], so
+/// this token is the service's own name for that lifecycle state and sits beside the other
+/// two.
+pub const MULTICAST_GROUP_STATUS_IN_SESSION: &str = "In_Session";
 
 /// The `MulticastGroupStatus` a group carries once a multicast session has been accepted
 /// for it and is waiting for its start time: the value a recorded `GetMulticastGroup`
