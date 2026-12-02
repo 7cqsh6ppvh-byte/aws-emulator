@@ -25,6 +25,13 @@
 //! no classifier runs in this process, so none is reported for any value of that member —
 //! absent rather than guessed. See [`crate::state::face_detection`] for why.
 //!
+//! THE IMAGE IS BOUNDED BY THE PUBLISHED LIMITS OF THE GENERAL IMAGE SURFACE
+//! ([`crate::state::image_source::ImageLimits::general`]): an image is analysed up to
+//! [`crate::state::image_source::MAX_IMAGE_DIMENSION`] pixels on a side, whatever its total
+//! pixel count, and an image past that maximum is past what this operation decodes at all, so
+//! it is reported as an image in a format that is not supported —
+//! `InvalidImageFormatException` with that class's own sentence.
+//!
 //! `OrientationCorrection` is absent because the member's own documentation says it is:
 //! "the value of OrientationCorrection is always null".
 //!
@@ -194,7 +201,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let faces = crate::state::face_detection::faces_in_submitted_image(
             ctx,
             &input.image,
-            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+            crate::state::image_source::ImageLimits::general(),
         )
         .await
         .map_err(unreadable_error)?;

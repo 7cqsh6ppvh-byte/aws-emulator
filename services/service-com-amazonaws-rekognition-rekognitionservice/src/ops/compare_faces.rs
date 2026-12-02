@@ -332,7 +332,7 @@ async fn comparable_faces(
     let mut faces = crate::state::face_detection::measured_faces_in_submitted_image(
         ctx,
         image,
-        crate::state::image_source::MAX_S3_IMAGE_BYTES,
+        crate::state::image_source::ImageLimits::general(),
     )
     .await
     .map_err(unreadable_error)?;

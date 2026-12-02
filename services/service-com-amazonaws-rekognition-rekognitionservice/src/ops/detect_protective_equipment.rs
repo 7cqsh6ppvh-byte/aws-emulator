@@ -16,13 +16,20 @@
 //! what was measured, and a refusal is reserved for an image this service could not read at
 //! all.
 //!
-//! THE IMAGE IS BOUNDED BY THIS OPERATION'S OWN CEILING, which is smaller than the one the
-//! rest of this service's image surface analyses: an image past
-//! [`crate::state::image_source::MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES`] is refused with
-//! `ImageTooLargeException`, whose own documentation names this operation for exactly that
-//! ("if you are calling DetectProtectiveEquipment, the image size or resolution exceeds the
-//! allowed limit"), whichever way the image was submitted. The sizes above the model's own
-//! `ImageBlob` length constraint are refused at the boundary before this handler runs.
+//! THE IMAGE IS BOUNDED BY THIS OPERATION'S OWN LIMITS, in content and in DIMENSIONS, and
+//! this operation's are its own at both ends. An image past
+//! [`crate::state::image_source::MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES`] of content, or past
+//! the maximum dimension the service analyses, is refused with `ImageTooLargeException` —
+//! the class whose own documentation names this operation for exactly that ("if you are
+//! calling DetectProtectiveEquipment, the image size or resolution exceeds the allowed
+//! limit"). An image UNDER
+//! [`crate::state::image_source::MIN_PROTECTIVE_EQUIPMENT_IMAGE_DIMENSION`] pixels on either
+//! side is a different condition: it is refused for the parameter it violated, with
+//! `InvalidParameterException` — whichever way the image was submitted
+//! ([`crate::state::image_source::ImageLimits::protective_equipment`]). The sizes above the
+//! model's own `ImageBlob` length constraint are refused at the boundary before this handler
+//! runs, and `SummarizationAttributes` naming no equipment type is refused the same way the
+//! image's own parameter violations are ([`summarizes_no_equipment_type`]).
 //!
 //! It PERSISTS NOTHING, and reads no stored resource: "this is a stateless API operation.
 //! That is, the operation does not persist any data" (the operation's own documentation,
@@ -241,13 +248,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read or write and the engine this operation was constructed with goes unused.
         // `ctx` is what the S3-sourced read of the image goes through.
         let _ = &self.engine;
+        // The summary a request asks for is a summary OF equipment types, so a request that
+        // asked for one and named no type asked for a summary of nothing: the parameter
+        // violated a constraint, and it is refused before the image is read.
+        if input
+            .summarization_attributes
+            .as_ref()
+            .is_some_and(summarizes_no_equipment_type)
+        {
+            return Err(
+                DetectProtectiveEquipmentErrorModeled::InvalidParameterException(
+                    InvalidParameterException::with_message(
+                        crate::state::image_source::INVALID_PARAMETERS_MESSAGE.to_string(),
+                    ),
+                )
+                .into(),
+            );
+        }
         let faces = crate::state::face_detection::faces_in_submitted_image(
             ctx,
             &input.image,
-            // This operation's OWN published ceiling, which is smaller than the general image
-            // surface's: an image past it is answered with the too-large error whose own
-            // documentation names this operation.
-            crate::state::image_source::MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES,
+            // This operation's OWN published limits, in dimensions as well as in content: an
+            // image past the content ceiling or past the maximum dimension is answered with
+            // the too-large error whose own documentation names this operation, and one under
+            // this operation's own floor with the parameter violation it is.
+            crate::state::image_source::ImageLimits::protective_equipment(),
         )
         .await
         .map_err(unreadable_error)?;
@@ -275,6 +300,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             persons: Some(persons),
         })
     }
+}
+
+/// Whether a request's summarization attributes name NO equipment type to summarize.
+///
+/// `RequiredEquipmentTypes` is "an array of personal protective equipment types for which you
+/// want summary information" and the member is required
+/// (`smithy_query(query="shape",shape="ProtectiveEquipmentSummarizationAttributes")`), so a
+/// request that carried the attributes and left that array empty asked for a summary of no
+/// type at all: it identifies nothing to summarize, which is a violation of the constraint on
+/// that parameter rather than a summary of nothing. The model puts no length constraint on
+/// the list, so such a request reaches this handler and is refused here, the way an `Image`
+/// identifying no content is ([`crate::state::image_source`]).
+fn summarizes_no_equipment_type(attributes: &ProtectiveEquipmentSummarizationAttributes) -> bool {
+    attributes.required_equipment_types.is_empty()
 }
 
 /// The person a measured face locates: the id this call numbers it by, the confidence the

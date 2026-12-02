@@ -27,6 +27,15 @@
 //! only where label detection ran, that member being "the label detection model that was
 //! used to detect labels".
 //!
+//! THE IMAGE IS BOUNDED BY THE PUBLISHED LIMITS OF THIS OPERATION
+//! ([`crate::state::image_source::ImageLimits::labels`]): an image is analysed up to
+//! [`crate::state::image_source::MAX_IMAGE_DIMENSION`] pixels on a side, whatever its total
+//! pixel count, and one past that maximum is refused with `ImageTooLargeException` stating
+//! the dimensions measured and the maximum they are past
+//! ([`crate::state::image_source::over_dimension_message`]) — the wording this operation
+//! carries for that condition, where the rest of the image surface reports an image past the
+//! maximum as one whose format it does not read.
+//!
 //! `MaxLabels`, `MinConfidence` and `Settings.GeneralLabels` NARROW the labels measured, in
 //! the order the documentation puts them: the filters select which labels may be reported,
 //! `MinConfidence` drops every label below the floor (55 percent where the request names
@@ -249,7 +258,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             &input.image,
             requested,
-            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+            crate::state::image_source::ImageLimits::labels(),
         )
         .await
         .map_err(unreadable_error)?;

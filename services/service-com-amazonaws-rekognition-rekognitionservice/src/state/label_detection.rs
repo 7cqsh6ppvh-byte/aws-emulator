@@ -276,16 +276,16 @@ pub struct ImageAnalysis {
 /// What the image a request submitted carries — its own inline `Bytes`, or the object this
 /// emulator's Amazon S3 holds at the location it named — measured OFF the async worker.
 ///
-/// `ceiling` is the largest image the calling operation analyses, as AWS publishes it for that
-/// operation: see [`image_source::image_bytes`].
+/// `limits` are the largest image the calling operation analyses, as AWS publishes them for
+/// that operation: see [`image_source::ImageLimits`].
 pub async fn analysed_submitted_image(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &Image,
     requested: Requested,
-    ceiling: usize,
+    limits: image_source::ImageLimits,
 ) -> Result<ImageAnalysis, UnreadableImage> {
-    let bytes = image_source::image_bytes(ctx, image, ceiling).await?;
-    match ::tokio::task::spawn_blocking(move || analysed_image(&bytes, requested)).await {
+    let bytes = image_source::image_bytes(ctx, image, limits).await?;
+    match ::tokio::task::spawn_blocking(move || analysed_image(&bytes, requested, limits)).await {
         Ok(analysis) => analysis,
         Err(error) => {
             ::tracing::error!(error = %error, "analysing the labels of an image did not complete");
@@ -303,10 +303,11 @@ pub async fn analysed_submitted_image(
 pub fn analysed_image(
     bytes: &[u8],
     requested: Requested,
+    limits: image_source::ImageLimits,
 ) -> Result<ImageAnalysis, UnreadableImage> {
     // One decode for every measurement taken off the frame, and the one place an image this
     // service cannot read is refused.
-    let decoded = face_detection::decoded_image(bytes)?;
+    let decoded = face_detection::decoded_image(bytes, limits)?;
     let plane = Plane::of(&decoded);
     let labels = if requested.general_labels {
         detected_labels(

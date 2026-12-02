@@ -219,7 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let detected = crate::state::face_detection::measured_faces_in_submitted_image(
             ctx,
             &input.image,
-            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+            crate::state::image_source::ImageLimits::general(),
         )
         .await
         .map_err(unreadable_error)?;

@@ -14,9 +14,12 @@
 //!
 //! 1. **Decode** — the `image` crate decodes the submitted bytes for the format their own
 //!    magic numbers name. `DetectFaces` documents that "the image must be either a PNG or
-//!    JPEG formatted file", so anything else is refused as an invalid image format, and the
-//!    decode is bounded by [`MAX_IMAGE_SIDE`], [`MAX_IMAGE_PIXELS`] and [`MAX_IMAGE_ALLOC`]
-//!    so one request cannot turn a small compressed file into unbounded work.
+//!    JPEG formatted file", so anything else is refused as an invalid image format. An image
+//!    past the CALLING operation's own resolution is refused in that operation's own wording
+//!    ([`image_source::ImageLimits`]), and what is decoded is measured at
+//!    [`MAX_ANALYSIS_PIXELS`] at the most — an image larger than that is RESAMPLED down to
+//!    the budget rather than refused, since every coordinate reported below is a fraction of
+//!    the frame — so one request cannot turn a small compressed file into unbounded work.
 //! 2. **Smooth** — the grey image is averaged over a 3x3 window (through an integral
 //!    image, so every window and every region mean below costs four lookups: F. Crow, 1984,
 //!    summed-area tables), which is what keeps a single noisy pixel from reading as a
@@ -136,24 +139,43 @@ use std::io::Cursor;
 
 use ::image::{ImageFormat, Limits};
 
-use super::image_source::{self, UnreadableImage};
+use super::image_source::{self, ImageLimits, UnreadableImage};
 use crate::ops::types::{BoundingBox, ComparedFace, FaceDetail, Image, ImageQuality, Landmark, Pose};
 
 /// The most faces one answer reports: `DetectFaces` "detects the 100 largest faces in the
 /// image".
 pub const MAX_FACES: usize = 100;
 
-/// The largest side, in pixels, of an image this service analyses. NOT an AWS limit: an
-/// emulator-side bound so one request cannot allocate without end.
-pub const MAX_IMAGE_SIDE: u32 = 8_192;
+/// The most pixels one analysis MEASURES over. NOT an AWS limit, and not a refusal either:
+/// an image inside the limits the calling operation publishes is analysed here, so a frame
+/// past this budget is resampled down to it ([`within_analysis_budget`]) rather than refused.
+/// Every scan below is linear in the pixel count and every coordinate it reports is a
+/// fraction of the frame, so this bounds the per-request CPU and the memory the scans need
+/// without changing the scale an answer is reported on.
+pub const MAX_ANALYSIS_PIXELS: u64 = 4_000_000;
 
-/// The most pixels one image may hold. NOT an AWS limit: see [`MAX_IMAGE_SIDE`]. Every scan
-/// below is linear in the pixel count, so this bounds the per-request CPU too.
-pub const MAX_IMAGE_PIXELS: u64 = 4_000_000;
+/// The most pixels one DECODED frame may hold. NOT an AWS limit: it is the emulator-side
+/// bound on the request-to-memory amplification a compressed image can cause, since a small
+/// file can declare a frame of any size the format allows.
+///
+/// It is measured off the image's HEADER, before the decoder allocates anything, and it
+/// bounds that allocation to [`MAX_DECODED_PIXELS`] x [`DECODED_BYTES_PER_PIXEL`] = 64 MiB
+/// per decode whatever the file declares — and with it the cost of the one resample that
+/// follows. A frame past it is answered with the modelled too-large error, in that class's
+/// own AWS wording, because this emulator cannot measure an image that size: it is not the
+/// DIMENSION limit the operation publishes, which is checked first and is what a caller sizing
+/// an image against the service's own documentation meets.
+pub const MAX_DECODED_PIXELS: u64 = 16 * 1024 * 1024;
 
-/// The most bytes the decoder may allocate for one image. NOT an AWS limit: it is what stops
-/// a small compressed file from expanding into a large allocation.
-pub const MAX_IMAGE_ALLOC: u64 = 64 * 1024 * 1024;
+/// How many bytes one pixel of a decoded frame may cost: the widest pixel the formats read
+/// here decode to, four 8-bit channels. It is what [`MAX_DECODE_ALLOC`] sizes the decoder's
+/// allocation bound from.
+const DECODED_BYTES_PER_PIXEL: u64 = 4;
+
+/// The most bytes the decoder may allocate for one image: one frame of [`MAX_DECODED_PIXELS`]
+/// at [`DECODED_BYTES_PER_PIXEL`]. NOT an AWS limit — see [`MAX_DECODED_PIXELS`] for what it
+/// bounds and where it is enforced.
+const MAX_DECODE_ALLOC: u64 = MAX_DECODED_PIXELS * DECODED_BYTES_PER_PIXEL;
 
 /// The most feature components ONE window width contributes to the eye-pair search,
 /// largest by area first. NOT an AWS limit: the search costs one verification per pair, so
@@ -357,14 +379,14 @@ pub fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
 /// The faces in the image a request submitted — its own inline `Bytes`, or the object this
 /// emulator's Amazon S3 holds at the location it named — detected OFF the async worker.
 ///
-/// `ceiling` is the largest image the calling operation analyses, as AWS publishes it for that
-/// operation: see [`image_source::image_bytes`].
+/// `limits` are the largest image the calling operation analyses, as AWS publishes them for
+/// that operation: see [`image_source::ImageLimits`].
 pub async fn faces_in_submitted_image(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &Image,
-    ceiling: usize,
+    limits: ImageLimits,
 ) -> Result<Vec<FaceDetail>, UnreadableImage> {
-    Ok(measured_faces_in_submitted_image(ctx, image, ceiling)
+    Ok(measured_faces_in_submitted_image(ctx, image, limits)
         .await?
         .into_iter()
         .map(|face| face.detail)
@@ -377,10 +399,10 @@ pub async fn faces_in_submitted_image(
 pub async fn measured_faces_in_submitted_image(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &Image,
-    ceiling: usize,
+    limits: ImageLimits,
 ) -> Result<Vec<MeasuredFace>, UnreadableImage> {
-    let bytes = image_source::image_bytes(ctx, image, ceiling).await?;
-    match ::tokio::task::spawn_blocking(move || measured_faces_in_image(&bytes)).await {
+    let bytes = image_source::image_bytes(ctx, image, limits).await?;
+    match ::tokio::task::spawn_blocking(move || measured_faces_in_image(&bytes, limits)).await {
         Ok(detected) => detected,
         Err(error) => {
             ::tracing::error!(error = %error, "detecting the faces in an image did not complete");
@@ -395,8 +417,8 @@ pub async fn measured_faces_in_submitted_image(
 ///
 /// CPU-bound: a request path reaches it through [`faces_in_submitted_image`], which runs it
 /// on the blocking pool.
-pub fn faces_in_image(bytes: &[u8]) -> Result<Vec<FaceDetail>, UnreadableImage> {
-    Ok(measured_faces_in_image(bytes)?
+pub fn faces_in_image(bytes: &[u8], limits: ImageLimits) -> Result<Vec<FaceDetail>, UnreadableImage> {
+    Ok(measured_faces_in_image(bytes, limits)?
         .into_iter()
         .map(|face| face.detail)
         .collect())
@@ -406,36 +428,91 @@ pub fn faces_in_image(bytes: &[u8]) -> Result<Vec<FaceDetail>, UnreadableImage> 
 ///
 /// CPU-bound: a request path reaches it through [`measured_faces_in_submitted_image`],
 /// which runs it on the blocking pool.
-pub fn measured_faces_in_image(bytes: &[u8]) -> Result<Vec<MeasuredFace>, UnreadableImage> {
-    Ok(measured_faces_in_decoded_image(&decoded_image(bytes)?))
+pub fn measured_faces_in_image(
+    bytes: &[u8],
+    limits: ImageLimits,
+) -> Result<Vec<MeasuredFace>, UnreadableImage> {
+    Ok(measured_faces_in_decoded_image(&decoded_image(bytes, limits)?))
 }
 
-/// The frame one image's bytes decode to, in the format the bytes themselves name and
-/// bounded so a small file cannot decode into a large one.
+/// The frame one image's bytes decode to, in the format the bytes themselves name, refused
+/// outside the calling operation's own dimensions and measured at this service's own budget.
 ///
 /// This is the one decode every analysis of a submitted image goes through, so an image is
 /// accepted, refused and bounded identically whatever is being measured off it.
-pub fn decoded_image(bytes: &[u8]) -> Result<::image::DynamicImage, UnreadableImage> {
+pub fn decoded_image(
+    bytes: &[u8],
+    limits: ImageLimits,
+) -> Result<::image::DynamicImage, UnreadableImage> {
     let Some(format) = image_format(bytes) else {
         return Err(UnreadableImage::invalid_format());
     };
-    // The header is read with the decoder's own size limits OFF, so an image over this
-    // emulator's ceiling is refused as too large (what it is) rather than as unreadable.
-    let (width, height) = reader(bytes, format, false)
+    // The header is read with the decoder's own dimension limits OFF, so an image outside the
+    // operation's own dimensions is refused as what it is — in that operation's wording —
+    // rather than as an image that could not be read at all.
+    let (width, height) = reader(bytes, format, limits, false)
         .into_dimensions()
         .map_err(|_| UnreadableImage::invalid_format())?;
-    if over_ceiling(width, height) {
-        return Err(oversized(width, height));
+    if limits.outside_dimensions(width, height) {
+        return Err(limits.dimension_refusal(width, height));
     }
-    let decoded = reader(bytes, format, true)
+    // The frame this emulator can hold, off the HEADER and so before the decoder allocates:
+    // the operation's dimensions above are what AWS publishes, this is what this process can
+    // measure, and a frame past it is answered with the modelled too-large error in that
+    // class's own wording rather than with a sentence about the emulator.
+    if over_decoded_pixels(width, height) {
+        return Err(too_large_to_decode());
+    }
+    let decoded = reader(bytes, format, limits, true)
         .decode()
         .map_err(|_| UnreadableImage::invalid_format())?;
-    // The ceiling again, on the frame that was actually decoded: every scan sized from THIS
+    // The dimensions again, on the frame that was actually decoded: an answer about THIS
     // image must not depend on the header having agreed with it.
-    if over_ceiling(decoded.width(), decoded.height()) {
-        return Err(oversized(decoded.width(), decoded.height()));
+    if limits.outside_dimensions(decoded.width(), decoded.height()) {
+        return Err(limits.dimension_refusal(decoded.width(), decoded.height()));
     }
-    Ok(decoded)
+    if over_decoded_pixels(decoded.width(), decoded.height()) {
+        return Err(too_large_to_decode());
+    }
+    Ok(within_analysis_budget(decoded))
+}
+
+/// Whether a frame of these dimensions holds more pixels than this emulator decodes
+/// ([`MAX_DECODED_PIXELS`]).
+fn over_decoded_pixels(width: u32, height: u32) -> bool {
+    u64::from(width) * u64::from(height) > MAX_DECODED_PIXELS
+}
+
+/// The refusal for a frame past [`MAX_DECODED_PIXELS`]: the modelled too-large error, stated
+/// in the wording AWS words that class with, which interpolates nothing from the request —
+/// neither the size measured nor the bound it was measured against.
+fn too_large_to_decode() -> UnreadableImage {
+    UnreadableImage::TooLarge(image_source::IMAGE_TOO_LARGE_MESSAGE.to_string())
+}
+
+/// `decoded` at the resolution the scans below measure it at: itself when it holds no more
+/// than [`MAX_ANALYSIS_PIXELS`], and otherwise the same picture resampled down to that
+/// budget with its shape kept.
+///
+/// An image the service analyses is ANALYSED rather than refused, so the budget is a
+/// resolution and never a limit on the request: both sides are scaled by the square root of
+/// how far past it the frame is, and every coordinate reported below is a fraction of the
+/// frame, so a measurement over the resampled frame is reported on exactly the scale a
+/// measurement over the submitted frame would be.
+fn within_analysis_budget(decoded: ::image::DynamicImage) -> ::image::DynamicImage {
+    let pixels = u64::from(decoded.width()) * u64::from(decoded.height());
+    if pixels <= MAX_ANALYSIS_PIXELS {
+        return decoded;
+    }
+    let scale = (MAX_ANALYSIS_PIXELS as f64 / pixels as f64).sqrt();
+    // `resize` fits the frame inside the box it is handed, so neither side can come out
+    // larger than asked for, and a side never rounds down to nothing.
+    let side = |value: u32| ((f64::from(value) * scale) as u32).max(1);
+    decoded.resize(
+        side(decoded.width()),
+        side(decoded.height()),
+        ::image::imageops::FilterType::Triangle,
+    )
 }
 
 /// The faces in an already decoded frame, each with its measured appearance: what an
@@ -459,41 +536,28 @@ pub fn faces_in_decoded_image(decoded: &::image::DynamicImage) -> Vec<FaceDetail
         .collect()
 }
 
-/// Whether an image of these dimensions is past what this emulator analyses.
-fn over_ceiling(width: u32, height: u32) -> bool {
-    width > MAX_IMAGE_SIDE
-        || height > MAX_IMAGE_SIDE
-        || u64::from(width) * u64::from(height) > MAX_IMAGE_PIXELS
-}
-
-/// The refusal for an image past that ceiling, stating what was measured and the limit.
-fn oversized(width: u32, height: u32) -> UnreadableImage {
-    UnreadableImage::TooLarge(format!(
-        "Image size is too large: the image is {width}x{height} pixels; this emulator \
-         analyses at most {MAX_IMAGE_SIDE} pixels on a side and {MAX_IMAGE_PIXELS} pixels \
-         in all"
-    ))
-}
-
 /// A decoder for `bytes`, bounded so a small file cannot decode into a large one.
 ///
 /// `bound_dimensions` turns the decoder's own width/height ceilings on, for the decode
-/// itself; the header read leaves them off so this module can tell an image that is too
-/// large from one that cannot be read at all.
+/// itself; the header read leaves them off so this module can tell an image past the
+/// operation's dimensions from one that cannot be read at all. [`MAX_DECODE_ALLOC`] bounds
+/// what the decode may allocate either way, and the pixel count the header declares was
+/// checked against [`MAX_DECODED_PIXELS`] before this decoder was asked for anything.
 fn reader(
     bytes: &[u8],
     format: ImageFormat,
+    image_limits: ImageLimits,
     bound_dimensions: bool,
 ) -> ::image::ImageReader<Cursor<&[u8]>> {
     let mut reader = ::image::ImageReader::with_format(Cursor::new(bytes), format);
-    // `Limits::no_limits()` rather than `default()`: the bounds here are this emulator's,
-    // and starting from the crate's defaults would silently inherit them.
+    // `Limits::no_limits()` rather than `default()`: the bounds here are the calling
+    // operation's, and starting from the crate's defaults would silently inherit the crate's.
     let mut limits = Limits::no_limits();
     if bound_dimensions {
-        limits.max_image_width = Some(MAX_IMAGE_SIDE);
-        limits.max_image_height = Some(MAX_IMAGE_SIDE);
+        limits.max_image_width = Some(image_limits.max_dimension);
+        limits.max_image_height = Some(image_limits.max_dimension);
     }
-    limits.max_alloc = Some(MAX_IMAGE_ALLOC);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC);
     reader.limits(limits);
     reader
 }
@@ -557,7 +621,8 @@ impl Integral {
     /// The table of `pixels`, which is `width` x `height` in row-major order.
     ///
     /// `u32` holds it: the largest sum is 255 times the pixel count, and the pixel count is
-    /// bounded by [`MAX_IMAGE_PIXELS`].
+    /// bounded by [`MAX_ANALYSIS_PIXELS`], which is what every frame reaching here was
+    /// measured down to.
     fn of(pixels: &[u8], width: usize, height: usize) -> Self {
         let stride = width + 1;
         let mut sums = vec![0_u32; stride * (height + 1)];

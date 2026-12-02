@@ -15,12 +15,15 @@
 //! bytes are here they are decoded exactly like inline bytes — one image answers the same
 //! whichever way it was submitted.
 //!
-//! HOW MUCH IS READ IS BOUNDED, by the ceiling AWS publishes for the operation doing the
-//! reading: every image path hands [`image_bytes`] that operation's own ceiling, and content
-//! past it is the modelled `ImageTooLargeException` whichever way it was submitted. For an
-//! S3-sourced image the ceiling is checked twice — against the length Amazon S3's own answer
-//! DECLARES before a byte of the body is taken into this process, and against the bytes that
-//! did arrive, so an answer that declared no length cannot get past it either.
+//! WHAT IS ANALYSED IS BOUNDED BY THE CALLING OPERATION'S OWN LIMITS, as AWS publishes them
+//! for that operation: every image path hands [`image_bytes`] and the decode an
+//! [`ImageLimits`], and both the content ceiling and the resolution ceiling in it are that
+//! operation's. Content past the ceiling is the modelled `ImageTooLargeException` whichever
+//! way it was submitted. For an S3-sourced image the ceiling is checked twice — against the
+//! length Amazon S3's own answer DECLARES before a byte of the body is taken into this
+//! process, and against the bytes that did arrive, so an answer that declared no length
+//! cannot get past it either. An image past the operation's RESOLUTION is refused in that
+//! operation's own wording, which is what [`DimensionRefusal`] carries.
 //!
 //! [`UnreadableImage`] is the one reason type the image paths refuse with: each variant has
 //! exactly one modelled answer, which the handler picks.
@@ -72,6 +75,23 @@ pub const MISSING_IMAGE_CONTENT_MESSAGE: &str =
 pub const CONFLICTING_IMAGE_CONTENT_MESSAGE: &str =
     "Cannot provide both S3 Location and Image Bytes.";
 
+/// The largest a submitted image may be ON A SIDE, in pixels, for the general image surface
+/// of this service: Rekognition's documented maximum image dimension. It bounds each side on
+/// its own — an image AT it is analysed however many pixels it holds in all — and an image
+/// past it is refused with the answer the calling operation carries for that condition
+/// ([`DimensionRefusal`]).
+pub const MAX_IMAGE_DIMENSION: u32 = 10_000;
+
+/// The smallest an image `DetectProtectiveEquipment` analyses may be on a side, in pixels.
+///
+/// This operation's dimension limits are ITS OWN: where the rest of the image surface
+/// analyses any image it can decode up to [`MAX_IMAGE_DIMENSION`], this one also states a
+/// FLOOR, and an image under it on either side carries too little of a person for the
+/// analysis it runs — so such an image is the parameter that violated a constraint and the
+/// operation refuses it as one, whichever way it was submitted, because it is a limit on the
+/// image the analysis runs on and not on how it arrived.
+pub const MIN_PROTECTIVE_EQUIPMENT_IMAGE_DIMENSION: u32 = 64;
+
 /// The message `InvalidImageFormatException` is stated with — the error AWS answers for
 /// bytes that are not an image in a format it reads.
 pub const INVALID_IMAGE_FORMAT_MESSAGE: &str = "Request has invalid image format";
@@ -79,6 +99,152 @@ pub const INVALID_IMAGE_FORMAT_MESSAGE: &str = "Request has invalid image format
 /// The message `ImageTooLargeException` is stated with, as AWS words it for the error
 /// class.
 pub const IMAGE_TOO_LARGE_MESSAGE: &str = "Image size is too large";
+
+/// The message `InvalidParameterException` is stated with where the image itself is the
+/// parameter that violated a constraint, as AWS words it for that error class: fixed text
+/// that interpolates nothing from the request.
+pub const INVALID_PARAMETERS_MESSAGE: &str = "Request has invalid parameters";
+
+/// The message an over-dimension image is refused with where the refusal states the
+/// dimensions that were measured and the limit they are past: fixed text around the
+/// submitted image's own width and height and the maximum dimension the calling operation
+/// measured them against.
+pub fn over_dimension_message(width: u32, height: u32, max_dimension: u32) -> String {
+    format!(
+        "Input image dimensions {width} x {height} exceed maximum dimension size of \
+         {max_dimension} pixels"
+    )
+}
+
+/// What one operation analyses an image UP TO: the content it reads, the dimensions it
+/// decodes, and how it reports an image outside them — which is worded per END, because the
+/// condition "smaller than this operation analyses" and the condition "larger than this
+/// operation analyses" are different conditions and AWS reports them with different error
+/// classes.
+///
+/// Every limit here is AWS's own for the CALLING operation, so an image is accepted,
+/// refused and worded identically whatever is being measured off it and whichever way it
+/// was submitted — and an operation whose published limits are its own refuses, in its own
+/// words, what the rest of the surface analyses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageLimits {
+    /// The most bytes of image content the operation reads.
+    pub max_bytes: usize,
+    /// The floor under each side of the image, where the operation publishes one, and how an
+    /// image under it is reported. `None` where the operation publishes no floor.
+    pub min_dimension: Option<DimensionFloor>,
+    /// The most pixels either side of the image may measure.
+    pub max_dimension: u32,
+    /// How an image past that maximum is reported.
+    pub over_maximum: DimensionRefusal,
+}
+
+/// The floor under each side of an image one operation analyses, with the answer for an image
+/// under it: the two travel together, because a floor no refusal is worded for would refuse
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DimensionFloor {
+    /// The fewest pixels either side may measure.
+    pub pixels: u32,
+    /// How an image under it is reported.
+    pub refusal: DimensionRefusal,
+}
+
+/// The modelled answer an operation refuses an image OUTSIDE ITS DIMENSIONS with. One
+/// condition per end, four wordings, because AWS reports them differently per operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DimensionRefusal {
+    /// An image past the dimension the operation decodes is reported as an image whose
+    /// format it does not read: `InvalidImageFormatException`, with that class's own fixed
+    /// sentence.
+    UnreadableFormat,
+    /// The refusal states the dimensions measured and the maximum they are past:
+    /// `ImageTooLargeException` with [`over_dimension_message`].
+    StatedDimensions,
+    /// The image's size or resolution is past what the operation analyses:
+    /// `ImageTooLargeException`, with that class's own fixed sentence. It is what
+    /// `ImageTooLargeException` is documented for — "the input image size exceeds the allowed
+    /// limit. If you are calling DetectProtectiveEquipment, the image size or resolution
+    /// exceeds the allowed limit"
+    /// (`smithy_query(query="doc",shape="ImageTooLargeException")`).
+    TooLarge,
+    /// The image is the parameter that violated a constraint:
+    /// `InvalidParameterException`, with that class's own fixed sentence.
+    InvalidParameter,
+}
+
+impl ImageLimits {
+    /// What the general image surface of this service analyses: 15 MB of content, up to
+    /// [`MAX_IMAGE_DIMENSION`] on a side with no floor published under it, and an image past
+    /// that dimension reported as one this service does not decode.
+    pub const fn general() -> Self {
+        Self {
+            max_bytes: MAX_S3_IMAGE_BYTES,
+            min_dimension: None,
+            max_dimension: MAX_IMAGE_DIMENSION,
+            over_maximum: DimensionRefusal::UnreadableFormat,
+        }
+    }
+
+    /// What `DetectLabels` analyses: the general surface's content and dimension limits, with
+    /// an image past that dimension refused in the wording that states the dimensions
+    /// measured and the maximum they are past.
+    pub const fn labels() -> Self {
+        Self {
+            over_maximum: DimensionRefusal::StatedDimensions,
+            ..Self::general()
+        }
+    }
+
+    /// What `DetectProtectiveEquipment` analyses: its own, smaller content ceiling, and its
+    /// own floor under each side — an image under that floor is the parameter that violated a
+    /// constraint, while one past the maximum is the size-or-resolution condition
+    /// `ImageTooLargeException` names this operation for.
+    pub const fn protective_equipment() -> Self {
+        Self {
+            max_bytes: MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES,
+            min_dimension: Some(DimensionFloor {
+                pixels: MIN_PROTECTIVE_EQUIPMENT_IMAGE_DIMENSION,
+                refusal: DimensionRefusal::InvalidParameter,
+            }),
+            over_maximum: DimensionRefusal::TooLarge,
+            ..Self::general()
+        }
+    }
+
+    /// Whether an image of these dimensions is outside what the calling operation analyses:
+    /// either side under its floor, or either side over its maximum.
+    pub fn outside_dimensions(&self, width: u32, height: u32) -> bool {
+        self.under_floor(width, height) || width > self.max_dimension || height > self.max_dimension
+    }
+
+    /// Whether either side is under the floor the operation publishes, if it publishes one.
+    fn under_floor(&self, width: u32, height: u32) -> bool {
+        self.min_dimension
+            .is_some_and(|floor| width < floor.pixels || height < floor.pixels)
+    }
+
+    /// The refusal for an image of these dimensions, in the wording the calling operation
+    /// carries for the END it is outside.
+    pub fn dimension_refusal(&self, width: u32, height: u32) -> UnreadableImage {
+        let refusal = match self.min_dimension {
+            Some(floor) if self.under_floor(width, height) => floor.refusal,
+            _ => self.over_maximum,
+        };
+        match refusal {
+            DimensionRefusal::UnreadableFormat => UnreadableImage::invalid_format(),
+            DimensionRefusal::StatedDimensions => UnreadableImage::TooLarge(
+                over_dimension_message(width, height, self.max_dimension),
+            ),
+            DimensionRefusal::TooLarge => {
+                UnreadableImage::TooLarge(IMAGE_TOO_LARGE_MESSAGE.to_string())
+            }
+            DimensionRefusal::InvalidParameter => {
+                UnreadableImage::InvalidParameter(INVALID_PARAMETERS_MESSAGE.to_string())
+            }
+        }
+    }
+}
 
 /// The Amazon S3 error codes in which the store ANSWERS that it does not serve the object a
 /// request named: the four in which it reports that an address holds nothing, and the two
@@ -142,16 +308,17 @@ impl UnreadableImage {
 /// The bytes of the image a request submitted: its own inline `Bytes`, or the object this
 /// emulator's Amazon S3 holds at the location it named.
 ///
-/// `ceiling` is the largest image the CALLING operation analyses, as AWS publishes it for that
-/// operation ([`MAX_S3_IMAGE_BYTES`] for the general image surface,
-/// [`MAX_PROTECTIVE_EQUIPMENT_IMAGE_BYTES`] for the operation whose own limit is smaller).
-/// An image past it is refused with the `ImageTooLargeException` the error class is for,
-/// before anything is measured off it.
+/// `limits` are the CALLING operation's own, as AWS publishes them for that operation
+/// ([`ImageLimits::general`] for the general image surface, the tighter
+/// [`ImageLimits::protective_equipment`] for the operation whose own limits are smaller).
+/// Content past [`ImageLimits::max_bytes`] is refused with the `ImageTooLargeException` the
+/// error class is for, before anything is measured off it.
 pub async fn image_bytes(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     image: &Image,
-    ceiling: usize,
+    limits: ImageLimits,
 ) -> Result<Vec<u8>, UnreadableImage> {
+    let ceiling = limits.max_bytes;
     // The two content members are ALTERNATIVES, not a pair: an `Image` provides its content
     // "either as bytes or an S3 object". A request naming both identifies no single image to
     // analyse, so it is refused for the parameter it violated before a byte is read — the

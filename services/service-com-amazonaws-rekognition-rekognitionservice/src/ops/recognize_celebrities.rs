@@ -35,6 +35,13 @@
 //! is answered with both lists empty, which is what was measured, and a refusal is reserved
 //! for an image this service could not read at all.
 //!
+//! THE IMAGE IS BOUNDED BY THE PUBLISHED LIMITS OF THE GENERAL IMAGE SURFACE
+//! ([`crate::state::image_source::ImageLimits::general`]): an image is analysed up to
+//! [`crate::state::image_source::MAX_IMAGE_DIMENSION`] pixels on a side, whatever its total
+//! pixel count, and an image past that maximum is past what this operation decodes at all, so
+//! it is reported as an image in a format that is not supported —
+//! `InvalidImageFormatException` with that class's own sentence.
+//!
 //! It PERSISTS NOTHING: "Amazon Rekognition doesn't retain information about which images a
 //! celebrity has been recognized in. Your application must store this information" (the
 //! operation's own documentation, below). The catalogue it resolves against is READ and the
@@ -229,7 +236,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let measured = crate::state::face_detection::measured_faces_in_submitted_image(
             ctx,
             &input.image,
-            crate::state::image_source::MAX_S3_IMAGE_BYTES,
+            crate::state::image_source::ImageLimits::general(),
         )
         .await
         .map_err(unreadable_error)?;
