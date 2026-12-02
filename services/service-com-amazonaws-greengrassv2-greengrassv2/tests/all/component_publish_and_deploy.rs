@@ -750,8 +750,57 @@ async fn a_recipe_that_is_not_a_recipe_is_refused() {
         "no recipe source"
     );
 
-    // A Lambda source cannot be honoured without that function's deployment
-    // package, so it is answered as not implemented rather than invented.
+    // A `lambdaFunction` whose ARN names no PUBLISHED function version names nothing to
+    // import, and is refused on the value itself — before any question is put to the
+    // service that owns Lambda functions, which is why this holds on an assembly where
+    // none is mounted. The sentence states the value the request carried and nothing else
+    // of it.
+    for (label, lambda_arn) in [
+        (
+            "an unqualified function ARN",
+            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:hello"),
+        ),
+        (
+            "the unpublished version",
+            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:hello:$LATEST"),
+        ),
+        (
+            "an alias rather than a version",
+            format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:hello:live"),
+        ),
+        ("a value that is not an ARN at all", "hello:1".to_string()),
+    ] {
+        let (status, body) = post(
+            &router,
+            "/greengrass/v2/createComponentVersion",
+            &json!({ "lambdaFunction": { "lambdaArn": lambda_arn } }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {label:?}: an ARN naming no published version must answer 400, got {status} \
+             {body}"
+        );
+        assert!(
+            error_code(&body).contains("ValidationException"),
+            "case {label:?}: expected ValidationException, got {}",
+            error_code(&body)
+        );
+        assert_eq!(
+            text(&body, "message"),
+            format!(
+                "Invalid Input: Validation Error: \
+                 {{{lambda_arn}=No corresponding Lambda function found for specified ARN}}"
+            ),
+            "case {label:?}: expected the refusal to state the ARN the request carried, got {body}"
+        );
+    }
+
+    // An ARN that DOES name a published version is resolved in the service that owns the
+    // function, and on this assembly no such service is mounted: the publication could not
+    // be decided, so it is answered as the server failure it is rather than as a bad
+    // request or an invented component. The end-to-end import, where that service is
+    // mounted, is `core/router/tests/all/greengrassv2_lambda_function_import.rs`.
     let (status, body) = post(
         &router,
         "/greengrass/v2/createComponentVersion",
@@ -763,9 +812,38 @@ async fn a_recipe_that_is_not_a_recipe_is_refused() {
     )
     .await;
     assert_eq!(
-        status, 501,
-        "case {:?}: a Lambda-sourced component must answer 501, got {status} {body}",
-        "lambdaFunction source"
+        status, 500,
+        "case {:?}: a Lambda version no mounted service can report must answer 500, got \
+         {status} {body}",
+        "lambdaFunction source with no Lambda mounted"
+    );
+    assert!(
+        error_code(&body).contains("InternalServerException"),
+        "case {:?}: expected InternalServerException, got {}",
+        "lambdaFunction source with no Lambda mounted",
+        error_code(&body)
+    );
+    // Nothing was published for either refusal.
+    let (status, listed) = get(&router, "/greengrass/v2/components").await;
+    assert_eq!(
+        status, 200,
+        "case {:?}: the component list must be readable, got {status} {listed}",
+        "after a refused import"
+    );
+    let published_names: Vec<String> = listed["components"]
+        .as_array()
+        .map(|components| {
+            components
+                .iter()
+                .filter_map(|component| component["componentName"].as_str())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(
+        !published_names.iter().any(|name| name == "hello"),
+        "case {:?}: a refused import must store nothing, got {published_names:?}",
+        "after a refused import"
     );
 }
 

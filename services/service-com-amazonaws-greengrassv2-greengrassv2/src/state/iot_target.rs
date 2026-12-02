@@ -22,14 +22,11 @@
 //! `service_common::iam_role` takes for a role: a refusal has to be grounded in what the
 //! owning plane said, never in this service's silence.
 //!
-//! Nothing here reads or writes this service's own store, and the only values that reach
-//! the request are the target's resource type and name, the Region (held to the ARN
-//! grammar's own label form before it can land in an authority) and the emulator's own
-//! credential, which the shared signer puts in the `Authorization` header and nowhere
-//! else.
+//! Nothing here reads or writes this service's own store, and the only value of the request
+//! that reaches the question is the target's resource type and name (the Region is held to
+//! the ARN grammar's own label form before it can land in an authority); the request itself
+//! is put through this crate's one in-process caller ([`super::in_process_calls`]).
 
-use ::aws_smithy_runtime_api::client::http::HttpConnector;
-use ::aws_smithy_types::body::SdkBody;
 use ::smithy_server_runtime::OperationContext;
 
 /// The vendor field an ARN of the IoT control plane carries, and the signing name that
@@ -143,33 +140,11 @@ pub async fn target_is_absent(
 /// the plane answered something else — and, in an assembly with no IoT mounted at all, the
 /// router's own `404 UnknownService`, which is a statement about the services mounted here
 /// rather than about the record.
+///
+/// The request is put through this crate's one in-process caller
+/// ([`super::in_process_calls::signed_get`]), which is what signs it.
 async fn answers_no_such_record(ctx: &OperationContext<'_>, region: &str, path: &str) -> bool {
-    let host = format!("{IOT}.{region}.amazonaws.com");
-    let Ok(mut request) = ::http::Request::builder()
-        .method("GET")
-        .uri(format!("https://{host}{path}"))
-        .header("host", &host)
-        .header("accept", "application/json")
-        .body(Vec::new())
-    else {
-        return false;
-    };
-    // The emulator verifies every request signature, so this call carries one too: the
-    // credential the framework hands this service, signed through the tree's one
-    // in-process signer, under the signing name the IoT control plane authenticates.
-    if ::service_common::in_process_sigv4::sign_in_process_request(&mut request, IOT, region, ctx)
-        .await
-        .is_err()
-    {
-        return false;
-    }
-    let (parts, body) = request.into_parts();
-    let request = ::http::Request::from_parts(parts, SdkBody::from(::bytes::Bytes::from(body)));
-    let Ok(request) = ::aws_smithy_runtime_api::http::Request::try_from(request) else {
-        return false;
-    };
-    let connector = ctx.callback().http_connector();
-    let Ok(answer) = HttpConnector::call(&connector, request).await else {
+    let Some(answer) = super::in_process_calls::signed_get(ctx, IOT, region, path).await else {
         return false;
     };
     answer.status().as_u16() == NOT_FOUND_STATUS

@@ -3,7 +3,9 @@
 //! @op CreateComponentVersion
 //! Creates a component version from an inline recipe, parsing the recipe to derive
 //! the component's name, version and platform metadata, and persisting the recipe
-//! bytes verbatim so `GetComponent` can return them.
+//! bytes verbatim so `GetComponent` can return them — or from a published Lambda
+//! function version, where the recipe is the one this service DERIVES from that
+//! function (`crate::state::lambda_components`).
 //!
 //! ## Shape of an operation
 //!
@@ -203,8 +205,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "You must specify either inlineRecipe or lambdaFunction."
-        let recipe_bytes = match (&input.inline_recipe, &input.lambda_function) {
-            (Some(recipe), None) => recipe.clone(),
+        let source = match (&input.inline_recipe, &input.lambda_function) {
+            (Some(recipe), None) => RecipeSource::Inline(recipe.clone()),
+            (None, Some(lambda_function)) => RecipeSource::LambdaFunction(lambda_function),
             (Some(_), Some(_)) => {
                 return Err(invalid(
                     "You must specify either inlineRecipe or lambdaFunction, not both.",
@@ -219,46 +222,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     None,
                 ))
             }
-            (None, Some(_)) => {
-                // Creating a component from a Lambda function means generating a
-                // recipe and artifacts out of that function's deployment package.
-                // This emulator cannot do that faithfully, so it says so rather
-                // than inventing a component that no recipe describes.
-                return Err(crate::scaffolded::Scaffolded::not_implemented(
-                    "CreateComponentVersion with lambdaFunction",
-                ));
-            }
         };
 
         let now = ::std::time::SystemTime::now();
         let region = st::request_region(ctx.parts());
 
-        // Parse the untrusted recipe BEFORE taking the shared lock: the parse is
-        // the only unbounded-in-the-input work this handler does, so it must not
-        // run inside the critical section every other request waits on.
-        let recipe = match st::parse_recipe(&recipe_bytes) {
-            Ok(recipe) => recipe,
-            Err(refused) => {
-                return Err(refuse_recipe(
-                    refused,
-                    &st::authorization::caller_arn(&*self.engine, ctx),
-                ))
+        // Resolve the recipe BEFORE taking the shared lock: reading an untrusted
+        // document, and asking the service that owns a Lambda function about one of
+        // its versions, are the work this handler does that is not O(1), so neither
+        // runs inside the critical section every other request waits on.
+        let recipe = match source {
+            RecipeSource::Inline(recipe_bytes) => match st::parse_recipe(&recipe_bytes) {
+                Ok(recipe) => recipe,
+                Err(refused) => {
+                    return Err(refuse_recipe(
+                        refused,
+                        &st::authorization::caller_arn(&*self.engine, ctx),
+                    ))
+                }
+            },
+            RecipeSource::LambdaFunction(lambda_function) => {
+                // A component generated from a Lambda function is described by the
+                // recipe this service DERIVES from that function version, so the
+                // version is read in the service that owns it and the recipe is
+                // written from what it answered
+                // (`crate::state::lambda_components`).
+                let imported = match st::imported_lambda_version(
+                    ctx,
+                    &region,
+                    &lambda_function.lambda_arn,
+                )
+                .await
+                {
+                    Ok(imported) => imported,
+                    Err(st::LambdaImportFailure::NoSuchVersion) => {
+                        return Err(invalid(
+                            st::no_such_lambda_function_message(&lambda_function.lambda_arn),
+                            "OTHER",
+                            None,
+                        ))
+                    }
+                    Err(st::LambdaImportFailure::Unreachable) => {
+                        return Err(unavailable(
+                            "the Lambda function named by lambdaArn could not be read",
+                        ))
+                    }
+                };
+                match st::derived_component_recipe(&imported, lambda_function) {
+                    Ok(recipe) => recipe,
+                    // The derived document breached a bound this emulator puts on a
+                    // recipe, which is a fact about what the request asked to be
+                    // written into one.
+                    Err(st::RecipeError::OutOfBounds(detail)) => {
+                        return Err(invalid(
+                            detail,
+                            "FIELD_VALIDATION_FAILED",
+                            Some("lambdaFunction"),
+                        ))
+                    }
+                    Err(_) => {
+                        return Err(unavailable(
+                            "the recipe for the imported Lambda function could not be written",
+                        ))
+                    }
+                }
             }
         };
 
-        // Validating the recipe is exactly what the parse above did, and it is now
-        // done: the version is DEPLOYABLE from the instant that parse finished.
-        // That instant is after `now`, which is when the request was accepted and
-        // which is the instant this operation's own response reports the version's
-        // state at — so the create answers the non-terminal `REQUESTED` and every
-        // call after it sees the validated version. The floor keeps the two
-        // instants apart even if the wall clock steps backwards between them.
+        // Validating the recipe is exactly what the resolution above did — the parse
+        // of a submitted document, or the derivation of one from the Lambda function
+        // version that was imported — and it is now done: the version is DEPLOYABLE
+        // from the instant that resolution finished. That instant is after `now`,
+        // which is when the request was accepted and which is the instant this
+        // operation's own response reports the version's state at — so the create
+        // answers the non-terminal `REQUESTED` and every call after it sees the
+        // validated version. The floor keeps the two instants apart even if the wall
+        // clock steps backwards between them.
         let validated_at =
             ::std::time::SystemTime::now().max(now + st::MIN_VALIDATION_GAP);
 
         // IAM decides whether this caller may publish this version, and it decides before
         // the catalog is touched: the resource the request addresses is the component the
-        // recipe names, so this gate follows the parse that read that name and precedes
+        // recipe names, so this gate follows the resolution that read that name and precedes
         // every read and write of the store. A caller no identity-based policy allows is
         // refused 403 and nothing is recorded for it.
         st::authorization::authorize(
@@ -401,6 +446,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
+/// Which of the two inputs a request states the component version to publish with.
+///
+/// "You must specify either inlineRecipe or lambdaFunction": one carries the recipe
+/// document itself, the other names the Lambda function version the recipe is derived
+/// from. Both end as one [`crate::state::ParsedRecipe`], which is what everything after
+/// the resolution — the authorization gate, the catalog and the response — works from, so
+/// the two inputs differ only in WHERE that recipe comes from.
+enum RecipeSource<'a> {
+    /// The recipe document the request carried.
+    Inline(Vec<u8>),
+    /// The Lambda function version the recipe is derived from.
+    LambdaFunction(&'a LambdaFunctionRecipeSource),
+}
+
 /// The response for a stored component version — computed from what is persisted,
 /// so a create and a replayed create answer identically.
 fn output_for(
@@ -495,6 +554,17 @@ fn invalid(
                 message,
             }]
         }),
+    })
+    .into()
+}
+
+/// The modelled `InternalServerException` (HTTP 500) for work this process could not do:
+/// the publication was not refused on its own terms, so the caller is told to try again
+/// rather than that its request was bad.
+fn unavailable(detail: &str) -> CreateComponentVersionError {
+    CreateComponentVersionErrorModeled::InternalServerException(InternalServerException {
+        message: format!("IoT Greengrass can't process your request right now: {detail}."),
+        retry_after_seconds: 1,
     })
     .into()
 }

@@ -21,6 +21,9 @@ pub mod component_artifacts;
 /// The core-device fleet, the client-device associations, and the pieces the
 /// core-device operations share.
 pub mod core_devices;
+/// The component version a published Lambda function version is imported as, and the recipe
+/// this service derives for it.
+pub mod lambda_components;
 /// What every paginated reader of this service shares.
 pub mod paging;
 /// The connectivity information a core device publishes for its client devices.
@@ -31,6 +34,7 @@ pub use component_arns::*;
 pub use component_artifacts::*;
 pub use connectivity_info::*;
 pub use core_devices::*;
+pub use lambda_components::*;
 pub use legacy_refusals::*;
 pub use paging::*;
 
@@ -43,6 +47,9 @@ use crate::ops::types::{
 /// Does the IoT thing or thing group a deployment names exist? Asked of the plane that
 /// owns it.
 pub mod iot_target;
+
+/// The ONE request this service makes to another emulated service.
+pub mod in_process_calls;
 
 /// May the caller perform the action it asked for? Decided from the IAM policies in force
 /// on the principal its credentials speak for.
