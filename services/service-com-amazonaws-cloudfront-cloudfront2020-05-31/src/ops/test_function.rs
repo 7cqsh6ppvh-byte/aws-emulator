@@ -242,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stage.to_string(),
                 tested.code.clone(),
                 tested.config.clone(),
-                tested.to_summary(&function.name, &function.arn),
+                store.function_summary(function, tested),
             )
         };
         let (stage, code, config, function_summary) = prepared;

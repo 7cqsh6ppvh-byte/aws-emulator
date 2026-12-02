@@ -173,8 +173,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DescribeFunctionOutput {
             // "Contains configuration information and metadata about a CloudFront
-            // function" — the projection of the stored record.
-            function_summary: Some(stage_record.to_summary(&function.name, &function.arn)),
+            // function" — the projection of the stored record, through the one projection
+            // every function read goes through: a published stage's status follows the
+            // attachments the stored distributions carry at this instant rather than the
+            // ones they carried when the publish wrote the stage.
+            function_summary: Some(store.function_summary(function, stage_record)),
             // "The version identifier for the current version of the CloudFront
             // function": the token the last mutation of THIS stage handed back.
             e_tag: Some(stage_record.etag.clone()),

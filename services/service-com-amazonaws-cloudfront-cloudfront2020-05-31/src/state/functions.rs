@@ -71,12 +71,28 @@ pub const FUNCTION_STATUS_UNPUBLISHED: &str = "UNPUBLISHED";
 /// on is whether anything uses it: CloudFront distinguishes a function that is live but
 /// attached to nothing from one a distribution runs. The model targets `Status` at plain
 /// `string` and states no value list, so the two words are spelled out here once, beside
-/// [`FUNCTION_STATUS_UNPUBLISHED`], and every publish reports one of them computed from the
-/// stored distributions rather than from the request being served.
+/// [`FUNCTION_STATUS_UNPUBLISHED`], and every read of a published stage reports one of them
+/// computed from the stored distributions rather than from the request being served.
 pub const FUNCTION_STATUS_UNASSOCIATED: &str = "UNASSOCIATED";
 
-/// `FunctionSummary$Status` for a published stage a stored distribution names — the other
-/// value of the pair [`FUNCTION_STATUS_UNASSOCIATED`] documents.
+/// `FunctionSummary$Status` for a published stage a stored distribution's cache behaviour
+/// attaches — the other value of the pair [`FUNCTION_STATUS_UNASSOCIATED`] documents.
+///
+/// A published stage holds the code CloudFront runs at the edge, and attaching it to a
+/// cache behaviour is what puts that code in the path of the viewer requests the behaviour
+/// serves, which is what this status reports. Recorded behaviour: the model targets
+/// `Status` at plain `string` and states no value list, so the word is spelled out here
+/// once.
+pub const FUNCTION_STATUS_DEPLOYED: &str = "DEPLOYED";
+
+/// `ConnectionFunctionSummary$Status` for a published CONNECTION function stage a stored
+/// distribution names — the value that surface's publish settles to, beside
+/// [`FUNCTION_STATUS_UNASSOCIATED`] for one nothing names
+/// ([`super::StoredConnectionFunctionStage::settle`]).
+///
+/// A connection function is a resource kind of its own, so the status it settles to is
+/// spelled out here beside the stage vocabulary the two surfaces share rather than read off
+/// the CloudFront function status above.
 pub const FUNCTION_STATUS_ASSOCIATED: &str = "ASSOCIATED";
 
 /// The most CloudFront functions this emulator holds, refused at with the modelled
@@ -125,6 +141,12 @@ pub struct StoredFunctionStage {
     /// with byte for byte.
     pub code: Vec<u8>,
     /// `FunctionSummary$Status` — "The status of the CloudFront function."
+    ///
+    /// The status of the `DEVELOPMENT` stage, which is a property of the stage itself
+    /// ([`FUNCTION_STATUS_UNPUBLISHED`] until a publish copies it). A published stage's
+    /// status follows the ATTACHMENTS the stored distributions carry rather than this field,
+    /// so every read of the `LIVE` stage answers from the derivation the store makes at that
+    /// instant ([`ComAmazonawsCloudfrontCloudfront20200531State::function_summary`]).
     pub status: String,
     /// The version token the last mutation of this stage handed back, and the single
     /// source of truth for every `If-Match` check against it.
@@ -413,10 +435,54 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// A function is attached to a distribution by a cache behaviour's
     /// `FunctionAssociation$FunctionARN`, so the question is answered against the STORED
     /// distribution configurations rather than against any request: it is what decides
-    /// whether a published stage reports [`FUNCTION_STATUS_ASSOCIATED`] or
+    /// whether a published stage reports [`FUNCTION_STATUS_DEPLOYED`] or
     /// [`FUNCTION_STATUS_UNASSOCIATED`].
     pub fn function_is_associated(&self, arn: &str) -> bool {
         self.distributions_using_function(arn) > 0
+    }
+
+    /// `FunctionSummary$Status` the published (`LIVE`) stage of the function `arn` names
+    /// reports AS THE STORE STANDS: [`FUNCTION_STATUS_DEPLOYED`] while a stored
+    /// distribution's cache behaviour attaches that ARN, and
+    /// [`FUNCTION_STATUS_UNASSOCIATED`] while none does.
+    ///
+    /// The status is a property of the ATTACHMENTS rather than of the publish that wrote the
+    /// stage: a behaviour is attached and detached by writes to the DISTRIBUTION, which
+    /// touch no function record, so a status written once when the stage was published would
+    /// report the attachments as they stood then. It is therefore derived here, from the one
+    /// rule every other reader of the same attachment goes through
+    /// ([`Self::function_is_associated`]), and read on the way out — so the publish, every
+    /// describe, every listing and the still-in-use refusal can never disagree about whether
+    /// a function is attached.
+    pub fn published_function_status(&self, arn: &str) -> &'static str {
+        if self.function_is_associated(arn) {
+            FUNCTION_STATUS_DEPLOYED
+        } else {
+            FUNCTION_STATUS_UNASSOCIATED
+        }
+    }
+
+    /// The `FunctionSummary` a read of `stage` of `function` reports.
+    ///
+    /// The projection of the stored stage record ([`StoredFunctionStage::to_summary`]), with
+    /// the one member a stage record cannot answer alone: the `LIVE` stage's status, which
+    /// follows the attachments the stored distributions carry at this instant
+    /// ([`Self::published_function_status`]). A `DEVELOPMENT` stage is attached to nothing —
+    /// "your functions must be published to the LIVE stage to associate them with a cache
+    /// behavior" — so it keeps the status its own record holds.
+    ///
+    /// ONE projection for every function read, so `DescribeFunction`, `ListFunctions`,
+    /// `TestFunction` and the publish itself answer with the same status for the same stage.
+    pub fn function_summary(
+        &self,
+        function: &StoredFunction,
+        stage: &StoredFunctionStage,
+    ) -> FunctionSummary {
+        let mut summary = stage.to_summary(&function.name, &function.arn);
+        if stage.stage == FUNCTION_STAGE_LIVE {
+            summary.status = Some(self.published_function_status(&function.arn).to_string());
+        }
+        summary
     }
 
     /// How many distributions this store holds attach the function `arn`.
@@ -453,17 +519,14 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// `If-Match` against either stage after it. Only a later mutation of a stage mints a
     /// token, and it mints one for THAT stage, which is what makes the two diverge again.
     ///
-    /// The status the written stage reports is computed from the stored distributions
-    /// ([`Self::function_is_associated`]): republishing a function a distribution already
-    /// names reports it as associated, publishing one nothing names reports it as
+    /// The status the written stage reports is derived from the stored distributions
+    /// ([`Self::published_function_status`]) — the same derivation every later read of that
+    /// stage goes through: publishing a function a distribution's cache behaviour already
+    /// attaches reports it as deployed, and publishing one nothing attaches reports it as
     /// unassociated.
     pub fn publish_function(&mut self, name: &str, now: SystemTime) -> Option<FunctionSummary> {
         let arn = self.functions.get(name)?.arn.clone();
-        let status = if self.function_is_associated(&arn) {
-            FUNCTION_STATUS_ASSOCIATED
-        } else {
-            FUNCTION_STATUS_UNASSOCIATED
-        };
+        let status = self.published_function_status(&arn);
         let function = self.functions.get_mut(name)?;
         let published = StoredFunctionStage {
             stage: FUNCTION_STAGE_LIVE.to_string(),

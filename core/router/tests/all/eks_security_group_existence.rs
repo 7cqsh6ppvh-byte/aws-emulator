@@ -320,6 +320,13 @@ fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
             let mut router = build_router(engine);
             router.set_request_authentication(false);
             let runtime = tokio::runtime::Builder::new_current_thread()
+                // `enable_io` and `enable_time`: creating a cluster opens the
+                // core-owned listener its Kubernetes API server answers on, and the
+                // clock owes the cluster its `ACTIVE` status. Without the IO driver
+                // that bind panics inside the task the service opens it on, once per
+                // cluster, which is noise this suite's answers are read through.
+                .enable_io()
+                .enable_time()
                 .build()
                 .expect("a current-thread runtime");
 

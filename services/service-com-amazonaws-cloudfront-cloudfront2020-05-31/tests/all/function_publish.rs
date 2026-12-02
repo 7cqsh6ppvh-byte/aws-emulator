@@ -26,7 +26,7 @@
 //! * a name no function holds is "The function does not exist" (`NoSuchFunctionExists`, HTTP
 //!   404), whatever the `If-Match` carries, and publishes nothing;
 //! * the status the written stage reports is computed from the stored distributions: a
-//!   function a cache behaviour attaches by ARN is published as associated, and one nothing
+//!   function a cache behaviour attaches by ARN is published as deployed, and one nothing
 //!   attaches as unassociated.
 //!
 //! The table rows differ along everything the copy generalises over — the name's length
@@ -63,7 +63,7 @@ const STATUS_UNPUBLISHED: &str = "UNPUBLISHED";
 /// The status a published stage reports while no distribution attaches the function, and the
 /// one it reports while a distribution does.
 const STATUS_UNASSOCIATED: &str = "UNASSOCIATED";
-const STATUS_ASSOCIATED: &str = "ASSOCIATED";
+const STATUS_DEPLOYED: &str = "DEPLOYED";
 
 /// A version token that is well formed — `E` + 13 characters of the shape this service mints
 /// — but that no function in a fresh emulator holds, so a precondition carrying it is STALE
@@ -673,7 +673,7 @@ fn distribution_xml(reference: &str, arn: &str, attachment: Attachment) -> Strin
 
 /// The status a published stage reports is computed from the stored distributions: a function
 /// a cache behaviour attaches by ARN — the default behaviour's or an ordered one's — is
-/// published as associated, one nothing attaches as unassociated, and no publish mints a
+/// published as deployed, one nothing attaches as unassociated, and no publish mints a
 /// version token: the stage it writes stands at the version the stage it copied stands at.
 #[tokio::test]
 async fn the_published_status_reports_whether_a_behaviour_attaches_the_function() {
@@ -749,15 +749,15 @@ async fn the_published_status_reports_whether_a_behaviour_attaches_the_function(
         );
         let again_status = member(again.root(), "Status", &case, &again.raw);
         assert_eq!(
-            again_status, STATUS_ASSOCIATED,
-            "case {case}: expected Status {STATUS_ASSOCIATED} once a behaviour attaches the \
+            again_status, STATUS_DEPLOYED,
+            "case {case}: expected Status {STATUS_DEPLOYED} once a behaviour attaches the \
              function, got {again_status:?}"
         );
         let live = describe_function(&router, &create.name, Some(STAGE_LIVE)).await;
         let live_status = member(live.root(), "Status", &case, &live.raw);
         assert_eq!(
-            live_status, STATUS_ASSOCIATED,
-            "case {case}: expected the describe to report Status {STATUS_ASSOCIATED}, got \
+            live_status, STATUS_DEPLOYED,
+            "case {case}: expected the describe to report Status {STATUS_DEPLOYED}, got \
              {live_status:?}"
         );
         let live_etag = live.header("etag").to_string();

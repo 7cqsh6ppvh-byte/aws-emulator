@@ -3953,15 +3953,14 @@ pub const MANAGED_RESPONSE_HEADERS_POLICIES: &[ManagedResponseHeadersPolicy] = &
         id: "eaab4381-ed33-4a86-88ca-d9558dc6cd63",
         name: "Managed-CORS-with-preflight-and-SecurityHeadersPolicy",
         comment: "Allows all origins for CORS requests, including preflight requests, and \
-                  adds a set of security headers to every response",
+                  adds security headers",
         cors: Some(MANAGED_PREFLIGHT_CORS),
         security_headers: true,
     },
     ManagedResponseHeadersPolicy {
         id: "e61eb345-f6c1-4b97-f0d2-0bdcb2b0b6d3",
         name: "Managed-CORS-and-SecurityHeadersPolicy",
-        comment: "Allows all origins for simple CORS requests, and adds a set of security \
-                  headers to every response",
+        comment: "Allows all origins for simple CORS requests, and adds security headers",
         cors: Some(MANAGED_SIMPLE_CORS),
         security_headers: true,
     },

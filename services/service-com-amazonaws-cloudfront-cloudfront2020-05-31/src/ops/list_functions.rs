@@ -215,7 +215,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             items.extend(
                 records
                     .into_iter()
-                    .map(|record| record.to_summary(&stored.name, &stored.arn)),
+                    .map(|record| store.function_summary(stored, record)),
             );
         }
 
