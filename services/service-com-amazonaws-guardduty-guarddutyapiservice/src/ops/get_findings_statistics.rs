@@ -195,8 +195,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A pure report: nothing below writes to the store.
-        let state = state.lock();
+        // A report, with the one write the CLOCK owes: a malware scan whose outcome
+        // became due before this call is materialised first, and so is the finding a
+        // scan that found a threat publishes — the same move `ListFindings` and
+        // `GetFindings` apply, so two reports of the same findings cannot disagree
+        // about whether the detection has landed. Nothing else below writes to the
+        // store.
+        let mut state = state.lock();
+        state.settle_malware_scans();
         let Some(detector) = state.detector_in(&region, &input.detector_id) else {
             // Classified from the REQUEST: a value that cannot be a detector id is a
             // parameter failure, a well-formed one this account does not hold an

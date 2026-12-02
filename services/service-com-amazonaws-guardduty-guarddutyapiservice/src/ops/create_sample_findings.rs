@@ -246,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 confidence: None,
                 title: Some(format!("[SAMPLE] {finding_type}")),
                 description: Some(describe(&finding_type)),
-                resource_type: resource_type_for(&finding_type),
+                resource_type: crate::state::finding_resource_type(&finding_type),
                 detector_id: input.detector_id.clone(),
                 resource_role: RESOURCE_ROLE_TARGET.to_string(),
                 count: 1,
@@ -264,6 +264,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 user_feedback: None,
                 feedback_comments: None,
                 r#type: finding_type,
+                // Not a detection: nothing scanned a resource of the account, so
+                // there is no malware scan for this finding to report.
+                malware_scan: None,
             };
             if let Some(detector) = state.detector_in_mut(&region, &input.detector_id) {
                 detector.findings.insert(finding_id.clone(), record);
@@ -272,23 +275,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // archived as it is generated — the same rule `CreateFilter` and
                 // `UpdateFilter` apply over the findings already stored.
                 detector.archive_if_suppressed(&finding_id, now);
-                // GuardDuty retains a finding for 90 days and then drops it. This
-                // emulator has no 90-day-long process, so it bounds the store by the
-                // same SHAPE of rule — a window over the most recent findings — and
-                // drops the oldest once the window is full. Without a bound, a
-                // caller naming fresh finding types could grow the store without
-                // limit.
-                while detector.findings.len() > MAX_RETAINED_FINDINGS_PER_DETECTOR {
-                    let Some(oldest) = detector
-                        .findings
-                        .values()
-                        .min_by_key(|finding| (finding.created_at_millis, finding.id.clone()))
-                        .map(|finding| finding.id.clone())
-                    else {
-                        break;
-                    };
-                    detector.findings.remove(&oldest);
-                }
+                // GuardDuty retains a finding for 90 days and then drops it; the
+                // store's stand-in for that retention is a window over the most
+                // recent findings, applied by the one eviction every path that adds
+                // a finding shares
+                // ([`crate::state::MAX_RETAINED_FINDINGS_PER_DETECTOR`]).
+                detector.retain_recent_findings();
                 // The detector itself changed: it holds one more sub-resource than
                 // before (and, once the window is full, one fewer of the oldest),
                 // which is the change `UpdatedAt` — "the last-updated timestamp for
@@ -306,14 +298,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// How many findings one detector retains. See the retention note at the eviction
-/// site: GuardDuty's own bound is a 90-day window, and this is the same shape of
-/// bound expressed in a count, so the in-memory store cannot grow without limit.
-const MAX_RETAINED_FINDINGS_PER_DETECTOR: usize = 1024;
-
 /// The role the affected resource plays in a sample finding: GuardDuty reports
 /// `TARGET` when the resource was the subject of the suspicious activity.
-const RESOURCE_ROLE_TARGET: &str = "TARGET";
+const RESOURCE_ROLE_TARGET: &str = crate::state::FINDING_RESOURCE_ROLE_TARGET;
 
 /// The numeric `Finding.Severity` GuardDuty reports for a finding whose published
 /// severity LEVEL is Low. The levels are bands — Low 1.0–3.9, Medium 4.0–6.9, High
@@ -323,8 +310,10 @@ const RESOURCE_ROLE_TARGET: &str = "TARGET";
 const SEVERITY_LOW: f64 = 2.0;
 /// See [`SEVERITY_LOW`].
 const SEVERITY_MEDIUM: f64 = 5.0;
-/// See [`SEVERITY_LOW`].
-const SEVERITY_HIGH: f64 = 8.0;
+/// See [`SEVERITY_LOW`]. Shared with the detection paths that publish a finding of a
+/// catalogued type themselves (`crate::state::malware_resource_scan`), so the value
+/// of the band is written once.
+pub(crate) const SEVERITY_HIGH: f64 = 8.0;
 /// See [`SEVERITY_LOW`].
 const SEVERITY_CRITICAL: f64 = 9.0;
 
@@ -333,7 +322,11 @@ const SEVERITY_CRITICAL: f64 = 9.0;
 ///
 /// Matching is EXACT: a finding type is an identifier, so a near miss (another case,
 /// a mistyped threat family) is a different string and not a finding type.
-fn catalogued_severity(finding_type: &str) -> Option<f64> {
+///
+/// Shared with the detection paths that publish a finding of a catalogued type
+/// themselves (`crate::state::malware_resource_scan`), so one published severity
+/// serves both the generated sample of a finding type and a real detection of it.
+pub(crate) fn catalogued_severity(finding_type: &str) -> Option<f64> {
     FINDING_TYPE_CATALOG
         .iter()
         .find(|(candidate, _)| *candidate == finding_type)
@@ -565,36 +558,14 @@ fn threat_purpose(finding_type: &str) -> &str {
     finding_type.split(':').next().unwrap_or(finding_type)
 }
 
-/// The `Resource.ResourceType` a finding of this type is about.
-///
-/// The finding type's second segment names the AFFECTED RESOURCE TYPE in
-/// GuardDuty's own abbreviations (read through the shared parser in
-/// `crate::state`, which every operation that reads the convention uses); this
-/// maps each one onto the value the `Resource` shape reports. An abbreviation this
-/// emulator does not know is reported verbatim rather than guessed at.
-fn resource_type_for(finding_type: &str) -> String {
-    match crate::state::finding_type_affected_resource(finding_type) {
-        "EC2" | "Runtime" => "Instance",
-        // An IAM principal is reported through its credential, which is the
-        // `AccessKey` resource.
-        "IAMUser" | "IAM" => "AccessKey",
-        "S3" => "S3Bucket",
-        "Kubernetes" | "EKS" => "EKSCluster",
-        "ECS" => "ECSCluster",
-        "RDS" => "RDSDBInstance",
-        "Lambda" => "Lambda",
-        "Container" => "Container",
-        other => other,
-    }
-    .to_string()
-}
-
 /// The `Description` a sample finding carries, stated from the two parts of the
-/// finding type that are documented to mean something.
+/// finding type that are documented to mean something. The resource type is the
+/// shared reading in `crate::state`, so every path that reports a finding's affected
+/// resource derives it the same way.
 fn describe(finding_type: &str) -> String {
     format!(
         "[SAMPLE] GuardDuty sample finding of type {finding_type}: a {} observation affecting a {} resource.",
         threat_purpose(finding_type),
-        resource_type_for(finding_type)
+        crate::state::finding_resource_type(finding_type)
     )
 }

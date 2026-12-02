@@ -23,6 +23,11 @@ service-common = { path = "../common" }
 # the next request.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# The service that OWNS an EC2 instance and its storage: a malware scan of an instance
+# examines the files that instance's volume holds, and EC2 is where they live — read
+# through that service's own store accessor, so the scan reads the resource as its
+# owner holds it rather than keeping a second notion of it.
+service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 engine = { workspace = true }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }

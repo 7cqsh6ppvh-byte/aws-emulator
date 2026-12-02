@@ -57,7 +57,7 @@ const SAMPLE_TYPES: [&str; 3] = [
 /// of each of the service document's own sub-documents, and a top-level scalar the
 /// finding projection leaves absent. Each is quoted from the model's filterable-field
 /// list, and none is a field the issue's recorded request named except where noted.
-const UNPOPULATED_FIELDS: [(&str, &str); 12] = [
+const UNPOPULATED_FIELDS: [(&str, &str); 11] = [
     (
         "service.action.actionType",
         "a field of the action document",
@@ -77,10 +77,6 @@ const UNPOPULATED_FIELDS: [(&str, &str); 12] = [
     (
         "service.detection.sequence.actors.id",
         "a field reached through the detection sequence",
-    ),
-    (
-        "resource.instanceDetails.instanceId",
-        "a field of a resource detail document",
     ),
     (
         "resource.instanceDetails.tags.key",

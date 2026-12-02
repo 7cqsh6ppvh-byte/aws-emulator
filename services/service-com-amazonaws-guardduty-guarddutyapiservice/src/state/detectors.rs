@@ -616,6 +616,26 @@ impl Detector {
         suppressed && self.set_findings_archived(&[finding_id.to_string()], true, now)
     }
 
+    /// Drop the oldest findings past the window this detector retains
+    /// ([`MAX_RETAINED_FINDINGS_PER_DETECTOR`]), which is the store's stand-in for
+    /// GuardDuty's own 90-day retention.
+    ///
+    /// The ONE eviction, applied by every path that adds a finding to a detector, so
+    /// no path can grow the store past the window.
+    pub fn retain_recent_findings(&mut self) {
+        while self.findings.len() > MAX_RETAINED_FINDINGS_PER_DETECTOR {
+            let Some(oldest) = self
+                .findings
+                .values()
+                .min_by_key(|finding| (finding.created_at_millis, finding.id.clone()))
+                .map(|finding| finding.id.clone())
+            else {
+                break;
+            };
+            self.findings.remove(&oldest);
+        }
+    }
+
     /// Record `feedback` (and the `comments` it came with) on every named finding
     /// this detector holds, recording `now` as the `UpdatedAt` of each finding the
     /// call actually changes.

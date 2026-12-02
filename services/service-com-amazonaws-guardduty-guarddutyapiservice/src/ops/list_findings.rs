@@ -170,8 +170,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
 
-        // A pure report: nothing below writes to the store.
-        let state = state.lock();
+        // A report, with the one write the CLOCK owes: a malware scan whose outcome
+        // became due before this call is materialised first, and the finding a scan
+        // that found a threat publishes is part of that move — it was owed at the
+        // scan's own terminal instant whether or not anybody polled the scan, so a
+        // client that only reads findings still sees it
+        // (`crate::state::ComAmazonawsGuarddutyGuarddutyapiserviceState::settle_malware_scans`).
+        // Nothing else below writes to the store.
+        let mut state = state.lock();
+        state.settle_malware_scans();
         let Some(detector) = state.detector_in(&region, &input.detector_id) else {
             // Classified from the REQUEST: a value that cannot be a detector id is a
             // parameter failure, a well-formed one this account does not hold an

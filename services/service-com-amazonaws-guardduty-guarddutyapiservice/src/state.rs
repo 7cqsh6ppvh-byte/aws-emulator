@@ -59,6 +59,9 @@ pub mod malware_protection_wiring;
 /// The scan of ONE S3 object: what it reads, what it concludes, the tag it leaves and the
 /// results it publishes.
 pub mod malware_object_scan;
+/// What a malware scan of an EC2/EBS resource reads of that resource, what it concludes, and
+/// the finding GuardDuty publishes for a scan that found a threat.
+pub mod malware_resource_scan;
 /// The scans a plan owes for the objects that ARRIVE in the bucket it protects.
 pub mod malware_upload_scans;
 /// The identity a call GuardDuty makes of its own — a plan's managed-rule writes — presents
@@ -94,6 +97,7 @@ pub use investigations::*;
 pub use ip_sets::*;
 pub use malware_protection_plan_role::*;
 pub use malware_protection_plans::*;
+pub use malware_resource_scan::*;
 pub use malware_upload_scans::{UploadScanPump, WatchedPlan};
 pub use malware_scans::*;
 pub use organization::*;
@@ -1049,16 +1053,25 @@ impl ComAmazonawsGuarddutyGuarddutyapiserviceState {
     }
 
     /// Materialise the status change the CLOCK already owes EVERY scan this store
-    /// holds, through [`MalwareScan::settle`].
+    /// holds, through [`MalwareScan::settle`], and publish the finding each scan
+    /// that move completes owes
+    /// ([`Self::publish_malware_scan_finding`]).
     ///
-    /// The per-scan counterpart is what `GetMalwareScan` applies to the one scan it
-    /// reports; a listing reports a set, so it owes the same move to each of them.
-    /// Each was owed at that scan's own `terminal_due_millis` whether or not
-    /// anybody called, which is why a reporting operation may apply it.
+    /// Every operation that reports a scan or a finding applies this: each move was
+    /// owed at that scan's own `terminal_due_millis` whether or not anybody called,
+    /// which is why a reporting operation may apply it — and so was the detection
+    /// that hangs off it, so the finding a completed scan owes does not wait for a
+    /// caller to poll the scan itself.
     pub fn settle_malware_scans(&mut self) {
         let now = now_millis();
-        for scan in self.malware_scans.values_mut() {
-            scan.settle(now);
+        let settled: Vec<String> = self
+            .malware_scans
+            .values_mut()
+            .filter(|scan| !scan.is_terminal())
+            .filter_map(|scan| scan.settle(now).then(|| scan.id.clone()))
+            .collect();
+        for scan_id in settled {
+            self.publish_malware_scan_finding(&scan_id);
         }
     }
 

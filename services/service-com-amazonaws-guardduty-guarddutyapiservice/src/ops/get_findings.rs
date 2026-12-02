@@ -148,8 +148,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx);
 
-        // A pure report: nothing below writes to the store.
-        let state = state.lock();
+        // A report, with the one write the CLOCK owes: a malware scan whose outcome
+        // became due before this call is materialised first, and so is the finding a
+        // scan that found a threat publishes
+        // (`crate::state::ComAmazonawsGuarddutyGuarddutyapiserviceState::settle_malware_scans`),
+        // so a finding is readable by id as soon as the scan that detected it was
+        // due to complete. Nothing else below writes to the store.
+        let mut state = state.lock();
+        state.settle_malware_scans();
         let Some(detector) = state.detector_in(&region, &input.detector_id) else {
             // Classified from the REQUEST: a value that cannot be a detector id is a
             // parameter failure, a well-formed one this account does not hold an
@@ -199,9 +205,12 @@ const SORT_CRITERIA_MEMBER: &str = "sortCriteria";
 /// Every required member (`AccountId`, `Arn`, `CreatedAt`, `Id`, `Region`,
 /// `Resource`, `SchemaVersion`, `Severity`, `Type`, `UpdatedAt` —
 /// `smithy_query(shape="Finding")`) is read straight off the record. `Resource`
-/// carries the affected resource TYPE: the per-resource detail structures describe a
-/// real instance, volume or bucket, and this emulator has none to describe, so they
-/// stay absent rather than being filled with invented identifiers.
+/// carries the affected resource TYPE, and the per-resource detail structure of the
+/// resource the finding is ABOUT where the record holds one: a finding a malware scan
+/// published names the instance that was scanned
+/// ([`crate::state::MalwareScanFindingDetails`]). The structures describing a
+/// resource no record of this service names stay absent rather than being filled
+/// with invented identifiers.
 fn finding(record: &crate::state::FindingRecord) -> Finding {
     Finding {
         account_id: record.account_id.clone(),
@@ -214,6 +223,14 @@ fn finding(record: &crate::state::FindingRecord) -> Finding {
         region: record.region.clone(),
         resource: Resource {
             resource_type: Some(record.resource_type.clone()),
+            // "The information about the EC2 instance associated with the activity
+            // that prompted GuardDuty to generate a finding"
+            // (`smithy_query(shape="Resource")`): the instance the scan examined. The
+            // instance's other facts are EC2's own and are reported by EC2.
+            instance_details: record.malware_scan.as_ref().map(|scan| InstanceDetails {
+                instance_id: Some(scan.instance_id.clone()),
+                ..InstanceDetails::default()
+            }),
             ..Resource::default()
         },
         schema_version: record.schema_version.clone(),
@@ -246,6 +263,11 @@ fn finding(record: &crate::state::FindingRecord) -> Finding {
                 r#type: Some(ADDITIONAL_INFO_TYPE_DEFAULT.to_string()),
                 value: Some(sample_marker_document()),
             }),
+            // "Returns details from the malware scan that created a finding"
+            // (`smithy_query(shape="Service")`), for a finding a malware scan
+            // published: the scan's id, its instants, how it was initiated and what
+            // it detected, all read off the scan record the detection came from.
+            ebs_volume_scan_details: record.malware_scan.as_ref().map(scan_details),
             ..Service::default()
         }),
         severity: record.severity,
@@ -268,4 +290,85 @@ const ADDITIONAL_INFO_TYPE_DEFAULT: &str = "default";
 /// bare literal).
 fn sample_marker_document() -> String {
     ::serde_json::json!({ "sample": true }).to_string()
+}
+
+/// The `EbsVolumeScanDetails` of the malware scan that published a finding: what the
+/// scan recorded, and nothing else.
+///
+/// `TriggerFindingId` names the finding that TRIGGERED a GuardDuty-initiated scan
+/// (`smithy_query(shape="EbsVolumeScanDetails")`), and these scans were asked for
+/// through `StartMalwareScan`, so there is none. `Sources` lists "threat intelligence
+/// sources used to detect threats": the detection came from this service's own
+/// signature catalog, which is not one of the published sources, so none is named.
+/// `HighestSeverityThreatDetails.Severity` is a severity LEVEL per threat, which the
+/// catalog publishes for no threat it holds, so that structure is left out rather
+/// than reported without the value it is about.
+fn scan_details(scan: &crate::state::MalwareScanFindingDetails) -> EbsVolumeScanDetails {
+    EbsVolumeScanDetails {
+        scan_id: Some(scan.scan_id.clone()),
+        scan_started_at: Some(::aws_smithy_types::DateTime::from_millis(
+            scan.scan_started_at_millis,
+        )),
+        scan_completed_at: Some(::aws_smithy_types::DateTime::from_millis(
+            scan.scan_completed_at_millis,
+        )),
+        trigger_finding_id: None,
+        sources: None,
+        scan_type: Some(scan.scan_type.clone()),
+        scan_detections: Some(ScanDetections {
+            scanned_item_count: Some(ScannedItemCount {
+                files: Some(i32::try_from(scan.scanned_file_count).unwrap_or(i32::MAX)),
+                // The files were read from the instance's own storage, so no volume
+                // of the account was scanned, and the bytes read are far below the
+                // gibibyte this member counts in.
+                total_gb: None,
+                volumes: None,
+            }),
+            threats_detected_item_count: Some(ThreatsDetectedItemCount {
+                files: Some(i32::try_from(scan.infected_file_count()).unwrap_or(i32::MAX)),
+            }),
+            highest_severity_threat_details: None,
+            threat_detected_by_name: Some(ThreatDetectedByName {
+                item_count: Some(i32::try_from(scan.infected_file_count()).unwrap_or(i32::MAX)),
+                unique_threat_name_count: Some(
+                    i32::try_from(scan.threats.len()).unwrap_or(i32::MAX),
+                ),
+                // "Flag to determine if the finding contains every single infected
+                // file-path and/or every threat"
+                // (`smithy_query(shape="ThreatDetectedByName")`): every one of them
+                // is reported below, so nothing was shortened.
+                shortened: Some(false),
+                threat_names: Some(
+                    scan.threats
+                        .iter()
+                        .map(|threat| ScanThreatName {
+                            name: Some(threat.name.clone()),
+                            // A severity LEVEL per threat is a value the catalog
+                            // publishes for no threat it holds.
+                            severity: None,
+                            item_count: Some(
+                                i32::try_from(threat.files.len()).unwrap_or(i32::MAX),
+                            ),
+                            file_paths: Some(
+                                threat
+                                    .files
+                                    .iter()
+                                    .map(|file| ScanFilePath {
+                                        file_path: Some(file.path.clone()),
+                                        file_name: Some(file.file_name().to_string()),
+                                        hash: Some(file.hash.clone()),
+                                        // "EBS volume ARN details of the infected
+                                        // file": the file was read from the
+                                        // instance's own storage, not from a volume
+                                        // this emulator holds.
+                                        volume_arn: None,
+                                    })
+                                    .collect(),
+                            ),
+                        })
+                        .collect(),
+                ),
+            }),
+        }),
+    }
 }

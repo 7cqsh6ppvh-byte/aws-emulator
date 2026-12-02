@@ -53,7 +53,21 @@ pub struct FindingRecord {
     /// `@sensitive` and no modelled read reports it (`Service` has no comments
     /// member), so it is kept with the feedback it arrived with rather than published.
     pub feedback_comments: Option<String>,
+    /// The malware SCAN that detected this finding, for a finding a scan published
+    /// ([`MalwareScanFindingDetails`]) — what `Service.EbsVolumeScanDetails` and
+    /// `Resource.InstanceDetails` report about it. `None` for every finding that did
+    /// not come from a malware scan, which has no scan to report.
+    pub malware_scan: Option<MalwareScanFindingDetails>,
 }
+
+/// How many findings one detector retains.
+///
+/// GuardDuty retains a finding for 90 days and then drops it. This emulator has no
+/// 90-day-long process, so it bounds the store by the same SHAPE of rule — a window
+/// over the most recent findings — and drops the oldest once the window is full
+/// ([`Detector::retain_recent_findings`]). Without a bound, a caller generating
+/// samples of fresh finding types could grow the store without limit.
+pub const MAX_RETAINED_FINDINGS_PER_DETECTOR: usize = 1024;
 
 /// One finding attribute, resolved for comparison or sorting.
 #[derive(Debug, Clone, PartialEq)]
@@ -113,6 +127,33 @@ pub fn finding_type_threat_family(finding_type: &str) -> &str {
     finding_type.rsplit('/').next().unwrap_or("")
 }
 
+/// The `Resource.ResourceType` a finding of this type is about.
+///
+/// The finding type's second segment names the AFFECTED RESOURCE TYPE in GuardDuty's
+/// own abbreviations ([`finding_type_affected_resource`], the one reading of that
+/// convention); this maps each one onto the value the `Resource` shape reports. An
+/// abbreviation this emulator does not know is reported verbatim rather than guessed
+/// at.
+///
+/// Shared, so the sample a caller generates and a finding this service PUBLISHES
+/// from a detection of the same type report the same affected resource type.
+pub fn finding_resource_type(finding_type: &str) -> String {
+    match finding_type_affected_resource(finding_type) {
+        "EC2" | "Runtime" => "Instance",
+        // An IAM principal is reported through its credential, which is the
+        // `AccessKey` resource.
+        "IAMUser" | "IAM" => "AccessKey",
+        "S3" => "S3Bucket",
+        "Kubernetes" | "EKS" => "EKSCluster",
+        "ECS" => "ECSCluster",
+        "RDS" => "RDSDBInstance",
+        "Lambda" => "Lambda",
+        "Container" => "Container",
+        other => other,
+    }
+    .to_string()
+}
+
 /// The finding fields a STORED record populates, so the ones a criterion or a sort
 /// actually discriminates on, as the `Finding`, `Resource` and `Service` shapes'
 /// `jsonName`s name them (`smithy_query(shape="Finding")`,
@@ -122,7 +163,7 @@ pub fn finding_type_threat_family(finding_type: &str) -> &str {
 /// ([`is_finding_field`]). A field a finding may carry but this emulator's records do
 /// not populate selects no finding rather than refusing the request, exactly as a
 /// finding without a value for it behaves on the real service.
-pub const FINDING_ATTRIBUTES: [&str; 23] = [
+pub const FINDING_ATTRIBUTES: [&str; 25] = [
     "accountId",
     "arn",
     "confidence",
@@ -131,12 +172,14 @@ pub const FINDING_ATTRIBUTES: [&str; 23] = [
     "id",
     "partition",
     "region",
+    "resource.instanceDetails.instanceId",
     "resource.resourceType",
     "schemaVersion",
     "service.additionalInfo.sample",
     "service.archived",
     "service.count",
     "service.detectorId",
+    "service.ebsVolumeScanDetails.scanId",
     "service.eventFirstSeen",
     "service.eventLastSeen",
     "service.resourceRole",
@@ -419,6 +462,16 @@ pub fn finding_attribute(finding: &FindingRecord, path: &str) -> Option<Attribut
         "partition" => Attribute::Text(finding.partition.clone()),
         "region" => Attribute::Text(finding.region.clone()),
         "resource.resourceType" => Attribute::Text(finding.resource_type.clone()),
+        // The resource DETAIL a malware-scan finding carries: the instance the scan
+        // examined, and the scan itself. Both are absent on a finding no scan
+        // published, which has no scanned resource and no scan to compare — so a
+        // criterion on either selects only the findings that do carry one.
+        "resource.instanceDetails.instanceId" => {
+            Attribute::Text(finding.malware_scan.as_ref()?.instance_id.clone())
+        }
+        "service.ebsVolumeScanDetails.scanId" => {
+            Attribute::Text(finding.malware_scan.as_ref()?.scan_id.clone())
+        }
         "schemaVersion" => Attribute::Text(finding.schema_version.clone()),
         // The additional-information document carries the `sample` marker on a
         // generated sample finding and nothing at all on anything else, so the field
