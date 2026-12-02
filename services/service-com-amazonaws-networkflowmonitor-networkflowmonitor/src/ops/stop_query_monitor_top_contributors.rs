@@ -9,9 +9,10 @@
 //! outcome it reached and the stop succeeds anyway: the operation is `@idempotent`
 //! with an EMPTY output shape and models no `ResourceNotFoundException`, so it is a
 //! fire-and-forget whose retry (and whose defensive use on a cleanup path) must not
-//! be refused. A `queryId` that is not a monitor top-contributors query of THIS
-//! monitor is refused with the modelled `ValidationException` (HTTP 400), that
-//! being the only client refusal this operation models for an id.
+//! be refused. Identifiers that resolve to no query of this family — an id no start
+//! minted, an id of another monitor, a monitor the store does not hold at all —
+//! leave nothing to cancel and are not refused either: the stop asks for a state
+//! the service is already in, so it answers the same empty 200.
 //!
 //! ## Shape of an operation
 //!
@@ -162,40 +163,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(::std::time::SystemTime::now());
 
-        // The monitor the query hangs off, before the query itself: resolving the
-        // owner is the first thing this operation does with the request, so a
-        // `monitorName` that resolves to nothing is input this service will not
-        // accept — the modelled `ValidationException` (400) in the one sentence a
-        // missing query owner reads — rather than a refusal naming the `queryId`.
-        if !state.monitors.contains_key(&input.monitor_name) {
-            return Err(
-                StopQueryMonitorTopContributorsErrorModeled::ValidationException(
-                    crate::state::query_owner_missing(crate::state::MONITOR_RESOURCE),
-                )
-                .into(),
-            );
-        }
-
-        let Some(query) = state.query_mut(
+        // Nothing here resolves the monitor or the query id: this operation models
+        // no `ResourceNotFoundException`, its output shape is EMPTY, and the stop
+        // asks only that the query not go on running — which is already true of a
+        // query that finished, one that was already canceled, and an id the store
+        // holds no query under at all. So the query this call can resolve is
+        // canceled and every call answers the modelled empty 200.
+        state.stop_query(
             crate::state::QueryKind::MonitorTopContributors,
             &input.monitor_name,
             &input.query_id,
-        ) else {
-            return Err(
-                StopQueryMonitorTopContributorsErrorModeled::ValidationException(
-                    crate::state::unknown_query(&input.query_id),
-                )
-                .into(),
-            );
-        };
-
-        // The stop asks only that the query not go on running, and reports no
-        // status of its own (the output shape is EMPTY): a query still QUEUED or
-        // RUNNING is canceled, and one that already reached a terminal status keeps
-        // the outcome it reached while this call succeeds, so a retry of a stop that
-        // already landed — and the defensive stop a cleanup path makes — is the
-        // no-op an idempotent delete is modelled for.
-        query.stop();
+        );
 
         Ok(StopQueryMonitorTopContributorsOutput {})
     }

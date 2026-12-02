@@ -2,15 +2,22 @@
 
 //! How the QUERY INTERFACE refuses a call whose OWNER it cannot resolve.
 //!
-//! Every operation of the top-contributors query interface — the three
-//! `StartQuery*` / `GetQueryStatus*` / `GetQueryResults*` / `StopQuery*` lifecycles —
-//! resolves the monitor or the scope the query hangs off out of the request's own URI
-//! before it looks at anything else. THE RULE: an identifier that resolves to no such
-//! owner is input the service will not accept, so the call is refused with the
-//! modelled `ValidationException` (HTTP 400) whose message is the fixed sentence for
-//! the kind of owner the request named — one for a monitor, one for a scope — with
-//! nothing of the request or of the store interpolated into it: no name, no id, no
-//! ARN.
+//! Every operation of the top-contributors query interface that RESOLVES the monitor
+//! or the scope the query hangs off — the three `StartQuery*`, the three
+//! `GetQueryResults*` and the two scope-owned `GetQueryStatus*` — does so out of the
+//! request's own URI before it looks at anything else. THE RULE: an identifier that
+//! resolves to no such owner is input the service will not accept, so the call is
+//! refused with the modelled `ValidationException` (HTTP 400) whose message is the
+//! fixed sentence for the kind of owner the request named — one for a monitor, one for
+//! a scope — with nothing of the request or of the store interpolated into it: no
+//! name, no id, no ARN.
+//!
+//! Two operations resolve no owner at all and are the rule's boundary rather than its
+//! subject: a `StopQuery*`, whose output shape is EMPTY, and
+//! `GetQueryStatusMonitorTopContributors`, whose `status` is `@required` — neither
+//! models an absence, so both answer 200 whatever the identifiers resolve to
+//! ([`Op::resolves_owner`]; `query_lifecycle.rs` spans that rule over the forms of the
+//! identifiers).
 //!
 //! The suites below assert that rule over a TABLE spanning what it generalizes over:
 //! the three families (so both owner kinds, and both of the scope-owned collections),
@@ -148,6 +155,33 @@ impl Op {
         let (method, uri, body) = self.request(family, owner, query_id);
         emulator.call(method, &uri, body).await
     }
+
+    /// Whether this operation of `family` RESOLVES the query's owner at all, and so
+    /// whether the missing-owner rule is about it.
+    ///
+    /// A `StopQuery*` has an EMPTY output shape and models no `ResourceNotFoundException`,
+    /// and `GetQueryStatusMonitorTopContributors` has a `@required` `status` and models
+    /// none either: neither has an absence to report, so both serve the call whatever
+    /// the identifiers resolve to. The two scope-owned status reads do resolve their
+    /// `scopeId`.
+    fn resolves_owner(self, family: Family) -> bool {
+        match self {
+            Op::Stop => false,
+            Op::Status => family != Family::Monitor,
+            Op::Start | Op::Results => true,
+        }
+    }
+}
+
+/// The boundary of the rule: an operation that resolves no owner SERVES the call, so a
+/// row for one asserts the success its model declares instead of a refusal.
+fn assert_served(case: &str, answer: &Answer) {
+    assert_eq!(
+        answer.status, 200,
+        "case {case:?}: an operation that resolves no owner must serve the call, got {} with \
+         body {}",
+        answer.status, answer.body
+    );
 }
 
 /// A `StartQuery*` body: a well-formed window, a metric of this family's own enum, and
@@ -280,6 +314,10 @@ async fn every_query_operation_refuses_an_absent_owner_with_the_fixed_sentence()
             for op in OPS.iter().copied() {
                 let case = format!("{family:?}/{op:?}: {form} ({owner:?})");
                 let answer = op.call(&emulator, family, &owner, UNMINTED_QUERY_ID).await;
+                if !op.resolves_owner(family) {
+                    assert_served(&case, &answer);
+                    continue;
+                }
                 assert_missing_owner(&case, &answer, family.missing_owner(), &owner);
                 by_kind
                     .entry(family.owner_kind())
@@ -437,6 +475,10 @@ async fn an_owner_that_was_deleted_reads_the_same_fixed_sentence() {
         for op in OPS.iter().copied() {
             let case = format!("{family:?}/{op:?}: the owner was deleted ({owner:?})");
             let answer = op.call(&emulator, *family, owner, query_id).await;
+            if !op.resolves_owner(*family) {
+                assert_served(&case, &answer);
+                continue;
+            }
             assert_missing_owner(&case, &answer, family.missing_owner(), owner);
         }
     }

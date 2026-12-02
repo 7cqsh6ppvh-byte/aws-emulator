@@ -384,14 +384,17 @@ async fn an_optional_unit_is_reported_only_for_a_result_set_with_rows() {
 }
 
 /// RULE 3: a `queryId` that names no query is reported by every operation of the
-/// query plane in one wording, built from the request's own id.
+/// query plane THAT REPORTS IT in one wording, built from the request's own id.
 ///
-/// The rows differ along the family, the operation (the results reader, which models
-/// `ResourceNotFoundException`, and the status reader, which does not), and the form
-/// of the id: an id of the shape this service mints that was never minted, an
-/// upper-case rendering of one, a value that is not UUID-shaped at all, and a single
-/// character. None of them is the id of the real query the plane holds, so every
-/// refusal is about the id.
+/// The rows differ along the family and the form of the id: an id of the shape this
+/// service mints that was never minted, an upper-case rendering of one, a value that
+/// is not UUID-shaped at all, and a single character. None of them is the id of the
+/// real query the plane holds, so every refusal is about the id.
+///
+/// The top-contributors `GetQueryStatus*` and `StopQuery*` report no absence at all
+/// (`query_lifecycle.rs` spans that rule), so this table drives the readers that model
+/// `ResourceNotFoundException`; the performance-monitor family, which models it on
+/// every query operation, carries the same wording in `scope_monitor_lifecycle.rs`.
 #[tokio::test]
 async fn a_query_id_that_names_no_query_is_reported_in_one_wording() {
     let plane = Plane::new().await;
@@ -437,25 +440,27 @@ async fn a_query_id_that_names_no_query_is_reported_in_one_wording() {
                 results.sentence()
             );
 
-            // `GetQueryStatus*` models no 404, so the same condition is that
-            // operation's modelled 400 — worded the same way.
+            // `GetQueryStatus*` of these three families models no 404 and has a
+            // `@required` status to report, so the same id is SERVED there with the
+            // terminal status of work nobody is running — there is no sentence to
+            // word.
             let status = plane.status(*family, case).await;
             assert_eq!(
-                status.status, 400,
-                "case {family:?}/{case:?}: expected 400 from the status read, got {} \
+                status.status, 200,
+                "case {family:?}/{case:?}: expected the status read to be served, got {} \
                  with body {}",
                 status.status, status.body
             );
-            assert!(
-                status.is_error("ValidationException"),
-                "case {family:?}/{case:?}: expected ValidationException, got {:?} / body {}",
-                status.error_type,
-                status.body
-            );
             assert_eq!(
-                status.sentence(),
-                expected,
-                "case {family:?}/{case:?}: expected the message {expected:?}, got {:?}",
+                status.text("status"),
+                "SUCCEEDED",
+                "case {family:?}/{case:?}: expected SUCCEEDED for an id naming no query, \
+                 got {:?}",
+                status.text("status")
+            );
+            assert!(
+                status.sentence().is_empty(),
+                "case {family:?}/{case:?}: a served status read words no refusal, got {:?}",
                 status.sentence()
             );
         }

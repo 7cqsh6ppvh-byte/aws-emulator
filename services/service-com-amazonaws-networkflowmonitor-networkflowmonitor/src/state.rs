@@ -1151,6 +1151,46 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
             .filter(|query| query.kind == kind && query.owner == owner)
     }
 
+    /// The `status` a TOP-CONTRIBUTORS `GetQueryStatus*` reports for `query_id`.
+    ///
+    /// The three top-contributors families model no `ResourceNotFoundException` and
+    /// their output's `status` is `@required`, so an identifier one of these reads
+    /// cannot resolve leaves it no absence to report and no member it may leave
+    /// unset. What AWS answers there is the terminal `SUCCEEDED` — recorded for a
+    /// `queryId` no start minted, under a monitor that was never created at that —
+    /// which is also what an id naming no work says: nothing is running under it, so
+    /// a client polling for a terminal status reaches one instead of spinning. A
+    /// query the store DOES hold reports the status it actually reached.
+    ///
+    /// The performance-monitor family models an absence and reports it
+    /// ([`query_not_found`]), so it does not read its status through here.
+    pub fn reported_query_status(
+        &self,
+        kind: QueryKind,
+        owner: &str,
+        query_id: &str,
+    ) -> QueryStatus {
+        self.query(kind, owner, query_id)
+            .map_or(QueryStatus::Succeeded, |query| query.status)
+    }
+
+    /// What a TOP-CONTRIBUTORS `StopQuery*` does: cancel the query `query_id` names
+    /// while it is still moving ([`Query::stop`]), and nothing at all when the store
+    /// holds no such query under `owner`.
+    ///
+    /// These stops have an EMPTY output shape and model no
+    /// `ResourceNotFoundException`, so they have neither an absence to report nor
+    /// anything of their own to answer with: a stop whose identifiers resolve to no
+    /// query — a retry of one that already landed, a cleanup path stopping an id it
+    /// never started, a teardown after the monitor or scope is gone — asks for a
+    /// state the service is already in, and succeeds. The performance-monitor stop
+    /// models an absence and reports it instead, so it does not stop through here.
+    pub fn stop_query(&mut self, kind: QueryKind, owner: &str, query_id: &str) {
+        if let Some(query) = self.query_mut(kind, owner, query_id) {
+            query.stop();
+        }
+    }
+
     /// Mint a query for a `StartQuery*` request and store it, answering the
     /// `queryId` the caller polls it with.
     ///
@@ -1193,8 +1233,10 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     /// queries of a resource that is being deleted are reachable by nobody
     /// afterwards: dropping them with the resource is what keeps the store bounded
     /// by what is still live, the way a deleted resource's ARN and idempotency
-    /// records go with it. It changes no answer — every lookup of one of those
-    /// queries already fails on the missing owner.
+    /// records go with it. The readers of those queries then answer as they do for
+    /// any id the store holds nothing under: the terminal `SUCCEEDED` from a
+    /// top-contributors status read ([`Self::reported_query_status`]), the modelled
+    /// absence from a `GetQueryResults*`.
     pub fn drop_queries(&mut self, kind: QueryKind, owner: &str) {
         self.queries
             .retain(|_, query| !(query.kind == kind && query.owner == owner));
@@ -1380,8 +1422,10 @@ pub fn scope_not_found(region: &str, scope_id: &str) -> ResourceNotFoundExceptio
 /// A query carries no ARN of its own — it is an identifier inside a monitor's or a
 /// scope's own lifecycle — so the refusal identifies it by the id the REQUEST
 /// carried, the way the renderers above identify a monitor or a scope by the ARN
-/// built from the request. One sentence serves every operation that can be handed
-/// an id naming no query, whichever error class that operation models for it.
+/// built from the request. One sentence serves every operation that reports an id
+/// naming no query at all — the `GetQueryResults*` readers and the
+/// performance-monitor query operations, whose models declare
+/// `ResourceNotFoundException` for it.
 fn no_such_query(query_id: &str) -> String {
     format!("There's no query with id {{{query_id}}}")
 }
@@ -1391,16 +1435,6 @@ fn no_such_query(query_id: &str) -> String {
 /// `ResourceNotFoundException`.
 pub fn query_not_found(query_id: &str) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some(refusal_message(no_such_query(query_id))),
-    }
-}
-
-/// The same condition on an operation whose model declares NO
-/// `ResourceNotFoundException` (`GetQueryStatus*`): the class is that operation's
-/// modelled 400, and the message is the one sentence this service words a missing
-/// query with.
-pub fn unknown_query(query_id: &str) -> ValidationException {
-    ValidationException {
         message: Some(refusal_message(no_such_query(query_id))),
     }
 }

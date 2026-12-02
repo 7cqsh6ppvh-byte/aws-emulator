@@ -1289,8 +1289,13 @@ struct QueryRefusalRow {
 /// The rows span all three families, the condition that is refused (a window that names
 /// no interval, an owner the store cannot resolve, an id that names no query), the two
 /// statuses those conditions are modelled under (400 `ValidationException`, 404
-/// `ResourceNotFoundException`), the HTTP method (POST, GET and DELETE), and both kinds
-/// of sentence: one built from the request and one wholly fixed.
+/// `ResourceNotFoundException`), the HTTP method (POST and GET), and both kinds of
+/// sentence: one built from the request and one wholly fixed.
+///
+/// Two calls of this plane refuse no identifier at all and so drive no row: the three
+/// `StopQuery*`, whose output shape is empty, and the MONITOR status read, whose
+/// `status` is `@required` — both answer 200 whatever the identifiers resolve to
+/// (`query_lifecycle.rs` spans that rule).
 #[tokio::test]
 async fn every_query_plane_refusal_states_its_sentence_alone() {
     let emulator = Emulator::new();
@@ -1371,30 +1376,12 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
                 sentence: family.unresolved_owner().to_string(),
             },
             QueryRefusalRow {
-                case: format!("{family:?}: the status of an id no start minted"),
-                method: "GET",
-                uri: format!("{live}/{UNMINTED_QUERY_ID}/status"),
-                body: None,
-                status: 400,
-                class: "ValidationException",
-                sentence: no_such_query(UNMINTED_QUERY_ID),
-            },
-            QueryRefusalRow {
-                case: format!("{family:?}: the results of that same id"),
+                case: format!("{family:?}: the results of an id no start minted"),
                 method: "GET",
                 uri: format!("{live}/{UNMINTED_QUERY_ID}/results"),
                 body: None,
                 status: 404,
                 class: "ResourceNotFoundException",
-                sentence: no_such_query(UNMINTED_QUERY_ID),
-            },
-            QueryRefusalRow {
-                case: format!("{family:?}: a stop of that same id"),
-                method: "DELETE",
-                uri: format!("{live}/{UNMINTED_QUERY_ID}"),
-                body: None,
-                status: 400,
-                class: "ValidationException",
                 sentence: no_such_query(UNMINTED_QUERY_ID),
             },
             QueryRefusalRow {
@@ -1406,7 +1393,12 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
                 class: "ValidationException",
                 sentence: family.unresolved_owner().to_string(),
             },
-            QueryRefusalRow {
+        ]);
+        // The MONITOR status read resolves no owner: its `status` is `@required` and it
+        // models no absence, so it answers 200 for an identifier that resolves to
+        // nothing. The two scope-keyed status reads do resolve their owner.
+        if !matches!(family, QueryFamily::Monitor) {
+            rows.push(QueryRefusalRow {
                 case: format!("{family:?}: a status read under an owner nothing resolves"),
                 method: "GET",
                 uri: format!("{unresolved}/{UNMINTED_QUERY_ID}/status"),
@@ -1414,17 +1406,8 @@ async fn every_query_plane_refusal_states_its_sentence_alone() {
                 status: 400,
                 class: "ValidationException",
                 sentence: family.unresolved_owner().to_string(),
-            },
-            QueryRefusalRow {
-                case: format!("{family:?}: a stop under an owner nothing resolves"),
-                method: "DELETE",
-                uri: format!("{unresolved}/{UNMINTED_QUERY_ID}"),
-                body: None,
-                status: 400,
-                class: "ValidationException",
-                sentence: family.unresolved_owner().to_string(),
-            },
-        ]);
+            });
+        }
     }
 
     let mut statuses: BTreeSet<u16> = BTreeSet::new();

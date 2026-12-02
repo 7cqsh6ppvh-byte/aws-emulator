@@ -7,10 +7,14 @@
 //! `GetQueryStatusWorkloadInsightsTopContributorsData` reports from then on. A query
 //! that already reached a terminal status keeps the outcome it reached and the stop
 //! succeeds anyway — the output shape is EMPTY and no absence is modelled, so the
-//! stop is a fire-and-forget asking only that the query not go on running. A
-//! `queryId` that is not a workload-insights DATA query of THIS scope is refused
-//! with the modelled `ValidationException` (HTTP 400), that being the only client
-//! refusal this operation models for an id.
+//! stop is a fire-and-forget asking only that the query not go on running.
+//! Identifiers that resolve to no query of this family — an id no start minted, an
+//! id of the sibling non-data family, a scope the store does not hold at all —
+//! leave nothing to cancel and are not refused either: the stop asks for a state
+//! the service is already in, so it answers the same empty 200. A `scopeId` that is
+//! not of the form this service generates is still the modelled
+//! `ValidationException` (HTTP 400), decided on the request's shape before the
+//! store is reached.
 //!
 //! ## Shape of an operation
 //!
@@ -177,38 +181,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(::std::time::SystemTime::now());
 
-        // The scope the query hangs off, before the query itself: resolving the owner
-        // is the first thing this operation does with the request, so a `scopeId`
-        // that resolves to nothing is input this service will not accept — the
-        // modelled `ValidationException` (400) in the one sentence a missing query
-        // owner reads — rather than a refusal naming the `queryId`.
-        if !state.scopes.contains_key(&input.scope_id) {
-            return Err(
-                StopQueryWorkloadInsightsTopContributorsDataErrorModeled::ValidationException(
-                    crate::state::query_owner_missing(crate::state::SCOPE_RESOURCE),
-                )
-                .into(),
-            );
-        }
-
-        let Some(query) = state.query_mut(
+        // Nothing here resolves the scope or the query id: this operation models no
+        // `ResourceNotFoundException`, its output shape is EMPTY, and the stop asks
+        // only that the query not go on running — which is already true of a query
+        // that finished, one that was already canceled, and an id the store holds no
+        // query under at all. So the query this call can resolve is canceled and
+        // every call answers the modelled empty 200. The `scopeId`'s own FORM is
+        // still refused above: that is the request's shape, not a resolution.
+        state.stop_query(
             crate::state::QueryKind::WorkloadInsightsTopContributorsData,
             &input.scope_id,
             &input.query_id,
-        ) else {
-            return Err(
-                StopQueryWorkloadInsightsTopContributorsDataErrorModeled::ValidationException(
-                    crate::state::unknown_query(&input.query_id),
-                )
-                .into(),
-            );
-        };
-
-        // The stop asks only that the query not go on running, and reports no
-        // status of its own (the output shape is EMPTY): a query still QUEUED or
-        // RUNNING is canceled, and one that already reached a terminal status keeps
-        // the outcome it reached while this call succeeds.
-        query.stop();
+        );
 
         Ok(StopQueryWorkloadInsightsTopContributorsDataOutput {})
     }

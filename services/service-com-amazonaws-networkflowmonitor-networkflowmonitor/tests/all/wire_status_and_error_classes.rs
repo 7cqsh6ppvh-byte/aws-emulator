@@ -33,12 +33,16 @@
 //! A control-plane call that ADDRESSES the resource reports its absence,
 //! `ResourceNotFoundException` (404); a create that NAMES a scope in its body cannot
 //! authorize what it cannot resolve, `AccessDeniedException` (403); and a QUERY
-//! operation, which resolves the owner of the query out of the request before
-//! anything else, refuses the identifier as input it will not accept,
-//! `ValidationException` (400). The rows span the member the reference arrives in
-//! (`scopeArn`, `scopeId`, `monitorName`), the resource type, the operation, and how
-//! the reference became unresolvable (never minted, deleted, an ARN of another
-//! resource type, of another service, of another Region).
+//! operation that resolves the owner of the query out of the request refuses the
+//! identifier as input it will not accept, `ValidationException` (400). The rows span
+//! the member the reference arrives in (`scopeArn`, `scopeId`, `monitorName`), the
+//! resource type, the operation, and how the reference became unresolvable (never
+//! minted, deleted, an ARN of another resource type, of another service, of another
+//! Region). The query operations that RESOLVE no reference at all are outside this
+//! rule and are pinned by `query_lifecycle.rs` instead: the three top-contributors
+//! `StopQuery*`, whose output shape is empty, and
+//! `GetQueryStatusMonitorTopContributors`, which has a `@required` status to report
+//! and so nothing to refuse with.
 //!
 //! RULE 3 (a bodiless success is 204): a successful call whose output shape declares
 //! NO members has no content to report, so the tag mutations answer 204 No Content.
@@ -74,9 +78,13 @@ const ACCESS_DENIED: &str = "AccessDeniedException";
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// A `queryId` of the form this service mints that no `StartQuery*` here minted. Every
-/// row that uses it is decided by the SCOPE or MONITOR its URI names, which the
-/// handler resolves before any query lookup, so the id only has to be well formed.
+/// row that uses it is decided by the SCOPE or MONITOR its URI names where the handler
+/// resolves one at all, so the id only has to be well formed.
 const UNMINTED_QUERY_ID: &str = "00000000-0000-4000-9000-ffffffffffff";
+
+/// The terminal status a top-contributors status read reports for a `queryId` the store
+/// holds no query under (`QueryStatus`' `SUCCEEDED`).
+const SUCCEEDED: &str = "SUCCEEDED";
 
 /// Whether `answer` carries `code`, whichever slot this protocol puts it in:
 /// the harness's own accessor, so every suite reads the code one way.
@@ -150,18 +158,24 @@ struct ScopeOp {
     /// The sentence this operation refuses an identifier of another FORM with.
     malformed_sentence: &'static str,
     /// What this operation answers for a WELL-FORMED `scopeId` the store does not
-    /// hold: its own modelled resolution error.
+    /// hold: its own modelled resolution error, or the 200 of an operation that
+    /// resolves no scope at all.
     absent_status: u16,
-    absent_code: &'static str,
+    /// The error class of that answer, and `None` when the absence is SERVED.
+    absent_code: Option<&'static str>,
     /// The sentence that refusal words, where the rule fixes it. `None` for the
     /// control-plane readers, whose wording is built from the request's own ARN and
-    /// is pinned by `error_message_rules.rs` instead.
+    /// is pinned by `error_message_rules.rs` instead, and for an operation that
+    /// serves the absence rather than refusing it.
     absent_sentence: Option<&'static str>,
 }
 
 /// Every implemented operation of this service whose input carries a `scopeId`, with
-/// the resolution error its model declares. `UpdateScope` (`PATCH /scopes/{scopeId}`)
-/// is absent because it is still a 501 scaffold — it has its own issue.
+/// what it answers for a scope the store does not hold: the resolution error its model
+/// declares, or — for the two `StopQuery*` of this plane, whose output shape is empty
+/// and which therefore report no resolution at all — the modelled 200. `UpdateScope`
+/// (`PATCH /scopes/{scopeId}`) is absent because it is still a 501 scaffold — it has
+/// its own issue.
 const SCOPE_OPS: &[ScopeOp] = &[
     ScopeOp {
         operation: "GetScope",
@@ -170,7 +184,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         body: false,
         malformed_sentence: nfm::state::INVALID_SCOPE_ID,
         absent_status: NOT_FOUND,
-        absent_code: RESOURCE_NOT_FOUND,
+        absent_code: Some(RESOURCE_NOT_FOUND),
         absent_sentence: None,
     },
     ScopeOp {
@@ -180,7 +194,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         body: false,
         malformed_sentence: nfm::state::INVALID_SCOPE_ID,
         absent_status: NOT_FOUND,
-        absent_code: RESOURCE_NOT_FOUND,
+        absent_code: Some(RESOURCE_NOT_FOUND),
         absent_sentence: None,
     },
     ScopeOp {
@@ -190,7 +204,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         body: true,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
-        absent_code: VALIDATION,
+        absent_code: Some(VALIDATION),
         absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
@@ -200,7 +214,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         body: true,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
-        absent_code: VALIDATION,
+        absent_code: Some(VALIDATION),
         absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
@@ -210,7 +224,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         body: false,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
-        absent_code: VALIDATION,
+        absent_code: Some(VALIDATION),
         absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
@@ -220,18 +234,20 @@ const SCOPE_OPS: &[ScopeOp] = &[
         body: false,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
-        absent_code: VALIDATION,
+        absent_code: Some(VALIDATION),
         absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
+        // An empty output shape and no modelled absence: the stop asks only that the
+        // query not go on running, which is already true when nothing resolves.
         operation: "StopQueryWorkloadInsightsTopContributors",
         method: "DELETE",
         template: "/workloadInsights/{scopeId}/topContributorsQueries/{queryId}",
         body: false,
         malformed_sentence: SCOPE_ID_NOT_VALID,
-        absent_status: BAD_REQUEST,
-        absent_code: VALIDATION,
-        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
+        absent_status: OK,
+        absent_code: None,
+        absent_sentence: None,
     },
     ScopeOp {
         operation: "StopQueryWorkloadInsightsTopContributorsData",
@@ -239,9 +255,9 @@ const SCOPE_OPS: &[ScopeOp] = &[
         template: "/workloadInsights/{scopeId}/topContributorsDataQueries/{queryId}",
         body: false,
         malformed_sentence: SCOPE_ID_NOT_VALID,
-        absent_status: BAD_REQUEST,
-        absent_code: VALIDATION,
-        absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
+        absent_status: OK,
+        absent_code: None,
+        absent_sentence: None,
     },
     ScopeOp {
         operation: "GetQueryResultsWorkloadInsightsTopContributors",
@@ -250,7 +266,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         body: false,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
-        absent_code: VALIDATION,
+        absent_code: Some(VALIDATION),
         absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
     ScopeOp {
@@ -260,7 +276,7 @@ const SCOPE_OPS: &[ScopeOp] = &[
         body: false,
         malformed_sentence: SCOPE_ID_NOT_VALID,
         absent_status: BAD_REQUEST,
-        absent_code: VALIDATION,
+        absent_code: Some(VALIDATION),
         absent_sentence: Some(SCOPE_DOES_NOT_EXIST),
     },
 ];
@@ -392,8 +408,9 @@ async fn a_scope_id_of_another_form_is_refused_for_its_shape() {
 
 /// RULE 2, through a `scopeId`: a WELL-FORMED id the store does not hold is the
 /// operation's own resolution error — 404 for the control-plane readers that ADDRESS
-/// the scope, and 400 with the fixed missing-scope sentence for every query operation,
-/// which resolves the owner of a query out of the request before anything else.
+/// the scope, and 400 with the fixed missing-scope sentence for every query operation
+/// that resolves the owner of a query out of the request — except on the operations
+/// that resolve no scope at all, where it is served.
 #[tokio::test]
 async fn a_well_formed_scope_id_the_store_does_not_hold_is_the_operations_resolution_error() {
     let emulator = Emulator::new();
@@ -410,14 +427,24 @@ async fn a_well_formed_scope_id_the_store_does_not_hold_is_the_operations_resolu
         for op in SCOPE_OPS {
             let case = format!("{} / {form} ({scope_id:?})", op.operation);
             let answer = op.call(&emulator, scope_id).await;
-            assert_refusal(&case, &answer, op.absent_status, op.absent_code);
-            if let Some(sentence) = op.absent_sentence {
-                assert_eq!(
-                    answer.sentence(),
-                    sentence,
-                    "case {case:?}: expected the fixed sentence {sentence:?}, got {:?}",
-                    answer.sentence()
-                );
+            match op.absent_code {
+                Some(code) => {
+                    assert_refusal(&case, &answer, op.absent_status, code);
+                    if let Some(sentence) = op.absent_sentence {
+                        assert_eq!(
+                            answer.sentence(),
+                            sentence,
+                            "case {case:?}: expected the fixed sentence {sentence:?}, got {:?}",
+                            answer.sentence()
+                        );
+                    }
+                }
+                // The operations that resolve no scope at all serve the call instead.
+                None => assert_eq!(
+                    answer.status, op.absent_status,
+                    "case {case:?}: expected HTTP {}, got {} with body {}",
+                    op.absent_status, answer.status, answer.body
+                ),
             }
         }
     }
@@ -553,9 +580,9 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
         accepted.status, accepted.body
     );
 
-    // The query plane, over both parent types and all four operation families: the
-    // parent the URI names is resolved before the query id, so an absent parent is the
-    // fixed missing-owner refusal of the kind the URI named.
+    // The query plane, over both parent types and all four operation families: where an
+    // operation resolves the parent its URI names, it does so before the query id, so an
+    // absent parent is the fixed missing-owner refusal of the kind the URI named.
     const ABSENT_MONITOR: &str = "wire-absent-monitor";
     const ABSENT_SCOPE: &str = "00000000-0000-4000-8000-00000000fffe";
     let references = vec![
@@ -565,28 +592,6 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
             method: "POST",
             uri: format!("/monitors/{ABSENT_MONITOR}/topContributorsQueries"),
             body: Some(monitor_query()),
-            status: BAD_REQUEST,
-            code: VALIDATION,
-            sentence: MONITOR_DOES_NOT_EXIST,
-        },
-        Reference {
-            case: "a monitorName the store does not hold",
-            operation: "GetQueryStatusMonitorTopContributors",
-            method: "GET",
-            uri: format!(
-                "/monitors/{ABSENT_MONITOR}/topContributorsQueries/{UNMINTED_QUERY_ID}/status"
-            ),
-            body: None,
-            status: BAD_REQUEST,
-            code: VALIDATION,
-            sentence: MONITOR_DOES_NOT_EXIST,
-        },
-        Reference {
-            case: "a monitorName the store does not hold",
-            operation: "StopQueryMonitorTopContributors",
-            method: "DELETE",
-            uri: format!("/monitors/{ABSENT_MONITOR}/topContributorsQueries/{UNMINTED_QUERY_ID}"),
-            body: None,
             status: BAD_REQUEST,
             code: VALIDATION,
             sentence: MONITOR_DOES_NOT_EXIST,
@@ -617,10 +622,11 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
         },
         Reference {
             case: "a scopeId the store does not hold",
-            operation: "StopQueryWorkloadInsightsTopContributorsData",
-            method: "DELETE",
+            operation: "GetQueryStatusWorkloadInsightsTopContributorsData",
+            method: "GET",
             uri: format!(
-                "/workloadInsights/{ABSENT_SCOPE}/topContributorsDataQueries/{UNMINTED_QUERY_ID}"
+                "/workloadInsights/{ABSENT_SCOPE}/topContributorsDataQueries/\
+                 {UNMINTED_QUERY_ID}/status"
             ),
             body: None,
             status: BAD_REQUEST,
@@ -656,6 +662,63 @@ async fn an_unresolvable_scope_or_monitor_reference_is_the_modelled_refusal() {
             answer.sentence()
         );
     }
+
+    // RULE 2's boundary: the operations that report no resolution of their own SERVE the
+    // very same unresolvable parent. The three top-contributors stops have an empty
+    // output shape, and the monitor status read has a `@required` status to report, so
+    // neither has an absence to answer with (`query_lifecycle.rs` spans the class).
+    for (operation, method, uri) in [
+        (
+            "StopQueryMonitorTopContributors",
+            "DELETE",
+            format!("/monitors/{ABSENT_MONITOR}/topContributorsQueries/{UNMINTED_QUERY_ID}"),
+        ),
+        (
+            "StopQueryWorkloadInsightsTopContributors",
+            "DELETE",
+            format!(
+                "/workloadInsights/{ABSENT_SCOPE}/topContributorsQueries/{UNMINTED_QUERY_ID}"
+            ),
+        ),
+        (
+            "StopQueryWorkloadInsightsTopContributorsData",
+            "DELETE",
+            format!(
+                "/workloadInsights/{ABSENT_SCOPE}/topContributorsDataQueries/{UNMINTED_QUERY_ID}"
+            ),
+        ),
+    ] {
+        let answer = emulator.call(method, &uri, None).await;
+        assert_eq!(
+            answer.status, OK,
+            "case {operation:?}: expected HTTP {OK} for an unresolvable parent, got {} with \
+             body {}",
+            answer.status, answer.body
+        );
+    }
+
+    let status = emulator
+        .call(
+            "GET",
+            &format!(
+                "/monitors/{ABSENT_MONITOR}/topContributorsQueries/{UNMINTED_QUERY_ID}/status"
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        status.status, OK,
+        "case \"GetQueryStatusMonitorTopContributors\": expected HTTP {OK} for an unresolvable \
+         monitor, got {} with body {}",
+        status.status, status.body
+    );
+    assert_eq!(
+        status.text("status"),
+        SUCCEEDED,
+        "case \"GetQueryStatusMonitorTopContributors\": expected {SUCCEEDED} for a query the \
+         store holds nothing under, got {:?}",
+        status.text("status")
+    );
 
     // And with the LIVE monitor the same status read is not the missing-owner refusal:
     // a query id that names nothing under a parent that EXISTS is a different fault.

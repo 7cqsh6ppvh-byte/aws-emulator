@@ -153,7 +153,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // reword it.
         //
         // THE CODE is `ValidationException` — the modelled 400 for a bad request on
-        // every operation of this service, and the code the framework's own default
+        // every operation of this service, and the code the shared AWS rendering
         // picks here, so what a client branches on is unchanged.
         //
         // THE MESSAGE is stated by the workspace's ONE renderer of an AWS

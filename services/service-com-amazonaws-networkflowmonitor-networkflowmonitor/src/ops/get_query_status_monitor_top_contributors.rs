@@ -10,9 +10,12 @@
 //! has already made due, so polling neither starts nor advances anything a caller
 //! who never polled would not have seen at the same instant.
 //!
-//! A `queryId` that is not a monitor top-contributors query of THIS monitor is
-//! refused with the modelled `ValidationException` (HTTP 400), the only client
-//! refusal this operation models.
+//! `status` is `@required` and no absence is modelled, so there is nothing for this
+//! read to refuse and nothing it may leave unset: a `queryId` the store holds no
+//! monitor top-contributors query under — an id no start minted, an id of another
+//! monitor, an id under a monitor that was never created — reports the terminal
+//! `SUCCEEDED`, there being no work running under it
+//! ([`crate::state::ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::reported_query_status`]).
 //!
 //! ## Shape of an operation
 //!
@@ -175,35 +178,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.settle(::std::time::SystemTime::now());
 
-        // The monitor the query hangs off, before the query itself: resolving the
-        // owner is the first thing this operation does with the request, so a
-        // `monitorName` that resolves to nothing is input this service will not
-        // accept — the modelled `ValidationException` (400) in the one sentence a
-        // missing query owner reads — rather than a refusal naming the `queryId`.
-        if !state.monitors.contains_key(&input.monitor_name) {
-            return Err(
-                GetQueryStatusMonitorTopContributorsErrorModeled::ValidationException(
-                    crate::state::query_owner_missing(crate::state::MONITOR_RESOURCE),
-                )
-                .into(),
-            );
-        }
-
-        let Some(query) = state.query(
+        // Neither the monitor nor the query id gates this read: the operation models
+        // no `ResourceNotFoundException` and its `status` is `@required`, so an
+        // identifier the store cannot resolve is reported as the terminal status of
+        // work nobody is running rather than as a refusal.
+        let status = state.reported_query_status(
             crate::state::QueryKind::MonitorTopContributors,
             &input.monitor_name,
             &input.query_id,
-        ) else {
-            return Err(
-                GetQueryStatusMonitorTopContributorsErrorModeled::ValidationException(
-                    crate::state::unknown_query(&input.query_id),
-                )
-                .into(),
-            );
-        };
+        );
 
         Ok(GetQueryStatusMonitorTopContributorsOutput {
-            status: query.status.as_wire().to_string(),
+            status: status.as_wire().to_string(),
         })
     }
 }

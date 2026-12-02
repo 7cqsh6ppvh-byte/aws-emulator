@@ -10,9 +10,13 @@
 //! has already made due, so polling neither starts nor advances anything a caller
 //! who never polled would not have seen at the same instant.
 //!
-//! A `queryId` that is not a workload-insights top-contributors query of THIS scope
-//! is refused with the modelled `ValidationException` (HTTP 400), the only client
-//! refusal this operation models.
+//! `status` is `@required` and no absence is modelled, so a `queryId` the store
+//! holds no workload-insights top-contributors query under — an id no start minted,
+//! an id of the sibling data family — reports the terminal `SUCCEEDED`, there being
+//! no work running under it
+//! ([`crate::state::ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::reported_query_status`]).
+//! The `scopeId` itself is still resolved, so a scope reference this store cannot
+//! resolve is refused as it is on every other read of a scope's query plane.
 //!
 //! ## Shape of an operation
 //!
@@ -207,21 +211,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let Some(query) = state.query(
+        // The query id, once the scope resolves, gates nothing: the operation models
+        // no `ResourceNotFoundException` and its `status` is `@required`, so an id
+        // the store holds no query of this family under is reported as the terminal
+        // status of work nobody is running rather than as a refusal.
+        let status = state.reported_query_status(
             crate::state::QueryKind::WorkloadInsightsTopContributors,
             &input.scope_id,
             &input.query_id,
-        ) else {
-            return Err(
-                GetQueryStatusWorkloadInsightsTopContributorsErrorModeled::ValidationException(
-                    crate::state::unknown_query(&input.query_id),
-                )
-                .into(),
-            );
-        };
+        );
 
         Ok(GetQueryStatusWorkloadInsightsTopContributorsOutput {
-            status: query.status.as_wire().to_string(),
+            status: status.as_wire().to_string(),
         })
     }
 }

@@ -20,6 +20,13 @@
 //!    query that is still moving to the terminal `CANCELED` and leaves a terminal
 //!    one as it is, its results are reported only once it has SUCCEEDED, and then
 //!    in the unit of the metric it was STARTED with.
+//! 4. Identifiers that resolve to no query of a top-contributors family are not
+//!    refused by the two operations that have no absence to report: a `StopQuery*`,
+//!    whose output shape is EMPTY, answers its 200 whether or not there was anything
+//!    to cancel, and `GetQueryStatusMonitorTopContributors`, whose `status` is
+//!    `@required`, reports the terminal `SUCCEEDED` for an id it holds no query
+//!    under — a monitor the store never held included. The readers that DO model
+//!    `ResourceNotFoundException` (`GetQueryResults*`) still report the absence.
 
 use std::time::Duration;
 
@@ -187,9 +194,15 @@ impl Plane {
         self.results_of(family, self.owner(family), query_id).await
     }
 
-    async fn stop(&self, family: Family, query_id: &str) -> Answer {
-        let path = format!("{}/{query_id}", self.base(family, self.owner(family)));
+    /// `StopQuery*` of `family` under `owner`: the rows that stop an id under a
+    /// resource that did not mint it name their own owner.
+    async fn stop_of(&self, family: Family, owner: &str, query_id: &str) -> Answer {
+        let path = format!("{}/{query_id}", self.base(family, owner));
         self.emulator.call("DELETE", &path, None).await
+    }
+
+    async fn stop(&self, family: Family, query_id: &str) -> Answer {
+        self.stop_of(family, self.owner(family), query_id).await
     }
 }
 
@@ -792,20 +805,58 @@ async fn a_query_id_is_only_reachable_under_the_resource_and_family_that_minted_
 
     for (minted_by, query_id) in &minted {
         for family in FAMILIES {
-            let answer = plane.status(*family, query_id).await;
+            // The reader that models `ResourceNotFoundException` is what reports the
+            // reachability: a query of one family is no query of another's.
+            let results = plane.results(*family, query_id).await;
             if family == minted_by {
+                assert_ne!(
+                    results.status, 404,
+                    "case {family:?}/{query_id:?}: its own family must find it, got {} with \
+                     body {}",
+                    results.status, results.body
+                );
+                let answer = plane.status(*family, query_id).await;
                 assert_eq!(
                     answer.status, 200,
-                    "case {family:?}/{query_id:?}: its own family must find it, got {} with body {}",
+                    "case {family:?}/{query_id:?}: its own status read must be served, got {} \
+                     with body {}",
                     answer.status, answer.body
+                );
+                assert!(
+                    QUERY_STATUS_VALUES.contains(&answer.text("status").as_str()),
+                    "case {family:?}/{query_id:?}: expected a modelled status, got {:?}",
+                    answer.text("status")
                 );
                 continue;
             }
             assert_eq!(
-                answer.status, 400,
+                results.status, 404,
                 "case {family:?}/{query_id:?}: a query of {minted_by:?} is not one of \
                  {family:?}, got {} with body {}",
+                results.status, results.body
+            );
+            assert!(
+                is_error(&results, "ResourceNotFoundException"),
+                "case {family:?}/{query_id:?}: expected ResourceNotFoundException, got {:?} / \
+                 body {}",
+                results.error_type,
+                results.body
+            );
+            // The status read of these families models no absence, so an id it holds
+            // no query under reports the terminal status of work nobody is running.
+            let answer = plane.status(*family, query_id).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {family:?}/{query_id:?}: expected the status read to be served, got {} \
+                 with body {}",
                 answer.status, answer.body
+            );
+            assert_eq!(
+                answer.text("status"),
+                "SUCCEEDED",
+                "case {family:?}/{query_id:?}: expected SUCCEEDED for an id this family holds \
+                 no query under, got {:?}",
+                answer.text("status")
             );
         }
     }
@@ -836,22 +887,36 @@ async fn a_query_id_is_only_reachable_under_the_resource_and_family_that_minted_
         .iter()
         .find(|(family, _)| *family == Family::Monitor)
         .expect("a monitor query was minted above");
+    let results = plane
+        .results_of(Family::Monitor, other, monitor_query)
+        .await;
+    assert_eq!(
+        results.status, 404,
+        "case {other:?}: a query of another monitor is not reachable here, got {} with body {}",
+        results.status, results.body
+    );
     let answer = plane
         .status_of(Family::Monitor, other, monitor_query)
         .await;
     assert_eq!(
-        answer.status, 400,
-        "case {other:?}: a query of another monitor is not reachable here, got {} with body {}",
+        answer.status, 200,
+        "case {other:?}: the status read models no absence, so it is served, got {} with body {}",
         answer.status, answer.body
+    );
+    assert_eq!(
+        answer.text("status"),
+        "SUCCEEDED",
+        "case {other:?}: expected SUCCEEDED for an id this monitor holds no query under, got {:?}",
+        answer.text("status")
     );
 }
 
 #[tokio::test]
-async fn an_unknown_query_id_is_refused_by_each_reader_with_its_own_modelled_error() {
+async fn an_unknown_query_id_is_answered_by_each_reader_as_its_model_allows() {
     let plane = Plane::new().await;
 
-    // One real query exists, so a refusal is about the id and not about an empty
-    // store.
+    // One real query exists, so each answer below is about the id and not about an
+    // empty store.
     let started = plane
         .start(
             Family::Monitor,
@@ -869,25 +934,28 @@ async fn an_unknown_query_id_is_refused_by_each_reader_with_its_own_modelled_err
     ] {
         assert_ne!(case, known, "the unknown-id table must not name a real query");
         for family in FAMILIES {
-            // `GetQueryStatus*` and `StopQuery*` model no 404, so an id that names
-            // nothing is a bad request there.
+            // `GetQueryStatus*` and `StopQuery*` model no 404, and neither has an
+            // absence to report: the status read answers the terminal status of work
+            // nobody is running, and the stop answers its empty 200.
             let status = plane.status(*family, case).await;
             assert_eq!(
-                status.status, 400,
-                "case {family:?}/{case:?}: expected 400 from the status read, got {} with body {}",
+                status.status, 200,
+                "case {family:?}/{case:?}: expected the status read to be served, got {} with \
+                 body {}",
                 status.status, status.body
             );
-            assert!(
-                is_error(&status, "ValidationException"),
-                "case {family:?}/{case:?}: expected ValidationException, got {:?} / body {}",
-                status.error_type,
-                status.body
+            assert_eq!(
+                status.text("status"),
+                "SUCCEEDED",
+                "case {family:?}/{case:?}: expected SUCCEEDED for an id naming no query, got \
+                 {:?}",
+                status.text("status")
             );
 
             let stopped = plane.stop(*family, case).await;
             assert_eq!(
-                stopped.status, 400,
-                "case {family:?}/{case:?}: expected 400 from the stop, got {} with body {}",
+                stopped.status, 200,
+                "case {family:?}/{case:?}: expected 200 from the stop, got {} with body {}",
                 stopped.status, stopped.body
             );
 
@@ -1062,4 +1130,217 @@ async fn a_modelled_constraint_on_a_start_query_member_is_still_refused_at_the_b
             answer.status, answer.body
         );
     }
+}
+
+/// RULE 4, on the three `StopQuery*`: every identifier pair that resolves to no query
+/// of the family is SERVED with the modelled empty 200. The stop has an empty output
+/// shape and models no absence, so it asks only that the query not go on running —
+/// already true when there is nothing to cancel.
+///
+/// The rows differ along the family (all three lifecycles), the owner the URI names
+/// (live, one the store never held, one of another admissible identifier form) and the
+/// `queryId` (one no start minted, one minted in another family, one minted under
+/// another owner of the same family), which is what the rule generalizes over. The
+/// recorded call — a stop under an owner the store never held — is one row.
+#[tokio::test]
+async fn a_top_contributors_stop_is_served_for_identifiers_that_resolve_to_no_query() {
+    let plane = Plane::new().await;
+
+    // One live query per family, so an id minted ELSEWHERE is a row of its own.
+    let mut minted: Vec<(Family, String)> = Vec::new();
+    for family in FAMILIES {
+        let started = plane
+            .start(
+                *family,
+                json!("2026-10-22T19:07:07Z"),
+                json!("2026-10-22T20:07:07Z"),
+            )
+            .await;
+        minted.push((*family, started.text("queryId")));
+    }
+
+    // A `queryId` of the form this service mints that no start here minted.
+    let unminted = "00000000-0000-4000-9000-00000000beef";
+
+    for family in FAMILIES {
+        let elsewhere = minted
+            .iter()
+            .find(|(minted_by, _)| minted_by != family)
+            .map(|(_, id)| id.clone())
+            .expect("another family minted a query above");
+        let absent = absent_owners(*family);
+        let rows: Vec<(&str, String, String)> = vec![
+            (
+                "a live owner and an id no start minted",
+                plane.owner(*family).to_string(),
+                unminted.to_string(),
+            ),
+            (
+                "a live owner and an id minted in another family",
+                plane.owner(*family).to_string(),
+                elsewhere.clone(),
+            ),
+            (
+                "an owner the store never held (the recorded call)",
+                absent[0].to_string(),
+                unminted.to_string(),
+            ),
+            (
+                "an owner of another admissible form, and an id minted elsewhere",
+                absent[1].to_string(),
+                elsewhere.clone(),
+            ),
+        ];
+
+        for (case, owner, query_id) in rows {
+            let answer = plane.stop_of(*family, &owner, &query_id).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {family:?}/{case:?}: expected 200, got {} with body {}",
+                answer.status, answer.body
+            );
+            // The output shape declares no members, so the success carries nothing.
+            assert!(
+                answer.body == Value::Null || answer.body == json!({}),
+                "case {family:?}/{case:?}: expected an empty body, got {}",
+                answer.body
+            );
+        }
+
+        // Serving those is not a blanket success: the stop whose identifiers DO
+        // resolve still cancels the query, which its own status read reports.
+        let started = plane
+            .start(
+                *family,
+                json!("2026-10-22T19:07:07Z"),
+                json!("2026-10-22T20:07:07Z"),
+            )
+            .await;
+        let query_id = started.text("queryId");
+        let stopped = plane.stop(*family, &query_id).await;
+        assert_eq!(
+            stopped.status, 200,
+            "case {family:?}: the stop of its own query must be accepted, got {} with body {}",
+            stopped.status, stopped.body
+        );
+        let after = plane.status(*family, &query_id).await;
+        assert_eq!(
+            after.text("status"),
+            "CANCELED",
+            "case {family:?}: a stop of a query still moving must cancel it, got {:?}",
+            after.text("status")
+        );
+    }
+}
+
+/// RULE 4, on `GetQueryStatusMonitorTopContributors`: its `status` is `@required` and it
+/// models no absence, so every identifier pair it holds no query under reports the
+/// terminal `SUCCEEDED` — nothing is running under such an id — while a query the store
+/// DOES hold reports the status that query reached.
+///
+/// The rows differ along the `monitorName` (live, never created, deleted, and other
+/// forms `ResourceName`'s own pattern admits) and the `queryId` (one no start minted,
+/// one of another query family, and values a service-generated id does and does not take
+/// — the member is a plain `String`, so nothing before the handler narrows it). The
+/// recorded call — a status read for a monitor that was never created — is one row.
+#[tokio::test]
+async fn a_monitor_status_read_reports_succeeded_for_an_identifier_it_holds_no_query_under() {
+    let plane = Plane::new().await;
+
+    // A monitor that EXISTED and is gone, so an owner's absence is reached by deletion
+    // as well as by never having been created.
+    let scope = plane.emulator.get_scope(&plane.scope_id).await;
+    let retired = "query-status-retired-monitor";
+    let created = plane
+        .emulator
+        .create_monitor(json!({
+            "monitorName": retired,
+            "scopeArn": scope.text("scopeArn"),
+            "localResources": [{ "type": "AWS::EC2::VPC", "identifier": "vpc-0000000000000bead" }]
+        }))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "the monitor to retire must be created, got {} with body {}",
+        created.status, created.body
+    );
+    assert_eq!(
+        plane.emulator.delete_monitor(retired).await.status,
+        200,
+        "the monitor to retire must delete cleanly"
+    );
+
+    // A query of ANOTHER family, whose id is therefore no monitor query.
+    let elsewhere = plane
+        .start(
+            Family::WorkloadInsights,
+            json!("2026-10-22T19:07:07Z"),
+            json!("2026-10-22T20:07:07Z"),
+        )
+        .await
+        .text("queryId");
+
+    // `monitorName` carries `ResourceName`'s pattern `^[a-zA-Z0-9_.-]+$`
+    // (`smithy_query(query="operation",operation="GetQueryStatusMonitorTopContributors")`),
+    // so each of these is admissible and none of them is a monitor of this store.
+    let owners: Vec<(&str, String)> = vec![
+        ("the live monitor", plane.monitor_name.clone()),
+        ("a monitor the store never held", "absent-monitor".to_string()),
+        ("a name of another admissible form", "Absent.Monitor_2".to_string()),
+        ("a single-character name", "m".to_string()),
+        ("a monitor created and deleted again", retired.to_string()),
+    ];
+    // `queryId` is a plain `String` in the model, so the forms here span what a client
+    // can send rather than one spelling.
+    let query_ids: Vec<(&str, String)> = vec![
+        (
+            "an id of the form this service mints, never minted here",
+            "00000000-0000-4000-9000-00000000beef".to_string(),
+        ),
+        ("an id of no particular form", "not-a-query-id".to_string()),
+        ("a single digit", "0".to_string()),
+        ("an id minted in another query family", elsewhere.clone()),
+    ];
+
+    for (owner_case, owner) in &owners {
+        for (id_case, query_id) in &query_ids {
+            let case = format!("{owner_case} / {id_case}");
+            let answer = plane.status_of(Family::Monitor, owner, query_id).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: expected 200, got {} with body {}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.text("status"),
+                "SUCCEEDED",
+                "case {case:?}: expected SUCCEEDED for an id this monitor holds no query \
+                 under, got {:?}",
+                answer.text("status")
+            );
+        }
+    }
+
+    // The complement: `SUCCEEDED` is not a constant. The monitor's OWN query reports
+    // the outcome it reached — here the `CANCELED` a stop left it in.
+    let started = plane
+        .start(
+            Family::Monitor,
+            json!("2026-10-22T19:07:07Z"),
+            json!("2026-10-22T20:07:07Z"),
+        )
+        .await;
+    let query_id = started.text("queryId");
+    assert_eq!(
+        plane.stop(Family::Monitor, &query_id).await.status,
+        200,
+        "the query minted here must stop cleanly"
+    );
+    let reported = plane.status(Family::Monitor, &query_id).await;
+    assert_eq!(
+        reported.text("status"),
+        "CANCELED",
+        "case \"the monitor's own canceled query\": expected the status it reached, got {:?}",
+        reported.text("status")
+    );
 }
