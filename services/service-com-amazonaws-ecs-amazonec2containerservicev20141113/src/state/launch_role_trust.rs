@@ -148,6 +148,12 @@ pub fn advance_task_clock<Eng: Send + Sync + 'static>(engine: &Eng, now: SystemT
     // provider's scaling, with no request from anybody
     // ([`super::settle_capacity_provider_reservation`]).
     super::settle_capacity_provider_reservation(engine, now);
+    // And the cluster's OWN reservation of the capacity its container instances registered,
+    // which the same publish schedule makes due: Amazon ECS publishes it for as long as the
+    // cluster holds that capacity, with no request from anybody
+    // ([`super::settle_cluster_reservation`]). Taken AFTER the placements above, so the
+    // datapoint reports the reservation the pass has just made rather than the one before it.
+    super::settle_cluster_reservation(engine, now);
     settle_task_launches(engine);
 }
 

@@ -631,6 +631,11 @@ pub use managed_scaling_policy::*;
 mod capacity_provider_reservation_series;
 pub use capacity_provider_reservation_series::*;
 
+/// The `AWS/ECS` `CPUReservation`/`MemoryReservation` series a CLUSTER publishes: how much of
+/// what its registered container instances offer the tasks placed on them have reserved.
+mod cluster_reservation_series;
+pub use cluster_reservation_series::*;
+
 /// The ECS MANAGED DAEMON scheduler: the revisions a daemon's configuration is captured as,
 /// the deployments that roll them out, and the one daemon task each container instance of
 /// the daemon's capacity providers runs.
@@ -4885,6 +4890,11 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// only while the pair is METERED — while Amazon ECS manages the scaling of that provider's
     /// group for that cluster — so the map is the set of pairs CloudWatch is receiving one for.
     capacity_provider_reservation: HashMap<(String, String), ReservationSeries>,
+    /// `clusterName` -> where that cluster's `AWS/ECS` `CPUReservation`/`MemoryReservation`
+    /// publish schedule stands (see [`cluster_reservation_series`]). An entry exists only while
+    /// the cluster is METERED — while it holds registered container instances — so the map is
+    /// the set of clusters whose reservation CloudWatch is receiving.
+    cluster_reservation: HashMap<String, ClusterReservationSeries>,
     /// The cluster, and the service of it, each Container Insights UTILIZATION series is of ->
     /// what that series reported last, so the next figure it reports measures the interval
     /// since then (see [`container_usage`]). An entry exists only while the cluster, and the

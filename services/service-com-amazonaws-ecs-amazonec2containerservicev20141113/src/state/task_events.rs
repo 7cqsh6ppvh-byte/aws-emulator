@@ -375,6 +375,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // for as long as the provider's wiring stands, and nothing calls again between one
             // datapoint and the next ([`super::capacity_provider_reservation_series`]).
             self.next_capacity_provider_reservation_due_at(),
+            // And so is the next datapoint of the `AWS/ECS` reservation series of a cluster that
+            // holds registered container instances: a minute that has closed is one the series
+            // owes whether or not anybody calls again ([`super::cluster_reservation_series`]).
+            self.next_cluster_reservation_due_at(now),
             // And so is the next Container Insights collection of a cluster the setting is ON
             // for: that series — and the performance log events beside it — is published for as
             // long as the setting stands, whether or not the cluster's own records are still

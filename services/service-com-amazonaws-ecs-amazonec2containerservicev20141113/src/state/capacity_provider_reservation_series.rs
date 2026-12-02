@@ -46,8 +46,9 @@
 //!
 //! A pair's datapoints are stamped one [`PUBLISH_INTERVAL`] apart, the cadence Amazon ECS
 //! reports a managed-scaling reservation at and the finest period an alarm over a
-//! regular-resolution metric can be evaluated at. A series OPENS with [`RUN_UP_PERIODS`]
-//! periods already behind it, published [`ACCELERATED_SPACING`] apart until its stamps reach the
+//! regular-resolution metric can be evaluated at. A series OPENS with
+//! [`METRIC_RUN_UP_PERIODS`] periods already behind it, published
+//! [`ACCELERATED_PUBLISH_SPACING`] apart until its stamps reach the
 //! present and one publish interval apart from then on: the real series has been running for as
 //! long as the provider has, so the alarms the policy owns see as many closed periods of data as
 //! their evaluation asks for instead of grading an empty window for minutes. Those two spans are
@@ -91,27 +92,11 @@ pub const BALANCED_RESERVATION: f64 = 100.0;
 /// capacity is scaled out whatever target it carries.
 pub const UNMET_CAPACITY_RESERVATION: f64 = 200.0;
 
-/// The `StorageResolution` these datapoints are stored at, in seconds: the standard resolution
-/// every metric a service publishes about itself takes ("standard resolution, with data having
-/// a one-minute granularity", `PutMetricData`).
-const STORAGE_RESOLUTION_SECS: i32 = 60;
-
-/// How many periods a series OPENS with, stamped one [`PUBLISH_INTERVAL`] apart ahead of the
-/// instant the pair began being metered.
-///
-/// THE EMULATOR'S OWN FIGURE, not an AWS one, and the same one the `AWS/ECS` utilization series
-/// opens with for the same reason ([`super::service_utilization`]): the real series has been
-/// running for as long as the provider has, so an alarm created with it grades closed periods
-/// that hold data instead of waiting minutes for its first.
-const RUN_UP_PERIODS: u32 = 5;
-
-/// How far apart the DATAPOINTS of one series come due while that series is still catching up
-/// with the present.
-///
-/// THE EMULATOR'S OWN SPAN, and the publish schedule's alone: it is deliberately non-zero, so a
-/// caller that reads the instant the wiring is created still finds the series opening rather
-/// than complete.
-const ACCELERATED_SPACING: Duration = Duration::from_millis(250);
+// The `StorageResolution` these datapoints are stored at, and how many periods a series opens
+// with, are the figures every series this crate publishes shares
+// ([`super::service_utilization::METRIC_STORAGE_RESOLUTION_SECS`],
+// `METRIC_RUN_UP_PERIODS`, `ACCELERATED_PUBLISH_SPACING`) — held in one place so the publishers
+// cannot drift.
 
 /// What one `(capacity provider, cluster)` pair's reservation is READ as: the instances the
 /// pair's work needs, over the instances the provider's group holds.
@@ -155,7 +140,7 @@ pub struct ReservationSeries {
 impl ReservationSeries {
     /// A series OPENING at `now`, with its run-up of periods already behind it.
     fn opening(now: SystemTime) -> Self {
-        let run_up = PUBLISH_INTERVAL.saturating_mul(RUN_UP_PERIODS);
+        let run_up = PUBLISH_INTERVAL.saturating_mul(METRIC_RUN_UP_PERIODS);
         Self {
             next_stamp: now.checked_sub(run_up).unwrap_or(now),
             // The first datapoint is due at once: the provider has been reserving capacity for
@@ -167,8 +152,9 @@ impl ReservationSeries {
     /// Take the time stamp of the datapoint that is due, and schedule the next one.
     ///
     /// While the series is still behind the present the next datapoint is due one
-    /// [`ACCELERATED_SPACING`] later; once its stamps have caught up, it is due when the clock
-    /// reaches the stamp it carries. Never longer than one publish interval — the most the
+    /// [`ACCELERATED_PUBLISH_SPACING`] later; once its stamps have caught up, it is due when
+    /// the clock reaches the stamp it carries. Never longer than one publish interval — the
+    /// most the
     /// schedule can owe, so a clock that stepped backwards costs one slow datapoint rather than
     /// an unbounded wait — and never shorter than the accelerated spacing, so a catch-up cannot
     /// become a spin.
@@ -178,10 +164,21 @@ impl ReservationSeries {
         let wait = self
             .next_stamp
             .duration_since(now)
-            .unwrap_or(ACCELERATED_SPACING)
-            .clamp(ACCELERATED_SPACING, PUBLISH_INTERVAL);
+            .unwrap_or(ACCELERATED_PUBLISH_SPACING)
+            .clamp(ACCELERATED_PUBLISH_SPACING, PUBLISH_INTERVAL);
         self.next_datapoint_at = now.checked_add(wait).unwrap_or(now);
         stamp
+    }
+
+    /// Whether the next datapoint of this series is due as of `now`.
+    fn is_due(&self, now: SystemTime) -> bool {
+        self.next_datapoint_at <= now
+    }
+
+    /// When that datapoint comes due — what keeps the clock pump awake while a series is being
+    /// published.
+    fn next_datapoint_at(&self) -> SystemTime {
+        self.next_datapoint_at
     }
 }
 
@@ -259,7 +256,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .filter(|policy| {
                 self.capacity_provider_reservation
                     .get(&(policy.cluster_name.clone(), policy.provider_name.clone()))
-                    .is_some_and(|series| series.next_datapoint_at <= now)
+                    .is_some_and(|series| series.is_due(now))
             })
             .map(|policy| {
                 let group = capacity
@@ -311,7 +308,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     minimum: sample,
                     maximum: sample,
                     unit: Some(PERCENT_UNIT.to_string()),
-                    storage_resolution: STORAGE_RESOLUTION_SECS,
+                    storage_resolution: METRIC_STORAGE_RESOLUTION_SECS,
                 },
             ));
         }
@@ -327,7 +324,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     pub(super) fn next_capacity_provider_reservation_due_at(&self) -> Option<SystemTime> {
         self.capacity_provider_reservation
             .values()
-            .map(|series| series.next_datapoint_at)
+            .map(ReservationSeries::next_datapoint_at)
             .min()
     }
 }
