@@ -299,7 +299,7 @@ impl Emulator {
 /// Percent-encode `value` for one URI component: a `{topic}` path label carries no `/` of
 /// its own, so a topic name's separators travel percent-encoded — which is how an SDK sends
 /// a topic name holding slashes.
-fn encode_component(value: &str) -> String {
+pub(crate) fn encode_component(value: &str) -> String {
     let mut encoded = String::with_capacity(value.len());
     for byte in value.as_bytes() {
         let character = *byte as char;

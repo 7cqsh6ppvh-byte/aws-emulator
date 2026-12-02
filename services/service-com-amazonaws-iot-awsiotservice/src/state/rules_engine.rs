@@ -59,7 +59,9 @@
 //! ([`::service_common::sqs_client`]), `lambda`, "invoke a Lambda function", over that same
 //! transport ([`lambda_action`]), `dynamoDBv2`, which writes "each attribute in an MQTT message
 //! payload into a separate DynamoDB column", one item per selected message over that same
-//! transport ([`dynamodb_action`]), `s3`, "write to an Amazon S3 bucket", one object holding the
+//! transport ([`dynamodb_action`]), `sns`, "publish to an Amazon SNS topic", one notification
+//! per selected message over that same transport in the message format the action names
+//! ([`sns_action`]), `s3`, "write to an Amazon S3 bucket", one object holding the
 //! selected message under the key the action renders ([`s3_action`]), `republish`, "publish to
 //! another MQTT topic", which
 //! re-injects the selected message into this same broker so the rules whose filters cover the
@@ -88,7 +90,7 @@ use super::rule_sql::{selected_message, Selected};
 use super::topic_rule_destinations::{http_action_is_allowed, http_action_unperformable};
 use crate::ops::types::{
     Action, DynamoDBv2Action, HttpAction, KinesisAction, LambdaAction, RepublishAction, S3Action,
-    SqsAction,
+    SnsAction, SqsAction,
 };
 use substitution_template::Parameters;
 
@@ -110,6 +112,9 @@ pub mod lambda_action;
 
 /// `Action$s3`: the object a rule's `s3` action stores for one selected message.
 pub mod s3_action;
+
+/// `Action$sns`: the notification a rule's `sns` action publishes for one selected message.
+pub mod sns_action;
 
 /// The `${…}` substitution templates an action's parameters carry, and what each is worth for
 /// the message being acted on.
@@ -627,6 +632,9 @@ enum Performed<'a> {
     /// `Action$dynamoDBv2`: one [`dynamodb_action::PUT_ITEM_ACTION`] of the selected message
     /// into the table the action names, one column per attribute of the message.
     DynamoDbV2(&'a DynamoDBv2Action),
+    /// `Action$sns`: one [`sns_action::PUBLISH_ACTION`] of the selected message to the topic
+    /// the action's `targetArn` names, in the message format it names.
+    Sns(&'a SnsAction),
     /// `Action$s3`: one [`s3_action::PUT_OBJECT_ACTION`] of the selected message into the
     /// bucket the action names, under the object key it renders.
     S3(&'a S3Action),
@@ -651,6 +659,7 @@ impl<'a> Performed<'a> {
             .or_else(|| action.sqs.as_ref().map(Performed::Sqs))
             .or_else(|| action.lambda.as_ref().map(Performed::Lambda))
             .or_else(|| action.dynamo_d_bv2.as_ref().map(Performed::DynamoDbV2))
+            .or_else(|| action.sns.as_ref().map(Performed::Sns))
             .or_else(|| action.s3.as_ref().map(Performed::S3))
             .or_else(|| action.republish.as_ref().map(Performed::Republish))
             .or_else(|| action.http.as_ref().map(Performed::Http))
@@ -699,6 +708,10 @@ impl<'a> Performed<'a> {
             Self::Lambda(action) => invoke_function(ctx, region, rule, action, message).await,
             Self::DynamoDbV2(action) => {
                 write_item(ctx, region, iam, &rule.rule_name, parameters, action, message).await
+            }
+            Self::Sns(action) => {
+                publish_notification(ctx, region, iam, &rule.rule_name, parameters, action, message)
+                    .await
             }
             Self::S3(action) => {
                 store_object(ctx, region, iam, &rule.rule_name, parameters, action, message).await
@@ -1256,6 +1269,62 @@ async fn send_message(
         failed_resource: queue_arn,
         error_message: refusal_of(&error),
     })?;
+    Ok(Attempt::Carried)
+}
+
+/// Publish one Amazon SNS notification for the selected message, under the action's role: the
+/// message is the one the statement selected and the topic is the one the action's `targetArn`
+/// names — reached through the shared in-process client, so the publish never leaves this
+/// process ([`sns_action`]).
+///
+/// Nothing is published when the role bars the call, and nothing when Amazon SNS refuses the
+/// notification (a topic the account does not hold, a body its `messageFormat` cannot be read
+/// under); either is the action FAILING, which is what the rule's `errorAction` reports and
+/// which AWS does not surface to the publisher either.
+async fn publish_notification(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    iam: Option<&::engine::ServiceState<IamState>>,
+    rule_name: &str,
+    parameters: &Parameters,
+    action: &SnsAction,
+    message: &[u8],
+) -> Result<Attempt, Failure> {
+    // The topic the notification is published to, which is also the resource the role is
+    // granted the publish on.
+    let Some(target_arn) = parameters.rendered(&action.target_arn) else {
+        unrenderable(rule_name, "sns", "targetArn");
+        return Ok(Attempt::NotAttempted);
+    };
+    // The verdict is read under the IAM guard and the guard is released before the publish: no
+    // lock is held across an await.
+    let barred = iam.is_some_and(|iam| {
+        role_bars_action(
+            &iam.lock(),
+            &action.role_arn,
+            SERVICE_PRINCIPAL,
+            sns_action::PUBLISH_ACTION,
+            &target_arn,
+        )
+    });
+    if barred {
+        return Err(Failure {
+            failed_action: sns_action::FAILED_ACTION,
+            failed_resource: target_arn.clone(),
+            error_message: role_refusal(
+                &action.role_arn,
+                sns_action::PUBLISH_ACTION,
+                &target_arn,
+            ),
+        });
+    }
+    sns_action::publish(ctx, region, &target_arn, action, message)
+        .await
+        .map_err(|error_message| Failure {
+            failed_action: sns_action::FAILED_ACTION,
+            failed_resource: target_arn,
+            error_message,
+        })?;
     Ok(Attempt::Carried)
 }
 

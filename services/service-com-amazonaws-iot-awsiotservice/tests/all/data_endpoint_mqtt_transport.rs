@@ -616,7 +616,7 @@ impl Emulator {
 /// Whether `actual` is the message `expected`: the same text, or the same JSON DOCUMENT where
 /// both are documents — a projected document's members are a set, and the order a JSON object
 /// writes them in carries no meaning.
-fn same_message(expected: &str, actual: &str) -> bool {
+pub(crate) fn same_message(expected: &str, actual: &str) -> bool {
     if expected == actual {
         return true;
     }
