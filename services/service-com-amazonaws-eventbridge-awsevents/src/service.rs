@@ -30,7 +30,8 @@
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service words one here: the constraint clauses
 //!   the framework states, with a `@pattern` requirement reported as the service
-//!   publishes the expression. See the inline note on that method.
+//!   publishes the expression and stated BEFORE the bounds on the same member's
+//!   value. See the inline note on that method.
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -52,6 +53,9 @@ use smithy_server_runtime::{
 
 use service_common::data_events::DeliveringDataEvents;
 use service_common::validation::SubmittedEcho;
+// The order this service states the clauses of one refusal in: a member's `@pattern`
+// requirement before the bounds on it. The tree's one statement of that order.
+use service_common::validation_message::in_pattern_first_order;
 use std::sync::Arc;
 
 use crate::state::cloudtrail_data_events::EventBusDataEvents;
@@ -143,6 +147,14 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
 /// this service lists that type's values in — one place, so every refusal this
 /// file words carries it, whichever operation and member the request broke.
 ///
+/// The clauses are stated in the order this service states them
+/// ([`in_pattern_first_order`]): the members as the validating walk found them, and
+/// within ONE member the EXPRESSION the value had to match before the bounds on it.
+/// The framework's own walk collects a member's violations in the order it CHECKS
+/// them, which puts a `@length` ahead of a `@pattern`; this service reports the
+/// expression clause first, so a value outside both is refused for its grammar
+/// first and its size second.
+///
 /// `None` declines the whole refusal — see [`constraint_clause`].
 fn constraint_envelope(violations: &[Violation]) -> Option<String> {
     // A dead-letter destination's ARN states the ARN-format refusal its form is
@@ -151,8 +163,8 @@ fn constraint_envelope(violations: &[Violation]) -> Option<String> {
     if let Some(refusal) = dead_letter_destination::form_refusal(violations) {
         return Some(refusal);
     }
-    let clauses: Vec<String> = violations
-        .iter()
+    let clauses: Vec<String> = in_pattern_first_order(violations)
+        .into_iter()
         .map(|violation| constraint_clause(&enum_value_sets::as_this_service_states_it(violation)))
         .collect::<Option<Vec<_>>>()?;
     if clauses.is_empty() {
@@ -544,7 +556,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `crate::state`, which is also what a handler enforcing an unmodelled
         // constraint reaches, so a refusal found at the boundary and one found in a
         // handler read identically. The requirement sentences are the framework's
-        // own, save for the two [`constraint_clause`] states otherwise.
+        // own, save for the two [`constraint_clause`] states otherwise, and the
+        // clauses are stated in this service's order ([`constraint_envelope`]).
         //
         // The code stays `ValidationException` (HTTP 400), which is what the
         // framework would have answered; `override_refusal` replaces the code and
