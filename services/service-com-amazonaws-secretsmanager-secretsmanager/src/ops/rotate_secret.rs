@@ -404,6 +404,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 secret_arn: planned.arn,
                 version_id: planned.version_id,
                 lambda_arn,
+                // The rotation's own identifier, minted here rather than taken from the
+                // request: "a unique identifier that indicates the source of the request"
+                // (`PutSecretValueRequest$RotationToken`, this service's Smithy model) is the
+                // service's, not the caller's, and every invocation of this rotation's
+                // function carries it.
+                rotation_token: crate::state::new_rotation_token(),
                 generation,
             };
             if planned.rotate_immediately {

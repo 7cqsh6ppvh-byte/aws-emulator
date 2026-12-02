@@ -1188,6 +1188,20 @@ pub fn is_valid_rotation_token(token: &str) -> bool {
     token.chars().count() == ROTATION_TOKEN_CHARS
 }
 
+/// A fresh rotation token: the identifier of ONE rotation, which is the value the rotation
+/// event carries and the rotation function hands back on the writes it makes for that
+/// rotation.
+///
+/// "A unique identifier that indicates the source of the request"
+/// (`PutSecretValueRequest$RotationToken`, this service's Smithy model), so it is minted per
+/// rotation and is no part of the request that started it. A UUID is
+/// [`ROTATION_TOKEN_CHARS`] characters drawn from `RotationTokenType`'s own character set
+/// (`^[a-zA-Z0-9\-]+$`), which is exactly the form [`is_valid_rotation_token`] reads.
+#[must_use]
+pub fn new_rotation_token() -> String {
+    ::uuid::Uuid::new_v4().to_string()
+}
+
 /// Whether `name` is a secret name this service accepts.
 pub fn is_valid_secret_name(name: &str) -> bool {
     !name.is_empty()

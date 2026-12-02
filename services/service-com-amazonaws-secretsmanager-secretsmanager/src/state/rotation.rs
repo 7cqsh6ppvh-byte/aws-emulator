@@ -9,8 +9,11 @@
 //! of each — `createSecret` stages a new value under `AWSPENDING`, `setSecret` changes the
 //! credential in the service that owns it, `testSecret` proves the new value works, and
 //! `finishSecret` moves `AWSCURRENT` onto the staged version. Each invocation carries the
-//! event AWS documents for it: the secret, the step, and the `ClientRequestToken` naming the
-//! version the rotation creates.
+//! event AWS documents for it: the secret, the step, the `ClientRequestToken` naming the
+//! version the rotation creates, and the `RotationToken` identifying the rotation itself —
+//! "a unique identifier that indicates the source of the request"
+//! (`PutSecretValueRequest$RotationToken`, this service's Smithy model), which is what the
+//! function hands back on the writes it makes for that rotation.
 //!
 //! Two things follow, and they are the whole of this module.
 //!
@@ -123,6 +126,11 @@ const EVENT_CLIENT_REQUEST_TOKEN: &str = "ClientRequestToken";
 
 /// The member naming which step of the rotation this invocation is.
 const EVENT_STEP: &str = "Step";
+
+/// The member carrying the rotation's own identifier, which the rotation function hands back
+/// on the writes it makes for the rotation (`PutSecretValueRequest$RotationToken`, this
+/// service's Smithy model).
+const EVENT_ROTATION_TOKEN: &str = "RotationToken";
 
 /// How long one step of a rotation may hold the task that drives it.
 ///
@@ -431,6 +439,13 @@ pub struct Rotation {
     pub version_id: String,
     /// The rotation function this rotation invokes.
     pub lambda_arn: String,
+    /// This rotation's own identifier, minted for it
+    /// ([`crate::state::new_rotation_token`]) and carried by every invocation of its
+    /// function as the event's `RotationToken`: "a unique identifier that indicates the
+    /// source of the request" (`PutSecretValueRequest$RotationToken`, this service's Smithy
+    /// model), which is what the function presents back on the writes it makes for this
+    /// rotation.
+    pub rotation_token: String,
     /// Which of the secret's STARTED rotations this is
     /// ([`Secret::rotation_generation`]): a rotation cancelled and then resumed is staked on
     /// the same version id with rotation enabled again, so this is what tells the task driving
@@ -624,6 +639,7 @@ async fn invoke_step(callback: &EmbeddedEmulator, rotation: &Rotation, step: &st
         EVENT_STEP: step,
         EVENT_SECRET_ID: rotation.secret_arn,
         EVENT_CLIENT_REQUEST_TOKEN: rotation.version_id,
+        EVENT_ROTATION_TOKEN: rotation.rotation_token,
     });
     let answered = lambda_client(callback, &rotation.region)
         .invoke()
