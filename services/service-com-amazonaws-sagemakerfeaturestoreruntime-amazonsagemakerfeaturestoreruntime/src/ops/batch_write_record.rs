@@ -8,9 +8,11 @@
 //! of the same record cannot be judged differently.
 //!
 //! An entry this data plane cannot write — its `FeatureGroupName` resolves to no feature
-//! group, or its `Record` carries no value for the group's own record-identifier feature,
-//! or an unreadable event time, or a feature value posted under one of the names Feature
-//! Store reserves ([`crate::state::reserved_feature_posted`]) — is reported in `Errors` as
+//! group, or its `Record` does not hold together against the group's definition (no value
+//! for the group's own record-identifier or event-time feature, an unreadable event time, a
+//! feature the group's schema does not declare, a value in the wrong value member), or a
+//! feature value posted under one of the names Feature Store reserves
+//! ([`crate::state::reserved_feature_posted`]) — is reported in `Errors` as
 //! that ONE entry's failure and
 //! leaves every other entry of the batch written, rather than failing the whole call; an
 //! entry whose feature group cannot be found is named there by the ARN a group of that
@@ -19,6 +21,10 @@
 //! and such an entry is written NOWHERE — neither online nor into the group's OfflineStore
 //! — so the retry the response invites is the record's first write, exactly as a
 //! capacity-refused `PutRecord` writes nothing.
+//! A value no declared `FeatureType` can hold is the one record-level defect that is NOT
+//! one entry's own: it is a malformed value in the request, so the WHOLE call answers the
+//! modelled `ValidationError` and no entry of it is written
+//! ([`crate::state::unparseable_value`]).
 //! The request-level `TtlDuration` applies to every entry that names none of its own, and
 //! an entry's own `TtlDuration` overrides it; an entry under neither is stored under the
 //! default TTL its feature group's `OnlineStoreConfig` configures.
@@ -236,6 +242,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  on the mounted engine",
             ));
         };
+
+        // A value no declared `FeatureType` can hold is a malformed value in the REQUEST,
+        // not one entry's own failure: the whole call is refused with the modelled
+        // `ValidationError` and NO entry of it is written — including the entries whose
+        // values were sound — so a client that retries the corrected batch cannot duplicate
+        // a write this call already made. Read BEFORE this service's store guard is taken
+        // below, over every entry whose feature group resolved: an entry naming no feature
+        // group has no schema to hold its values against and is that entry's own failure
+        // (reported in `Errors` below).
+        for (entry, resolved) in input.entries.iter().zip(&resolved) {
+            let Ok(definition) = resolved else { continue };
+            if let Some(message) = crate::state::unparseable_value(definition, &entry.record) {
+                return Err(validation(message));
+            }
+        }
 
         // ONE critical section for the whole batch, so a batch is never half-visible to
         // a concurrent reader. Nothing below can panic — each entry's failure is recorded

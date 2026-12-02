@@ -87,6 +87,10 @@ impl Emulator {
                 arn: format!("arn:aws:sagemaker:us-east-1:123456789012:feature-group/{name}"),
                 record_identifier_feature_name: IDENTIFIER_FEATURE.to_owned(),
                 event_time_feature_name: EVENT_TIME_FEATURE.to_owned(),
+                // No `FeatureDefinitions` are recorded for this group: the rules this
+                // suite asserts hold whatever schema it declares, so a posted record is
+                // held against the two feature names above alone.
+                feature_definitions: Vec::new(),
                 online_store_enabled: true,
                 // Online-only feature groups: no offline store to replicate into.
                 offline_store: None,
@@ -485,21 +489,17 @@ fn ttl() -> Value {
     json!({ "Unit": "Weeks", "Value": 52 })
 }
 
-/// The refusal the group's RECORD-IDENTIFIER feature's rule states.
+/// The refusal the group's RECORD-IDENTIFIER feature's rule states: a record identifier is
+/// ONE value, so it is the statement every feature that holds one value is refused with.
 fn identifier_refusal() -> String {
-    format!(
-        "the record identifier feature '{IDENTIFIER_FEATURE}' must carry its value in \
-         ValueAsString"
-    )
+    format!("Validation Error: ValueAsString required for feature [{IDENTIFIER_FEATURE}].")
 }
 
 /// The refusal the group's EVENT-TIME feature's rule states, which every writer of this
-/// data plane answers.
+/// data plane answers: an event time is ONE timestamp, so it is the same statement the
+/// record identifier earns above, naming this feature.
 fn event_time_refusal() -> String {
-    format!(
-        "EventTime: the event time feature '{EVENT_TIME_FEATURE}' must carry its value in \
-         ValueAsString"
-    )
+    format!("Validation Error: ValueAsString required for feature [{EVENT_TIME_FEATURE}].")
 }
 
 /// Assert a single-record writer refused the request with the modelled `ValidationError`

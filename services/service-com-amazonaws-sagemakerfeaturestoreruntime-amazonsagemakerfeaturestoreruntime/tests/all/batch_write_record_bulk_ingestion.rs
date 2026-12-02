@@ -68,10 +68,13 @@ type Pair = (String, Value);
 type BulkCase<'a> = (&'a str, Value, Vec<(&'a str, String, Vec<Pair>)>);
 
 /// One row of the event-time ordering table: the case name, the event time the record
-/// already stored states (`None` for a record stored without one), the event time the
-/// second write states (`None` for a write that omits the group's event-time feature),
-/// and which of the two writes the OnlineStore must hold afterwards.
-type OrderingCase = (&'static str, Option<String>, Option<String>, &'static str);
+/// already stored states, the event time the second write states, and which of the two
+/// writes the OnlineStore must hold afterwards.
+///
+/// Both sides state one: a whole-record write that states no value for the group's
+/// event-time feature is refused outright (the per-entry failure table below), so no
+/// record of a group can stand without one.
+type OrderingCase = (&'static str, String, String, &'static str);
 
 /// One row of the per-entry failure table: the case name, the defective entry, the
 /// `ErrorCode` it must be reported with and the part of the refusal its `ErrorMessage`
@@ -127,6 +130,10 @@ impl Emulator {
                 arn: format!("arn:aws:sagemaker:us-east-1:123456789012:feature-group/{name}"),
                 record_identifier_feature_name: record_identifier_feature_name.to_owned(),
                 event_time_feature_name: EVENT_TIME_FEATURE.to_owned(),
+                // No `FeatureDefinitions` are recorded for this group: the rules this
+                // suite asserts hold whatever schema it declares, so a posted record is
+                // held against the two feature names above alone.
+                feature_definitions: Vec::new(),
                 online_store_enabled,
                 // Online-only feature groups: no offline store to replicate into.
                 offline_store: None,
@@ -287,15 +294,14 @@ enum Writer {
 }
 
 /// A whole record for [`GROUP`]: the group's record-identifier feature, its event-time
-/// feature when `event_time` states one, and a `city` feature that tells the two writes
-/// of one row apart.
-fn record_of(city: &str, event_time: Option<&str>) -> Value {
-    let mut features = vec![feature(IDENTIFIER_FEATURE, "C1")];
-    if let Some(at) = event_time {
-        features.push(feature(EVENT_TIME_FEATURE, at));
-    }
-    features.push(feature("city", city));
-    Value::Array(features)
+/// feature at `event_time`, and a `city` feature that tells the two writes of one row
+/// apart.
+fn record_of(city: &str, event_time: &str) -> Value {
+    json!([
+        feature(IDENTIFIER_FEATURE, "C1"),
+        feature(EVENT_TIME_FEATURE, event_time),
+        feature("city", city)
+    ])
 }
 
 /// Write one whole record into [`GROUP`] through `writer`, under a 52-week
@@ -430,20 +436,23 @@ async fn every_entry_of_a_batch_is_ingested_into_the_feature_group_it_names() {
             )],
         ),
         (
-            // A record with no value for the group's event-time feature has no event
-            // time to be ordered by, and is stored all the same where the group holds no
-            // record under its identifier to be ordered against.
-            "an entry whose record carries no event time",
+            // A record of a feature group states a value for the feature its definition
+            // names as the event time: it is what the record's expiry and the ordering of
+            // two writes of it are derived from, so a record that states none is no record
+            // of this group (the per-entry failure table below asserts the refusal).
+            "an entry whose record carries a list-valued feature beside both key features",
             json!({ "Entries": [{ "FeatureGroupName": GROUP, "Record": [
                 feature(IDENTIFIER_FEATURE, "C5"),
-                feature("city", "Tulsa")
+                feature(EVENT_TIME_FEATURE, EVENT_TIME),
+                { "FeatureName": "tags", "ValueAsStringList": ["solo"] }
             ] }] }),
             vec![(
                 GROUP,
                 "C5".to_owned(),
                 vec![
                     (IDENTIFIER_FEATURE.to_owned(), json!("C5")),
-                    ("city".to_owned(), json!("Tulsa")),
+                    (EVENT_TIME_FEATURE.to_owned(), json!(EVENT_TIME)),
+                    ("tags".to_owned(), json!(["solo"])),
                 ],
             )],
         ),
@@ -564,6 +573,21 @@ async fn an_entry_that_cannot_be_written_is_reported_in_errors_and_the_rest_of_t
             ] }),
             "ValidationError",
             "ValueAsString".to_owned(),
+        ),
+        (
+            // The group's definition names the feature a record states its event time in,
+            // and every record of the group states a value for it: the record's expiry and
+            // the ordering of two writes of it are derived from it.
+            "an entry whose record omits the group's event-time feature",
+            json!({ "FeatureGroupName": GROUP, "Record": [
+                feature(IDENTIFIER_FEATURE, "X1"),
+                feature("city", "Nowhere")
+            ] }),
+            "ValidationError",
+            format!(
+                "Validation Error: Provided Record doesn't contain a required FeatureValue. \
+                 Provide a FeatureValue with the name [{EVENT_TIME_FEATURE}]."
+            ),
         ),
         (
             // `ExpiresAt` and the historic-record rule are both computed from the event
@@ -842,8 +866,9 @@ async fn a_whole_record_write_replaces_the_stored_record_only_with_a_greater_eve
     // written only to the OfflineStore" (`PutRecord`, Smithy model doc): a whole-record
     // write replaces the record the group holds under the same identifier only when its
     // own event time is GREATER than that record's. The class the rule spans is every
-    // pairing of what the two sides state — an event time in either accepted format, and
-    // NO event time at all, which is not greater than any and so replaces nothing. Both
+    // pairing of what the two sides state, in either accepted format: a write that states
+    // no event time at all is refused outright rather than ordered (the per-entry failure
+    // table above). Both
     // whole-record writers share the one ingestion, so every row is driven through each.
     //
     // 52 weeks, the `TtlDuration` every write of this test states: `ExpiresAt =
@@ -853,47 +878,36 @@ async fn a_whole_record_write_replaces_the_stored_record_only_with_a_greater_eve
     let stored = secs(EVENT_TIME);
     let cases: Vec<OrderingCase> = vec![
         (
-            "a stored record with an ISO-8601 event time, a write stating none",
-            Some(EVENT_TIME.to_owned()),
-            None,
-            "first",
-        ),
-        (
-            "a stored record with an epoch-seconds event time, a write stating none",
-            Some(format!("{stored}")),
-            None,
-            "first",
-        ),
-        (
-            "a stored record with no event time, a write stating none",
-            None,
-            None,
-            "first",
-        ),
-        (
-            // Nothing orders before an event time a stored record does not state, so the
-            // first write that states one replaces it.
-            "a stored record with no event time, a write stating one",
-            None,
-            Some(EVENT_TIME.to_owned()),
+            "a stored record with an ISO-8601 event time, a write stating a later one",
+            EVENT_TIME.to_owned(),
+            iso(stored + 86_400.0),
             "second",
         ),
         (
-            "a stored record with an event time, a write stating a later one",
-            Some(EVENT_TIME.to_owned()),
-            Some(iso(stored + 86_400.0)),
+            // The two accepted spellings order against each other, so the same instant
+            // compares equal however each side spells it.
+            "a stored record with an epoch-seconds event time, a write stating a later one",
+            format!("{stored}"),
+            iso(stored + 86_400.0),
             "second",
         ),
         (
             "a stored record with an event time, a write stating an earlier one",
-            Some(EVENT_TIME.to_owned()),
-            Some(iso(stored - 86_400.0)),
+            EVENT_TIME.to_owned(),
+            iso(stored - 86_400.0),
+            "first",
+        ),
+        (
+            "a stored record with an ISO-8601 event time, a write stating the same instant \
+             in epoch seconds",
+            EVENT_TIME.to_owned(),
+            format!("{stored}"),
             "first",
         ),
         (
             "a stored record with an event time, a write stating the same one",
-            Some(EVENT_TIME.to_owned()),
-            Some(EVENT_TIME.to_owned()),
+            EVENT_TIME.to_owned(),
+            EVENT_TIME.to_owned(),
             "first",
         ),
     ];
@@ -905,7 +919,7 @@ async fn a_whole_record_write_replaces_the_stored_record_only_with_a_greater_eve
             write_record(
                 &emulator,
                 writer,
-                record_of("first", stored_event_time.as_deref()),
+                record_of("first", &stored_event_time),
                 &case,
                 "the seeding write",
             )
@@ -913,7 +927,7 @@ async fn a_whole_record_write_replaces_the_stored_record_only_with_a_greater_eve
             write_record(
                 &emulator,
                 writer,
-                record_of("second", posted_event_time.as_deref()),
+                record_of("second", &posted_event_time),
                 &case,
                 "the second write",
             )
@@ -926,11 +940,14 @@ async fn a_whole_record_write_replaces_the_stored_record_only_with_a_greater_eve
             } else {
                 posted_event_time.clone()
             };
-            let mut expected: Vec<Pair> = vec![(IDENTIFIER_FEATURE.to_owned(), json!("C1"))];
-            if let Some(at) = surviving_event_time.as_deref() {
-                expected.push((EVENT_TIME_FEATURE.to_owned(), json!(at)));
-            }
-            expected.push(("city".to_owned(), json!(winner)));
+            let expected: Vec<Pair> = vec![
+                (IDENTIFIER_FEATURE.to_owned(), json!("C1")),
+                (
+                    EVENT_TIME_FEATURE.to_owned(),
+                    json!(surviving_event_time.clone()),
+                ),
+                ("city".to_owned(), json!(winner)),
+            ];
 
             let (status, body) = emulator.get_record(GROUP, "C1").await;
             let served = record_pairs(&body);
@@ -943,30 +960,20 @@ async fn a_whole_record_write_replaces_the_stored_record_only_with_a_greater_eve
 
             // And the expiry of the record that stands is still derived from ITS event
             // time: a write that does not replace the record does not reset the TTL the
-            // record is under either, and a record standing without an event time has no
-            // expiry to report at all.
+            // record is under either.
             let reported = body.get("ExpiresAt").and_then(Value::as_str).map(str::to_owned);
-            match surviving_event_time.as_deref() {
-                None => assert!(
-                    reported.is_none(),
-                    "case {case:?}: expected no ExpiresAt for a record with no event time, \
-                     got {reported:?}"
-                ),
-                Some(at) => {
-                    let Some(expires_at) = reported.clone() else {
-                        panic!(
-                            "case {case:?}: expected an ExpiresAt derived from the event time \
-                             {at:?}, got none in {body:?}"
-                        )
-                    };
-                    let delta = secs(&expires_at) - secs(at);
-                    assert!(
-                        (delta - TTL_SECS).abs() < 0.001,
-                        "case {case:?}: expected ExpiresAt {TTL_SECS} s after the event time \
-                         {at:?}, got {delta} s (ExpiresAt {reported:?})"
-                    );
-                }
-            }
+            let Some(expires_at) = reported.clone() else {
+                panic!(
+                    "case {case:?}: expected an ExpiresAt derived from the event time \
+                     {surviving_event_time:?}, got none in {body:?}"
+                )
+            };
+            let delta = secs(&expires_at) - secs(&surviving_event_time);
+            assert!(
+                (delta - TTL_SECS).abs() < 0.001,
+                "case {case:?}: expected ExpiresAt {TTL_SECS} s after the event time \
+                 {surviving_event_time:?}, got {delta} s (ExpiresAt {reported:?})"
+            );
         }
     }
 }

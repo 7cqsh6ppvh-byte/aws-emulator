@@ -460,6 +460,9 @@ mod tests {
             arn: "arn:aws:sagemaker:us-east-1:123456789012:feature-group/customers".to_owned(),
             record_identifier_feature_name: "customer_id".to_owned(),
             event_time_feature_name: "event_time".to_owned(),
+            // The offline row is the record's own features, whatever the group's schema
+            // declares, so none is recorded here.
+            feature_definitions: Vec::new(),
             online_store_enabled: true,
             offline_store: None,
             default_ttl_seconds: None,

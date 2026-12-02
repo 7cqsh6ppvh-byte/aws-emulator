@@ -70,6 +70,10 @@ impl Emulator {
                 ),
                 record_identifier_feature_name: record_identifier_feature_name.to_owned(),
                 event_time_feature_name: event_time_feature_name.to_owned(),
+                // No `FeatureDefinitions` are recorded for this group: the rules this
+                // suite asserts hold whatever schema it declares, so a posted record is
+                // held against the two feature names above alone.
+                feature_definitions: Vec::new(),
                 online_store_enabled,
                 // Online-only feature groups: no offline store to replicate into.
                 offline_store: None,
@@ -264,8 +268,13 @@ async fn get_record_returns_exactly_the_feature_values_put_record_stored() {
             ]),
         ),
         (
-            "identifier-only record",
-            json!([feature("customer_id", "C5")]),
+            // The two features the group's definition fixes and nothing else: a record
+            // states a value for each of them, and may state values for no other feature.
+            "the two features the definition fixes and nothing else",
+            json!([
+                feature("customer_id", "C5"),
+                feature("event_time", "2024-01-01T00:00:00Z")
+            ]),
         ),
         (
             "event time before the identifier is not the identifier",
@@ -1723,7 +1732,10 @@ async fn every_operation_of_this_slice_answers_from_the_store() {
             "/BatchWriteRecord",
             Some(json!({ "Entries": [
                 { "FeatureGroupName": "customers",
-                  "Record": [feature("customer_id", "C1")] }
+                  "Record": [
+                      feature("customer_id", "C1"),
+                      feature("event_time", "2024-01-01T00:00:00Z")
+                  ] }
             ] })),
         )
         .await;
@@ -1744,7 +1756,13 @@ async fn every_operation_of_this_slice_answers_from_the_store() {
         .await;
     assert_eq!(
         (status, record_pairs(&body)),
-        (200, vec![("customer_id".to_owned(), json!("C1"))]),
+        (
+            200,
+            vec![
+                ("customer_id".to_owned(), json!("C1")),
+                ("event_time".to_owned(), json!("2024-01-01T00:00:00Z"))
+            ]
+        ),
         "case \"GetRecord after BatchWriteRecord\": expected the written record, got {status} \
          with body {body:?}"
     );

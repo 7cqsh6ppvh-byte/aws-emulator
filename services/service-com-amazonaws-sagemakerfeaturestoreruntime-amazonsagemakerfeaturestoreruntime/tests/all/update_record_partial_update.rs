@@ -79,6 +79,10 @@ impl Emulator {
                 arn: format!("arn:aws:sagemaker:us-east-1:123456789012:feature-group/{name}"),
                 record_identifier_feature_name: "customer_id".to_owned(),
                 event_time_feature_name: "event_time".to_owned(),
+                // No `FeatureDefinitions` are recorded for this group: the rules this
+                // suite asserts hold whatever schema it declares, so a posted record is
+                // held against the two feature names above alone.
+                feature_definitions: Vec::new(),
                 online_store_enabled: true,
                 // Online-only feature groups: no offline store to replicate into.
                 offline_store: None,

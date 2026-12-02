@@ -30,7 +30,14 @@
 //! one of the three names Feature Store RESERVES — the columns it adds to every offline
 //! record, which no feature group may declare
 //! ([`crate::state::reserved_feature_posted`]) — names no feature of the group and is
-//! refused with `ValidationError` (400), exactly as a whole-record write refuses it.
+//! refused with `ValidationError` (400), exactly as a whole-record write refuses it. So is a
+//! posted value the group's SCHEMA cannot hold: a value anywhere but in `ValueAsString` for
+//! a feature the group declares as holding one value, and a value no declared `FeatureType`
+//! can hold ([`crate::state::record_schema`]) — the member a value belongs in and the type
+//! it is parsed into are properties of the FEATURE, so a partial update is refused exactly
+//! as a whole-record write of the same value is. WHICH features a record must carry is not a
+//! rule of a partial update: "Features that you do not include in the request remain
+//! unchanged".
 //!
 //! This is the one operation that GROWS a stored record — a posted feature the record
 //! does not carry yet is appended, where `PutRecord` replaces a record's feature values
@@ -298,6 +305,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // value the merge below settles on, so the event-time and identifier reads cannot
         // disagree with what is stored.
         let posted_features = crate::state::held_feature_values(&input.features);
+
+        // The two rules every write of this plane reads a posted VALUE by, applied to the
+        // features an update posts: a value no declared `FeatureType` can hold is a
+        // malformed value in the request ([`crate::state::unparseable_value`]), and the
+        // value of a feature the group declares as holding one value is in `ValueAsString`
+        // ([`crate::state::scalar_member_refusal`]) — both properties of the FEATURE the
+        // value is stated for, so a partial update is refused exactly as a whole-record
+        // write of the same value is. Which features the record must CARRY is not a rule of
+        // a partial update: "Features that you do not include in the request remain
+        // unchanged", so a feature this call does not name keeps the value the record holds
+        // for it.
+        if let Some(message) = crate::state::unparseable_value(&definition, &input.features) {
+            return Err(validation(message));
+        }
+        if let Some(message) = crate::state::scalar_member_refusal(&definition, &posted_features) {
+            return Err(validation(message));
+        }
 
         // "You can update up to 100 features per call." The model bounds `Features` at
         // `len 1..` only, so the documented maximum is this handler's to refuse. It

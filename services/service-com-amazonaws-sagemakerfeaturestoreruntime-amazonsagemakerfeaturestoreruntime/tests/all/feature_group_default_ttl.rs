@@ -65,6 +65,10 @@ impl Emulator {
                 arn: format!("arn:aws:sagemaker:us-east-1:123456789012:feature-group/{name}"),
                 record_identifier_feature_name: IDENTIFIER_FEATURE.to_owned(),
                 event_time_feature_name: EVENT_TIME_FEATURE.to_owned(),
+                // No `FeatureDefinitions` are recorded for this group: the rules this
+                // suite asserts hold whatever schema it declares, so a posted record is
+                // held against the two feature names above alone.
+                feature_definitions: Vec::new(),
                 online_store_enabled: true,
                 // Online-only feature groups: no offline store to replicate into.
                 offline_store: None,
@@ -1035,73 +1039,73 @@ async fn a_soft_delete_re_derives_the_expiry_from_the_ttl_the_record_was_written
     }
 }
 
-/// One row of the tombstone-expiry table: which of the two TTL sources the deleted record
-/// is under, the `EventTime` the delete states, and whether the tombstone the delete
-/// leaves outlives the next read of its feature group.
+/// One row of the tombstone-residency table: which of the two TTL sources the deleted
+/// record is under, and the span in seconds that source states — `None` for a record under
+/// no duration at all, whose tombstone therefore carries no expiry either.
 struct TombstoneRow {
     case: &'static str,
     /// The `OnlineStoreConfig.TtlDuration` the feature group is created with, in seconds.
     group_default_secs: Option<f64>,
     /// The `TtlDuration` the write of the record states, when it states one.
     request_ttl: Option<Value>,
-    deleted_at: String,
-    outlives: bool,
+    /// The duration the tombstone must stand under, in seconds.
+    ttl_secs: Option<f64>,
 }
 
 #[tokio::test]
-async fn a_soft_deleted_record_is_hard_deleted_once_its_re_derived_expiry_falls_due() {
-    // An instant long past: a tombstone whose event time is this one has an expiry
-    // already due under any duration, so the hard delete the clock owes is materialised
-    // by the next read — no waiting on a clock.
-    const LONG_PAST: &str = "2000-01-01T00:00:00Z";
-    let a_day_out = tomorrow_iso();
+async fn a_soft_deleted_record_stands_until_the_expiry_re_derived_from_the_deletes_event_time() {
+    // Every record below states a value for the group's event-time feature — a record of a
+    // feature group carries one — and the delete states an `EventTime` an hour after it,
+    // which a `SoftDelete` moves the record's event time to. The tombstone therefore
+    // expires at `the delete's EventTime + TtlDuration`, which is never earlier than the
+    // expiry the record itself stood under: the one duration applies to both, and the
+    // delete's event time is at or after the record's. So a tombstone of a record that was
+    // still alive is still alive, and an expiry ALREADY due is the record's own case, which
+    // `a_record_under_the_groups_default_ttl_is_hard_deleted_once_it_elapses` asserts.
+    let ingested_at = tomorrow_iso();
+    let deleted_at = DateTime::from_secs_f64(tomorrow() + 3_600.0)
+        .fmt(Format::DateTime)
+        .expect("format an ISO-8601 event time");
 
-    // Each record below is written with NO value for the group's event-time feature, so
-    // the record itself is under a duration but at no instant, and the first event time
-    // it has is the one the delete states: that is what makes the re-derived expiry of a
-    // tombstone observable without waiting for one to fall due.
+    // The class the rule spans: where the duration the tombstone stands under comes from,
+    // and how long it is — from the published lower bound of `TtlDurationValue` upwards,
+    // plus a record under no duration at all.
     let rows = vec![
         TombstoneRow {
-            case: "a one-second record TTL, deleted long past",
+            case: "a one-second record TTL",
             group_default_secs: None,
             request_ttl: Some(json!({ "Unit": "Seconds", "Value": 1 })),
-            deleted_at: LONG_PAST.to_owned(),
-            outlives: false,
+            ttl_secs: Some(1.0),
         },
         TombstoneRow {
-            case: "an hour's record TTL, deleted long past",
+            case: "an hour's record TTL",
             group_default_secs: None,
             request_ttl: Some(json!({ "Unit": "Hours", "Value": 1 })),
-            deleted_at: LONG_PAST.to_owned(),
-            outlives: false,
+            ttl_secs: Some(3_600.0),
         },
         TombstoneRow {
-            case: "a 52-week record TTL, deleted long past",
+            case: "a 52-week record TTL",
             group_default_secs: None,
             request_ttl: Some(json!({ "Unit": "Weeks", "Value": 52 })),
-            deleted_at: LONG_PAST.to_owned(),
-            outlives: false,
+            ttl_secs: Some(31_449_600.0),
         },
         TombstoneRow {
-            case: "the feature group's default TTL, deleted long past",
+            case: "the feature group's default TTL",
             group_default_secs: Some(1.0),
             request_ttl: None,
-            deleted_at: LONG_PAST.to_owned(),
-            outlives: false,
+            ttl_secs: Some(1.0),
         },
         TombstoneRow {
-            case: "a 52-week record TTL, deleted a day out",
-            group_default_secs: None,
-            request_ttl: Some(json!({ "Unit": "Weeks", "Value": 52 })),
-            deleted_at: a_day_out,
-            outlives: true,
+            case: "a record-level TTL over the feature group's default",
+            group_default_secs: Some(1.0),
+            request_ttl: Some(json!({ "Unit": "Hours", "Value": 2 })),
+            ttl_secs: Some(7_200.0),
         },
         TombstoneRow {
             case: "no TTL in force at all",
             group_default_secs: None,
             request_ttl: None,
-            deleted_at: LONG_PAST.to_owned(),
-            outlives: true,
+            ttl_secs: None,
         },
     ];
 
@@ -1110,8 +1114,7 @@ async fn a_soft_deleted_record_is_hard_deleted_once_its_re_derived_expiry_falls_
             case,
             group_default_secs,
             request_ttl,
-            deleted_at,
-            outlives,
+            ttl_secs,
         } = row;
         let emulator = Emulator::new();
         let group = format!("tombstone{index}");
@@ -1119,6 +1122,7 @@ async fn a_soft_deleted_record_is_hard_deleted_once_its_re_derived_expiry_falls_
 
         let mut request = json!({ "Record": [
             feature(IDENTIFIER_FEATURE, "C1"),
+            feature(EVENT_TIME_FEATURE, &ingested_at),
             feature("city", "Seattle")
         ] });
         if let Some(ttl) = request_ttl {
@@ -1151,17 +1155,32 @@ async fn a_soft_deleted_record_is_hard_deleted_once_its_re_derived_expiry_falls_
             "case {case:?}: expected DeleteRecord 200, got {status} ({body})"
         );
 
+        // The tombstone stands, and the instant it will be hard-deleted at is the one the
+        // delete's own event time and the record's duration state.
         let (status, body) = emulator.list_records_including_soft_deleted(&group).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected ListRecords 200, got {status} ({body})"
-        );
-        let expected = if outlives { json!(["C1"]) } else { json!([]) };
-        assert_eq!(
-            body["RecordIdentifiers"], expected,
-            "case {case:?}: expected the soft-deleted identifiers {expected}, got {}",
+            (status, body["RecordIdentifiers"].clone()),
+            (200, json!(["C1"])),
+            "case {case:?}: expected the tombstone to stand until its re-derived expiry \
+             falls due, got {status} with {}",
             body["RecordIdentifiers"]
         );
+        let stored = emulator
+            .stored_record(&group, "C1")
+            .unwrap_or_else(|| panic!("case {case:?}: the tombstone must still be held"));
+        let expected = ttl_secs.map(|ttl| secs(&deleted_at) + ttl);
+        let actual = stored.expires_at_secs;
+        match (expected, actual) {
+            (None, None) => {}
+            (Some(expected), Some(actual)) => assert!(
+                (actual - expected).abs() < 0.001,
+                "case {case:?}: expected the tombstone's expiry at {expected} (the delete's \
+                 event time plus its duration), got {actual}"
+            ),
+            _ => panic!(
+                "case {case:?}: expected the tombstone's expiry {expected:?}, got {actual:?}"
+            ),
+        }
     }
 }
 

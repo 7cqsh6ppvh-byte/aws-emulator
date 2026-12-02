@@ -333,19 +333,11 @@ async fn a_key_feature_with_no_readable_value_is_refused_the_same_way_by_every_w
 
     for (case, key_feature, form) in forms {
         let posted = form(key_feature);
-        // The statement is the one the key feature's own rule states, so the two features
-        // state the member their value has to be in, each in its own wording.
-        let expected_message = if key_feature == IDENTIFIER_FEATURE {
-            format!(
-                "the record identifier feature '{IDENTIFIER_FEATURE}' must carry its value in \
-                 ValueAsString"
-            )
-        } else {
-            format!(
-                "EventTime: the event time feature '{EVENT_TIME_FEATURE}' must carry its value \
-                 in ValueAsString"
-            )
-        };
+        // The statement is the one every feature that holds ONE value earns: both features
+        // the group's definition fixes hold one value, so the refusal names the feature and
+        // the member its value has to be in.
+        let expected_message =
+            format!("Validation Error: ValueAsString required for feature [{key_feature}].");
 
         // The whole record a `PutRecord`/`BatchWriteRecord` posts: the key feature under
         // test in the form of the row, the other one readable.
@@ -426,10 +418,8 @@ async fn the_identifier_feature_an_update_posts_is_read_for_the_one_value_it_sta
     // feature — nothing, the record's own value, another record's value, or no value this
     // plane can read as one — where the last is the posted value's own defect and states
     // itself as such, not as a value that fails to match.
-    let unreadable = format!(
-        "the record identifier feature '{IDENTIFIER_FEATURE}' must carry its value in \
-         ValueAsString"
-    );
+    let unreadable =
+        format!("Validation Error: ValueAsString required for feature [{IDENTIFIER_FEATURE}].");
     let mismatch = format!(
         "Features: the record identifier feature '{IDENTIFIER_FEATURE}' must carry the \
          RecordIdentifierValueAsString of the record being updated ('R1')"

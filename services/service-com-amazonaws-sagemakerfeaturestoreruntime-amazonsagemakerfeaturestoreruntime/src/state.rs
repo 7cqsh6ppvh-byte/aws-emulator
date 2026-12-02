@@ -41,6 +41,16 @@ pub mod offline_store;
 /// with a page token it bounds at 8 192, so it lives beside the ordered store it walks.
 pub mod page_cursor;
 
+/// A posted record against the SCHEMA of the feature group it is written to: the feature
+/// names that group declares, the value member each feature's value belongs in and the
+/// values its declared type can hold — the rules every write of this plane holds a record
+/// against before this module stores it.
+pub mod record_schema;
+
+pub use record_schema::{
+    required_feature_missing, scalar_member_refusal, unparseable_value, value_as_string_required,
+};
+
 /// The most feature groups one emulator keeps an OnlineStore for.
 ///
 /// A capacity bound, not an AWS quota: the store is per-process memory that grows with
@@ -509,13 +519,14 @@ pub fn held_scalar_feature<'a>(
 /// The refusal every write of this data plane answers for the group's RECORD-IDENTIFIER
 /// feature carrying no value this plane can read as one value
 /// ([`ScalarFeature::Unreadable`]) — a value in `ValueAsStringList`, or in neither value
-/// member, which is why the wording states the member the value has to be in rather than the
-/// one a request happened to use.
+/// member.
+///
+/// A record identifier is ONE value, so the feature is one of those that hold their value in
+/// `ValueAsString` and the refusal is the one stated for every such feature
+/// ([`value_as_string_required`]): the member a value belongs in is a property of the
+/// feature, not of which of the group's features it happens to be.
 pub fn identifier_not_scalar(identifier_feature_name: &str) -> String {
-    format!(
-        "the record identifier feature '{identifier_feature_name}' must carry its value in \
-         ValueAsString"
-    )
+    value_as_string_required(identifier_feature_name)
 }
 
 /// The first feature of a posted list whose name Feature Store RESERVES
@@ -556,14 +567,14 @@ pub fn reserved_feature_name(member: &str, group: &str, feature_name: &str) -> S
 }
 
 /// The refusal every write of this data plane answers for the group's EVENT-TIME feature
-/// carrying no value this plane can read as one value ([`ScalarFeature::Unreadable`]):
-/// stated once here, so a whole-record write and a partial update refuse the same posted
-/// value the same way.
+/// carrying no value this plane can read as one value ([`ScalarFeature::Unreadable`]).
+///
+/// An event time is ONE timestamp, so — like the record identifier above — the feature holds
+/// its value in `ValueAsString` and the refusal is the one every such feature states
+/// ([`value_as_string_required`]), so a whole-record write and a partial update refuse the
+/// same posted value the same way.
 pub fn event_time_not_scalar(event_time_feature_name: &str) -> String {
-    format!(
-        "EventTime: the event time feature '{event_time_feature_name}' must carry its value \
-         in ValueAsString"
-    )
+    value_as_string_required(event_time_feature_name)
 }
 
 /// The refusal every write of this data plane answers for an event time it CAN read as one
@@ -594,11 +605,16 @@ pub fn at_capacity_message(group: &str) -> String {
 ///
 /// The two names the record is read through are the group's own, as the control plane
 /// recorded them — its `RecordIdentifierFeatureName` and its `EventTimeFeatureName` —
-/// never the order or the names of the features one request happens to post. The TTL the
+/// never the order or the names of the features one request happens to post, and the
+/// record is held against the group's SCHEMA before anything is read off it
+/// ([`record_schema::whole_record_refusal`]). The TTL the
 /// record is stored under is the group's too whenever the write names none
 /// ([`effective_ttl_seconds`]). `Err` is
 /// the refusal message for a record this data plane cannot read: a caller answers it
 /// with its modelled `ValidationError`, or — in a batch — as that entry's own error.
+///
+/// A value no declared `FeatureType` can hold is NOT read here: it fails the whole request
+/// ([`unparseable_value`]), which is the caller's to answer before it prepares any record.
 pub fn prepare_record(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     record: &[crate::ops::types::FeatureValue],
@@ -626,31 +642,35 @@ pub fn prepare_record(
     // identifier and event-time reads see.
     let held = held_feature_values(record);
 
+    // The posted record against the SCHEMA of the group it is written to: every feature it
+    // names is one the group declares, the two features the group's definition fixes are
+    // both stated, and each value is in the member its feature holds its value in
+    // ([`record_schema::whole_record_refusal`]). A record that fails any of the three is no
+    // record of this feature group, so it is refused before anything is read off it.
+    if let Some(message) = record_schema::whole_record_refusal(definition, record, &held) {
+        return Err(message);
+    }
+
     let identifier_feature_name = &definition.record_identifier_feature_name;
     let identifier = match held_scalar_feature(&held, identifier_feature_name) {
         ScalarFeature::Value(value) => value.to_owned(),
+        // Both are refused above, for the whole class of features each defect belongs to:
+        // the value of a feature that holds one value is in `ValueAsString`, and a feature
+        // the group requires is stated. Read fallibly all the same, so the one record
+        // preparation of this plane cannot store a record no identity can be read off.
         ScalarFeature::Unreadable => return Err(identifier_not_scalar(identifier_feature_name)),
-        ScalarFeature::Absent => {
-            return Err(format!(
-                "Record is missing the record identifier feature \
-                 '{identifier_feature_name}' of feature group '{}'",
-                definition.name
-            ))
-        }
+        ScalarFeature::Absent => return Err(required_feature_missing(identifier_feature_name)),
     };
 
-    // A record that carries no value for the group's event-time feature has no event time
-    // to compute an expiry from, and none to be ordered by either: such a write is not
-    // greater than any record the group holds, so [`FeatureGroupStore::ingest`] treats it
-    // as historic rather than letting it replace one. A record that DOES carry the feature
-    // is read for the one value it states ([`held_scalar_feature`]): a value in a form
-    // this plane cannot read as an event time is refused, never read as a record that
+    // The group's event-time feature is stated by every record of it (refused above where
+    // it is not), and read for the one value it states ([`held_scalar_feature`]): a value in
+    // a form this plane cannot read as an event time is refused, never read as a record that
     // states none.
     let event_time_feature_name = &definition.event_time_feature_name;
     let event_time = match held_scalar_feature(&held, event_time_feature_name) {
         ScalarFeature::Value(value) => Some(value.to_owned()),
         ScalarFeature::Unreadable => return Err(event_time_not_scalar(event_time_feature_name)),
-        ScalarFeature::Absent => None,
+        ScalarFeature::Absent => return Err(required_feature_missing(event_time_feature_name)),
     };
 
     // An event time the group identified must be a timestamp: the TTL and the

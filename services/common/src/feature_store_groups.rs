@@ -59,6 +59,40 @@ pub const MAX_REGISTERED_FEATURE_GROUPS: usize = 10_000;
 /// other says cannot exist.
 pub const RESERVED_FEATURE_NAMES: &[&str] = &["is_deleted", "write_time", "api_invocation_time"];
 
+/// The `FeatureType` whose values are whole numbers: "The value type of a feature. Valid
+/// values are Integral, Fractional, or String" (`FeatureDefinition$FeatureType`).
+pub const FEATURE_TYPE_INTEGRAL: &str = "Integral";
+
+/// The `FeatureType` whose values are real numbers, from the same value list.
+pub const FEATURE_TYPE_FRACTIONAL: &str = "Fractional";
+
+/// The `FeatureType` whose values are the strings they arrive as, from the same value list.
+pub const FEATURE_TYPE_STRING: &str = "String";
+
+/// One feature of a feature group's SCHEMA, as the directory records it.
+///
+/// A feature group is created with its `FeatureDefinitions` — "A list of features. You must
+/// include FeatureName and FeatureType" — and the runtime data plane's own API carries none
+/// of them: a record it is handed names features and states values, and only this schema
+/// says which names the group has and what kind of value each one holds. So the schema is
+/// recorded here with the rest of the definition that plane cannot see.
+#[derive(Debug, Clone)]
+pub struct FeatureDefinitionRecord {
+    /// `FeatureName`: "The name of a feature."
+    pub feature_name: String,
+    /// `FeatureType`: "The value type of a feature. Valid values are Integral, Fractional,
+    /// or String" ([`FEATURE_TYPE_INTEGRAL`], [`FEATURE_TYPE_FRACTIONAL`] and `String`).
+    pub feature_type: String,
+    /// `CollectionType`: "A grouping of elements where each element within the collection
+    /// must have the same feature type" — `List`, `Set` or `Vector` — and `None` for a
+    /// feature that holds ONE value of its type.
+    ///
+    /// Which of a `FeatureValue`'s two value members a record states this feature's value
+    /// in follows from it: `ValueAsString` is "used when your CollectionType is None" and
+    /// `ValueAsStringList` "when your CollectionType is a List, Set, or Vector".
+    pub collection_type: Option<String>,
+}
+
 /// One feature group the control plane created, as the directory records it.
 #[derive(Debug, Clone)]
 pub struct FeatureGroupRecord {
@@ -74,6 +108,14 @@ pub struct FeatureGroupRecord {
     /// `EventTimeFeatureName`: the name of the feature carrying "the event time of a
     /// Record", which is what the data plane orders two writes of one record by.
     pub event_time_feature_name: String,
+    /// `FeatureDefinitions`: the group's SCHEMA — every feature it holds, with the type and
+    /// the collection type each one was declared with ([`FeatureDefinitionRecord`]).
+    ///
+    /// EMPTY where no schema was recorded for the group at all, which the control plane's
+    /// own create cannot produce (`FeatureDefinitions` is required and modelled `len 1..`):
+    /// a reader then knows nothing about the group's features and can hold a record it is
+    /// handed against nothing but the two feature names above.
+    pub feature_definitions: Vec<FeatureDefinitionRecord>,
     /// Whether the group has an `OnlineStore` —
     /// `OnlineStoreConfig.EnableOnlineStore`, whose documented default is `False`.
     /// The runtime data plane serves the OnlineStore, so a group without one holds no
@@ -106,6 +148,24 @@ pub struct FeatureGroupRecord {
     /// serve: its records can be neither written nor read, which is the one fact about a
     /// group's status the runtime API carries nothing about and so could not otherwise know.
     pub creation_failed: bool,
+}
+
+impl FeatureGroupRecord {
+    /// The group's recorded schema INDEXED by feature name: the one lookup of a group's
+    /// `FeatureDefinitions`, built once by a reader that holds a record against it, so the
+    /// work of reading a record grows with the record and the schema rather than with their
+    /// product — a schema runs to 2 500 features (`FeatureDefinitions`, `@length 1..2500`)
+    /// and a record names as many features as a request cares to state.
+    ///
+    /// EMPTY for a group recorded with no schema at all
+    /// ([`FeatureGroupRecord::feature_definitions`]), which declares no feature.
+    #[must_use]
+    pub fn features_by_name(&self) -> HashMap<&str, &FeatureDefinitionRecord> {
+        self.feature_definitions
+            .iter()
+            .map(|declared| (declared.feature_name.as_str(), declared))
+            .collect()
+    }
 }
 
 /// `value` of the `TtlDurationUnit` `unit`, in seconds, or `None` when `unit` is not one
@@ -219,11 +279,75 @@ mod tests {
             arn: format!("arn:aws:sagemaker:us-east-1:000000000000:feature-group/{name}"),
             record_identifier_feature_name: "record_id".to_owned(),
             event_time_feature_name: "event_time".to_owned(),
+            feature_definitions: Vec::new(),
             online_store_enabled: true,
             offline_store: None,
             default_ttl_seconds: None,
             creation_failed: false,
         }
+    }
+
+    /// A feature of the schema a group records, looked up by name: the ONE index both
+    /// planes of the Feature Store read a group's `FeatureDefinitions` through.
+    #[test]
+    fn a_recorded_schema_answers_the_definition_of_each_feature_it_declares() {
+        let mut held = group("customers");
+        held.feature_definitions = vec![
+            FeatureDefinitionRecord {
+                feature_name: "record_id".to_owned(),
+                feature_type: FEATURE_TYPE_INTEGRAL.to_owned(),
+                collection_type: None,
+            },
+            FeatureDefinitionRecord {
+                feature_name: "tags".to_owned(),
+                feature_type: "String".to_owned(),
+                collection_type: Some("List".to_owned()),
+            },
+        ];
+
+        // (case, the name looked up, the `FeatureType/CollectionType` the schema declares
+        //  it with, or none at all)
+        let rows: [(&str, &str, Option<&str>); 4] = [
+            (
+                "a declared scalar feature",
+                "record_id",
+                Some("Integral/-"),
+            ),
+            (
+                "a declared collection feature",
+                "tags",
+                Some("String/List"),
+            ),
+            ("a name the schema does not declare", "colour", None),
+            // The two features the definition fixes are names like any other here: a
+            // reader asks the schema, which answers only what it declares.
+            ("a name differing only in case", "Tags", None),
+        ];
+        let declared = held.features_by_name();
+        for (case, name, expected) in rows {
+            let actual = declared.get(name).map(|declared| {
+                format!(
+                    "{}/{}",
+                    declared.feature_type,
+                    declared.collection_type.as_deref().unwrap_or("-")
+                )
+            });
+            assert_eq!(
+                actual.as_deref(),
+                expected,
+                "case {case:?} ({name}): expected {expected:?}, got {actual:?}"
+            );
+        }
+
+        // A group recorded with NO schema declares no feature at all.
+        let unschooled = group("bare");
+        let bare = unschooled.features_by_name();
+        assert!(
+            bare.is_empty(),
+            "case \"a group with no recorded schema\": expected no declaration, got {} \
+             feature(s)",
+            bare.len()
+        );
     }
 
     /// Every unit the `TtlDurationUnit` enum declares converts to its own span in seconds,

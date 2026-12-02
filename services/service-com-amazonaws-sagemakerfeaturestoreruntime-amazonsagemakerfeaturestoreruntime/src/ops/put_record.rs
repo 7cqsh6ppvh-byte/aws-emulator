@@ -9,7 +9,13 @@
 //! ingested. A record posting a feature value under one of the three names Feature Store
 //! RESERVES — the columns it adds to every offline record, which no feature group may
 //! declare ([`crate::state::reserved_feature_posted`]) — is refused the same way: that value
-//! belongs to no feature of the group. The online write is a full over-write of the identified record's feature
+//! belongs to no feature of the group. So is a record that does not hold against the
+//! group's SCHEMA — the `FeatureDefinitions` it was created with
+//! ([`crate::state::record_schema`]): it states no value for the group's record-identifier
+//! or event-time feature, names a feature the schema does not declare, states a value
+//! anywhere but in `ValueAsString` for a feature that holds one value, or states a value no
+//! declared `FeatureType` can hold.
+//! The online write is a full over-write of the identified record's feature
 //! values — the record's identifier is the value of the group's own
 //! `RecordIdentifierFeatureName` — ; it is skipped when the posted record is historic
 //! (its event time is not later than the stored record's) or when `TargetStores` names
@@ -232,6 +238,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let key = definition.name.clone();
+
+        // A value no declared `FeatureType` can hold is a malformed value in the REQUEST
+        // ([`crate::state::unparseable_value`]), read before the record is prepared: it is
+        // the one record-level defect a batch of such records answers as the whole call's
+        // failure rather than one entry's, and this operation writes one record, so it
+        // answers it as the modelled `ValidationError` either way.
+        if let Some(message) = crate::state::unparseable_value(&definition, &input.record) {
+            return Err(validation(message));
+        }
 
         // The posted record is read against the group's DEFINITION — its
         // `RecordIdentifierFeatureName`, its `EventTimeFeatureName` and the TTL the

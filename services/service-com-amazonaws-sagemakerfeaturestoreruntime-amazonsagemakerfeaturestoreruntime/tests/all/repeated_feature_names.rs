@@ -340,7 +340,10 @@ impl Aws {
                 { "FeatureName": IDENTIFIER_FEATURE, "FeatureType": "String" },
                 { "FeatureName": EVENT_TIME_FEATURE, "FeatureType": "String" },
                 { "FeatureName": "city", "FeatureType": "String" },
-                { "FeatureName": "tags", "FeatureType": "String" },
+                // A COLLECTION feature: the rows below post lists of values for it, and
+                // "ValueAsStringList" is "used when your CollectionType is a List, Set, or
+                // Vector" — so the group declares it as the list it holds.
+                { "FeatureName": "tags", "FeatureType": "String", "CollectionType": "List" },
                 // The two names that merely RESEMBLE a column Feature Store adds: a feature
                 // group may declare either, which is what the control rows of the reserved
                 // -name table below post.

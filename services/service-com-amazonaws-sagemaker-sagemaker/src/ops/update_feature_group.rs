@@ -259,16 +259,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .online_store_config
             .as_ref()
             .and_then(crate::state::online_store_default_ttl_seconds);
+        // The group's SCHEMA is recorded there too — the data plane holds every record
+        // written to this group against it — and `FeatureAdditions` is what grows it, so
+        // the schema the group now carries is read out beside the duration.
+        let feature_definitions: Vec<::service_common::feature_store_groups::FeatureDefinitionRecord> =
+            group
+                .feature_definitions
+                .iter()
+                .map(crate::ops::create_feature_group::registered_feature_definition)
+                .collect();
         drop(store);
         // Nothing else this operation can change is in the shared directory: it records
-        // the group's name, ARN, record-identifier and event-time features, whether its
-        // OnlineStore is on and its default TTL
+        // the group's name, ARN, record-identifier and event-time features, its schema,
+        // whether its OnlineStore is on and its default TTL
         // ([`::service_common::feature_store_groups::FeatureGroupRecord`]), and only the
-        // last of those is reachable from this operation's members.
+        // last two of those are reachable from this operation's members.
         if let Some(directory) = crate::state::feature_group_directory(&*self.engine) {
             let mut held = directory.lock();
             if let Some(mut record) = held.get(&name).cloned() {
                 record.default_ttl_seconds = default_ttl_seconds;
+                record.feature_definitions = feature_definitions;
                 held.register(record);
             }
         }

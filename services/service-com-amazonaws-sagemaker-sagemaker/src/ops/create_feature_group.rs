@@ -313,6 +313,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn: arn.clone(),
             record_identifier_feature_name: input.record_identifier_feature_name.clone(),
             event_time_feature_name: input.event_time_feature_name.clone(),
+            // "A list of features. You must include FeatureName and FeatureType": the
+            // group's SCHEMA, which the data plane holds every record written to this group
+            // against and its own API carries nothing of. Recorded with the two feature
+            // names above, from the definitions this create was accepted with.
+            feature_definitions: input
+                .feature_definitions
+                .iter()
+                .map(registered_feature_definition)
+                .collect(),
             // "Turn OnlineStore off by specifying False for the EnableOnlineStore flag.
             // … The default value is False." (`OnlineStoreConfig$EnableOnlineStore`.)
             online_store_enabled: input
@@ -400,8 +409,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// The `FeatureType`s an `EventTime` feature may have: "An EventTime can be a String or
 /// Fractional" (`EventTimeFeatureName`'s doc). Both spellings are members of the model's
-/// `FeatureType` enum (`FEATURE_TYPE_VALUES`).
-const EVENT_TIME_FEATURE_TYPES: &[&str] = &["Fractional", "String"];
+/// `FeatureType` enum (`FEATURE_TYPE_VALUES`), read from the one place the Feature Store
+/// names them, so this plane and the data plane that parses a record's values against a
+/// declared type cannot spell a type two ways.
+const EVENT_TIME_FEATURE_TYPES: &[&str] = &[
+    ::service_common::feature_store_groups::FEATURE_TYPE_FRACTIONAL,
+    ::service_common::feature_store_groups::FEATURE_TYPE_STRING,
+];
+
+/// One `FeatureDefinition` of the created schema, as the SHARED feature-group directory
+/// records it for the FeatureStore Runtime data plane
+/// ([`::service_common::feature_store_groups::FeatureDefinitionRecord`]).
+///
+/// The `CollectionConfig` a vector feature carries is not projected: it configures the
+/// collection's dimension, which no data-plane read or write is answered from.
+pub(crate) fn registered_feature_definition(
+    definition: &FeatureDefinition,
+) -> ::service_common::feature_store_groups::FeatureDefinitionRecord {
+    ::service_common::feature_store_groups::FeatureDefinitionRecord {
+        feature_name: definition.feature_name.clone(),
+        feature_type: definition.feature_type.clone(),
+        collection_type: definition.collection_type.clone(),
+    }
+}
 
 /// What an `EventTime` feature's type has to be, as the FeatureStore states the
 /// requirement: each of [`EVENT_TIME_FEATURE_TYPES`] with the instant it carries —
