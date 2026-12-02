@@ -229,6 +229,12 @@ automod = { workspace = true }
 # half, the CloudWatch service the metric assertions read through and the base64 the
 # handshake's auth token is written in are already this crate's own dependencies.
 tokio = { workspace = true, features = ["net", "time"] }
+# The TLS client half of the published-address suite: a case dials a `uris` entry over the
+# `https://` / `wss://` its own scheme names, so the announced scheme is held to being one
+# the announced socket really speaks. `rustls` runs the client handshake and `tokio-rustls`
+# carries it over the connection the case opened.
+rustls = { workspace = true }
+tokio-rustls = "0.26"
 # The owners of what a data source introspection reads — the Data API that serves the
 # cluster's databases, the RDS control plane that holds the cluster, and the Secrets Manager
 # (with the KMS the secret is sealed under) the login comes from — mounted beside this
