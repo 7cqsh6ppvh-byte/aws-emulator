@@ -74,6 +74,24 @@
 //! same verdict for the services whose answer is a MODELLED shape at the protocol's own
 //! status; this one answers a shape no model declares, on its own status, which a wording
 //! seam cannot do.
+//!
+//! # The stage ahead of both: how LARGE the request is
+//!
+//! Before a front door reads who is calling or what the call says, it decides whether the
+//! request is small enough to read at all: a body longer than the endpoint's content-length
+//! cap is refused there, with the application — its routing, its deserialization, its input
+//! validation and its handlers — never reached. That refusal is the layer's own and not any
+//! modelled shape: HTTP [`CONTENT_LENGTH_EXCEEDED_STATUS`], no `x-amzn-errortype` header and
+//! no error type in the body at all (so an SDK that resolves an error code from either finds
+//! none and reports the status itself), and a body that is the one sentence
+//! [`content_length_exceeded_message`] states under the text media type
+//! [`CONTENT_LENGTH_EXCEEDED_MEDIA_TYPE`] ([`content_length_exceeded_response`]).
+//!
+//! The sentence's one variable part is the cap that was ENFORCED, so a client that reads the
+//! bound out of a refusal reads the bound that refused it. The cap itself is each endpoint's
+//! own published quota and is therefore passed in rather than stated here;
+//! [`ContentLengthCapped`] is the wrapper a service serves its operations behind to apply
+//! one.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema::Schema;
@@ -133,6 +151,132 @@ pub fn unauthorized_response() -> RtResponse {
     headers.insert("content-type", JSON_CONTENT_TYPE);
     headers.insert("x-amzn-errortype", UNAUTHORIZED_CODE);
     response
+}
+
+/// The HTTP status a REST front door refuses a request whose body is longer than the
+/// endpoint's content-length cap with: the REQUEST was too large to read, rather than
+/// malformed (400) or over a quota the application itself accounts for (429).
+pub const CONTENT_LENGTH_EXCEEDED_STATUS: u16 = 413;
+
+/// The media type that refusal declares: the body is the SENTENCE itself rather than an
+/// envelope, so a client reads it as the text the response says it is — and the absence of
+/// the service's own JSON error envelope is part of what tells a client that the layer ahead
+/// of the service, and not the service, refused the call.
+///
+/// Stated for THIS refusal. A service that answers other refusals of its own endpoint under
+/// the same media type keeps its own constant for them, because that constant covers a set
+/// this one says nothing about.
+pub const CONTENT_LENGTH_EXCEEDED_MEDIA_TYPE: &str = "text; charset=utf-8";
+
+/// The one sentence a REST front door refuses an over-long request body with, naming the cap
+/// `limit` it enforced.
+///
+/// Fixed text but for that number: nothing of the request — no operation, no member, no
+/// value, no length it actually sent — reaches a caller the layer refused.
+#[must_use]
+pub fn content_length_exceeded_message(limit: usize) -> String {
+    format!("HTTP content length exceeded {limit} bytes.")
+}
+
+/// The front door's refusal of a request body longer than `limit`: the status, the one
+/// sentence naming the enforced cap, under the text media type — and nothing else, no error
+/// type in the body and none in a header.
+///
+/// Built here rather than through the framework's refusal renderer for the reason
+/// [`unauthorized_response`] is: that renderer answers the protocol's own status in the
+/// service's modelled envelope, and this refusal is neither.
+#[must_use]
+pub fn content_length_exceeded_response(limit: usize) -> RtResponse {
+    let status = StatusCode::try_from(CONTENT_LENGTH_EXCEEDED_STATUS)
+        .expect("the refusal's status is a constant");
+    let sentence = content_length_exceeded_message(limit);
+    let mut response = RtResponse::new(status, SdkBody::from(sentence));
+    response
+        .headers_mut()
+        .insert("content-type", CONTENT_LENGTH_EXCEEDED_MEDIA_TYPE);
+    response
+}
+
+/// How many bytes of body `req` carries, as the front door counts them: the buffered body
+/// when the transport has it, and otherwise the length the request DECLARED in its
+/// `content-length` header.
+///
+/// `None` is "not known here" — a streamed body the transport did not buffer and that
+/// declared no length — and such a request is admitted by [`over_content_length_cap`]: the
+/// cap refuses a request that IS over it, not one that might be.
+#[must_use]
+pub fn content_length(req: &RtRequest) -> Option<usize> {
+    match req.body().bytes() {
+        Some(buffered) => Some(buffered.len()),
+        None => req
+            .headers()
+            .get("content-length")
+            .and_then(|declared| declared.parse::<usize>().ok()),
+    }
+}
+
+/// Whether `req` carries more body than `limit` bytes — the comparison the front door makes
+/// before anything reads the body.
+///
+/// The cap is a ceiling on what is ADMITTED, so a body exactly at it is within the cap and
+/// served normally.
+#[must_use]
+pub fn over_content_length_cap(req: &RtRequest, limit: usize) -> bool {
+    content_length(req).is_some_and(|sent| sent > limit)
+}
+
+/// One operation served behind the front door's content-length cap: a request carrying more
+/// than `limit` bytes of body is answered [`content_length_exceeded_response`] and the
+/// wrapped operation never runs.
+///
+/// Wrapping is what makes the cap a FRONT-DOOR rule rather than a per-operation one: the
+/// same wrapper goes around every operation of a service — or around the one wrapper a
+/// service already serves them all through — so the cap cannot be enforced on some
+/// operations and not others, and it is read before the request is deserialized, before its
+/// input is validated and before any handler is reached.
+///
+/// Nothing else about the request changes: a body within the cap is handed to the wrapped
+/// operation untouched, and the modelled auth schemes stay the wrapped operation's own.
+pub struct ContentLengthCapped<O> {
+    operation: O,
+    /// The endpoint's own published cap, in bytes: each service's fact, so it is held here
+    /// rather than stated by this module.
+    limit: usize,
+}
+
+impl<O> ContentLengthCapped<O> {
+    /// Serve `operation` behind a `limit`-byte content-length cap.
+    pub fn new(operation: O, limit: usize) -> Self {
+        Self { operation, limit }
+    }
+
+    /// The cap this wrapper enforces, in bytes.
+    #[must_use]
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+}
+
+impl<O: ErasedOperation> ErasedOperation for ContentLengthCapped<O> {
+    fn run<'r>(
+        &'r self,
+        svc: &'r dyn Service,
+        req: &'r RtRequest,
+        ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move {
+            if over_content_length_cap(req, self.limit) {
+                return content_length_exceeded_response(self.limit);
+            }
+            self.operation.run(svc, req, ctx).await
+        })
+    }
+
+    /// The wrapped operation's modelled auth schemes: capping what a request may carry must
+    /// not change which schemes sign it.
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        self.operation.auth_schemes()
+    }
 }
 
 /// A service's model-derived half with the AUTHENTICATION layer's refusal stated as the

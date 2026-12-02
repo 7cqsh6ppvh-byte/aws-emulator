@@ -75,7 +75,18 @@
 //! which states whatever the model declares for it. Nothing else about a failure changes
 //! either — the status, the error code and every other byte of the body stay as the
 //! renderer wrote them.
+//!
+//! ## How large a request this service reads
+//!
+//! Ahead of every layer above is the front door's size cap: a request whose HTTP body is
+//! longer than [`MAX_REQUEST_CONTENT_LENGTH_BYTES`] is refused before it is deserialized,
+//! before its input is validated and before any handler runs. The refusal belongs to that
+//! layer rather than to this model — `service_common::front_door` owns its status, its media
+//! type and its one sentence for every emulated service — so this file states only the cap
+//! this endpoint publishes and wraps the one place every operation is served through in it
+//! ([`ContentLengthCapped`]).
 
+use service_common::front_door::ContentLengthCapped;
 use service_common::query_error_envelope::{
     with_request_id_error_member_named, RequestIdEnvelopeDefinition, RequestIdReportedOperation,
 };
@@ -106,6 +117,16 @@ fn member_name_of(path: &str) -> String {
         None => String::new(),
     }
 }
+
+/// The largest HTTP body this service's front door reads, in bytes.
+///
+/// The request-size cap is the ENDPOINT's and not any operation's: no member of this model
+/// carries a length bound that states it, every operation is behind the same cap, and a
+/// request over it is refused with the body unread — so it is stated once, here, and applied
+/// to every request this service claims ([`ContentLengthCapped`], wired in
+/// [`EmulatedService::new`]). Recorded behaviour of this service's front door: a body of
+/// exactly this many bytes is served normally and one byte more is refused.
+pub const MAX_REQUEST_CONTENT_LENGTH_BYTES: usize = 10_485_760;
 
 /// The member this service's JSON error bodies name the request they answer in: the
 /// `RequestID` member every exception shape of this model declares beside `Message`
@@ -172,9 +193,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// NO operation produced still names the request it answers (see the module docs).
     entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
     /// Serves the modelled operation this service's own routing table names for a request,
-    /// so every failure an operation answers names the request it answers. Held, not built
-    /// per request: `override_operation` hands back a reference to it.
-    served: RequestIdReportedOperation,
+    /// so every failure an operation answers names the request it answers — behind the
+    /// front door's request-size cap ([`MAX_REQUEST_CONTENT_LENGTH_BYTES`]), which is read
+    /// before the request is deserialized and refuses an over-sized body with the
+    /// application never reached. Held, not built per request: `override_operation` hands
+    /// back a reference to it.
+    served: ContentLengthCapped<RequestIdReportedOperation>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -187,7 +211,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
                 crate::ServiceDefinition::new(engine),
                 with_request_id_member,
             ),
-            served: RequestIdReportedOperation::new(with_request_id_member),
+            served: ContentLengthCapped::new(
+                RequestIdReportedOperation::new(with_request_id_member),
+                MAX_REQUEST_CONTENT_LENGTH_BYTES,
+            ),
         }
     }
 }
@@ -229,6 +256,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // so no operation can answer a failure without naming the request it answered. A
         // request the table does not answer declines here exactly as it would there,
         // leaving the router's routing-error path (reported by the entry above) unchanged.
+        //
+        // The front door's request-size cap wraps that one place, so it is in front of
+        // every operation of this service rather than of the two a recording exercised,
+        // and its refusal is the LAYER's — not a modelled shape and not an answer any
+        // operation produced, so it carries no request-id report of this service's either.
         self.entry
             .routes(req)
             .then_some(&self.served as &dyn ErasedOperation)

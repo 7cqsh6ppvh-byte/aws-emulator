@@ -105,7 +105,9 @@ impl GatewayRefusal {
 }
 
 /// The media type the `execute-api` endpoint states for the refusal it takes at the edge;
-/// see [`GatewayRefusal::content_type`].
+/// see [`GatewayRefusal::content_type`]. Kept as this endpoint's own constant rather than
+/// read off the shared front door's size refusal, because it covers EVERY refusal this
+/// endpoint takes at the edge and not the over-sized one alone.
 pub(super) const EDGE_REFUSAL_CONTENT_TYPE: &str = "text; charset=utf-8";
 
 /// The API, the stage or the endpoint does not serve this request at all: API Gateway
@@ -282,9 +284,12 @@ pub const MAX_REQUEST_PAYLOAD_BYTES: usize = 10_485_760;
 pub(super) fn request_too_large(limit: usize) -> GatewayRefusal {
     GatewayRefusal {
         response_type: REQUEST_TOO_LARGE_TYPE,
-        message: Some(Cow::Owned(format!(
-            "HTTP content length exceeded {limit} bytes."
-        ))),
+        // The sentence an AWS REST front door refuses an over-long body with, written by
+        // the one writer of it for every emulated service — the endpoint's own cap is what
+        // this service states.
+        message: Some(Cow::Owned(
+            ::service_common::front_door::content_length_exceeded_message(limit),
+        )),
         error_type: None,
         validation_detail: Cow::Borrowed(""),
         message_member: MESSAGE_MEMBER,
@@ -299,6 +304,9 @@ pub(super) fn request_too_large(limit: usize) -> GatewayRefusal {
 ///
 /// A body the transport did not buffer in memory is one whose size is not known here, and
 /// is admitted: the limit refuses a payload that IS over it rather than one that might be.
+/// That is why the comparison is made here rather than through the shared front door's
+/// probe (`service_common::front_door::over_content_length_cap`), which also reads a length
+/// a request DECLARED: what this endpoint admits is decided by what it actually received.
 pub(super) fn oversized_payload(req: &RtRequest) -> Option<GatewayRefusal> {
     let sent = req.body().bytes()?.len();
     (sent > MAX_REQUEST_PAYLOAD_BYTES).then(|| request_too_large(MAX_REQUEST_PAYLOAD_BYTES))
