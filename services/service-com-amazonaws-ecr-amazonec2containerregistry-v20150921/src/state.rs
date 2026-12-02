@@ -445,6 +445,65 @@ pub const MISSING_LAYER_DIGEST_FAILURE: &str = "MissingLayerDigest";
 /// The `LayerFailureCode` for a requested digest that is not a content digest at all.
 pub const INVALID_LAYER_DIGEST_FAILURE: &str = "InvalidLayerDigest";
 
+/// Why a `layerDigests` entry resolves to no layer at all.
+///
+/// The variants are named after the `LayerFailureCode` values the registry reports for a
+/// digest it cannot report a layer for (`LAYER_FAILURE_CODE_VALUES` in
+/// `ops::types::shared_types`), so a batch operation reports one directly. It is the
+/// counterpart of [`ImageLookupFailure`] for blobs: the classification and the text
+/// reported beside it live here, not in a handler, so every operation that resolves a
+/// requested digest reports the same failure the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerLookupFailure {
+    /// The entry carries no digest at all, so it names nothing.
+    MissingLayerDigest,
+    /// The entry carries something that is not a content digest. The model gives
+    /// `BatchedOperationLayerDigest` no pattern, so a malformed digest reaches the
+    /// handler and is reported against its own entry rather than refusing the batch.
+    InvalidLayerDigest,
+}
+
+impl LayerLookupFailure {
+    /// The `LayerFailureCode` this failure is reported as.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::MissingLayerDigest => MISSING_LAYER_DIGEST_FAILURE,
+            Self::InvalidLayerDigest => INVALID_LAYER_DIGEST_FAILURE,
+        }
+    }
+
+    /// The `failureReason` reported beside [`Self::code`].
+    ///
+    /// The registry reports one fixed sentence per failure class: the offending entry is
+    /// carried in `LayerFailure$layerDigest`, so no part of the request is interpolated
+    /// into the text and a client can match it with a constant string.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::MissingLayerDigest => "Invalid request parameters: layer digest cannot be null",
+            Self::InvalidLayerDigest => {
+                "Invalid request parameters: layer digest does not match expected regex."
+            }
+        }
+    }
+}
+
+/// Classify a requested layer digest: `None` when it addresses a layer at all, and the
+/// failure it can only be answered as otherwise.
+///
+/// A reported `Layer` carries `LayerDigest`, which the model constrains to
+/// `<algorithm>:<hex>` ([`is_layer_digest`]), so an entry outside that form addresses no
+/// layer: one carrying nothing is a missing digest, one carrying something that is not a
+/// content digest is an invalid one.
+pub fn classify_layer_digest(digest: &str) -> Option<LayerLookupFailure> {
+    if is_layer_digest(digest) {
+        None
+    } else if digest.is_empty() {
+        Some(LayerLookupFailure::MissingLayerDigest)
+    } else {
+        Some(LayerLookupFailure::InvalidLayerDigest)
+    }
+}
+
 /// A failure a shared state helper can report, mapped by each operation onto the
 /// modelled error its own model declares.
 #[derive(Debug, Clone)]
@@ -1238,19 +1297,28 @@ impl ImageLookupFailure {
 
     /// The `failureReason` reported beside [`Self::code`]: what about the request made
     /// the identifier unresolvable.
+    ///
+    /// One fixed sentence per failure class, interpolating nothing from the request: the
+    /// entry that failed is carried in `ImageFailure$imageId`, so a client reading the
+    /// reason matches it with a constant string. The regex the malformed-digest text
+    /// states is the model's own digest pattern (`LayerDigest`,
+    /// `^[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+$`, checked by [`is_layer_digest`]).
+    ///
+    /// A public registry answers the classes it shares with this one in the same words
+    /// (`service-com-amazonaws-ecrpublic-spencerfrontendservice`'s
+    /// `state::IdentifierProblem::failure_reason`); keep the two in step.
     pub fn reason(self) -> &'static str {
         match self {
             Self::MissingDigestAndTag => {
-                "Invalid request parameters: at least one of [imageDigest, imageTag] \
-                 must be specified"
+                "Invalid request parameters: both tag and digest cannot be null"
             }
             Self::InvalidImageDigest => {
-                "Invalid request parameters: imageDigest must be of the form \
-                 <algorithm>:<hex digest>"
+                "Invalid request parameters: image digest should satisfy the regex \
+                 '[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+'"
             }
             Self::ImageNotFound => "Requested image not found",
             Self::ImageTagDoesNotMatchDigest => {
-                "Requested image tag does not match the requested image digest"
+                "Requested image tag does not match the specified image digest"
             }
         }
     }

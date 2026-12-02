@@ -220,25 +220,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A request carries `BatchedOperationLayerDigest`, which the model gives no
             // pattern, while a reported `Layer` carries `LayerDigest`, constrained to
             // `^[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+$`. An entry outside that form therefore
-            // addresses no layer and can only be answered as a failure: one that carries
-            // nothing at all is a missing digest, and one that carries something that is
-            // not a content digest is an invalid one.
-            if !crate::state::is_layer_digest(digest) {
-                let (failure_code, failure_reason) = if digest.is_empty() {
-                    (
-                        crate::state::MISSING_LAYER_DIGEST_FAILURE,
-                        "this entry carries no layer digest".to_string(),
-                    )
-                } else {
-                    (
-                        crate::state::INVALID_LAYER_DIGEST_FAILURE,
-                        format!("'{digest}' is not a layer digest of the form <algorithm>:<hex>"),
-                    )
-                };
+            // addresses no layer and can only be answered as a failure, classified and
+            // worded by the registry's own rule (`crate::state::classify_layer_digest`):
+            // the fixed sentence for the class, with the offending entry reported in
+            // `layerDigest` and nothing of the request interpolated into the reason.
+            if let Some(failure) = crate::state::classify_layer_digest(digest) {
                 failures.push(LayerFailure {
                     layer_digest: Some(digest.clone()),
-                    failure_code: Some(failure_code.to_string()),
-                    failure_reason: Some(failure_reason),
+                    failure_code: Some(failure.code().to_string()),
+                    failure_reason: Some(failure.reason().to_string()),
                 });
                 continue;
             }
