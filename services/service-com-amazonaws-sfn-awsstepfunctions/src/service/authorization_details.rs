@@ -40,32 +40,62 @@ use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_sto
 
 use super::request_caller::Caller;
 
-/// Whether a refusal of `action` reached because nothing in force allowed it CLOSES with the
+/// Whether a refusal reached because nothing in force allowed `request` CLOSES with the
 /// pointer at the detail of that decision, as against stating the decision in its sentence
 /// alone.
 ///
 /// No trait of this service's model governs the text of an `AccessDeniedException`, so which
-/// refusals carry the pointer is recorded behaviour, and the recordings draw the line through
-/// what the identity's own documents say about the ACTION that was asked for: the pointer
-/// closes the refusal of a caller holding a grant that SPELLS that action — one read by the
-/// decision and found not to cover this request, its `Resource` naming other resources of
-/// this service or its `Condition` not holding — because the sentence's reason, that no
-/// identity-based policy allows the action, is then not the whole story and the record of the
-/// decision is what says which statement withheld the call. A refusal no document in force
-/// says anything about the action for states that reason and stops there, and so does one a
-/// statement about the request explicitly denied, whose sentence already names the kind of
-/// statement that refused it.
+/// refusals carry the pointer is recorded behaviour, and the recordings draw the line at the
+/// refusal whose decision turned on WHICH RESOURCES a grant about the very action asked for is
+/// scoped to: the pointer closes a refusal where a document in force SPELLS that action and no
+/// statement of those documents is about this request at all, because the sentence's reason —
+/// that no identity-based policy allows the action — is then not the whole story and the record
+/// of the decision is what says which resources the grant did cover. Three refusals state their
+/// decision and stop there:
 ///
-/// `documents` are the identity-based documents in force on the caller, read once by the gate
-/// that decided the call, and the question asked of them is the tree's one reading of "a grant
-/// written about this very action"
+/// * one no document in force says anything about the action for, where there is no statement
+///   about that action for a record to be read about;
+/// * one a statement ABOUT this request withheld through a `Condition` over the request's own
+///   values ([`::service_common::iam_authorization::identity_grant_covers_request`]) — the
+///   grant covered the resource, so the decision turned on what the request carried, which the
+///   request itself already says;
+/// * one decided against an ARN this very call would MINT rather than a resource the account
+///   holds ([`AuthorizedResource::Minted`]), a create being authorized against the resource it
+///   is about to create.
+///
+/// `documents` are the identity-based documents in force on the caller and `request` the access
+/// request, both read once by the gate that decided the call. "A grant written about this very
+/// action" is the tree's one reading of it
 /// ([`::service_common::iam_authorization::identity_names_action_exactly`]), so a grant
 /// reaching the action through a wildcard over the namespace is not one.
 pub(crate) fn points_at_its_detail(
     documents: &[::service_common::iam_authorization::PreparedDocument],
-    action: &str,
+    request: &::service_common::iam_authorization::Request<'_>,
+    about: AuthorizedResource,
 ) -> bool {
-    ::service_common::iam_authorization::identity_names_action_exactly(documents, action)
+    about == AuthorizedResource::Addressed
+        && ::service_common::iam_authorization::identity_names_action_exactly(
+            documents,
+            request.action,
+        )
+        && !::service_common::iam_authorization::identity_grant_covers_request(documents, request)
+}
+
+/// What the ARN a decision of this gate was taken against IS.
+///
+/// A refusal points at the detail of its decision only where that decision was about a resource
+/// the account HOLDS ([`points_at_its_detail`]), so the gate is told which of the two the ARN
+/// it was handed is; every caller states it, because only the caller reading the request off the
+/// wire knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthorizedResource {
+    /// The ARN the request NAMED for what it is about — a resource of the account, or every
+    /// resource of a kind for a call that names none of its own — and the role ARN an
+    /// `iam:PassRole` check is taken on, which the caller hands over rather than mints.
+    Addressed,
+    /// The ARN this very call would MINT: a create is decided against the resource it is about
+    /// to create, which the account does not hold at the instant of the decision.
+    Minted,
 }
 
 /// What this gate decided about the call it is refusing, as the record of that decision is

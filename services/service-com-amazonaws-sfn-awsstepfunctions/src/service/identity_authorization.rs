@@ -93,6 +93,7 @@ use ::aws_smithy_schema_server::protocol::ServerProtocol;
 use ::smithy_server_runtime::{BoxFuture, ErasedOperation, OperationContext, Service};
 
 use super::authorization::{caller_action_denial, operation_action, service_action};
+use super::authorization_details::AuthorizedResource;
 
 /// The wire error code of an identity-based authorization refusal, as AWS's "Common
 /// Errors" table names it — what a client branches on for "not permitted".
@@ -552,6 +553,30 @@ fn addressed_in(submitted: Option<&::serde_json::Value>, operation: &str, region
     any_resource(operation, region)
 }
 
+/// Whether the ARN the decision is taken against is one THIS call would MINT, as against a
+/// resource the account already holds — which is what the gate tells the wording of a refusal
+/// ([`AuthorizedResource`]).
+///
+/// Read off the same reading that chose that ARN ([`addressed_in`]): a call mints the resource
+/// it is decided on exactly where the ARN its own `name` would mint ([`minted_resource`]) is
+/// the ARN the decision is taken on. A create of an ALIAS is not one of those — an alias is a
+/// REFERENCE of a state machine, so such a call is decided on the state machine its routing
+/// configuration points at ([`super::request_conditions::authorized_resource`]), which the
+/// account does hold.
+fn mints_the_addressed_resource(
+    submitted: Option<&::serde_json::Value>,
+    operation: &str,
+    region: &str,
+    addressed: &str,
+) -> bool {
+    submitted
+        .and_then(|body| body.get(NAME_MEMBER))
+        .and_then(::serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .and_then(|name| minted_resource(operation, region, name))
+        .is_some_and(|minted| minted == addressed)
+}
+
 /// The operations whose request is refused outright when the ARN it names belongs to
 /// ANOTHER account ([`super::authorization::foreign_account_denial`]): the calls about a
 /// state machine's VERSIONS and ALIASES, and the listings of them.
@@ -627,11 +652,24 @@ fn denial<Eng: Send + Sync + 'static>(
     // action and that resource, which is what tells the caller which grant it is missing.
     let asked =
         super::request_conditions::asked_for(engine, submitted.as_ref(), operation, &addressed);
+    let authorized =
+        if mints_the_addressed_resource(submitted.as_ref(), operation, &region, &addressed) {
+            AuthorizedResource::Minted
+        } else {
+            AuthorizedResource::Addressed
+        };
     requested_actions(submitted.as_ref(), operation)
         .iter()
         .find_map(|action| {
             asked.iter().find_map(|about| {
-                caller_action_denial(engine, ctx, action, &about.resource, &about.conditions)
+                caller_action_denial(
+                    engine,
+                    ctx,
+                    action,
+                    &about.resource,
+                    &about.conditions,
+                    authorized,
+                )
             })
         })
 }

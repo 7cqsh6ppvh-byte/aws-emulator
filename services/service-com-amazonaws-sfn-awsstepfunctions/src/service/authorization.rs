@@ -49,8 +49,9 @@
 //! A refusal the evaluation reaches is worded in one place ([`refusal_message`]): IAM's own
 //! sentence for the decision, closed by the pointer at that decision's authorization detail
 //! for the ONE class of refusal that carries it — the class where a grant about the very
-//! action asked for was read and did not apply ([`super::authorization_details`]). Every
-//! other refusal states its decision in that sentence alone.
+//! action asked for was read and is about no resource this request addresses
+//! ([`super::authorization_details`]). Every other refusal states its decision in that
+//! sentence alone.
 //!
 //! Only the store LOOKUPS of the first two pieces live in [`super::request_caller`];
 //! neither the decision nor the ARN readings do, and the lookups stay in this service
@@ -89,6 +90,7 @@
 
 use ::service_common::iam_authorization::{self as iam, Decision};
 
+use super::authorization_details::AuthorizedResource;
 use super::request_caller::{caller, not_authorized, Caller};
 
 /// The IAM action a request that hands this service a role performs: "To pass a role
@@ -150,10 +152,15 @@ pub fn pass_role_denial<Eng: Send + Sync + 'static>(
         engine,
         ctx,
         &caller,
-        PASS_ROLE_ACTION,
-        role_arn,
-        &context,
-        &[PASSED_TO_SERVICE_CONDITION_KEY],
+        &Asked {
+            action: PASS_ROLE_ACTION,
+            resource: role_arn,
+            context: &context,
+            published: &[PASSED_TO_SERVICE_CONDITION_KEY],
+            // The role is one the caller HANDS OVER, so the decision is about a role ARN the
+            // request carried and not about a resource this call would mint.
+            about: AuthorizedResource::Addressed,
+        },
     )
 }
 
@@ -173,6 +180,10 @@ pub fn pass_role_denial<Eng: Send + Sync + 'static>(
 /// them is decided on its own terms rather than left undecided — which is what makes a
 /// qualifier-scoped or tag-scoped grant of this service usable at all.
 ///
+/// `about` says what that ARN IS — a resource the account holds, or the one this call would
+/// mint ([`AuthorizedResource`]) — which is part of what decides whether a refusal points at
+/// the detail of its decision.
+///
 /// Call it BEFORE this service's store is read or written: a refused call must leave
 /// nothing behind. Nothing is cached, so a policy `iam:PutRolePolicy` wrote takes effect
 /// on the next request and one it replaced stops granting on the next request.
@@ -182,17 +193,39 @@ pub fn caller_action_denial<Eng: Send + Sync + 'static>(
     action: &str,
     resource: &str,
     conditions: &super::request_conditions::RequestConditions,
+    about: AuthorizedResource,
 ) -> Option<String> {
     let caller = caller(engine, ctx);
     refusal_message(
         engine,
         ctx,
         &caller,
-        action,
-        resource,
-        &conditions.context,
-        &conditions.published,
+        &Asked {
+            action,
+            resource,
+            context: &conditions.context,
+            published: &conditions.published,
+            about,
+        },
     )
+}
+
+/// ONE question this gate answers: the IAM action asked for, the ARN it is taken on, what that
+/// ARN is ([`AuthorizedResource`]) and the condition keys the request fixes for it.
+///
+/// Carried whole rather than passed member by member, so the decision, the sentence stating it
+/// and the record filed for it are all about the same question.
+struct Asked<'a> {
+    /// The fully qualified IAM action the request asks for.
+    action: &'a str,
+    /// The ARN the decision is taken on.
+    resource: &'a str,
+    /// The `(key, value)` pairs the request fixes.
+    context: &'a [(String, String)],
+    /// The condition keys the request MODELS, whether or not it carries a value for each.
+    published: &'a [&'a str],
+    /// What the ARN the decision is taken on IS.
+    about: AuthorizedResource,
 }
 
 /// The whole message a refusal this gate decided is answered with: the sentence stating the
@@ -211,12 +244,9 @@ fn refusal_message<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     caller: &Caller,
-    action: &str,
-    resource: &str,
-    context: &[(String, String)],
-    published: &[&str],
+    asked: &Asked<'_>,
 ) -> Option<String> {
-    let refused = denial(caller, action, resource, context, published)?;
+    let refused = denial(caller, asked)?;
     if !refused.points_at_its_detail {
         return Some(refused.sentence);
     }
@@ -227,9 +257,9 @@ fn refusal_message<Eng: Send + Sync + 'static>(
         &crate::state::request_region(ctx.parts()),
         &super::authorization_details::Decided {
             caller,
-            action,
-            resource,
-            context,
+            action: asked.action,
+            resource: asked.resource,
+            context: asked.context,
             explicit_deny: refused.explicit_deny,
         },
     )
@@ -281,29 +311,26 @@ pub fn foreign_account_denial<Eng: Send + Sync + 'static>(
     Some(iam::not_authorized_to_access_resource(&caller.arn))
 }
 
-/// Why `caller` may not perform `action` on `resource` under the documents in force on
-/// it, or `None` when it may — IAM's own order, read once for every question this
-/// module asks, so the two gates cannot decide one principal differently.
+/// Why `caller` may not perform the action `asked` names on the ARN it names, under the
+/// documents in force on it, or `None` when it may — IAM's own order, read once for every
+/// question this module asks, so the two gates cannot decide one principal differently.
 ///
 /// It answers the DECISION ([`Refused`]): the sentence stating it, and the one fact about it
 /// the record filed for that decision does not read off the caller or the request. The
 /// pointer at that record is appended by [`refusal_message`], the one place this gate words a
 /// whole refusal.
 ///
-/// `published` are the condition keys the request MODELS, whether or not `context` carries
-/// a value for each: the shared evaluator reads a published key's absence as "the request
-/// carries none" and an unpublished key's absence as "this emulator does not model it",
-/// which decides nothing — the fail-closed reading of a clause this emulator cannot answer.
-fn denial(
-    caller: &Caller,
-    action: &str,
-    resource: &str,
-    context: &[(String, String)],
-    published: &[&str],
-) -> Option<Refused> {
+/// The keys the request PUBLISHES ([`Asked::published`]) are the ones it models, whether or not
+/// its context carries a value for each: the shared evaluator reads a published key's absence
+/// as "the request carries none" and an unpublished key's absence as "this emulator does not
+/// model it", which decides nothing — the fail-closed reading of a clause this emulator cannot
+/// answer.
+fn denial(caller: &Caller, asked: &Asked<'_>) -> Option<Refused> {
+    let action = asked.action;
+    let resource = asked.resource;
     let request = iam::Request::new(action, resource, &caller.principals)
-        .with_context(context)
-        .with_published_keys(published);
+        .with_context(asked.context)
+        .with_published_keys(asked.published);
     // The documents in force are read ONCE: the decision and the class of the refusal
     // (which asks what those same documents say about the action) are two questions about
     // one reading.
@@ -337,7 +364,8 @@ fn denial(
             explicit_deny: false,
             points_at_its_detail: super::authorization_details::points_at_its_detail(
                 &documents,
-                action,
+                &request,
+                asked.about,
             ),
         });
     }

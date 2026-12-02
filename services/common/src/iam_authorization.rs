@@ -685,6 +685,46 @@ pub fn identity_names_action_exactly(documents: &[PreparedDocument], action: &st
     })
 }
 
+/// Whether a statement of these identity-based documents is ABOUT `request` — an `Allow`
+/// whose `Action` and `Resource` elements both cover it — whatever its `Condition` then
+/// decided.
+///
+/// The question a caller asks when it has to tell apart the two ways a document can refuse a
+/// request it says something about: a grant written on OTHER resources, which is not about
+/// this request at all, and a grant written about THIS very request whose `Condition` did not
+/// hold for the values the request carried. A caller reaches here once the decision has
+/// already refused ([`identity_decision_prepared`]), so `true` says the refusal turned on a
+/// clause over the request's own values rather than on which resources a grant names.
+///
+/// The twin of [`identity_grant_withheld_by_condition_key`] for a caller that cannot name the
+/// key, asked of documents the decision already prepared. The `Condition` is deliberately not
+/// read: a clause this evaluator cannot decide answers here exactly as one it decides to be
+/// false, because the statement is about the request either way. `Allow` statements only, as
+/// everywhere in this family: an explicit `Deny` is attributable on its own.
+#[must_use]
+pub fn identity_grant_covers_request(documents: &[PreparedDocument], request: &Request<'_>) -> bool {
+    documents.iter().any(|document| {
+        statements(document)
+            .into_iter()
+            .any(|statement| statement_is_about(statement, request))
+    })
+}
+
+/// Whether one statement is an `Allow` ABOUT `request`: its `Action` and `Resource` elements
+/// both cover it, read as an identity document's, where a statement names no `Principal`.
+///
+/// The ONE reading of "a grant written about this very request" the two questions asked over it
+/// share ([`identity_grant_covers_request`] and
+/// [`identity_grant_withheld_by_condition_key`]), so the two cannot drift apart. The
+/// `Condition` is no part of it: what a clause then decided is each caller's own question.
+fn statement_is_about(statement: &::serde_json::Value, request: &Request<'_>) -> bool {
+    statement["Effect"]
+        .as_str()
+        .unwrap_or_default()
+        .eq_ignore_ascii_case("Allow")
+        && covers(statement, request, Flavor::Identity) == Some(true)
+}
+
 /// Whether these identity-based documents could allow SOME action of `namespace` at all — any
 /// action of that service, on any resource.
 ///
@@ -870,11 +910,7 @@ pub fn identity_grant_withheld_by_condition_key(
 ) -> bool {
     prepare_documents(documents).iter().any(|prepared| {
         statements(prepared).into_iter().any(|statement| {
-            statement["Effect"]
-                .as_str()
-                .unwrap_or_default()
-                .eq_ignore_ascii_case("Allow")
-                && covers(statement, request, Flavor::Identity) == Some(true)
+            statement_is_about(statement, request)
                 && names_condition_key(statement, key)
                 && conditions_hold(statement, request, &mut RequiredKeys::unreported())
                     == Some(false)
@@ -3444,6 +3480,79 @@ mod tests {
             assert_eq!(
                 spelled, expected,
                 "case {case:?}: expected identity_names_action_exactly {expected}, got {spelled}"
+            );
+        }
+    }
+
+    /// RULE: a statement is ABOUT a request exactly when it is an `Allow` whose `Action` and
+    /// `Resource` elements both cover it — whatever its `Condition` then decides — so a grant
+    /// written on other resources is about no request for this one, and a grant covering the
+    /// resource is about it even where its clause does not hold.
+    ///
+    /// The rows span what the question generalises over: which element misses the request,
+    /// whether the clause holds, whether it is decidable at all, how the action is written, and
+    /// which effect the statement states.
+    #[test]
+    fn a_statement_is_about_a_request_when_its_action_and_resource_cover_it() {
+        let rows: [(&str, &str, bool); 9] = [
+            ("no statement at all", "", false),
+            (
+                "an allow of the action on the resource addressed",
+                "{\"Effect\":\"Allow\",\"Action\":\"rum:PutRumEvents\",\"Resource\":\"arn:aws:rum:us-east-1:000000000000:appmonitor/shop\"}",
+                true,
+            ),
+            (
+                "an allow of the action on another resource",
+                "{\"Effect\":\"Allow\",\"Action\":\"rum:PutRumEvents\",\"Resource\":\"arn:aws:rum:us-east-1:000000000000:appmonitor/other\"}",
+                false,
+            ),
+            (
+                "an allow of another action on the resource addressed",
+                "{\"Effect\":\"Allow\",\"Action\":\"rum:GetAppMonitor\",\"Resource\":\"*\"}",
+                false,
+            ),
+            (
+                "an allow on the resource under a clause that does NOT hold",
+                "{\"Effect\":\"Allow\",\"Action\":\"rum:PutRumEvents\",\"Resource\":\"*\",\
+                 \"Condition\":{\"StringEquals\":{\"aws:RequestTag/env\":\"staging\"}}}",
+                true,
+            ),
+            (
+                "an allow on the resource under a clause this evaluator cannot decide",
+                "{\"Effect\":\"Allow\",\"Action\":\"rum:PutRumEvents\",\"Resource\":\"*\",\
+                 \"Condition\":{\"ForAnyValue:StringLike\":{\"rum:unmodelled\":\"*\"}}}",
+                true,
+            ),
+            (
+                "an allow reaching the action through a wildcard over the service",
+                "{\"Effect\":\"Allow\",\"Action\":\"rum:*\",\"Resource\":\"*\"}",
+                true,
+            ),
+            (
+                "an allow naming no resource, which an identity document must",
+                "{\"Effect\":\"Allow\",\"Action\":\"rum:PutRumEvents\"}",
+                false,
+            ),
+            (
+                "a DENY about the very request",
+                "{\"Effect\":\"Deny\",\"Action\":\"rum:PutRumEvents\",\"Resource\":\"*\"}",
+                false,
+            ),
+        ];
+        let principals = principals();
+        // The request the rows are asked about: it carries a tag value none of their clauses
+        // admits, so a clause that is read at all is read as false.
+        let context = [("aws:RequestTag/env".to_string(), "production".to_string())];
+        let published = ["aws:RequestTag/env"];
+        let request = Request::new("rum:PutRumEvents", RESOURCE, &principals)
+            .with_context(&context)
+            .with_published_keys(&published);
+        for (case, text, expected) in rows {
+            let documents = prepare_documents(&[identity(text)]);
+            let about = identity_grant_covers_request(&documents, &request);
+            assert_eq!(
+                about, expected,
+                "case {case:?}: expected identity_grant_covers_request {expected}, got {about}"
             );
         }
     }

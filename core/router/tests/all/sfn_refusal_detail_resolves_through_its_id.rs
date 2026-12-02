@@ -26,11 +26,11 @@
 //! this file is about what the id in it resolves to.
 //!
 //! The rows vary what the rule generalises over: which operation is refused, the resource the
-//! decision is made against (a state machine, one of its executions), and what withheld the
-//! grant — a statement about the action naming another resource, or one narrowed by a
-//! `Condition` that does not hold. Only such a refusal hands a caller an authorization id at
-//! all (the class rule lives beside the service that words it), so only such a refusal has
-//! something to resolve here.
+//! decision is made against (a state machine, one of its executions), and which grant about
+//! the action did not cover it — one naming another state machine, one naming that machine's
+//! executions. Only a refusal whose decision turned on the resources a grant about the action
+//! names hands a caller an authorization id at all (the class rule lives beside the service
+//! that words it), so only such a refusal has something to resolve here.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -366,23 +366,16 @@ fn rows() -> Vec<Row> {
             },
             effect: IMPLICIT_DENY,
         },
-        // The same action, withheld by a `Condition` on the grant rather than by its
-        // `Resource`: the record is filed for that decision too.
+        // A THIRD operation, a read of the state machine itself: its grant SPELLS that read
+        // and names the machine the fixtures granted, so it is about no resource this request
+        // addresses.
         Row {
-            case: "a start whose grant is narrowed by a qualifier condition that does not hold",
-            operation: "StartExecution",
-            request: |machine| json!({ "stateMachineArn": machine, "name": "conditioned" }),
-            iam_action: "states:StartExecution",
+            case: "a read of the state machine the caller's grant elsewhere does not cover",
+            operation: "DescribeStateMachine",
+            request: |machine| json!({ "stateMachineArn": machine }),
+            iam_action: "states:DescribeStateMachine",
             resource: |machine| machine.to_string(),
-            document: |_| {
-                concat!(
-                    r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","#,
-                    r#""Action":"states:StartExecution","Resource":"*","#,
-                    r#""Condition":{"StringEquals":"#,
-                    r#"{"states:StateMachineQualifier":"PROD"}}}]}"#
-                )
-                .to_string()
-            },
+            document: |granted| statement("Allow", "states:DescribeStateMachine", granted),
             effect: IMPLICIT_DENY,
         },
     ]

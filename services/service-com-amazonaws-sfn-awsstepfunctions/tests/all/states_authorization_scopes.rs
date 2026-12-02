@@ -354,14 +354,11 @@ async fn a_start_is_decided_on_the_state_machine_and_scoped_by_its_qualifier() {
             status, ACCESS_DENIED_STATUS,
             "case {case:?}: expected {ACCESS_DENIED_STATUS}, got {status} with {answer:?}"
         );
-        // Every row's document SPELLS the start action and is narrowed by a `Condition` or a
-        // `Resource` that does not cover this call, which is the class of refusal that closes
-        // with the pointer at the detail of its decision.
-        crate::identity_policy_authorization::assert_refusal_pointing_at_its_detail(
-            case,
-            &message(&answer),
-            &expected,
-        );
+        // Every refused row's document SPELLS the start action and is about the state machine
+        // the call names: what withheld the grant is its `Condition` over the qualifier the
+        // request carried, so the refusal states that decision and stops there rather than
+        // pointing at the detail of it.
+        crate::identity_policy_authorization::assert_refusal(case, &message(&answer), &expected);
     }
 }
 

@@ -6,13 +6,16 @@
 //! The rule under test: a call this service refuses on the policies in force is answered the
 //! sentence naming the principal, the action, the resource and the rule that withheld the
 //! grant, and that sentence CLOSES with the pointer at the decision's authorization detail
-//! exactly where a document in force on the caller states an `Allow` SPELLING the action the
-//! call asked for — a statement about that very action, read by the decision and found not to
-//! cover this request, so that the sentence's reason (no identity-based policy allows the
-//! action) is not the whole story. Where nothing in force says anything about the action —
-//! including a caller IAM holds no document for at all — and where a statement about the
-//! request explicitly denied it, or a permissions boundary withheld it, the refusal ends at
-//! that sentence.
+//! exactly where the decision turned on WHICH RESOURCES a grant about the action asked for is
+//! scoped to — a document in force states an `Allow` SPELLING that action, no statement of it
+//! is about this request, and the ARN the decision was taken on is a resource the account
+//! HOLDS — so that the sentence's reason (no identity-based policy allows the action) is not
+//! the whole story. Three refusals state their decision and stop: one no document in force
+//! says anything about the action for (including a caller IAM holds no document for at all, and
+//! one whose grant only reaches the action through a wildcard), one a statement ABOUT the
+//! request withheld — explicitly denying it, or granting it only under a `Condition` the
+//! request's own values do not satisfy — and one decided against the ARN the call would MINT
+//! rather than a resource the account holds.
 //!
 //! The wording of the pointer itself, and the one reader of each class, live in
 //! `refusal_points_at_its_authorization_detail.rs`; what this file is about is the LINE
@@ -140,8 +143,9 @@ fn rows() -> Vec<Row> {
             points_at_its_detail: true,
         },
         Row {
-            // The same grant missed by its `Condition` rather than by its `Resource`: a
-            // statement about the action was still read.
+            // The same grant missed by its `Condition` rather than by its `Resource`: the
+            // statement IS about this request, so what withheld it is a value the request
+            // carried, and the refusal states that decision and stops there.
             case: "a grant of the start narrowed to a qualifier the request carries none of",
             document: |fixtures| {
                 allowing_under(
@@ -155,7 +159,7 @@ fn rows() -> Vec<Row> {
             action: "states:StartExecution",
             resource: |fixtures| fixtures.machine.clone(),
             reason: no_grant,
-            points_at_its_detail: true,
+            points_at_its_detail: false,
         },
         Row {
             // A grant that REACHES the action through a prefix wildcard says nothing about
@@ -232,7 +236,8 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // A create, judged against the ARN its name would mint: a grant about that very
-            // create, scoped to another activity of the account.
+            // create, scoped to another activity of the account — and the decision is taken on
+            // a resource the account does not hold, so the refusal states it alone.
             case: "a grant of the create scoped to another activity",
             document: |_| {
                 allowing(
@@ -247,7 +252,7 @@ fn rows() -> Vec<Row> {
             action: "states:CreateActivity",
             resource: |fixtures| fixtures.activity.clone(),
             reason: no_grant,
-            points_at_its_detail: true,
+            points_at_its_detail: false,
         },
         Row {
             case: "a create by a caller whose documents name no create of this service",
@@ -353,11 +358,11 @@ async fn fixtures(emulator: &Emulator) -> Fixtures {
     Fixtures::new(addressed, run, elsewhere)
 }
 
-/// RULE: what the documents in force say about the ACTION the call asked for decides whether
-/// the refusal closes with the pointer at its decision's authorization detail — a statement
-/// SPELLING that action closes it, and nothing else does — whichever operation was called, on
-/// whichever resource, whether the grant was missed by its `Resource` or by its `Condition`,
-/// and whether the refusal is IAM's implicit or explicit clause.
+/// RULE: what the documents in force say about the ACTION the call asked for, and what the
+/// decision turned on, decide whether the refusal closes with the pointer at that decision's
+/// authorization detail — a statement SPELLING that action which is about no resource this
+/// request addresses closes it, and nothing else does — whichever operation was called, on
+/// whichever resource, and whether the refusal is IAM's implicit or explicit clause.
 #[tokio::test]
 async fn what_the_documents_say_about_the_action_decides_the_refusals_class() {
     let emulator = Emulator::new();

@@ -17,13 +17,18 @@
 //! Region the refused request was made for, because that is the endpoint that decided it.
 //!
 //! What selects that class is what the identity's own documents say about the ACTION the call
-//! asked for: the pointer closes the refusal of a caller holding a grant that SPELLS that
-//! action and did not cover this request — scoped to another resource of this service, or
-//! narrowed by a `Condition` that does not hold — because the sentence's reason, that no
-//! identity-based policy allows the action, is then not the whole story. A refusal no document
-//! in force says anything about the action states that reason and STOPS there, and so does one
-//! a statement about the request explicitly denied and one a permissions boundary withheld,
-//! whose sentences already name the kind of statement that refused the call.
+//! asked for and what the decision turned on: the pointer closes the refusal of a caller
+//! holding a grant that SPELLS that action, no statement of whose documents is about this
+//! request, the decision being taken on a resource the account HOLDS — because the sentence's
+//! reason, that no identity-based policy allows the action, is then not the whole story and
+//! the record of the decision is what says which resources the grant did cover. A refusal no
+//! document in force says anything about the action states that reason and STOPS there, and so
+//! do one a statement ABOUT the request withheld — explicitly denying it, or granting it only
+//! under a `Condition` the request's own values do not satisfy — one a permissions boundary
+//! withheld, whose sentence already names the kind of statement that refused the call, and one
+//! decided against the ARN the call would MINT rather than a resource the account holds. The
+//! line itself is pinned in `refusal_detail_pointer_denial_class.rs` and
+//! `refusal_detail_pointer_resource_scope_line.rs`.
 //!
 //! Nothing else selects the pointer: not which action was asked for, not whether the call
 //! reads or writes, not whether the request addresses a state machine or an execution, not
