@@ -186,10 +186,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // is answered by the front door above, in the modelled shape; what still
         // arrives here is a refusal with no modelled operation to read the request
         // against. Both are worded from the same violations through the same helper,
-        // so the two paths cannot disagree, and the code travels with the message:
+        // and both withhold the value of a member this service's model does not
+        // disclose ([`validation::withholds_value`]), so the two paths cannot disagree,
+        // and the code travels with the message:
         // this service answers a bad request with the error its model declares for
         // one.
-        let mut refused = ::service_common::validation_message::aws_validation_refusal(refusal)?;
+        let mut refused = ::service_common::validation_message::aws_validation_refusal_withholding(
+            refusal,
+            validation::withholds_value,
+        )?;
         refused.code = INVALID_INPUT_EXCEPTION.to_string();
         Some(refused)
     }

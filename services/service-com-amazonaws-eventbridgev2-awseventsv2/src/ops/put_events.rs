@@ -292,7 +292,7 @@ fn publish(
         };
         let duplicate_of = deduplication_key
             .as_deref()
-            .and_then(|key| bus.deduplicated_events.get(key).cloned());
+            .and_then(|key| bus.deduplicated_event(key, now));
         if let Some((event_id, sequence_number)) = duplicate_of {
             entries.push(PutEventsResultEntry {
                 event_id: Some(event_id),
@@ -350,8 +350,12 @@ fn publish(
             error_message: None,
         });
         if let Some(key) = deduplication_key {
-            bus.deduplicated_events
-                .insert(key, (stored.event_id.clone(), stored.sequence_number));
+            bus.record_deduplicated_event(
+                key,
+                stored.event_id.clone(),
+                stored.sequence_number,
+                now,
+            );
         }
         bus.events.push(stored);
     }

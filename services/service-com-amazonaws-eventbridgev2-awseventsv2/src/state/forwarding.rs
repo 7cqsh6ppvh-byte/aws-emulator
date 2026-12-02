@@ -142,7 +142,7 @@ impl ComAmazonawsEventbridgev2Awseventsv2State {
             let deduplication_key = event.deduplication_key();
             let already_published = deduplication_key
                 .as_deref()
-                .is_some_and(|key| bus.deduplicated_events.contains_key(key));
+                .is_some_and(|key| bus.deduplicated_event(key, now).is_some());
             if already_published {
                 continue;
             }
@@ -164,8 +164,12 @@ impl ComAmazonawsEventbridgev2Awseventsv2State {
             };
             bus.next_sequence_number = bus.next_sequence_number.saturating_add(1);
             if let Some(key) = deduplication_key {
-                bus.deduplicated_events
-                    .insert(key, (stored.event_id.clone(), stored.sequence_number));
+                bus.record_deduplicated_event(
+                    key,
+                    stored.event_id.clone(),
+                    stored.sequence_number,
+                    now,
+                );
             }
             bus.events.push(stored);
         }

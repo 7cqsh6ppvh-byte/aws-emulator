@@ -24,9 +24,20 @@
 //! deserializer and `aws_smithy_schema_server::constraints::validate`) what the request
 //! breaks, and serializes those violations as the modelled `InvalidInputException`. The
 //! rules enforced are exactly the model's; the words are AWS's own constraint envelope
-//! (`service_common::validation_message::aws_validation_refusal`). A request the model
-//! accepts is delegated, untouched, to the generated operation in the routing table, so
-//! every handler, its state and its 501 are exactly as before.
+//! (`service_common::validation_message::aws_validation_refusal_withholding`). A request
+//! the model accepts is delegated, untouched, to the generated operation in the routing
+//! table, so every handler, its state and its 501 are exactly as before.
+//!
+//! One half of that envelope is not stated for every member: a clause names the value it
+//! refused, EXCEPT where the model marks that value as one this service does not disclose.
+//! A `@sensitive` member — on the member itself, or on the structure its value sits inside —
+//! carries key material, a transform expression or a target request body, so a clause about
+//! it names the member and the requirement and echoes nothing
+//! ([`WITHHELD_MEMBERS`] over this service's own model, the one place the trait is
+//! readable from: the runtime schemas the validating walk carries hold the CONSTRAINT
+//! traits alone). Which members those are is therefore read off the model rather than
+//! listed here, so the rule holds for every `@sensitive` member of every operation, at
+//! whatever depth a refusal found one.
 //!
 //! One class of the model's own rules that walk cannot report is collected beside it
 //! ([`super::unapplied_patterns`]): a `@pattern` the engine behind that trait cannot
@@ -49,15 +60,17 @@
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{path, Violation};
+use service_common::sensitive_members::WithheldMembers;
 use service_common::unstated_members::{stating_every_absence, unstated_members, worth_walking};
 use service_common::validation::{refusing_violations, submitted_leaves, MAX_VIOLATIONS};
-use service_common::validation_message::aws_validation_refusal;
+use service_common::validation_message::aws_validation_refusal_withholding;
 use smithy_server_runtime::{
     BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
     OperationContext, Refusal, ServerHttpProtocol, Service,
 };
 use std::collections::HashMap;
 use std::marker::PhantomData;
+use std::sync::LazyLock;
 
 use crate::service::types_local::{InvalidInputException, SCHEMA_INVALID_INPUT_EXCEPTION};
 use crate::service::unapplied_patterns;
@@ -84,6 +97,26 @@ pub const INVALID_INPUT_STATUS: u16 = 400;
 /// ([`crate::state::CLIENT_TOKEN_MEMBER`]).
 const IDEMPOTENCY_TOKEN_MEMBER: &str = crate::state::CLIENT_TOKEN_MEMBER;
 
+/// This service's Smithy model: the one source for which of its members carry
+/// `@sensitive`, and so for which values a refusal states none.
+const MODEL_JSON: &str =
+    include_str!("../../smithy-model/com-amazonaws-eventbridgev2-awseventsv2.json");
+
+/// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
+/// rather than listed here.
+///
+/// Built once, on the first refusal that needs it, and asked per clause
+/// ([`withholds_value`]).
+static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+
+/// Whether a clause reported at `member_path` states NO value: the decision this service
+/// passes to the shared wording, and the ONE place it is made, so the front door below and
+/// [`crate::service::EmulatedService::override_refusal`] cannot disagree about a member.
+pub(super) fn withholds_value(member_path: &str) -> bool {
+    WITHHELD_MEMBERS.withholds_value(member_path)
+}
+
 /// This service's `InvalidInputException` carrying `message`. The shape models
 /// `Message` alone.
 fn invalid_input(message: String) -> InvalidInputException {
@@ -94,10 +127,12 @@ fn invalid_input(message: String) -> InvalidInputException {
 
 /// How AWS words a refusal the model's own constraints produced: the constraint
 /// envelope (`N validation error(s) detected: <clause>`) over the violations, with the
-/// `@pattern` requirement quoted as AWS quotes it. `None` only when there is no
-/// violation to state.
+/// `@pattern` requirement quoted as AWS quotes it and the value half dropped from a clause
+/// about a member the model does not disclose ([`withholds_value`]). `None` only when there
+/// is no violation to state.
 fn refusal_message(violations: Vec<Violation>) -> Option<String> {
-    aws_validation_refusal(&Refusal::Invalid(violations)).map(|refused| refused.message)
+    aws_validation_refusal_withholding(&Refusal::Invalid(violations), withholds_value)
+        .map(|refused| refused.message)
 }
 
 /// The violations of one request as ONE refusal states them: the ones the shared collecting

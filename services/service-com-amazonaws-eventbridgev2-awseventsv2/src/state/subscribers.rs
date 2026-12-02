@@ -1040,6 +1040,43 @@ pub const DUPLICATE_FILTER_SCOPE_PREFIX: &str = "Duplicate filter scope: ";
 /// requirement the member states.
 pub const EMPTY_FILTER_PATTERN_MESSAGE: &str = "Filter pattern must not be empty";
 
+/// The number of bytes the patterns of ONE `FilterConfiguration` may occupy
+/// together.
+///
+/// RECORDED behaviour of `CreateSubscriber`, and a published EventBridge quota
+/// (<https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-quota.html>):
+/// the model constrains only the PARTS — `Filter$Pattern` `@length 0..4096` and
+/// `FilterConfiguration$Filters` `@length 1..50` — so a configuration of 50
+/// maximal patterns would otherwise be stored, and a bus would evaluate every
+/// one of them against every event. The budget is shared by the whole set
+/// ([`filter_configuration_size`]).
+pub const MAX_FILTER_CONFIGURATION_BYTES: usize = 4096;
+
+/// The number of bytes `filters`' patterns occupy TOGETHER: each pattern's own
+/// bytes, and one byte separating it from the pattern before it, which is what
+/// makes a SET of patterns measurable against one shared budget.
+///
+/// So a configuration of ONE filter is measured as its pattern alone — the
+/// longest pattern `Filter$Pattern`'s own `@length` admits (4096) still fits the
+/// budget, as it must for that bound to be reachable — while two patterns that
+/// each take half of the budget do not fit it together. Measured in BYTES, which
+/// is the unit the refusal names.
+pub fn filter_configuration_size(filters: &[Filter]) -> usize {
+    let patterns: usize = filters.iter().map(|filter| filter.pattern.len()).sum();
+    patterns.saturating_add(filters.len().saturating_sub(1))
+}
+
+/// The whole `Message` of the refusal a filter configuration whose patterns
+/// exceed [`MAX_FILTER_CONFIGURATION_BYTES`] together is answered with.
+///
+/// Fixed text throughout apart from the budget it names, which is the constant
+/// above rather than a second spelling of it: the message states the limit and
+/// nothing of the request, so none of the `@sensitive` patterns it is about
+/// reaches the response.
+pub fn filter_configuration_too_large() -> String {
+    format!("FilterConfiguration exceeds maximum size of {MAX_FILTER_CONFIGURATION_BYTES} bytes")
+}
+
 /// The opening of the whole `Message` of the refusal a filter whose pattern the
 /// service cannot read is answered with, which the reason closes.
 ///
@@ -1088,8 +1125,10 @@ pub const WILDCARD_MATCHER_MESSAGE: &str =
 /// subscriber and is a request parameter that is not valid, rather than a
 /// subscriber that silently takes every event. A pattern that is not one this
 /// service can evaluate is the same fault for the same reason, and so is a
-/// SCOPE two of its filters share ([`DUPLICATE_FILTER_SCOPE_PREFIX`]) and a
-/// filter whose pattern is blank ([`EMPTY_FILTER_PATTERN_MESSAGE`]).
+/// SCOPE two of its filters share ([`DUPLICATE_FILTER_SCOPE_PREFIX`]), a
+/// filter whose pattern is blank ([`EMPTY_FILTER_PATTERN_MESSAGE`]) and a set of
+/// patterns over the budget they share
+/// ([`MAX_FILTER_CONFIGURATION_BYTES`]).
 ///
 /// Each pattern is read ONCE, by the tree's one reader of this language
 /// ([`::service_common::event_pattern::read`]), which is also what bounds its
@@ -1109,6 +1148,12 @@ pub fn filter_configuration_fault(configuration: &FilterConfiguration) -> Option
     }
     if filters.iter().any(|filter| filter.pattern.trim().is_empty()) {
         return Some(EMPTY_FILTER_PATTERN_MESSAGE.to_string());
+    }
+    // The budget the whole SET of patterns shares, read before any one of them
+    // is: a configuration over it is refused for its size whatever its patterns
+    // mean, and nothing of it is stored.
+    if filter_configuration_size(filters) > MAX_FILTER_CONFIGURATION_BYTES {
+        return Some(filter_configuration_too_large());
     }
     filters.iter().find_map(filter_fault)
 }

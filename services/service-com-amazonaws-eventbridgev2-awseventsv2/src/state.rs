@@ -439,6 +439,35 @@ pub struct RawPayload {
     pub metadata: BTreeMap<String, String>,
 }
 
+/// What one deduplication key names: the event that first carried it, and when
+/// that event was published.
+///
+/// A publish repeating a key is reported against this event rather than
+/// published again — but only while the key is still inside the deduplication
+/// window ([`DEDUPLICATION_WINDOW`]), which is why the instant is kept beside
+/// the ids rather than the ids alone.
+#[derive(Debug, Clone)]
+pub struct DeduplicatedEvent {
+    /// The `EventId` a repeat of this key is answered with.
+    pub event_id: String,
+    /// The `SequenceNumber` a repeat of this key is answered with.
+    pub sequence_number: u64,
+    /// When the event that first carried this key was published, which is where
+    /// its deduplication window starts.
+    pub first_published_at: SystemTime,
+}
+
+/// How long one deduplication key suppresses a repeat of itself.
+///
+/// A published EventBridge quota
+/// (<https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-quota.html>):
+/// `SystemMetadata$DeduplicationId` documents only that it is the
+/// "Deduplication ID for FIFO deduplication", so the LENGTH of the interval is
+/// recorded behaviour. Inside it a repeat is answered as the duplicate it is;
+/// once it has elapsed the same id publishes a new event, which is what lets a
+/// producer re-send a stable business key later on.
+pub const DEDUPLICATION_WINDOW: Duration = Duration::from_secs(300);
+
 /// A stored event bus. Every member of `CreateEventBusResponse`,
 /// `DescribeEventBusResponse` and `EventBusSummary` is either a field here or
 /// computed from one.
@@ -465,12 +494,14 @@ pub struct EventBus {
     pub last_modified_time: SystemTime,
     pub tags: BTreeMap<String, String>,
     pub events: Vec<StoredEvent>,
-    /// Deduplication key -> the `(EventId, SequenceNumber)` of the event that
-    /// first carried it, so a deduplication check is a lookup rather than a
-    /// scan of the whole log per request entry. The key is whatever the request
-    /// deduplicates by (see [`StoredEvent::deduplication_key`]). Written only
-    /// beside a push onto [`Self::events`], which is never shortened.
-    pub deduplicated_events: BTreeMap<String, (String, u64)>,
+    /// Deduplication key -> the event that first carried it
+    /// ([`DeduplicatedEvent`]), so a deduplication check is a lookup rather than
+    /// a scan of the whole log per request entry. The key is whatever the request
+    /// deduplicates by (see [`StoredEvent::deduplication_key`]). Read through
+    /// [`EventBus::deduplicated_event`], which is what applies the window, and
+    /// written only beside a push onto [`Self::events`], which is never
+    /// shortened.
+    pub deduplicated_events: BTreeMap<String, DeduplicatedEvent>,
     /// The `ClientToken` the create that minted this bus carried, if any.
     pub client_token: Option<String>,
     /// The named resource policies attached to this bus, keyed by `PolicyName`,
@@ -520,6 +551,56 @@ impl EventBus {
     /// named one.
     pub fn reported_description(&self) -> String {
         self.description.clone().unwrap_or_default()
+    }
+
+    /// The event a publish carrying `key` repeats — its `EventId` and its
+    /// `SequenceNumber` — or `None` when this bus has no such event to report
+    /// the repeat against.
+    ///
+    /// A key whose first publish is [`DEDUPLICATION_WINDOW`] or more behind
+    /// `now` names no such event: the window it suppressed repeats inside has
+    /// elapsed, so the same key publishes again. The one reading of the index,
+    /// so every publish path — `PutEvents`, `PutRawEvents` and an EventSource's
+    /// forwarding — applies the same window.
+    pub fn deduplicated_event(&self, key: &str, now: SystemTime) -> Option<(String, u64)> {
+        let first = self.deduplicated_events.get(key)?;
+        let within = now
+            .duration_since(first.first_published_at)
+            .is_ok_and(|elapsed| elapsed < DEDUPLICATION_WINDOW);
+        within.then(|| (first.event_id.clone(), first.sequence_number))
+    }
+
+    /// Index the event just published under `key`, so a repeat of it inside the
+    /// deduplication window is reported against this event.
+    pub fn record_deduplicated_event(
+        &mut self,
+        key: String,
+        event_id: String,
+        sequence_number: u64,
+        now: SystemTime,
+    ) {
+        self.deduplicated_events.insert(
+            key,
+            DeduplicatedEvent {
+                event_id,
+                sequence_number,
+                first_published_at: now,
+            },
+        );
+    }
+
+    /// Forget every deduplication key whose window has already elapsed.
+    ///
+    /// Owed by the CLOCK, exactly as retention is: each of these keys stopped
+    /// suppressing repeats [`DEDUPLICATION_WINDOW`] after its own publish
+    /// whether or not anybody called, and the lookup above already treats one as
+    /// absent, so this only keeps the index from holding keys nothing can
+    /// report.
+    pub fn expire_deduplicated_events(&mut self, now: SystemTime) {
+        self.deduplicated_events.retain(|_, first| {
+            now.duration_since(first.first_published_at)
+                .is_ok_and(|elapsed| elapsed < DEDUPLICATION_WINDOW)
+        });
     }
 
     /// Drop the events the configured retention period has already carried past
@@ -631,8 +712,10 @@ impl ComAmazonawsEventbridgev2Awseventsv2State {
         let mut completed_deletions = Vec::new();
         for (arn, bus) in &mut self.event_buses {
             // Owed by the clock too: an event's retention expires at a fixed
-            // instant whether or not anybody called.
+            // instant whether or not anybody called, and so does a
+            // deduplication key's window.
             bus.expire_retained_events(now);
+            bus.expire_deduplicated_events(now);
             let Some(due) = bus.transition_due_at else {
                 continue;
             };
