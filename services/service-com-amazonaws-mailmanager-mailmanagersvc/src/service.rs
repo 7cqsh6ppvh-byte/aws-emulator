@@ -39,12 +39,31 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
+//!
+//! ## How this service refuses a request it cannot take a job from
+//!
+//! A request that does not identify a job through the member the operation takes it by — a
+//! value outside that member's modelled constraint, or no value at all — is refused before
+//! any handler runs, and this service states that refusal in its OWN modelled envelope rather
+//! than in the framework's generic one. The rule, and the operations it covers, live in
+//! [`identifier_refusal`]: [`Service::override_refusal`] chooses the words and the shared
+//! plumbing (`service_common::restated_refusal`) carries them to the rendered response, which
+//! [`Service::override_operation`] serves every routable request through.
+//!
+//! ## What admits a write to an import job's upload locator
+//!
+//! The locator is served from [`Service::override_routing_error`], which the router reaches
+//! without asking an authenticator, so this surface asks for the credential itself before it
+//! writes: see [`upload_credential`].
+
+mod identifier_refusal;
+mod job_identifier;
+mod upload_credential;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
-};
+use service_common::restated_refusal::RestatedRefusalOperation;
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
 /// This service's endpoint prefix, as its model gives it
@@ -66,6 +85,11 @@ const SERVICE_SHAPE_ID: &str = "com.amazonaws.mailmanager#MailManagerSvc";
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The wrapper every routable request of this service is served through: it delegates to
+    /// the operation the generated routing table names and then hands what that answered to
+    /// this service's own restatement, which is the only seam that sees a rendered refusal
+    /// beside the request it refused (see [`identifier_refusal`]).
+    restated_refusal: RestatedRefusalOperation,
     /// The SAME shared engine the generated entry threads into every operation.
     ///
     /// Held here because the import-file upload plane is served from
@@ -82,6 +106,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            restated_refusal: RestatedRefusalOperation::new(identifier_refusal::restate),
             engine,
         }
     }
@@ -142,26 +167,23 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // NOT a re-route: the wrapper serves the operation the generated routing table names
+        // for this request, exactly as that table would, and then states a refusal of a job
+        // identifier in this service's own envelope (see [`identifier_refusal`]) — which only
+        // the rendered response can state. A request the table cannot serve is declined here
+        // exactly as it is there, so the router answers it as the unroutable request it is.
+        ::service_common::restated_refusal::routes(self.definition(), req)
+            .then_some(&self.restated_refusal as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
-        // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // The centralized walk calls this on a framework-level refusal (an absent required
+        // member, or a value outside a declared bound) to let this service reword it. This
+        // service words one class of them: a request that does not identify the JOB the
+        // operation being served acts on. Both the code and the message are replaced, and the
+        // words are recorded for the response that follows, where the envelope they travel in
+        // is stated. Every other refusal keeps the framework's wording.
+        identifier_refusal::restated(refusal)
     }
 
     fn override_routing_error(
@@ -204,15 +226,20 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     ///
     /// An upload is a WRITE — that is what the URL was handed out for — so it records the
     /// input file as the one that job imports, and a second upload to the same URL replaces
-    /// the first: a `PUT` is idempotent. The upload is judged in this order: the method, so
-    /// a path this service publishes states which methods it serves rather than appearing
-    /// absent; the size this emulator retains; and then the store, because the token is what
-    /// AUTHORISES the write — one this store minted for no job is no target, and neither is
-    /// one whose job, or whose job's address list, is gone.
+    /// the first: a `PUT` is idempotent. The upload is judged in this order: the CREDENTIAL,
+    /// because a surface the router does not authenticate ([`upload_credential`]) admits
+    /// nobody who has not presented the pre-signed credential the locator was published with;
+    /// the method, so a path this service publishes states which methods it serves rather than
+    /// appearing absent; the size this emulator retains; and then the store, because the token
+    /// in the path is what says WHICH job the write lands in — one this store minted for no
+    /// job is no target, and neither is one whose job, or whose job's address list, is gone.
     /// `None` only if a status this file names is not a status at all, which it is: it is
     /// what keeps this plane free of a conversion that could panic on a request path, and
     /// leaves the framework's own refusal to answer instead.
     fn serve_import_upload(&self, req: &RtRequest, upload_token: &str) -> Option<RtResponse> {
+        if !upload_credential::admits(req, self.entry.identity().signing_name()) {
+            return upload_error(403, "AccessDenied", UPLOAD_UNAUTHENTICATED.to_string());
+        }
         if req.method() != UPLOAD_METHOD {
             return method_not_allowed();
         }
@@ -290,6 +317,14 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// bytes by `PUT`, which is how a client writes a file to the URL
 /// `CreateAddressListImportJob` hands it.
 const UPLOAD_METHOD: &str = "PUT";
+
+/// How the upload plane refuses a request that presents no credential it admits a write for,
+/// or one whose signature does not verify.
+///
+/// It does not say which of the two it was, and names nothing of the request: a refusal that
+/// distinguished them would let a caller probe the credential it needs.
+const UPLOAD_UNAUTHENTICATED: &str =
+    "The upload target is served to the pre-signed credential it was published with.";
 
 /// How the upload plane refuses a locator it holds no import job for.
 ///

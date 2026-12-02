@@ -152,14 +152,17 @@ pub fn archive_not_found_message(archive_id: &str) -> String {
     format!("Archive {archive_id} not found.")
 }
 
-/// How an archive-scoped job operation words the refusal of an archive that is stored but
-/// no longer [`ARCHIVE_STATE_ACTIVE`].
+/// How EVERY operation that requires an archive to be [`ARCHIVE_STATE_ACTIVE`] words the
+/// refusal of one that is stored but is not.
 ///
-/// The text is entirely fixed and names no id: an archive in `PENDING_DELETION` is one
-/// "marked for deletion ... No further modifications can be made in this state" (the
-/// model's `Archive$ArchiveState`), so it neither starts new jobs nor reports the jobs it
-/// held. Carried by the modelled `ValidationException`, which is `@httpError 400`.
-pub const ARCHIVE_NOT_ACTIVE: &str = "Archive is not active.";
+/// One condition, one sentence: an archive in `PENDING_DELETION` is one "marked for
+/// deletion ... No further modifications can be made in this state" (the model's
+/// `Archive$ArchiveState`), so it neither takes a change to its attributes
+/// (`UpdateArchive`) nor starts or reports an archive-scoped job. The text is entirely
+/// fixed and names neither the id the request carried nor the state the archive is in, and
+/// it is carried by the modelled `ValidationException` (`@httpError 400`) — the recorded
+/// wire answer for this refusal.
+pub const ARCHIVE_NOT_ACTIVE: &str = "Archive is not Active";
 
 /// Why an archive-scoped job operation (an archive search or an archive export) refuses
 /// the `ArchiveId` it was handed; see
@@ -289,6 +292,35 @@ pub fn member_of_address_list_not_found_message(address_list_id: &str) -> String
         ::engine::emulator_account_id()
     )
 }
+
+/// How this service words the refusal of a value it will not take an IDENTIFIER member's
+/// resource by: "Invalid " followed by the member's name as the MODEL spells it.
+///
+/// The one wording behind [`SEARCH_ID_INVALID`] and [`IMPORT_JOB_ID_INVALID`], and the one
+/// the boundary refusal of such a member is restated in
+/// (`crate::service::identifier_refusal`):
+/// a value outside the member's modelled constraint and a value that names no resource are
+/// the same answer — this service has no resource to speak about, so what it refuses is the
+/// MEMBER. The text is entirely fixed apart from that name: it echoes neither the value it
+/// was handed nor anything from the store, so a refusal reveals nothing about either.
+///
+/// The two constants above are the same sentence for the two members a handler refuses
+/// through a `&'static str`; every other caller builds it here.
+#[must_use]
+pub fn invalid_identifier_message(member: &str) -> String {
+    format!("Invalid {member}")
+}
+
+/// How this service refuses a request that provides NO value for the member the job it acts
+/// on is identified by.
+///
+/// The recorded wire answer, and entirely fixed text: it names neither the member nor the
+/// operation, because what it states is that the request identified no resource at all —
+/// a different statement from [`invalid_identifier_message`], which is about a value the
+/// service will not take. Carried by the modelled `ValidationException` (`@httpError 400`),
+/// and so by its `Message` member, exactly as the other half is
+/// (`crate::service::identifier_refusal`).
+pub const NO_RESOURCE_IDENTIFIER: &str = "No resource identifier provided";
 
 /// How every address-list import-job operation words the refusal of a `JobId` that
 /// resolves to no stored import job.
@@ -1683,6 +1715,15 @@ pub fn archive_job_page_scope(archive_id: &str) -> String {
 /// per-operation), so this is the one part of that answer they can share.
 pub const STORE_UNAVAILABLE: &str = "service state is unavailable; retry the request";
 
+/// The message `CreateAddressListImportJob` reports when the upload target of the job it
+/// would create cannot be signed ([`import_job_upload_url`]).
+///
+/// `PreSignedUrl` is a REQUIRED output member, so a create that has no locator to report has
+/// no answer to give: it is refused as the retryable condition it is, rather than answered
+/// with a job whose upload target verifies nowhere.
+pub const UPLOAD_TARGET_UNAVAILABLE: &str =
+    "the upload target could not be signed; retry the request";
+
 /// What one `ClientToken` recorded: which resource the first call created, and a
 /// description of the request it created it from.
 #[derive(Debug, Clone)]
@@ -2050,48 +2091,58 @@ fn is_upload_token_shaped(candidate: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
+/// How long the upload locator of an import job stays usable.
+///
+/// CHOSEN, not documented: the model publishes no validity for
+/// `CreateAddressListImportJobResponse$PreSignedUrl`. One hour is long enough for a client
+/// to read the answer and write the input file it already holds, and short enough that a
+/// locator copied out of a log stops working the same working day; it is well inside the
+/// seven days a signed URL of this emulator may carry at most.
+pub const IMPORT_JOB_UPLOAD_URL_EXPIRY: ::std::time::Duration =
+    ::std::time::Duration::from_secs(60 * 60);
+
 /// Where a client uploads the input file of the import job the locator `upload_token`
 /// addresses: `CreateAddressListImportJobResponse$PreSignedUrl`, "The pre-signed URL target
 /// for uploading the input file".
 ///
-/// AWS answers an Amazon S3 pre-signed URL here. This emulator provisions no object store,
-/// so the URL names THIS job's input file on the endpoint THIS REQUEST ARRIVED AT, and
-/// this service accepts the upload on that path itself (see `crate::service`) — a URL a
-/// client can really write the file to, rather than one pointing at the real service.
+/// AWS answers an Amazon S3 pre-signed URL here: an `https` URL addressing the upload
+/// object, carrying the SigV4 presigning query (`X-Amz-Algorithm`, `X-Amz-Credential`,
+/// `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`, `X-Amz-Signature`). This emulator
+/// provisions no object store, so the URL addresses THIS job's input file on the emulator's
+/// own base URL, and this service accepts the upload on that path itself (see
+/// `crate::service`) — a URL a client can really write the file to, rather than one pointing
+/// at the real service — and it is pre-signed by the emulator's OWN signer (`signing_name`
+/// is the service the caller addressed), so a client that parses the locator for its
+/// signature and expiry, or that checks a URL is pre-signed before using it, reads what it
+/// requires. Nothing here writes a signature: the framework computes it
+/// ([`smithy_server_runtime::UrlSigner`]), for the `PUT` and the path it is minted for.
 ///
-/// What AUTHORISES that write is the locator itself, as it is for a pre-signed URL: its last
-/// segment is the `JobId` authenticated under this store's upload key
+/// The locator ALSO carries its own capability, which is what authorises the write once it
+/// arrives: its last path segment is the `JobId` authenticated under this store's upload key
 /// ([`import_job_upload_token`]), the upload plane admits a write only for a token that key
 /// minted, and no modelled operation reports it — so a caller holding only the `JobId` every
-/// job read and listing hands out addresses no upload target at all. No SigV4 signature is
-/// attached, because this service's locator carries its own authenticated capability instead
-/// and a fabricated signature would claim a computation nothing performed.
-pub fn import_job_upload_url(host: &str, upload_token: &str) -> String {
-    format!("https://{host}{}", import_job_upload_path(upload_token))
-}
-
-/// The endpoint host this request reached the emulator on, so a URL this service hands out
-/// resolves back to where the caller is already talking rather than naming a host nothing
-/// serves.
+/// job read and listing hands out addresses no upload target at all.
 ///
-/// The reading is the workspace's one
-/// (`::service_common::data_plane_addressing::reached_endpoint_host`): the host the request
-/// addressed — its `Host` header, or the authority of an absolute-form URI for a request
-/// that carries its endpoint there — when it is shaped like a host, and this service's
-/// published endpoint for the region it was signed for otherwise.
-pub fn request_endpoint_host(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-) -> String {
-    ::service_common::data_plane_addressing::reached_endpoint_host(
-        &ctx.parts().uri.to_string(),
-        ctx.parts()
-            .headers
-            .get(::http::header::HOST)
-            .and_then(|value| value.to_str().ok()),
-        crate::service::ENDPOINT_PREFIX,
-        region,
-    )
+/// `None` for a request that cannot be signed, which leaves the caller a refusal rather than
+/// a locator that verifies nowhere.
+pub fn import_job_upload_url(
+    signer: &smithy_server_runtime::UrlSigner,
+    signing_name: &str,
+    upload_token: &str,
+) -> Option<String> {
+    let path = import_job_upload_path(upload_token);
+    let request = smithy_server_runtime::SignedUrlRequest::new(
+        smithy_server_runtime::http::Method::PUT,
+        signing_name,
+        &path,
+    );
+    match signer.sign(request, IMPORT_JOB_UPLOAD_URL_EXPIRY) {
+        Ok(signed) => Some(signed.as_str().to_string()),
+        Err(error) => {
+            ::tracing::warn!(%error, "an import job's upload locator could not be signed");
+            None
+        }
+    }
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

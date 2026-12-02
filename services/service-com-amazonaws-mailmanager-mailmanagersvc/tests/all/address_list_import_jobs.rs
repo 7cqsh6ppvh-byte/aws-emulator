@@ -7,6 +7,10 @@
 //! modelled operations, and a plain `PUT` of the published upload URL for an input file — so
 //! what it pins is the emulator's HTTP behaviour, not an internal helper.
 //!
+//! The locator the create hands out is PRE-SIGNED against the base URL this emulator is
+//! reached on; `import_job_upload_url_presigning.rs` pins that shape, and this suite reads
+//! the object it addresses off it.
+//!
 //! The tests are tables: each row is one input drawn from the class the behaviour covers
 //! (both `ImportDataType` values the model declares, several `JobName` shapes across the
 //! modelled pattern and both length bounds, ids that name nothing, and the methods and
@@ -19,7 +23,7 @@ use service_com_amazonaws_mailmanager_mailmanagersvc::state::{
     IMPORT_JOB_UPLOAD_PLANE, MAX_IMPORT_FILE_BYTES,
 };
 use service_com_amazonaws_mailmanager_mailmanagersvc::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
 /// The region the test signs for.
 const REGION: &str = "eu-west-1";
@@ -49,6 +53,11 @@ impl Harness {
         // The signature itself is not under test here, and the fixed test credential
         // below is not this process's signing key.
         router.set_request_authentication(false);
+        // The base URL this emulator is reached on, which the pre-signed locator it hands
+        // out names.
+        router.set_url_base(
+            EndpointUrl::parse(&format!("https://{HOST}")).expect("the test base URL parses"),
+        );
         router.register_service(EmulatedService::new(engine));
         Self { router }
     }
@@ -160,6 +169,21 @@ fn error_code(body: &Value) -> String {
         .to_string()
 }
 
+/// The upload object a published locator addresses: its path's last segment, without the
+/// presigning query the locator carries.
+fn upload_token_of(url: &str) -> &str {
+    let path = url.split_once('?').map_or(url, |(path, _)| path);
+    path.rsplit('/').next().unwrap_or_default()
+}
+
+/// A target addressing `token` under this service's upload plane, carrying the credential the
+/// locator `url` was published with — what a caller holding one published locator can build
+/// for another object.
+fn locator_of(url: &str, token: &str) -> String {
+    let query = url.split_once('?').map_or("", |(_, query)| query);
+    format!("https://{HOST}/_aws/{IMPORT_JOB_UPLOAD_PLANE}/{token}?{query}")
+}
+
 /// A minted `JobId` satisfies `JobId`'s modelled constraints: length 1..255 and pattern
 /// `^[a-zA-Z0-9-]+$` (`smithy_query(query="shape",shape="JobId")`).
 fn assert_well_formed_job_id(case: &str, id: &str) {
@@ -214,13 +238,15 @@ async fn create_then_get_round_trips_every_job_shape() {
         assert_well_formed_job_id(&case, &job_id);
         minted.push(job_id.clone());
 
-        // The upload target is a locator on the endpoint the caller reached, under this
-        // service's upload plane, and its last segment is the job's own capability — not the
-        // `JobId`, which every job read hands out.
+        // The upload target is a locator on the endpoint this emulator publishes, under this
+        // service's upload plane, and its last path segment is the job's own capability —
+        // not the `JobId`, which every job read hands out.
         let prefix = format!("https://{HOST}/_aws/{IMPORT_JOB_UPLOAD_PLANE}/");
-        let token = url.strip_prefix(&prefix).unwrap_or_else(|| {
-            panic!("case {case:?}: the PreSignedUrl must name {prefix:?}, got {url:?}")
-        });
+        assert!(
+            url.starts_with(&prefix),
+            "case {case:?}: the PreSignedUrl must name {prefix:?}, got {url:?}"
+        );
+        let token = upload_token_of(&url);
         assert!(
             token.len() > 2 && token != job_id && !token.contains(&job_id),
             "case {case:?}: the upload locator must carry its own token rather than the \
@@ -676,40 +702,48 @@ async fn the_published_upload_url_serves_the_input_file() {
          {status} {out:?}"
     );
 
-    // Rows: the methods a published upload target does NOT serve, and the targets that
-    // address no import job of this emulator — one shaped like a locator but minted for no
-    // job, one built from the `JobId` every job read hands out (which is NOT the locator's
-    // capability, so it authorises nothing), and one built from the live locator with its
-    // last character changed.
-    let live_token = url.rsplit('/').next().unwrap_or_default().to_string();
+    // Rows: the methods a published upload target does NOT serve, the target a request
+    // presenting no credential addresses, and the targets that address no import job of this
+    // emulator — one shaped like a locator but minted for no job, one built from the `JobId`
+    // every job read hands out (which is NOT the locator's capability, so it addresses
+    // nothing), and one built from the live locator with its last character changed. Each of
+    // the last three carries the credential the live locator was published with, so what they
+    // pin is the capability in the path rather than the credential.
+    let live_token = upload_token_of(&url).to_string();
     let tampered = format!(
         "{}{}",
         &live_token[..live_token.len() - 1],
         if live_token.ends_with('0') { "1" } else { "0" }
     );
-    let refused: [(&str, &str, String); 5] = [
-        ("a GET of the upload target", "GET", url.clone()),
-        ("a DELETE of the upload target", "DELETE", url.clone()),
+    let refused: [(&str, &str, String, u16); 6] = [
+        ("a GET of the upload target", "GET", url.clone(), 405),
+        ("a DELETE of the upload target", "DELETE", url.clone(), 405),
+        (
+            "a PUT presenting no credential at all",
+            "PUT",
+            url.split_once('?').map_or(url.clone(), |(path, _)| path.to_string()),
+            403,
+        ),
         (
             "a PUT to a locator whose authenticator nothing minted",
             "PUT",
-            format!(
-                "https://{HOST}/_aws/{IMPORT_JOB_UPLOAD_PLANE}/{}",
-                "0".repeat(live_token.len())
-            ),
+            locator_of(&url, &"0".repeat(live_token.len())),
+            404,
         ),
         (
             "a PUT addressed by the JobId instead of the locator",
             "PUT",
-            format!("https://{HOST}/_aws/{IMPORT_JOB_UPLOAD_PLANE}/{oversized_job_id}"),
+            locator_of(&url, &oversized_job_id),
+            404,
         ),
         (
             "a PUT to the live locator with one character changed",
             "PUT",
-            format!("https://{HOST}/_aws/{IMPORT_JOB_UPLOAD_PLANE}/{tampered}"),
+            locator_of(&url, &tampered),
+            404,
         ),
     ];
-    for (case, method, target) in refused {
+    for (case, method, target, expected) in refused {
         let (status, out) = harness
             .follow_upload_url(method, &target, b"address\n".to_vec())
             .await;
@@ -717,7 +751,6 @@ async fn the_published_upload_url_serves_the_input_file() {
             status, 200,
             "case {case:?}: must not be served as an upload, got {status} {out:?}"
         );
-        let expected = if method == "PUT" { 404 } else { 405 };
         assert_eq!(
             status, expected,
             "case {case:?}: expected {expected}, got {status} {out:?}"

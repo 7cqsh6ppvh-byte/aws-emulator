@@ -759,7 +759,10 @@ async fn delete_archive_marks_pending_deletion_and_blocks_further_modification()
             "case {case:?}: ListArchives must report the new state, got {entry:?}"
         );
 
-        // "No further modifications can be made in this state."
+        // "No further modifications can be made in this state": a change to the attributes
+        // of an archive that is not ACTIVE is a fault in the REQUEST, refused in the one
+        // wording this service refuses a non-active archive with
+        // (`archive_state_gate_and_arn.rs` pins the rule over every operation it covers).
         let (status, out) = harness
             .call(
                 "UpdateArchive",
@@ -767,13 +770,18 @@ async fn delete_archive_marks_pending_deletion_and_blocks_further_modification()
             )
             .await;
         assert_eq!(
-            status, 409,
-            "case {case:?}: expected UpdateArchive on a pending-deletion archive to answer 409, got {status} {out:?}"
+            status, 400,
+            "case {case:?}: expected UpdateArchive on a pending-deletion archive to answer 400, got {status} {out:?}"
         );
         assert_eq!(
             error_code(&out),
-            "ConflictException",
+            "ValidationException",
             "case {case:?}: unexpected error code, got {out:?}"
+        );
+        assert_eq!(
+            out["Message"].as_str().or_else(|| out["message"].as_str()),
+            Some(state::ARCHIVE_NOT_ACTIVE),
+            "case {case:?}: unexpected message, got {out:?}"
         );
 
         // And deleting it again is a conflict, not a second success.

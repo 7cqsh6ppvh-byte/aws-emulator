@@ -10,7 +10,8 @@
 //! makes a retry return the id the first call minted.
 //!
 //! The upload target it hands out is served by this service itself (see
-//! `crate::service`): a client can really write the input file to it.
+//! `crate::service`) and is PRE-SIGNED by the emulator's own signer: a client can really
+//! write the input file to it, and read the signature and expiry off it first.
 //!
 //! ## Shape of an operation
 //!
@@ -166,8 +167,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let region = crate::state::request_region(ctx);
-        let host = crate::state::request_endpoint_host(ctx, &region);
         let now = crate::state::now_millis();
         let mut store = state.lock();
 
@@ -237,8 +236,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // key, which no modelled operation reports.
         let upload_token =
             crate::state::import_job_upload_token(&store.import_job_upload_key, &job_id);
+        // The target is pre-signed for the `PUT` that writes the file, against the base URL
+        // this emulator is reached on and for the service the caller addressed. A request
+        // that cannot be signed has no upload target to report, and `PreSignedUrl` is
+        // required, so the create is refused rather than answered with a locator that
+        // verifies nowhere.
+        let Some(pre_signed_url) = crate::state::import_job_upload_url(
+            &ctx.url_signer(),
+            ctx.identity().signing_name(),
+            &upload_token,
+        ) else {
+            return Err(CreateAddressListImportJobErrorModeled::ThrottlingException(
+                ThrottlingException {
+                    message: Some(crate::state::UPLOAD_TARGET_UNAVAILABLE.to_string()),
+                },
+            )
+            .into());
+        };
         let record = crate::state::ImportJobRecord {
-            pre_signed_url: crate::state::import_job_upload_url(&host, &upload_token),
+            pre_signed_url,
             job_id: job_id.clone(),
             address_list_id: input.address_list_id,
             name: input.name,

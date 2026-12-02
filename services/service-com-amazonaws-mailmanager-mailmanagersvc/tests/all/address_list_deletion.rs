@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_mailmanager_mailmanagersvc::EmulatedService;
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
 /// The region the test signs for.
 const REGION: &str = "eu-west-1";
@@ -42,6 +42,11 @@ impl Harness {
         // The signature itself is not under test here, and the fixed test credential below
         // is not this process's signing key.
         router.set_request_authentication(false);
+        // The base URL this emulator is reached on, which the pre-signed locator it hands
+        // out names.
+        router.set_url_base(
+            EndpointUrl::parse(&format!("https://{HOST}")).expect("the test base URL parses"),
+        );
         router.register_service(EmulatedService::new(engine));
         Self { router }
     }

@@ -35,8 +35,9 @@ const REGION: &str = "eu-west-1";
 const SEARCH_NOT_FOUND: &str = "Search not found.";
 
 /// The message an archive-scoped listing carries once its archive is no longer active;
-/// spelled out for the same reason as [`SEARCH_NOT_FOUND`].
-const ARCHIVE_NOT_ACTIVE: &str = "Archive is not active.";
+/// spelled out for the same reason as [`SEARCH_NOT_FOUND`]. One sentence for the whole
+/// state gate, whichever operation met it (`archive_state_gate_and_arn.rs` pins the rule).
+const ARCHIVE_NOT_ACTIVE: &str = "Archive is not Active";
 
 /// The `SearchState` a job reports once its completion has fallen due.
 const SEARCH_STATE_COMPLETED: &str = "COMPLETED";

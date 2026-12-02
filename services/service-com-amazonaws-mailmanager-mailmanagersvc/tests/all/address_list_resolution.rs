@@ -300,10 +300,13 @@ async fn an_unresolvable_job_id_is_refused_naming_no_id() {
     );
 }
 
-/// RULE (boundary): the refusal above is about RESOLUTION, so an id outside `AddressListId`
-/// or `JobId`'s modelled constraints is refused by the boundary validator instead — also a
-/// 400 `ValidationException`, but never with the resolution wording, which would claim the
-/// service looked an unacceptable id up.
+/// RULE (boundary): an id outside its member's modelled constraints is refused with the same
+/// 400 `ValidationException`, and what the refusal SAYS follows the member. An
+/// `AddressListId` is refused at the boundary, never with the resolution wording, which
+/// would claim the service looked an unacceptable id up and reported what it found. A job
+/// identifier is refused as the MEMBER — the one sentence this service refuses a value it
+/// will not take a job by with, whether that value misses a constraint or merely names no
+/// job (`job_identifier_refusal.rs` pins that rule over every member it covers).
 #[tokio::test]
 async fn ids_outside_the_modelled_constraints_are_refused_before_resolution() {
     let harness = Harness::new();
@@ -340,12 +343,18 @@ async fn ids_outside_the_modelled_constraints_are_refused_before_resolution() {
                 .or_else(|| out["message"].as_str())
                 .unwrap_or_default()
                 .to_string();
-            assert!(
-                !message.contains("Could not find AddressList with id")
-                    && message != "Invalid JobId",
-                "case {case:?}: a malformed id is refused at the boundary, not as a resolution \
-                 miss, got {out:?}"
-            );
+            if operation == "GetAddressListImportJob" {
+                assert_eq!(
+                    message, "Invalid JobId",
+                    "case {case:?}: a job identifier is refused as the member, got {out:?}"
+                );
+            } else {
+                assert!(
+                    !message.contains("Could not find AddressList with id"),
+                    "case {case:?}: a malformed id is refused at the boundary, not as a \
+                     resolution miss, got {out:?}"
+                );
+            }
         }
     }
 }

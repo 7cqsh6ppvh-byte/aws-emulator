@@ -2,9 +2,11 @@
 
 //! @op UpdateArchive
 //! Implemented: mutates the stored archive record and bumps its
-//! `LastUpdatedTimestamp`. An archive in `PENDING_DELETION` is refused with the modelled
-//! `ConflictException`, because the model states "No further modifications can be made in
-//! this state".
+//! `LastUpdatedTimestamp`. An archive that is not `ACTIVE` takes no change to its
+//! attributes, which is a fault in the REQUEST: it is refused with the modelled
+//! `ValidationException` in the one wording this service refuses a non-active archive with
+//! (`crate::state::ARCHIVE_NOT_ACTIVE`). The modelled `ConflictException` states what it
+//! says — a conflict with ANOTHER archive, i.e. a rename onto a name already in use.
 //!
 //! ## Shape of an operation
 //!
@@ -165,12 +167,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        if current.archive_state == crate::state::ARCHIVE_STATE_PENDING_DELETION {
-            return Err(UpdateArchiveErrorModeled::ConflictException(ConflictException {
-                message: Some(format!(
-                    "Archive {} is pending deletion; no further modifications can be made.",
-                    current.archive_id
-                )),
+        // Every operation that needs an `ACTIVE` archive refuses one that is not the same
+        // way: a change to the attributes of an archive marked for deletion is a fault in
+        // the request, so it is the modelled `ValidationException` (`@httpError 400`) with
+        // the one fixed sentence that condition carries — not a conflict, which this
+        // operation keeps for a name another archive holds.
+        if current.archive_state != crate::state::ARCHIVE_STATE_ACTIVE {
+            return Err(UpdateArchiveErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::ARCHIVE_NOT_ACTIVE.to_string()),
             })
             .into());
         }
