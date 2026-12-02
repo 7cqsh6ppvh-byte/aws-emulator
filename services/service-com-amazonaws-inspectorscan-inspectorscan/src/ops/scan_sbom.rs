@@ -848,10 +848,29 @@ fn submitted_components(
 fn submitted_properties(
     object: &Map<String, Value>,
 ) -> Result<Option<&Vec<Value>>, ScanSbomError> {
-    match object.get("properties") {
+    submitted_array(object, "properties")
+}
+
+/// The array a submitted member carries, `None` when the object states none,
+/// or a refusal when the member is present and is not an array.
+///
+/// The array counterpart of [`submitted_string`], for the members CycloneDX
+/// types an array of its own objects — `properties` and `services`, and the
+/// `hashes` and `externalReferences` of a tool ([`tool_component`]): a value of
+/// another JSON type is not a value that member can hold, so the document is
+/// refused for the member it is rather than reported with a member of a type no
+/// consumer of a CycloneDX document can read.
+///
+/// A member present as `null` states no value, which is read as absent exactly
+/// as an absent member is.
+fn submitted_array<'o>(
+    object: &'o Map<String, Value>,
+    member: &'static str,
+) -> Result<Option<&'o Vec<Value>>, ScanSbomError> {
+    match object.get(member) {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(properties)) => Ok(Some(properties)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("properties"))),
+        Some(Value::Array(values)) => Ok(Some(values)),
+        Some(_) => Err(invalid(SbomDefect::InvalidValue(member))),
     }
 }
 
@@ -889,7 +908,10 @@ enum SubmittedTools<'d> {
 ///
 /// An ENTRY of the array form is a tool object; one of another type names no
 /// tool, and [`tool_component`] reads a member off it with none to read, so it
-/// would be reported as a tool component carrying nothing the caller sent.
+/// would be reported as a tool component carrying nothing the caller sent. The
+/// MEMBERS of an accepted entry are read by the same rule one level down, where
+/// [`tool_component`] reads them through the accessors that state the types
+/// CycloneDX allows them.
 fn submitted_tools(metadata: &Map<String, Value>) -> Result<SubmittedTools<'_>, ScanSbomError> {
     match metadata.get("tools") {
         None | Some(Value::Null) => Ok(SubmittedTools::Absent),
@@ -907,11 +929,7 @@ fn submitted_tools(metadata: &Map<String, Value>) -> Result<SubmittedTools<'_>, 
 /// The scan appends ITSELF to this array, so the same rule as
 /// [`submitted_properties`] holds for it.
 fn submitted_services(tools: &Map<String, Value>) -> Result<Option<&Vec<Value>>, ScanSbomError> {
-    match tools.get("services") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Array(services)) => Ok(Some(services)),
-        Some(_) => Err(invalid(SbomDefect::InvalidValue("services"))),
-    }
+    submitted_array(tools, "services")
 }
 
 /// The string a submitted member carries, `None` when the object states none,
@@ -1000,8 +1018,20 @@ fn validate_report_members(document: &Map<String, Value>) -> Result<(), ScanSbom
         return Ok(());
     };
     let _properties = submitted_properties(metadata)?;
-    if let SubmittedTools::Object(tools) = submitted_tools(metadata)? {
-        let _services = submitted_services(tools)?;
+    match submitted_tools(metadata)? {
+        SubmittedTools::Absent => {}
+        SubmittedTools::Object(tools) => {
+            let _services = submitted_services(tools)?;
+        }
+        // Each entry of the deprecated 1.4 array form is carried over into the
+        // report as a tool component, so its own members are read through the
+        // accessors that build that component, and a mistyped one is refused
+        // here rather than written into the report.
+        SubmittedTools::Entries(entries) => {
+            for entry in entries {
+                let _component = tool_component(entry)?;
+            }
+        }
     }
     Ok(())
 }
@@ -1710,26 +1740,89 @@ fn scanner_service(scanner_version: &str) -> Value {
     })
 }
 
+/// The members a deprecated 1.4 `metadata.tools[]` entry — the CycloneDX tool
+/// object — types a STRING: the tool's vendor, its name and its version, as the
+/// CycloneDX schema declares them, plus the `publisher` of the component form
+/// the entry is reported as ([`tool_component`]), since an entry naming that
+/// member carries it over to the member of that same name.
+const TOOL_STRING_MEMBERS: &[&str] = &["vendor", "name", "version", "publisher"];
+
+/// The members the same tool object types an ARRAY of its own objects: the
+/// hashes of the tool's distribution and its external references.
+const TOOL_ARRAY_MEMBERS: &[&str] = &["hashes", "externalReferences"];
+
+/// The component `type` a tool is reported under when the entry states none.
+///
+/// The tool object declares no `type` and the component form requires one of
+/// the specification's classification enumeration
+/// ([`CYCLONEDX_COMPONENT_TYPES`]), under which a tool is an application.
+const TOOL_COMPONENT_TYPE: &str = "application";
+
 /// A deprecated 1.4-style `metadata.tools[]` entry as the tool COMPONENT the
-/// 1.5 object form holds.
+/// 1.5 object form holds, or a refusal when a member of the entry carries a
+/// JSON type CycloneDX does not allow there.
 ///
 /// CycloneDX 1.5 replaces the array of `{vendor, name, version}` tool objects
 /// with an object carrying `components` and `services`, and the scan reports
 /// itself under the latter — so a submitted array is carried over into
 /// `components` rather than dropped, mapping `vendor` onto the component
 /// `publisher` the specification names.
-fn tool_component(entry: &Value) -> Value {
+///
+/// The entry's own members are read through the same accessors every other
+/// member of the report is ([`submitted_string`], [`submitted_array`]): what
+/// this builds is a COMPONENT of a report the response presents as a CycloneDX
+/// 1.5 BOM, so a member of a type the specification does not allow cannot be
+/// copied into it — the identically named `name` and `version` of a
+/// `components[]` entry are refused by that same rule
+/// ([`resolve_component_tree`]), and a report carrying them here would state
+/// the caller sent a tool component no consumer of that document can read.
+///
+/// Everything else the entry carries is carried over AS SUBMITTED, for the
+/// reason the whole report is: it ADDS to the submitted document rather than
+/// restating a fixed list of members, so a member beside the ones the tool
+/// object declares is preserved rather than dropped. `vendor` is reported at
+/// the `publisher` the mapping names rather than beside it, which is also the
+/// member an entry naming `publisher` itself is carried over at. `type` is the
+/// one member the scan STATES where the entry does not: the tool object
+/// declares none, and the component form requires one of the specification's
+/// classification enumeration, under which a tool is a
+/// [`TOOL_COMPONENT_TYPE`] — and an entry that does carry one is read by the
+/// rule a `components[]` entry's `type` is read by, so it is carried over and
+/// one outside that enumeration is refused rather than replaced.
+fn tool_component(entry: &Value) -> Result<Value, ScanSbomError> {
+    let object = entry
+        .as_object()
+        .ok_or_else(|| invalid(SbomDefect::InvalidValue("tools")))?;
+    // Each accessor is called for its type check; the values themselves are
+    // carried over below.
+    for member in TOOL_STRING_MEMBERS {
+        let _string = submitted_string(object, member)?;
+    }
+    for member in TOOL_ARRAY_MEMBERS {
+        let _array = submitted_array(object, member)?;
+    }
+    let declared_type = submitted_string(object, "type")?;
+    if declared_type.is_some_and(|declared| !CYCLONEDX_COMPONENT_TYPES.contains(&declared)) {
+        return Err(invalid(SbomDefect::InvalidValue("type")));
+    }
+
     let mut component = Map::new();
-    component.insert("type".to_string(), json!("application"));
-    if let Some(vendor) = entry.get("vendor") {
+    for (member, value) in object {
+        if member.as_str() == "vendor" {
+            continue;
+        }
+        component.insert(member.clone(), value.clone());
+    }
+    // Written AFTER the carry-over, so the mapping decides `publisher` for an
+    // entry carrying both members whatever order the submitted object is read
+    // in.
+    if let Some(vendor) = object.get("vendor") {
         component.insert("publisher".to_string(), vendor.clone());
     }
-    for member in ["name", "version", "hashes", "externalReferences"] {
-        if let Some(value) = entry.get(member) {
-            component.insert(member.to_string(), value.clone());
-        }
+    if declared_type.is_none() {
+        component.insert("type".to_string(), json!(TOOL_COMPONENT_TYPE));
     }
-    Value::Object(component)
+    Ok(Value::Object(component))
 }
 
 /// Report, on every component of `components` the scan drew no conclusion
@@ -1881,7 +1974,12 @@ fn cyclonedx_report(
             let mut object = Map::new();
             object.insert(
                 "components".to_string(),
-                Value::Array(entries.iter().map(tool_component).collect()),
+                Value::Array(
+                    entries
+                        .iter()
+                        .map(tool_component)
+                        .collect::<Result<Vec<Value>, ScanSbomError>>()?,
+                ),
             );
             object
         }
