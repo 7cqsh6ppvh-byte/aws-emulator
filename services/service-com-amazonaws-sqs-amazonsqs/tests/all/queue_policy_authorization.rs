@@ -46,8 +46,9 @@ use super::support::{
 };
 
 /// An access key id that names no IAM user and no STS session: the account's own published
-/// credential, which is the position AWS account root credentials are in.
-const OWNER_KEY: &str = "AKIDEXAMPLEOWNER";
+/// credential, which is the position AWS account root credentials are in — and, since the
+/// account's own queues are fully under its control, what a suite reads a queue back with.
+pub(super) const OWNER_KEY: &str = "AKIDEXAMPLEOWNER";
 
 /// The session name every session [`Emulator::assumed_role`] mints carries, which is the
 /// last segment of the ARN STS reports for it.

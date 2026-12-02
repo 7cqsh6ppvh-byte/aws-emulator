@@ -280,11 +280,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A managed policy is attachable only if it EXISTS, resolved through the one
         // resolution every `PolicyArn` is resolved by
         // (`crate::state::ComAmazonawsIamAwsidentitymanagementv20100508State::managed_policy_exists`):
-        // the account's own store for a policy it created, AWS's catalog for one in
-        // AWS's namespace, whose published PATH is part of the identifier — so the same
-        // policy name spelled under another path names nothing and attaches nothing.
-        // An ARN nothing resolves "referenced a resource entity that does not exist",
-        // and the role keeps exactly the attachments it had.
+        // the account's own store for a policy it created, and AWS's OWN namespace for one
+        // in it — that namespace is AWS's to publish rather than this account's state and
+        // this crate's catalog is a sample of it, so an ARN of it names a policy AWS owns
+        // whatever the catalog carries, while what can be READ of such a policy is the
+        // catalog's to decide. An ARN nothing resolves "referenced a resource entity that
+        // does not exist", and the role keeps exactly the attachments it had.
         if !store.managed_policy_exists(&input.policy_arn) {
             return Err(AttachRolePolicyErrorModeled::NoSuchEntityException(
                 NoSuchEntityException {

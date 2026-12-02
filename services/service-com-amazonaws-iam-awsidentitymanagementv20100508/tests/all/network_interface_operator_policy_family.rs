@@ -317,9 +317,11 @@ async fn a_published_interface_grant_goes_onto_the_role_it_provisions() {
     }
 }
 
-/// RULE: the resolution is the published ARN and nothing looser — a grant's friendly name
-/// under any OTHER published path, and a name the catalog carries no entry for, name no policy
-/// for a read or for an attachment.
+/// RULE: the ARN a READ resolves is the published one and nothing looser — a grant's friendly
+/// name under any OTHER published path, and a name the catalog carries no entry for, have no
+/// metadata to report — while the ATTACH of such an ARN is still served, because AWS's
+/// namespace is AWS's to publish and the catalog is a sample of it. The one attach refused is
+/// an ARN under the path AWS reserves for service-linked roles.
 #[tokio::test]
 async fn a_name_outside_its_published_arn_names_no_interface_grant() {
     let router = router();

@@ -5,6 +5,12 @@
 //! [`crate::state`], prefix-filtered and paginated. It is the ONLY file to touch for
 //! `ListQueues`.
 //!
+//! The listing names no queue, so it is authorized against the account-level resource of
+//! this service's namespace rather than against any queue, and from the caller's
+//! identity-based policies alone ([`crate::state::authorization::account_resource`]): a
+//! caller whose only grant names a particular queue — in an identity policy or in that
+//! queue's own `Policy` — is refused before any queue of the account is reported.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -161,6 +167,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = crate::state::service_state(&*self.engine).ok_or_else(|| {
             ListQueuesErrorModeled::UnsupportedOperation(crate::state::store_unavailable())
         })?;
+
+        // "Gets a list of your queues" of the region this call addressed: a queue belongs
+        // to the region its create addressed, so nothing another region holds is listed
+        // here.
+        let region = crate::state::request_region(ctx.parts());
+        // This listing acts on the account's queue namespace rather than on any queue: it
+        // names none, so the resource the action is taken on is the account-level one, and
+        // the grant can only come from the caller's identity-based policies — no queue's own
+        // `Policy` is about a call that is not about a queue. A caller holding no grant over
+        // that resource is refused before any queue of the account is reported.
+        let namespace = crate::state::authorization::account_resource(&region);
+        if let Some(denied) = crate::state::authorization::denied(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &namespace,
+            None,
+        ) {
+            return Err(denied);
+        }
         let state = store.lock();
 
         // `MaxResults` is the page size the caller asks for: "Value range is 1 to 1000."
@@ -179,11 +205,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let prefix = input.queue_name_prefix.unwrap_or_default();
-        // "Gets a list of your queues" of the region this call addressed: a queue belongs
-        // to the region its create addressed, so nothing another region holds is listed
-        // here. `queues_in` is name-ordered, so a page boundary means the same thing on
-        // the next call.
-        let region = crate::state::request_region(ctx.parts());
+        // `queues_in` is name-ordered, so a page boundary means the same thing on the next
+        // call.
         let urls: Vec<String> = state
             .queues_in(&region)
             .filter(|queue| queue.name.starts_with(&prefix))

@@ -38,6 +38,11 @@
 //!   create names neither is on the Amazon SQS owned key: which option the created
 //!   queue carries is [`crate::state::encryption::apply_encryption_choice`], and what it
 //!   reports is [`crate::state::encryption::report`].
+//! - A create is AUTHORIZED against the ARN the queue would carry, from the caller's
+//!   identity-based policies alone — there is no queue yet, so no `Policy` of its own to
+//!   read — with the tags it asks to attach published to that decision
+//!   ([`crate::state::authorization::attached_tag_context`]), and a refused create writes
+//!   nothing at all.
 //!
 //! ## Shape of an operation
 //!
@@ -244,6 +249,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a property of the attribute that asked for a FIFO queue.
         if let Some(why) = state::queue_name_refusal(&input.queue_name, fifo) {
             return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(why));
+        }
+
+        // Whether this caller may create THIS queue is decided before anything is written,
+        // against the ARN the queue would carry — the resource the action is taken on — and
+        // from the caller's identity-based policies alone: the queue does not exist yet, so
+        // there is no `Policy` of its own to read. The tags the request asks to attach are
+        // published to that decision (`aws:TagKeys`, `aws:RequestTag/<key>`), which is what a
+        // grant conditioned on which tag keys may be attached at create time is decided
+        // against. A refused create stores nothing, so the name stays unused.
+        let requested_arn = state::queue_arn(&region, &input.queue_name);
+        // Key-ordered, so the published context does not depend on the map's iteration
+        // order; the decision itself is order-insensitive.
+        let attached: ::std::collections::BTreeMap<&str, &str> = input
+            .tags
+            .iter()
+            .flatten()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        let tag_context = state::authorization::attached_tag_context(attached);
+        if let Some(denied) = state::authorization::denied_in_context(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &requested_arn,
+            None,
+            &tag_context,
+        ) {
+            return Err(denied);
         }
 
         // The tags the create carries are bounded exactly as `TagQueue`'s are, so the

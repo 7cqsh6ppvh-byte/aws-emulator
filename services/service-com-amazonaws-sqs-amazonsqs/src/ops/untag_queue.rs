@@ -204,12 +204,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .expect("the queue was resolved out of this same store");
             (queue.arn.clone(), queue.policy().map(str::to_string))
         };
-        if let Some(denied) = state::authorization::denied(
+        if let Some(denied) = state::authorization::denied_in_context(
             &*self.engine,
             ctx,
             Self::NAME,
             &queue_arn,
             policy.as_deref(),
+            // The keys this call removes are part of the request a statement may be
+            // conditioned on (`aws:TagKeys`); a removal writes no tag value.
+            &state::authorization::removed_tag_context(
+                input.tag_keys.iter().map(String::as_str),
+            ),
         ) {
             return Err(denied);
         }

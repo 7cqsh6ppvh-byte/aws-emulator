@@ -119,6 +119,11 @@ const WIDENED_POLICY: &str = "probe-listings";
 /// `AccessDeniedException`, which is the code the SDK hands the handler.
 const ACCESS_DENIED: &str = "AccessDeniedException";
 
+/// The same class as a service that kept the error vocabulary of the query protocol it moved off
+/// names it: an `awsQueryCompatible` service carries that class's LEGACY query code beside the
+/// shape, and the SDK reports a refusal of such a service under that code.
+const QUERY_COMPATIBLE_ACCESS_DENIED: &str = "AccessDenied";
+
 /// The vector buckets, queues and log groups this suite seeds through each owning service's own
 /// API, which are what the handler's served listings must report. `VectorBucketName` is
 /// `@length(min: 3, max: 63)` with pattern `^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$`.
@@ -152,6 +157,15 @@ struct Probe {
     member: &'static str,
     action: &'static str,
     ungranted: Decision,
+    /// The code the addressed service names the access-refusal class by, as the SDK reports it to
+    /// the handler: the AWS-common shape name [`ACCESS_DENIED`], or — for a service that moved off
+    /// the query protocol and kept its error vocabulary — that class's legacy query code
+    /// [`QUERY_COMPATIBLE_ACCESS_DENIED`].
+    access_code: &'static str,
+    /// The action as that service's own refusal NAMES it, which is that service's wording: IAM
+    /// compares an action name case-insensitively, so the CASE a refusal states it in is not part
+    /// of the class, and Amazon SQS states it case-folded.
+    refused_action: &'static str,
     /// Whether the listing's model marks the member above `required`, so a served answer must
     /// carry it rather than leave it out.
     member_required: bool,
@@ -175,6 +189,8 @@ const PROBES: [Probe; 5] = [
         member: "vectorBuckets",
         action: "s3vectors:ListVectorBuckets",
         ungranted: Decision::RefusedAt(403),
+        access_code: ACCESS_DENIED,
+        refused_action: "s3vectors:ListVectorBuckets",
         member_required: true,
         seeded: &VECTOR_BUCKETS,
     },
@@ -189,11 +205,17 @@ const PROBES: [Probe; 5] = [
         member: "sessionSummaries",
         action: "bedrock:ListSessions",
         ungranted: Decision::RefusedAt(403),
+        access_code: ACCESS_DENIED,
+        refused_action: "bedrock:ListSessions",
         member_required: true,
         seeded: &[],
     },
     // `smithy_query(query="operation",operation="ListQueues")` on the Amazon SQS model declares
-    // no authorization error and does not mark `QueueUrls` required.
+    // no authorization error and does not mark `QueueUrls` required. The listing names no queue,
+    // so Amazon SQS decides it against its ACCOUNT-level resource: a role with no grant over that
+    // resource is answered that service's own access refusal, under the legacy code its
+    // `awsQueryCompatible` model keeps for the class and naming the action case-folded, which is
+    // how that service words a refusal it serves.
     Probe {
         case: "sqs ListQueues",
         service: "sqs",
@@ -201,6 +223,8 @@ const PROBES: [Probe; 5] = [
         member: "QueueUrls",
         action: "sqs:ListQueues",
         ungranted: Decision::ServiceAnswers,
+        access_code: QUERY_COMPATIBLE_ACCESS_DENIED,
+        refused_action: "sqs:listqueues",
         member_required: false,
         seeded: &QUEUES,
     },
@@ -215,6 +239,8 @@ const PROBES: [Probe; 5] = [
         member: "logGroups",
         action: "logs:DescribeLogGroups",
         ungranted: Decision::ServiceAnswers,
+        access_code: ACCESS_DENIED,
+        refused_action: "logs:DescribeLogGroups",
         member_required: false,
         seeded: &LOG_GROUPS,
     },
@@ -225,6 +251,8 @@ const PROBES: [Probe; 5] = [
         member: "logGroups",
         action: "logs:DescribeLogGroups",
         ungranted: Decision::ServiceAnswers,
+        access_code: ACCESS_DENIED,
+        refused_action: "logs:DescribeLogGroups",
         member_required: false,
         seeded: &LOG_GROUPS,
     },
@@ -688,15 +716,22 @@ fn assert_the_service_answered(answered: &Value, phase: &str, case: &str) {
     );
 }
 
-/// Assert that a refusal is the AWS access refusal, naming the action asked for and blaming the
-/// run's own session.
-fn assert_access_refusal(answered: &Value, phase: &str, case: &str, action: &str) {
+/// Assert that a refusal is the access refusal of the service that answered it, naming the action
+/// asked for and blaming the run's own session.
+///
+/// Both the CODE and the SPELLING of the action are that service's own, so each is the row's to
+/// state ([`Probe::access_code`], [`Probe::refused_action`]) rather than one wording this suite
+/// holds every service to.
+fn assert_access_refusal(answered: &Value, phase: &str, case: &str, probe: &Probe) {
     assert_eq!(
         answered["error_code"],
-        json!(ACCESS_DENIED),
-        "phase {phase:?} case {case:?}: expected the AWS access refusal, got {answered}"
+        json!(probe.access_code),
+        "phase {phase:?} case {case:?}: expected the access refusal {:?} this service names the \
+         class by, got {answered}",
+        probe.access_code
     );
     let message = answered["error_message"].as_str().unwrap_or_default();
+    let action = probe.refused_action;
     assert!(
         message.contains(action),
         "phase {phase:?} case {case:?}: the refusal must name the action {action:?}, got \
@@ -771,11 +806,11 @@ async fn a_handlers_sdk_resolves_every_service_this_emulator_serves() {
                      {ACCESS_DENIED} at {modelled}, so a role allowing the action nowhere must \
                      be refused it, got {answered}"
                 );
-                assert_access_refusal(&answered, phase, case, probe.action);
+                assert_access_refusal(&answered, phase, case, probe);
             }
             Decision::ServiceAnswers => {
                 if answered["outcome"] == json!("refused") {
-                    assert_access_refusal(&answered, phase, case, probe.action);
+                    assert_access_refusal(&answered, phase, case, probe);
                 }
             }
         }

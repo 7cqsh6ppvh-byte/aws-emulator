@@ -46,6 +46,25 @@
 //! spellings decide a `Deny` — which covers every principal of the account — and never
 //! make a grant on their own.
 //!
+//! ## Which resource a call is decided against
+//!
+//! A call that acts on a queue is decided against that queue's ARN, and its own `Policy` is
+//! in force as the resource-based document. Two kinds of call have no such queue:
+//!
+//! * one that acts on the account's queue namespace rather than on a queue — the LISTING of
+//!   the account's queues, which names none — is decided against the account-level resource
+//!   [`account_resource`], so a grant naming a particular queue does not cover it and no
+//!   queue's own policy can authorize it: there is no queue the call is about for a
+//!   resource-based document to be attached to;
+//! * one that CREATES a queue is decided against the ARN of the queue it names, with no
+//!   resource-based document: the queue does not exist yet, so there is none to read, and
+//!   the grant has to come from the caller's identity-based policies.
+//!
+//! Beside the action and the resource, a request publishes the TAGS it writes
+//! (`aws:RequestTag/<key>` and `aws:TagKeys`, [`attached_tag_context`] and
+//! [`removed_tag_context`]), so a grant conditioned on which tags a call may attach or
+//! remove is decided from the call's own tag member.
+//!
 //! ## The two callers that are not IAM principals
 //!
 //! * **The account's own published credential**, which is the position AWS account root
@@ -171,6 +190,19 @@ const SOURCE_ACCOUNT_KEY: &str = "aws:SourceAccount";
 /// The value that key carries, as IAM's boolean literals spell it.
 const SECURE_TRANSPORT_VALUE: &str = "true";
 
+/// The condition key carrying every tag KEY a request WRITES ("aws:TagKeys — compares the
+/// tag keys in a request with the keys that you specify in the policy"), multi-valued, so a
+/// policy decides it under one of IAM's set qualifiers (`ForAllValues:`/`ForAnyValue:`). A
+/// request publishes one value of it per key it writes ([`attached_tag_context`],
+/// [`removed_tag_context`]).
+const TAG_KEYS_KEY: &str = "aws:TagKeys";
+
+/// The condition key FAMILY carrying the VALUE a request writes under one tag key
+/// ("aws:RequestTag/tag-key — compares the tag key-value pair that was passed in the
+/// request"), written up to and including the separator its members are named after it by,
+/// which is how a whole family is published.
+const REQUEST_TAG_PREFIX: &str = "aws:RequestTag/";
+
 /// The condition keys this service MODELS, which is what makes a statement conditioned on
 /// one of them decidable even where the request carries no value for it.
 ///
@@ -178,8 +210,11 @@ const SECURE_TRANSPORT_VALUE: &str = "true";
 /// tags (the gate reads every tag the principal carries, so a key of that family the context
 /// does not carry is a tag the principal really does not have — which is what IAM's `Null`
 /// operator asks), the principal's own ARN and account, whether the request came over TLS,
-/// and the two `aws:Source…` keys a caller's own request never carries. No other `aws:` key
-/// is published: a key this emulator does not model leaves the statement that names it
+/// the two `aws:Source…` keys a caller's own request never carries, and the tags the request
+/// WRITES — every operation of this service knows exactly which tags its request writes, and
+/// an operation that writes none carries no value for either tag key, which is a fact about
+/// the request rather than a key this emulator cannot answer. No other `aws:` key is
+/// published: a key this emulator does not model leaves the statement that names it
 /// undecided, which is the fail-closed reading the shared evaluator takes.
 const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     PRINCIPAL_TAG_PREFIX,
@@ -188,13 +223,61 @@ const PUBLISHED_CONDITION_KEYS: &[&str] = &[
     SECURE_TRANSPORT_KEY,
     SOURCE_ARN_KEY,
     SOURCE_ACCOUNT_KEY,
+    REQUEST_TAG_PREFIX,
+    TAG_KEYS_KEY,
 ];
+
+/// The condition values the tags a request ATTACHES publish about it: one
+/// `aws:RequestTag/<key>` holding the value written under that key, and one [`TAG_KEYS_KEY`]
+/// value per key written — a multi-valued key is passed as one pair per value, which is how
+/// the shared evaluator reads one.
+///
+/// What a grant conditioned on the tags a create or a tagging call carries is decided
+/// against, so a condition over them is read off the request's own tag member rather than
+/// left undecided.
+pub fn attached_tag_context<'a>(
+    tags: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<(String, String)> {
+    tags.into_iter()
+        .flat_map(|(key, value)| {
+            [
+                (format!("{REQUEST_TAG_PREFIX}{key}"), value.to_string()),
+                (TAG_KEYS_KEY.to_string(), key.to_string()),
+            ]
+        })
+        .collect()
+}
+
+/// The condition values the tag KEYS a request REMOVES publish about it: one
+/// [`TAG_KEYS_KEY`] value per key.
+///
+/// A removal names keys alone — "aws:TagKeys … the tag keys in a request" — so it publishes
+/// no `aws:RequestTag/<key>`: there is no value being written under any of them.
+pub fn removed_tag_context<'a>(
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Vec<(String, String)> {
+    keys.into_iter()
+        .map(|key| (TAG_KEYS_KEY.to_string(), key.to_string()))
+        .collect()
+}
 
 /// The ARN of an account's root user, the spelling that stands for the whole account in a
 /// resource policy's `Principal` element — and the form a bare account id is stored as
 /// ([`normalised_policy`]).
 pub fn account_root_arn(account: &str) -> String {
     format!("arn:aws:iam::{account}:root")
+}
+
+/// The ACCOUNT-level resource of this service in `region`:
+/// `arn:aws:sqs:<region>:<account>:`, the queue namespace itself with no queue named in it.
+///
+/// An action that acts on no queue of its own — a LISTING of the account's queues, which
+/// names none — is taken on that namespace rather than on a queue, so a grant naming a
+/// particular queue does not cover it while one over the namespace (`…:*`) does. It is the
+/// queue ARN form with an empty queue part ([`super::queue_arn`]), so the account segment
+/// comes from the one authority every ARN of this crate is built through.
+pub fn account_resource(region: &str) -> String {
+    super::queue_arn(region, "")
 }
 
 /// How many characters an AWS account id has, which is what makes a bare `Principal`
@@ -295,10 +378,33 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     resource: &str,
     resource_policy: Option<&str>,
 ) -> Result<(), String> {
+    authorize_in_context(engine, ctx, operation, resource, resource_policy, &[])
+}
+
+/// The same decision, with the condition values the REQUEST ITSELF publishes beside the ones
+/// the caller's credential answers for.
+///
+/// `request_context` carries the keys read off the request rather than off the principal —
+/// the tags it writes ([`attached_tag_context`], [`removed_tag_context`]) — so a statement
+/// conditioned on them is decided from what the call actually asks for. Every key named here
+/// is one of [`PUBLISHED_CONDITION_KEYS`], which is what makes a clause over a key this
+/// request carries no value for decidable too.
+pub fn authorize_in_context<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+    resource_policy: Option<&str>,
+    request_context: &[(String, String)],
+) -> Result<(), String> {
     let action = action_for(operation);
     let named_action = reported_action(&action);
     let caller = caller(engine, ctx);
     let refusal = |reason: &str| not_authorized(&caller.arn, &named_action, resource, reason);
+    // What the credential answers for, and what the request itself does: one context, so a
+    // statement scoped to the principal AND to the tags the call writes is decided whole.
+    let mut context = caller.context.clone();
+    context.extend(request_context.iter().cloned());
 
     // Every spelling of the caller, the account ones included: this is the comparison a
     // DENY is decided under, because a statement denying the account denies each of its
@@ -306,12 +412,12 @@ pub fn authorize<Eng: Send + Sync + 'static>(
     let mut named = caller.principals.clone();
     named.extend(caller.account_principals.iter().cloned());
     let denying = iam::Request::new(&action, resource, &named)
-        .with_context(&caller.context)
+        .with_context(&context)
         .with_published_keys(PUBLISHED_CONDITION_KEYS);
     // The caller's own spellings only: this is the comparison a GRANT is decided under,
     // because naming the account delegates rather than grants.
     let granting = iam::Request::new(&action, resource, &caller.principals)
-        .with_context(&caller.context)
+        .with_context(&context)
         .with_published_keys(PUBLISHED_CONDITION_KEYS);
 
     let denied_by_resource = resource_policy
@@ -381,6 +487,29 @@ pub fn denied<Eng: Send + Sync + 'static, E>(
     authorize(engine, ctx, operation, resource, resource_policy)
         .err()
         .map(crate::scaffolded::Scaffolded::access_denied)
+}
+
+/// The same refusal for a request that publishes condition values of its OWN — the tags it
+/// writes — which is the one call a handler carrying a tag member makes
+/// ([`authorize_in_context`]).
+pub fn denied_in_context<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+    resource_policy: Option<&str>,
+    request_context: &[(String, String)],
+) -> Option<crate::scaffolded::Scaffolded<E>> {
+    authorize_in_context(
+        engine,
+        ctx,
+        operation,
+        resource,
+        resource_policy,
+        request_context,
+    )
+    .err()
+    .map(crate::scaffolded::Scaffolded::access_denied)
 }
 
 /// The refusal an operation returns for a queue its call acts on under SEVERAL actions, or
