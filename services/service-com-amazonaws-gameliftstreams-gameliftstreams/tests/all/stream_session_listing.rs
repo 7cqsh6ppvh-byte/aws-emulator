@@ -26,6 +26,11 @@
 //! is the set of sessions this suite STARTED through `StartStreamSession` and read back
 //! through `GetStreamSession` — so a handler that answered 200 without reading the store
 //! fails here. Nothing waits a fixed time: every wait polls for the CONDITION it needs.
+//!
+//! The session helpers below (`ready_application`, `active_group`, `session_in_status`,
+//! `terminated_session`) and the tables they are driven with are `pub(crate)`, so the
+//! account-wide listing suite beside this one reuses them instead of growing a second
+//! copy.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -38,20 +43,20 @@ use super::stream_workflow::{as_label, call, call_with_headers, emulator, text, 
 
 /// The content location an application is created from when no object store stands
 /// beside this service, as the rest of this target spells it.
-const UNSTAGED_SOURCE_URI: &str = "s3://my-bucket/build/";
+pub(crate) const UNSTAGED_SOURCE_URI: &str = "s3://my-bucket/build/";
 
 /// A `SignalRequest` carrying a WebRTC offer, so the session it starts is placed and
 /// reaches `ACTIVE`.
-const OFFER: &str = "{\"type\":\"offer\",\"sdp\":\"v=0\"}";
+pub(crate) const OFFER: &str = "{\"type\":\"offer\",\"sdp\":\"v=0\"}";
 
 /// A `SignalRequest` carrying no offer at all, so the placement of the session it starts
 /// fails and the session settles in `ERROR`.
-const NOT_AN_OFFER: &str = "no-offer";
+pub(crate) const NOT_AN_OFFER: &str = "no-offer";
 
 /// Every value the model's `StreamSessionStatus` declares
 /// (`smithy_query(query="shape", shape="StreamSessionStatus")`), which is the whole set
 /// the `Status` filter accepts.
-const SESSION_STATUSES: [&str; 8] = [
+pub(crate) const SESSION_STATUSES: [&str; 8] = [
     "ACTIVATING",
     "ACTIVE",
     "CONNECTED",
@@ -65,17 +70,17 @@ const SESSION_STATUSES: [&str; 8] = [
 /// Every value the model's `ExportFilesStatus` declares
 /// (`smithy_query(query="shape", shape="ExportFilesStatus")`), which is the whole set
 /// the `ExportFilesStatus` filter accepts.
-const EXPORT_FILES_STATUSES: [&str; 3] = ["SUCCEEDED", "FAILED", "PENDING"];
+pub(crate) const EXPORT_FILES_STATUSES: [&str; 3] = ["SUCCEEDED", "FAILED", "PENDING"];
 
 /// The refusal a `NextToken` this operation did not issue carries — a fixed text with no
 /// variable part, so nothing about the rejected token is echoed back.
-const UNISSUED_TOKEN: &str =
+pub(crate) const UNISSUED_TOKEN: &str =
     "'NextToken' pagination value does not match a previously returned value from the same \
      operation";
 
 /// How many pages a walk follows before it gives up: one per stream session a stream
 /// group may host, plus the page that ends the walk.
-const PAGE_LIMIT: usize = 101;
+pub(crate) const PAGE_LIMIT: usize = 101;
 
 /// The bucket the exports below are delivered into.
 const EXPORTS: &str = "gameliftstreams-listing-exports";
@@ -85,7 +90,7 @@ const NO_SUCH_BUCKET: &str = "gameliftstreams-listing-absent";
 
 /// Create an application from `source_uri` and wait until the clock has made it `READY`,
 /// which is what a stream group requires of its default application.
-async fn ready_application(
+pub(crate) async fn ready_application(
     router: &MultiServiceRouter,
     description: &str,
     source_uri: &str,
@@ -113,7 +118,7 @@ async fn ready_application(
 
 /// Create a stream group holding `capacity` streams in this Region and wait until it and
 /// its location are `ACTIVE`, answering its id.
-async fn active_group(
+pub(crate) async fn active_group(
     router: &MultiServiceRouter,
     description: &str,
     application: &str,
@@ -144,7 +149,7 @@ async fn active_group(
 
 /// Start one stream session in `group` with `signal_request` and wait until the clock has
 /// settled it in `expected_status`, answering its id and ARN.
-async fn session_in_status(
+pub(crate) async fn session_in_status(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,
@@ -184,7 +189,12 @@ async fn session_in_status(
 }
 
 /// Terminate `session` and wait until the clock has made it `TERMINATED`.
-async fn terminated_session(router: &MultiServiceRouter, case: &str, group: &str, session: &str) {
+pub(crate) async fn terminated_session(
+    router: &MultiServiceRouter,
+    case: &str,
+    group: &str,
+    session: &str,
+) {
     let (status, body) = call(
         router,
         "DELETE",

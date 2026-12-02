@@ -1662,6 +1662,24 @@ impl StreamSession {
         }
     }
 
+    /// This session as the `StreamSessionSummary` the ACCOUNT-wide paginated read
+    /// reports: the very record [`Self::summary`] answers with, with the export's
+    /// `OutputUri` and `StatusReason` withheld.
+    ///
+    /// "In the returned list of stream sessions, the ExportFilesMetadata property only
+    /// shows the Status value. To get the OutpurUri and StatusReason values, use
+    /// GetStreamSession" (`ListStreamSessionsByAccount`), which is also why that read
+    /// carries its own projection rather than the one a stream group's own listing uses.
+    pub fn account_summary(&self) -> StreamSessionSummary {
+        StreamSessionSummary {
+            export_files_metadata: self
+                .export
+                .as_ref()
+                .map(exported_files::FileExport::status_only_metadata),
+            ..self.summary()
+        }
+    }
+
     /// The `ExportFilesStatus` of this session's exported files, and `None` when
     /// nobody asked for them — which is what makes a session whose files were never
     /// exported match no `ExportFilesStatus` filter.

@@ -114,6 +114,22 @@ impl FileExport {
         }
     }
 
+    /// This export as the `ExportFilesMetadata` the ACCOUNT-wide listing reports: the
+    /// status of the upload and nothing else.
+    ///
+    /// "In the returned list of stream sessions, the ExportFilesMetadata property only
+    /// shows the Status value. To get the OutpurUri and StatusReason values, use
+    /// GetStreamSession" (`ListStreamSessionsByAccount`) — so the two members the full
+    /// read answers with are withheld there rather than reported from a cheaper listing.
+    #[must_use]
+    pub fn status_only_metadata(&self) -> ExportFilesMetadata {
+        ExportFilesMetadata {
+            status: Some(self.status.clone()),
+            status_reason: None,
+            output_uri: None,
+        }
+    }
+
     /// Advance the transition the clock owed at `now`: an upload that is due has
     /// finished, and its files are stored in the bucket the caller named.
     pub(super) fn advance(&mut self, now: SystemTime) {

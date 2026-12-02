@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListStreamSessionsByAccount
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListStreamSessionsByAccount`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListStreamSessionsByAccount::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages every stream session this account holds — the sessions of every stream group
+//! the store holds, not of one named group — optionally narrowed to one stream session
+//! status or one exported-files status. The `ExportFilesMetadata` of a listed session
+//! carries its `Status` alone: "In the returned list of stream sessions, the
+//! ExportFilesMetadata property only shows the Status value. To get the OutpurUri and
+//! StatusReason values, use GetStreamSession." `NextToken` is the opaque envelope the
+//! shared pager issues, which carries this operation's own name, so a token another
+//! paginated read handed out is refused instead of resumed from.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +165,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListStreamSessionsByAccount` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListStreamSessionsByAccountErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListStreamSessionsByAccount"))
+        // This read addresses no resource of its own — "stream sessions that this user
+        // account has access to" — so there is nothing in the request to resolve before
+        // the store is read.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListStreamSessionsByAccountErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::with_internal_id(
+                        "the gameliftstreams emulator holds no state on this engine",
+                    ),
+                },
+            )
+            .into());
+        };
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        // Reporting only: materialise the transitions the clock had already made due
+        // at `now`, so a session whose placement or termination came due is listed in
+        // the status it holds and `Status` filters on that same status.
+        state.materialize(now);
+
+        // Every stream session of the account, whichever stream group hosts it, narrowed
+        // by each filter the request named: "You can specify one status in each request to
+        // retrieve only sessions that are currently in that status", and the same for the
+        // exported files status, so a request naming neither lists them all.
+        // Keyed by the session's ARN, which names the stream group that hosts it as
+        // well as the session: two groups' records then cannot collide on one key, so
+        // the account's whole set survives the walk.
+        let sessions: ::std::collections::BTreeMap<&str, &crate::state::StreamSession> = state
+            .stream_groups
+            .values()
+            .flat_map(|group| group.sessions.values())
+            .filter(|session| {
+                input
+                    .status
+                    .as_ref()
+                    .is_none_or(|status| &session.status == status)
+                    && input
+                        .export_files_status
+                        .as_ref()
+                        .is_none_or(|status| session.export_files_status() == Some(status))
+            })
+            .map(|session| (session.arn.as_str(), session))
+            .collect();
+
+        // `MaxResults` is modelled `range 1..100`, and a request that names none gets
+        // the documented default page. The boundary travels in the same shared pager
+        // every paginated read of this service uses, over those keys.
+        let page_size =
+            usize::try_from(input.max_results.unwrap_or(crate::state::DEFAULT_PAGE_SIZE))
+                .unwrap_or(crate::state::DEFAULT_PAGE_SIZE as usize);
+        let keys: Vec<String> = sessions.keys().map(|key| (*key).to_string()).collect();
+        let Some((page, next_token)) = crate::state::page_of_ids_from_token(
+            Self::NAME,
+            keys,
+            input.next_token.as_deref(),
+            page_size,
+        ) else {
+            return Err(ListStreamSessionsByAccountErrorModeled::ValidationException(
+                crate::state::invalid_next_token(),
+            )
+            .into());
+        };
+        let items: Vec<StreamSessionSummary> = page
+            .iter()
+            .filter_map(|key| sessions.get(key.as_str()))
+            .map(|session| session.account_summary())
+            .collect();
+        Ok(ListStreamSessionsByAccountOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }
