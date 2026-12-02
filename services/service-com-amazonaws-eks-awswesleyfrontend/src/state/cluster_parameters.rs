@@ -194,6 +194,18 @@ pub fn invalid_security_group_message(group_id: &str) -> String {
     format!("The request contains an invalid security group Id: {group_id}")
 }
 
+/// The sentence a `securityGroupIds` entry the account holds NO security group for is
+/// refused with: fixed text plus the offending id from the request, quoted the way this
+/// API quotes it.
+///
+/// Amazon EKS's OWN sentence about a group of its own request, not a failure carried
+/// through from the service that owns security groups: the groups are resolved to decide
+/// whether this service can apply them to the cross-account network interfaces it
+/// creates, and an id nothing resolves to names no group to apply.
+pub fn security_group_does_not_exist_message(group_id: &str) -> String {
+    format!("The security group '{group_id}' does not exist")
+}
+
 /// The sentence a `securityGroupIds` naming groups that belong to another VPC than the
 /// one the request's subnets sit in is refused with.
 ///

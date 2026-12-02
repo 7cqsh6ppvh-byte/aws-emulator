@@ -794,12 +794,12 @@ pub async fn resolve_vpc_cidr_blocks(
 //
 // `resourcesVpcConfig.securityGroupIds` names the groups Amazon EKS applies to "the
 // cross-account elastic network interfaces that Amazon EKS creates" in the request's
-// subnets (`VpcConfigRequest$securityGroupIds`). A security group belongs to exactly
-// one VPC (`SecurityGroup$VpcId`) and only ever governs interfaces of that VPC, so a
-// group of another VPC than the one those subnets sit in could never be applied to
-// them. The groups are EC2's resources, so EC2 is what the comparison is grounded in
-// — over the same in-process callback every other cross-service reading here goes
-// through.
+// subnets (`VpcConfigRequest$securityGroupIds`). So a group the account does not hold
+// at all is no group to apply to them, and a security group belongs to exactly one VPC
+// (`SecurityGroup$VpcId`) and only ever governs interfaces of that VPC, so a group of
+// another VPC than the one those subnets sit in could never be applied to them either.
+// The groups are EC2's resources, so EC2 is what both readings are grounded in — over
+// the same in-process callback every other cross-service reading here goes through.
 // ---------------------------------------------------------------------------
 
 /// The `DescribeSecurityGroups` filter that selects groups BY ID (`group-id`, one of the
@@ -820,26 +820,59 @@ pub(super) const EC2_GROUP_ID_FILTER: &str = "group-id";
 /// is compared on the ids that fit it.
 pub const MAX_SECURITY_GROUPS_RESOLVED: usize = 60;
 
-/// The refusal a list of security group ids earns when EC2 reports one of them in a VPC
-/// other than `vpc_id`, or `None` when every group EC2 answered for belongs to it.
+/// Why the security groups a request names cannot be applied to the resource's
+/// cross-account network interfaces, as EC2's answer about them grounds it.
 ///
-/// WHICH ids a refusal names: every one of them EC2 placed in another VPC, in the order
-/// the request listed them, deduplicated — a repeated id is the same question.
+/// The two cases are kept APART because the operations that take the member differ in
+/// which refusal each is: an id the account holds no group for is a fact about the
+/// REQUEST's own value, which every one of them reports as the invalid parameter it is,
+/// while which VPC a group that DOES exist governs is compared against the network the
+/// resource is placed in — for a cluster being changed, a fact about that cluster's own
+/// state rather than about the request alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecurityGroupRefusal {
+    /// EC2 answered about the id and reported no group for it, so it names no security
+    /// group of this account at all ([`security_group_does_not_exist_message`]).
+    Unknown(String),
+    /// EC2 reported groups of a VPC other than the one the resource's network interfaces
+    /// are created in ([`security_groups_not_in_vpc_message`]).
+    OutsideVpc(String),
+}
+
+impl SecurityGroupRefusal {
+    /// The sentence this refusal carries, which is what reaches the caller.
+    #[must_use]
+    pub fn into_message(self) -> String {
+        match self {
+            Self::Unknown(message) | Self::OutsideVpc(message) => message,
+        }
+    }
+}
+
+/// The refusal a list of security group ids earns from what EC2 answered about it, or
+/// `None` when every id names a group of this account in `vpc_id`.
 ///
-/// Grounded in what EC2 REPORTED and nothing else: a group it answered for, carrying a
-/// VPC that is not the one the resource's network interfaces are created in. An id EC2
-/// reported no group for says nothing about which VPC it is in, and an EC2 this emulator
-/// cannot ask says nothing at all — the same silence [`resolve_subnets`] refuses nothing
-/// on.
-pub async fn security_group_vpc_refusal(
+/// Two readings, in the order they are decided. A group has to EXIST before anything can
+/// be applied to an interface with it, and a security group is EC2's resource, so an id
+/// EC2 answered about and reported no group for names nothing at all and earns
+/// [`SecurityGroupRefusal::Unknown`] — the FIRST such id in the order the request listed
+/// them, which is the one its sentence names. Then the groups EC2 did report have to
+/// govern traffic in the network the resource's cross-account network interfaces sit in,
+/// because a security group belongs to exactly one VPC (`SecurityGroup$VpcId`): every id
+/// EC2 placed in another VPC, in the order the request listed them, earns
+/// [`SecurityGroupRefusal::OutsideVpc`] together.
+///
+/// Grounded in what EC2 ANSWERED and nothing else: an EC2 this emulator cannot ask, or a
+/// read it refused, says nothing about which groups the account holds — the same silence
+/// [`resolve_subnets`] refuses nothing on — and so an unanswered read grounds neither
+/// reading. The VPC comparison additionally needs a network to compare against, so a
+/// caller with none asks only the existence question.
+pub async fn security_group_refusal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     security_group_ids: &[String],
     vpc_id: &str,
-) -> Option<String> {
-    if vpc_id.is_empty() {
-        return None;
-    }
+) -> Option<SecurityGroupRefusal> {
     // The distinct ids of the request that could name a security group at all, in the
     // order it listed them, capped where the work grows
     // ([`MAX_SECURITY_GROUPS_RESOLVED`]): the length of the list a caller sends is never
@@ -886,17 +919,35 @@ pub async fn security_group_vpc_refusal(
             return None;
         }
     };
-    let elsewhere: ::std::collections::BTreeSet<&str> = output
+    // What EC2 reported for the ids it was asked about: the group's own id, and the VPC
+    // its record carries. A row with no id answers for no id that was asked.
+    let reported: ::std::collections::BTreeMap<&str, Option<&str>> = output
         .security_groups()
         .iter()
-        .filter(|group| group.vpc_id().is_some_and(|reported| reported != vpc_id))
-        .filter_map(::aws_sdk_ec2::types::SecurityGroup::group_id)
+        .filter_map(|group| group.group_id().map(|id| (id, group.vpc_id())))
         .collect();
+    // EXISTENCE first: this read is the one answer about whether the account holds a
+    // group of that id, and a group it does not hold is in no VPC to compare.
+    if let Some(unknown) = asked.iter().find(|id| !reported.contains_key(*id)) {
+        return Some(SecurityGroupRefusal::Unknown(
+            security_group_does_not_exist_message(unknown),
+        ));
+    }
+    // Then the network, where the caller named one to compare against.
+    if vpc_id.is_empty() {
+        return None;
+    }
     let offending: Vec<&str> = asked
         .into_iter()
-        .filter(|id| elsewhere.contains(id))
+        .filter(|id| {
+            reported
+                .get(id)
+                .is_some_and(|reported| reported.is_some_and(|reported| reported != vpc_id))
+        })
         .collect();
-    (!offending.is_empty()).then(|| security_groups_not_in_vpc_message(&offending, vpc_id))
+    (!offending.is_empty()).then(|| {
+        SecurityGroupRefusal::OutsideVpc(security_groups_not_in_vpc_message(&offending, vpc_id))
+    })
 }
 
 /// Release the security group a deleted cluster owned.

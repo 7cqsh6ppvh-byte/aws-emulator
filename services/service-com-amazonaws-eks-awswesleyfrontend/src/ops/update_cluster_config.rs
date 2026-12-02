@@ -28,13 +28,15 @@
 //! Nothing is written until the network the request names RESOLVES: the subnets must
 //! exist in EC2 and sit in ONE VPC ([`crate::state::ResolvedSubnets::list_refusal`],
 //! refused 400 `InvalidParameterException` as the bad parameter it is), and the security
-//! groups must belong to the VPC the cluster's cross-account network interfaces sit in
-//! ([`crate::state::security_group_vpc_refusal`]) — "you can't change which VPC the
-//! subnets are from". That last comparison is against the network THIS cluster is
-//! already in, a fact about the cluster rather than about the request alone, so it is
-//! refused 400 `InvalidRequestException` ("the request is invalid given the state of the
-//! cluster") where `CreateCluster`, which reads the network out of the request's own
-//! subnets, reports an invalid parameter.
+//! groups must be groups the account holds, in the VPC the cluster's cross-account
+//! network interfaces sit in ([`crate::state::security_group_refusal`]) — "you can't
+//! change which VPC the subnets are from". An id EC2 resolves no group for names no
+//! group at all, which is a fact about the request's own value and so is refused 400
+//! `InvalidParameterException` here as it is on a create; the VPC comparison is against
+//! the network THIS cluster is already in, a fact about the cluster rather than about
+//! the request alone, so it is refused 400 `InvalidRequestException` ("the request is
+//! invalid given the state of the cluster") where `CreateCluster`, which reads the
+//! network out of the request's own subnets, reports an invalid parameter.
 //!
 //! Shared types live in `super::types`; the error channel in `crate::scaffolded`.
 //!
@@ -331,15 +333,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The security groups a request names are applied to those same interfaces —
         // "Specify one or more security groups for the cross-account elastic network
-        // interfaces that Amazon EKS creates" (`VpcConfigRequest$securityGroupIds`) — and
-        // a security group belongs to exactly one VPC, governing only interfaces of that
-        // VPC. So one of another VPC than the cluster's network could never apply to it,
-        // and the update is refused before anything is written. That network is the VPC
-        // the subnets this request names resolved to, or — when it names none — the VPC
-        // the cluster already reports; the comparison is grounded in what EC2 reports
-        // about the groups ([`state::security_group_vpc_refusal`]), so it runs here, with
-        // no lock held. A cluster this region does not hold names no network, which leaves
-        // the 404 below as the answer.
+        // interfaces that Amazon EKS creates" (`VpcConfigRequest$securityGroupIds`) — so
+        // each has to be a group the account holds, and a security group belongs to
+        // exactly one VPC, governing only interfaces of that VPC. So an id nothing
+        // resolves to, and a group of another VPC than the cluster's network, could never
+        // apply to it, and the update is refused before anything is written. That network
+        // is the VPC the subnets this request names resolved to, or — when it names none —
+        // the VPC the cluster already reports; both readings are grounded in what EC2
+        // answered about the groups ([`state::security_group_refusal`]), so this runs
+        // here, with no lock held. A cluster this region does not hold names no network,
+        // which leaves the 404 below as the answer.
         let network_vpc_id = match resolved_subnets.vpc_id.clone() {
             Some(vpc_id) => Some(vpc_id),
             None => store.lock().clusters.get(&key).and_then(|record| {
@@ -356,10 +359,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|vpc| vpc.security_group_ids.as_deref()),
             network_vpc_id.as_deref(),
         ) {
-            if let Some(why) =
-                state::security_group_vpc_refusal(ctx, &region, group_ids, vpc_id).await
-            {
-                return Err(invalid_request(&cluster_name, why));
+            // An id the account holds no group for is the request's own bad value, so it
+            // is this API's invalid parameter; a group that EXISTS in another VPC
+            // contradicts the state of the cluster being changed, which is the invalid
+            // request.
+            match state::security_group_refusal(ctx, &region, group_ids, vpc_id).await {
+                Some(state::SecurityGroupRefusal::Unknown(why)) => {
+                    return Err(invalid_parameter(&cluster_name, why));
+                }
+                Some(state::SecurityGroupRefusal::OutsideVpc(why)) => {
+                    return Err(invalid_request(&cluster_name, why));
+                }
+                None => {}
             }
         }
 

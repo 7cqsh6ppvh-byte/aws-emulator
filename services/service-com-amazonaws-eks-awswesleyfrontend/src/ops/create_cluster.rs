@@ -42,10 +42,11 @@
 //! resolved subnets have to place the control plane in at least two Availability Zones
 //! ([`crate::state::fewer_than_two_availability_zones`], 400
 //! `InvalidParameterException`): the zones are EC2's to report, so two subnets of one
-//! zone are refused exactly as one subnet is. The security groups it names must belong to
-//! the VPC those subnets sit in ([`crate::state::security_group_vpc_refusal`], 400
-//! `InvalidParameterException`): a group of another VPC governs no interface of this
-//! cluster's network.
+//! zone are refused exactly as one subnet is. The security groups it names must be groups
+//! this account holds, in the VPC those subnets sit in
+//! ([`crate::state::security_group_refusal`], 400 `InvalidParameterException`): an id EC2
+//! resolves no group for names no group at all, and a group of another VPC governs no
+//! interface of this cluster's network.
 //!
 //! Nor until the request's own parameters pass the rules Amazon EKS states for them
 //! (`crate::state::cluster_parameters`, the sentence each refusal carries): `name` is
@@ -619,21 +620,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The security groups the request names are applied to those same interfaces —
         // "Specify one or more security groups for the cross-account elastic network
-        // interfaces that Amazon EKS creates" (`VpcConfigRequest$securityGroupIds`) — and
-        // a security group belongs to exactly one VPC, governing only interfaces of that
-        // VPC. So a group of another VPC than the one the subnets resolved to could never
-        // apply to this cluster's network, and the create is refused before anything is
-        // written. The groups are EC2's resources, so the comparison is grounded in what
-        // EC2 reports ([`state::security_group_vpc_refusal`]), which is why it runs here,
-        // once the subnets have named the network and with no lock held.
+        // interfaces that Amazon EKS creates" (`VpcConfigRequest$securityGroupIds`) — so
+        // each has to be a group this account holds, and a security group belongs to
+        // exactly one VPC, governing only interfaces of that VPC. So an id nothing
+        // resolves to, and a group of another VPC than the one the subnets resolved to,
+        // could never apply to this cluster's network, and the create is refused before
+        // anything is written. The groups are EC2's resources, so both readings are
+        // grounded in what EC2 answered ([`state::security_group_refusal`]), which is why
+        // this runs here, once the subnets have named the network and with no lock held.
+        // Either refusal is this operation's own invalid parameter: the network a create
+        // is judged against is the one its OWN subnets named.
         if let (Some(group_ids), Some(vpc_id)) = (
             input.resources_vpc_config.security_group_ids.as_deref(),
             resolved_subnets.vpc_id.as_deref(),
         ) {
-            if let Some(why) =
-                state::security_group_vpc_refusal(ctx, &region, group_ids, vpc_id).await
+            if let Some(refusal) =
+                state::security_group_refusal(ctx, &region, group_ids, vpc_id).await
             {
-                return Err(invalid_parameter(&input.name, why));
+                return Err(invalid_parameter(&input.name, refusal.into_message()));
             }
         }
 
