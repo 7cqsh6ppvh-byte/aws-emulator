@@ -39,32 +39,27 @@ pub(crate) const ARN_PREFIX: &str = "arn:aws:ecr-public::000000000000:repository
 pub(crate) const PUBLIC_REGISTRY_LABELS: [&str; 2] =
     service_com_amazonaws_ecrpublic_spencerfrontendservice::state::registry_address::GALLERY_HOST_LABELS;
 
-/// The AUTHORITY every URI this registry publishes leads with: the universal prefix every ECR
-/// Public authority AWS publishes leads with ([`PUBLIC_REGISTRY_LABELS`], since
-/// `Registry$registryUri` "contains a universal prefix") over the zone of the address this
-/// emulator ANSWERED the call at, carrying that address's port. No call in this target states an
-/// endpoint or arrives on a socket, so that address is the authority of the base this emulator
-/// reports while it is served on no port (`smithy_server_runtime::UNSERVED_URL_BASE`, a name
-/// RFC 6761 reserves), which names a zone of its own and no port.
+/// The AUTHORITY every URI this registry publishes carries: the address this emulator ANSWERED
+/// the call at, port included. No call in this target states an endpoint or arrives on a socket,
+/// so that address is the authority of the base this emulator reports while it is served on no
+/// port (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves), which names no
+/// port of its own.
 pub(crate) fn published_authority() -> String {
     let base = smithy_server_runtime::UNSERVED_URL_BASE;
-    let authority = base
-        .split_once("://")
-        .map_or(base, |(_scheme, authority)| authority);
-    let [public, ecr] = PUBLIC_REGISTRY_LABELS;
-    format!("{public}.{ecr}.{authority}")
+    base.split_once("://")
+        .map_or(base, |(_scheme, authority)| authority)
+        .to_string()
 }
 
 /// The alias this account's public registry is assigned
 /// (`state::default_registry_alias`), which is the segment every `repositoryUri` carries
-/// between the universal prefix and the repository name.
+/// between the published authority and the repository name.
 pub(crate) fn registry_alias() -> String {
     default_registry_alias(REGISTRY_ID)
 }
 
-/// The leading segments of every `repositoryUri`: the universal prefix this registry is
-/// published on and this registry's alias, which is the registry's own URI with the trailing
-/// separator.
+/// The leading segments of every `repositoryUri`: the authority this registry is published on
+/// and this registry's alias, which is the registry's own URI with the trailing separator.
 pub(crate) fn uri_prefix() -> String {
     format!("{}/{}/", published_authority(), registry_alias())
 }
