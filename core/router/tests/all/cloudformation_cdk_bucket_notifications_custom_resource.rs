@@ -297,7 +297,13 @@ async fn reported_failures(router: &MultiServiceRouter, stack: &str) -> Vec<Stri
 /// The template this suite deploys: the queue and the policy that lets Amazon S3 publish to
 /// it, the bucket, the provider function with its execution role, and the custom resource
 /// that configures the bucket's notifications through that provider.
-fn template(bucket: &str, queue: &str) -> Value {
+///
+/// Reachable by the sibling suite
+/// [`crate::cloudformation_custom_resource_teardown_holds_its_provider`], which drives the
+/// TEARDOWN of this same stack: what a stack of this shape reports on the way down is a
+/// question about the teardown rather than about the configuration this suite asserts, and the
+/// template is shared rather than copied so both suites are stated over one declaration.
+pub(crate) fn template(bucket: &str, queue: &str) -> Value {
     json!({
         "AWSTemplateFormatVersion": "2010-09-09",
         "Resources": {
