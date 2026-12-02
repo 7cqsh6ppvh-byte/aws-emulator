@@ -173,9 +173,9 @@ use crate::state::headers::{
     encode_text, member_schema, HeaderRejected,
 };
 use crate::state::{
-    accepted_prefixes, declares_one_of, resolve_response_content_type, AttributesRefused,
-    ResponseContentTypeRefused, SessionKey, SessionStoreFull, TurnRefused, AUDIO_REQUEST_PREFIXES,
-    MAX_UTTERANCE_CHARS, TEXT_MEDIA_TYPE,
+    declares_one_of, resolve_response_content_type, AttributesRefused, ResponseContentTypeRefused,
+    SessionKey, SessionStoreFull, TurnRefused, AUDIO_REQUEST_PREFIXES, MAX_UTTERANCE_CHARS,
+    TEXT_MEDIA_TYPE,
 };
 use std::time::SystemTime;
 
@@ -224,13 +224,11 @@ fn input_format(content_type: &str) -> Option<InputFormat> {
     }
 }
 
-/// Every prefix `requestContentType` accepts, as the refusal above names them:
-/// the four audio ones and the text one, read off the catalog the check itself
-/// uses.
-fn accepted_request_prefixes() -> String {
-    let mut accepted: Vec<&str> = AUDIO_REQUEST_PREFIXES.to_vec();
-    accepted.push(TEXT_REQUEST_PREFIX);
-    accepted_prefixes(&accepted)
+/// The message Amazon Lex V2 refuses a `requestContentType` it does not read with:
+/// the fixed sentence of the class with the media type the request declared written
+/// into it, which is its only variable part.
+fn unsupported_content_type(declared: &str) -> String {
+    format!("Unsupported content type {declared}")
 }
 
 /// A server fault this operation declares, for a failure that is the emulator's
@@ -452,11 +450,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
             None => {
-                return Err(invalid(format!(
-                    "requestContentType must start with one of the prefixes Amazon Lex V2 \
-                     accepts ({}), got {}",
-                    accepted_request_prefixes(),
-                    input.request_content_type
+                // The sentence Amazon Lex V2 answers a request stream it does not read
+                // with: the media type the request declared, in the fixed wording of
+                // this refusal class, and nothing else — the accepted prefixes are the
+                // member's documentation, not part of the message.
+                return Err(invalid(unsupported_content_type(
+                    &input.request_content_type,
                 )));
             }
         }

@@ -7,37 +7,26 @@
 //! accepted only when it starts with one of the prefixes the model enumerates
 //! for that member, and a value matching none of them is the caller's bad
 //! request — the modelled `ValidationException` (400) — rather than a report
-//! that something this emulator depends on is missing.
+//! that something this emulator depends on is missing. RECORDED: that refusal is
+//! worded `Unsupported content type <value>`, whose only variable part is the
+//! media type the request declared.
 //!
 //! `RecognizeUtteranceRequest$requestContentType` is that enumeration for a
 //! turn: "the header must start with one of the following prefixes" followed by
 //! the three PCM spellings, the Opus one and the text one
 //! (`smithy_query(query="doc", shape="RecognizeUtteranceRequest",
-//! member="requestContentType")`). The RESPONSE side is a different member with
-//! a different documented rule — "if the value begins with `audio/`, Amazon Lex
-//! V2 returns speech in the response", whose accepted values include `audio/*`
-//! — so the loose prefix holds there and is pinned here too, alongside the
-//! closed request-side list, so the two cannot be confused again.
+//! member="requestContentType")`) — the catalog this suite's own table spans,
+//! row by row, rather than quoting it back out of a message. The RESPONSE side is
+//! a different member with a different documented rule — "if the value begins
+//! with `audio/`, Amazon Lex V2 returns speech in the response", whose accepted
+//! values include `audio/*` — so the loose prefix holds there and is pinned here
+//! too, alongside the closed request-side list, so the two cannot be confused
+//! again.
 
 use bytes::Bytes;
 use serde_json::Value;
 
 use crate::harness::Emulator;
-
-/// The audio prefixes `requestContentType` lists, written out from the member's
-/// own documentation (see this suite's module docs) rather than read off the
-/// crate, so the catalog under test is compared against the model and not
-/// against itself.
-const LISTED_AUDIO_PREFIXES: [&str; 4] = [
-    "audio/l16",
-    "audio/x-l16",
-    "audio/lpcm",
-    "audio/x-cbr-opus-with-preamble",
-];
-
-/// The text prefix the same member lists ("Text format — `text/plain;
-/// charset=utf-8`").
-const LISTED_TEXT_PREFIX: &str = "text/plain";
 
 /// What the service owes a request that declares a given `requestContentType`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,24 +212,15 @@ async fn a_request_content_type_the_model_does_not_list_is_a_validation_failure(
         }
 
         if owed == Owed::Refusal {
-            // The refusal states the member, every prefix it accepts and the
-            // value that matched none of them, so the caller can fix the
-            // header from the message alone.
+            // The refusal is the fixed sentence Amazon Lex V2 words this class
+            // with, carrying the media type the request declared — the one datum
+            // that varies — and nothing else.
             let message = reply.error_message();
-            assert!(
-                message.contains("requestContentType") && message.contains(content_type.trim()),
-                "case {case:?}: the refusal names the member and the value, got {message:?}"
+            let expected = format!("Unsupported content type {content_type}");
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
             );
-            for prefix in LISTED_AUDIO_PREFIXES
-                .iter()
-                .chain(std::iter::once(&LISTED_TEXT_PREFIX))
-            {
-                assert!(
-                    message.contains(prefix),
-                    "case {case:?}: the refusal lists {prefix:?} among the accepted prefixes, \
-                     got {message:?}"
-                );
-            }
         }
 
         // Only the turn that was TAKEN leaves a session behind: a refused or

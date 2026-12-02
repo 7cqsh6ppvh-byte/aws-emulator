@@ -194,6 +194,18 @@ pub struct ModelSlot {
     /// The messages the slot's `valueElicitationSetting.promptSpecification`
     /// asks for the value with; empty when none is authored.
     pub prompt_messages: Vec<Message>,
+    /// That prompt's `maxRetries`: "the maximum number of times the bot tries to
+    /// elicit a response from the user using this prompt"
+    /// (`PromptSpecification$maxRetries`), which bounds how long a dialog goes on
+    /// asking for one slot. Nought for a slot that authored no prompt at all.
+    pub max_retries: i32,
+    /// The messages the slot's
+    /// `valueElicitationSetting.slotCaptureSetting.failureResponse` sends when no
+    /// value was captured for it — the response authored for a capture that
+    /// failed, which is where an elicitation that used up its asks ends. Empty
+    /// when the slot authored none, and then the turn has no response of its own
+    /// to end on.
+    pub failure_messages: Vec<Message>,
     /// The custom slot type the slot elicits values for, or `None` for a slot
     /// whose type is one Amazon Lex supplies (`AMAZON.*`) or that names none.
     pub slot_type: Option<ModelSlotType>,
@@ -206,6 +218,14 @@ pub struct ModelSlot {
 }
 
 impl ModelSlot {
+    /// How many times this slot's prompt may be sent: the first ask plus the
+    /// retries its `maxRetries` allows. A prompt that has been sent that many
+    /// times has asked all it may, and a slot still unfilled then fails the
+    /// intent ([`crate::state::nlu::SlotElicitation`]).
+    pub fn asks_allowed(&self) -> u32 {
+        1 + u32::try_from(self.max_retries).unwrap_or(0)
+    }
+
     /// The constituent sub slot of this slot that name declares, compared as
     /// [`ModelIntent::slot`] compares a slot name — both are the name a bot
     /// author gave one slot of an intent.
@@ -551,6 +571,18 @@ fn elicitation_order(
                 .prompt_specification
                 .as_ref()
                 .map(|prompt| response_messages(&prompt.message_groups))
+                .unwrap_or_default(),
+            max_retries: slot
+                .value_elicitation_setting
+                .prompt_specification
+                .as_ref()
+                .map_or(0, |prompt| prompt.max_retries),
+            failure_messages: slot
+                .value_elicitation_setting
+                .slot_capture_setting
+                .as_ref()
+                .and_then(|setting| setting.failure_response.as_ref())
+                .map(|response| response_messages(&response.message_groups))
                 .unwrap_or_default(),
             slot_type: slot
                 .slot_type_id

@@ -167,7 +167,7 @@ impl TestSet {
 }
 
 impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
-    /// Mint an unused `testSetId`, from the same counter and in the same `[0-9a-zA-Z]{10}`
+    /// Mint an unused `testSetId`, from the same counter and in the same `[0-9A-Z]{10}`
     /// space [`Self::mint_bot_id`] draws from, checked against the stored test sets before
     /// it is handed out.
     pub fn mint_test_set_id(&mut self) -> String {

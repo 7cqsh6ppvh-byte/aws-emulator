@@ -59,7 +59,7 @@
 //!    reports what the recognition itself made of it
 //!    ([`with_inserted`]).
 
-use super::bot_model::{resolve_slot_value, BotLocaleModel, ModelIntent};
+use super::bot_model::{resolve_slot_value, BotLocaleModel, ModelIntent, ModelSlot};
 use super::{DIALOG_ACTION_CLOSE, INTERPRETATION_SOURCE, MAX_UTTERANCE_CHARS};
 use crate::ops::types::{
     is_unfilled, ConfidenceScore, DialogAction, Intent, Interpretation, Message, SessionState, Slot,
@@ -112,6 +112,40 @@ pub const INTENT_STATE_READY_FOR_FULFILLMENT: &str = "ReadyForFulfillment";
 /// "when the intent is successfully fulfilled"
 /// (`IntentClosingSetting$closingResponse`).
 pub const INTENT_STATE_FULFILLED: &str = "Fulfilled";
+
+/// `Failed`: "the bot failed to fulfill the intent" (`Intent$state`) — where an
+/// intent whose dialog the bot could not carry to its end lands, which is what
+/// an elicitation that has used up the asks the slot's prompt allows leaves
+/// behind ([`SlotElicitation`]).
+pub const INTENT_STATE_FAILED: &str = "Failed";
+
+/// How far the bot has got asking for ONE slot of ONE intent.
+///
+/// A slot's prompt is sent once and then re-sent while the answer does not
+/// resolve, and `PromptSpecification$maxRetries` is "the maximum number of times
+/// the bot tries to elicit a response from the user using this prompt" — a
+/// bound on the asks, which can only be applied by a dialog that remembers how
+/// many it has already made. The count is the bot's own bookkeeping, not part of
+/// the modelled `SessionState`, so it lives on the stored session beside it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotElicitation {
+    /// The intent whose slot is being elicited.
+    pub intent: String,
+    /// The slot the prompt asks for, as the intent declares it.
+    pub slot: String,
+    /// How many times that prompt has been sent, the first ask included.
+    pub asks: u32,
+}
+
+impl SlotElicitation {
+    /// The asks already made for `slot` of `intent`, which is none at all when
+    /// the dialog was last eliciting something else.
+    fn asks_for(progress: Option<&Self>, intent: &str, slot: &str) -> u32 {
+        progress
+            .filter(|held| held.intent == intent && held.slot == slot)
+            .map_or(0, |held| held.asks)
+    }
+}
 
 /// The most interpretations one turn reports: the modelled `Interpretations`
 /// list is `len 0..5`.
@@ -175,8 +209,9 @@ fn alternative(name: String, score: Option<f64>) -> Interpretation {
 /// and the entry only the RESPONSE to a recognition carries.
 #[derive(Debug, Clone)]
 pub struct TurnPlan {
-    /// The intent the conversation is on after the turn, with the slots filled
-    /// so far and the state the dialog reached.
+    /// The intent the conversation is ON after the turn, with the slots filled
+    /// so far and the state the dialog reached — what the session keeps, and so
+    /// what a later read of it reports.
     pub intent: Intent,
     /// What the bot does next.
     pub dialog_action: DialogAction,
@@ -197,6 +232,10 @@ pub struct TurnPlan {
     /// already ON the fallback intent, which reports it as its own
     /// interpretation.
     pub inserted_fallback: Option<Interpretation>,
+    /// How far the bot has got asking for the slot this turn elicits, or `None`
+    /// for a turn that elicits none: what bounds the asks a prompt may make
+    /// ([`SlotElicitation`]).
+    pub elicitation: Option<SlotElicitation>,
 }
 
 /// The interpretations a RECOGNITION answers with: the ones it produced, plus
@@ -225,7 +264,16 @@ pub fn with_inserted(
 }
 
 /// Interpret `text` against `model` for a conversation in `state`.
-pub fn interpret(model: &BotLocaleModel, text: &str, state: &SessionState) -> TurnPlan {
+///
+/// `elicited` is how far the bot has got asking for the slot the conversation is
+/// waiting on ([`SlotElicitation`]), which is what bounds the asks its prompt
+/// may make.
+pub fn interpret(
+    model: &BotLocaleModel,
+    text: &str,
+    state: &SessionState,
+    elicited: Option<&SlotElicitation>,
+) -> TurnPlan {
     let said = tokens(text);
 
     // Every intent of the locale an utterance CAN be matched against, scored
@@ -262,6 +310,11 @@ pub fn interpret(model: &BotLocaleModel, text: &str, state: &SessionState) -> Tu
     // The intent of this turn: the one the utterance recognised, else the one
     // the conversation is already on (an answer to a slot elicitation names no
     // intent of its own), else the fallback intent.
+    //
+    // A dialog that has FAILED is over, so the conversation is not "on" its
+    // intent any more: what follows it is not an answer to a prompt that intent
+    // is no longer asking, and with nothing recognised there is nothing left but
+    // the fallback intent.
     let fallback_name = model.fallback_intent_name();
     let (name, captures) = match recognized {
         Some((intent, matched)) => (intent.name.clone(), matched.captures.clone()),
@@ -269,6 +322,7 @@ pub fn interpret(model: &BotLocaleModel, text: &str, state: &SessionState) -> Tu
             state
                 .intent
                 .as_ref()
+                .filter(|intent| intent.state.as_deref() != Some(INTENT_STATE_FAILED))
                 .map_or_else(|| fallback_name.clone(), |intent| intent.name.clone()),
             Vec::new(),
         ),
@@ -313,16 +367,49 @@ pub fn interpret(model: &BotLocaleModel, text: &str, state: &SessionState) -> Tu
         }
     }
 
+    // Rule 3, first: the asks one slot's prompt may make are BOUNDED.
+    // `PromptSpecification$maxRetries` is "the maximum number of times the bot
+    // tries to elicit a response from the user using this prompt", so a prompt
+    // that has been sent the initial time and re-sent that many times has asked
+    // all it may. With the slot still unfilled the dialog cannot go on, and the
+    // intent FAILS rather than the bot asking again.
+    //
+    // What ends the turn then depends on what the bot authored for a capture that
+    // failed (`SlotCaptureSetting$failureResponse`): with such a response the bot
+    // has its own last word, so the turn ends on the failed intent and sends it;
+    // with none, the bot has nothing to say for the failure and the turn falls to
+    // the locale's fallback intent, the one Amazon Lex invokes "when it can't
+    // determine another intent to invoke" ([`failed_dialog`]).
+    if let Some((authored, spent)) = authored.zip(
+        authored
+            .and_then(|authored| next_unfilled(authored, &slots))
+            .filter(|slot| {
+                SlotElicitation::asks_for(elicited, &name, &slot.name) >= slot.asks_allowed()
+            }),
+    ) {
+        let failed = active_intent(Intent {
+            name: name.clone(),
+            slots: Some(declared_slots(authored, &slots)),
+            state: Some(INTENT_STATE_FAILED.to_string()),
+            confirmation_state: continued.and_then(|intent| intent.confirmation_state.clone()),
+        });
+        return failed_dialog(model, failed, spent, &scored);
+    }
+
     // Rule 3: the dialog step this turn ends on.
     let mut messages = Vec::new();
+    let mut elicitation = None;
     let (intent_state, dialog_action) = match authored {
-        Some(authored) => match authored
-            .slots
-            .iter()
-            .find(|slot| slot.required && !has_value(&slots, &slot.name))
-        {
+        Some(authored) => match next_unfilled(authored, &slots) {
             Some(unfilled) => {
                 messages = unfilled.prompt_messages.clone();
+                // One more ask for that slot, counted so the bound above can be
+                // applied to the next turn's answer.
+                elicitation = Some(SlotElicitation {
+                    intent: name.clone(),
+                    slot: unfilled.name.clone(),
+                    asks: SlotElicitation::asks_for(elicited, &name, &unfilled.name) + 1,
+                });
                 (
                     Some(INTENT_STATE_IN_PROGRESS.to_string()),
                     elicit_slot(&unfilled.name, state),
@@ -420,6 +507,118 @@ pub fn interpret(model: &BotLocaleModel, text: &str, state: &SessionState) -> Tu
         messages,
         interpretations,
         inserted_fallback,
+        elicitation,
+    }
+}
+
+/// The slot a turn asks for next: the first required slot of `authored` the
+/// conversation has no value for, in the order the intent elicits them
+/// (`slotPriorities`, which [`crate::state::bot_model`] read the order off).
+fn next_unfilled<'a>(
+    authored: &'a ModelIntent,
+    slots: &HashMap<String, Slot>,
+) -> Option<&'a ModelSlot> {
+    authored
+        .slots
+        .iter()
+        .find(|slot| slot.required && !has_value(slots, &slot.name))
+}
+
+/// The turn a SPENT elicitation leaves: the dialog the bot could not carry ends
+/// here, with its intent `Failed` and nothing left to elicit.
+///
+/// `failed` is the intent whose slot could not be elicited, with the slots the
+/// dialog did fill and the state it ended in; `spent` is that slot. What the turn
+/// is then answered with is what the bot authored for a capture that failed:
+///
+/// * with a `failureResponse` on the slot, the bot has its own last word for this
+///   dialog: the turn ends on the failed intent and sends that response, and the
+///   conversation is left holding the dialog that failed;
+/// * with none, nothing is authored to end on, so the turn falls to the locale's
+///   fallback intent — the intent Amazon Lex invokes "when it can't determine
+///   another intent to invoke" — which takes the turn with its own closing
+///   response and is the intent the conversation is then on.
+///
+/// Either way the utterance is INTERPRETED as the intent it was answering, in the
+/// state that dialog ended in, so that is the turn's own first interpretation.
+fn failed_dialog(
+    model: &BotLocaleModel,
+    failed: Intent,
+    spent: &ModelSlot,
+    scored: &[(&ModelIntent, Matched)],
+) -> TurnPlan {
+    let fallback_name = model.fallback_intent_name();
+    let authored_fallback = model.fallback_intent();
+    let takes_the_turn = spent.failure_messages.is_empty();
+
+    // What the recognition made of the utterance: the intent it was answering,
+    // in the state that dialog ended in, then the other intents the utterance
+    // scored against. The room the inserted entry needs is left for it, so the
+    // response it joins still holds no more than the modelled list does.
+    let mut interpretations = vec![Interpretation {
+        // The answer was not matched against the intent's sample utterances —
+        // it was the answer to a slot prompt — so it reached no confidence of
+        // its own.
+        nlu_confidence: None,
+        sentiment_response: None,
+        intent: Some(failed.clone()),
+        interpretation_source: Some(INTERPRETATION_SOURCE.to_string()),
+    }];
+    let room = MAX_INTERPRETATIONS - 2;
+    for (candidate, matched) in scored
+        .iter()
+        .filter(|(candidate, _)| candidate.name != fallback_name && candidate.name != failed.name)
+        .take(room)
+    {
+        interpretations.push(alternative(candidate.name.clone(), Some(matched.score)));
+    }
+
+    let (intent, messages) = if takes_the_turn {
+        (
+            active_intent(Intent {
+                name: fallback_name.clone(),
+                slots: Some(
+                    authored_fallback
+                        .map(|authored| declared_slots(authored, &HashMap::new()))
+                        .unwrap_or_default(),
+                ),
+                // The intent that took the turn is in the same state any intent
+                // with nothing left to elicit reaches: completed by the bot
+                // where it has a closing response of its own and no fulfilment
+                // code hook, and the caller's to fulfil otherwise.
+                state: Some(
+                    match authored_fallback {
+                        Some(authored) if authored.bot_completes_fulfillment() => {
+                            INTENT_STATE_FULFILLED
+                        }
+                        _ => INTENT_STATE_READY_FOR_FULFILLMENT,
+                    }
+                    .to_string(),
+                ),
+                confirmation_state: None,
+            }),
+            authored_fallback
+                .map(|authored| authored.closing_messages.clone())
+                .unwrap_or_default(),
+        )
+    } else {
+        (failed, spent.failure_messages.clone())
+    };
+
+    TurnPlan {
+        intent,
+        // Nothing is being elicited any more: the dialog this turn ends is
+        // closed, whatever the bot had been asking for.
+        dialog_action: close(),
+        messages,
+        interpretations,
+        // The fallback intent is INSERTED among the alternatives of the response
+        // this turn is answered with, as it is for every turn whose own
+        // interpretation is not the fallback.
+        inserted_fallback: Some(alternative(fallback_name, None)),
+        // The elicitation is over, so the next turn of this conversation starts
+        // its own count.
+        elicitation: None,
     }
 }
 

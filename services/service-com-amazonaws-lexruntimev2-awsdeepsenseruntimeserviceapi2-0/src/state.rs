@@ -94,17 +94,6 @@ pub fn declares_one_of(content_type: &str, accepted: &[&str]) -> bool {
     accepted.iter().any(|prefix| normalized.starts_with(prefix))
 }
 
-/// The `accepted` prefixes as a refusal message names them — comma separated,
-/// with `or` before the last — so the enumeration a message quotes and the one
-/// the check applies cannot drift apart.
-pub fn accepted_prefixes(accepted: &[&str]) -> String {
-    match accepted.split_last() {
-        None => String::new(),
-        Some((last, [])) => (*last).to_string(),
-        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
-    }
-}
-
 /// The most characters of utterance ONE turn interprets.
 ///
 /// `RecognizeText` binds the utterance as `Text`, which the model bounds at
@@ -533,7 +522,7 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
         key: SessionKey,
         now: SystemTime,
         supplied_state: Option<SessionState>,
-    ) -> Result<SessionState, TurnRefused> {
+    ) -> Result<OpenedTurn, TurnRefused> {
         // Refuse an attribute map this turn may not store BEFORE the session is
         // looked up for writing, so a refused turn leaves the conversation
         // exactly as it was — and a refused FIRST turn leaves no session behind
@@ -573,8 +562,12 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
         }
 
         // What the utterance is interpreted against: the conversation as it
-        // stands, with the dialog state the request supplied already folded in.
-        Ok(session.session_state.clone())
+        // stands, with the dialog state the request supplied already folded in,
+        // beside the asks the prompt it is waiting on has already made.
+        Ok(OpenedTurn {
+            state: session.session_state.clone(),
+            elicitation: session.elicitation.clone(),
+        })
     }
 
     /// RECORD the turn [`nlu::interpret`] decided on, and report what it left on
@@ -608,6 +601,9 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
         // What the recognition made of the utterance, written back onto the
         // session so a following GetSession reports the same interpretations.
         session.interpretations = plan.interpretations;
+        // How far the prompt this turn sent has got, so the next turn of the
+        // conversation can tell an ask it still may make from one it may not.
+        session.elicitation = plan.elicitation;
 
         Ok(Turn {
             session_id: session.session_id.clone(),
@@ -689,7 +685,7 @@ pub fn take_turn(
         .map_err(TurnRefused::Attributes)?;
 
     let opened = store.lock().open_turn(key.clone(), now, supplied_state)?;
-    let plan = nlu::interpret(model, text, &opened);
+    let plan = nlu::interpret(model, text, &opened.state, opened.elicitation.as_ref());
     store.lock().record_turn(key, now, plan)
 }
 
@@ -762,6 +758,11 @@ pub struct Session {
     /// from the bot is a turn" (`ActiveContextTimeToLive$turnsToLive` docs), so
     /// only `RecognizeText` bumps it.
     pub turns: u64,
+    /// How far the bot has got asking for the slot this conversation is waiting
+    /// on, or `None` when it is waiting on none: the bookkeeping that bounds a
+    /// prompt's asks ([`nlu::SlotElicitation`]). It is the bot's own, not part of
+    /// the modelled `SessionState`, so no caller reads or writes it.
+    pub elicitation: Option<nlu::SlotElicitation>,
 }
 
 impl Session {
@@ -778,6 +779,7 @@ impl Session {
             created_at: now,
             updated_at: now,
             turns: 0,
+            elicitation: None,
         }
     }
 
@@ -907,6 +909,9 @@ impl Session {
         // an earlier turn of it produced: what the session is interpreted as is
         // the dialog it now holds.
         self.interpretations = interpretations;
+        // The elicitation the replaced dialog was in the middle of is gone with
+        // it, so the asks a prompt of the new one makes start from none.
+        self.elicitation = None;
         if let Some(active_contexts) = active_contexts {
             self.set_active_contexts(active_contexts, now);
         }
@@ -943,6 +948,21 @@ impl Session {
             self.set_active_contexts(contexts, now);
         }
     }
+}
+
+/// What a turn is interpreted AGAINST, read off the stored session when the turn
+/// is opened: the dialog state the conversation is in, and how far the bot has
+/// got asking for the slot it is waiting on.
+///
+/// The two travel together because the interpretation needs both and runs
+/// outside the store's lock, between [`ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State::open_turn`]
+/// and [`ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State::record_turn`].
+#[derive(Debug, Clone)]
+pub struct OpenedTurn {
+    /// The dialog state the utterance is interpreted against.
+    pub state: SessionState,
+    /// The asks already made for the slot the conversation is waiting on.
+    pub elicitation: Option<nlu::SlotElicitation>,
 }
 
 /// What one conversation turn left behind, read back off the stored session:

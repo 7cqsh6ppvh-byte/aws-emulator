@@ -324,7 +324,7 @@ impl Export {
 
 impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// Mint an unused `exportId`, from the same counter and in the same
-    /// `[0-9a-zA-Z]{10}` space [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::mint_bot_id`]
+    /// `[0-9A-Z]{10}` space [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::mint_bot_id`]
     /// draws from, and checked against the stored exports before it is handed out.
     pub fn mint_export_id(&mut self) -> String {
         loop {

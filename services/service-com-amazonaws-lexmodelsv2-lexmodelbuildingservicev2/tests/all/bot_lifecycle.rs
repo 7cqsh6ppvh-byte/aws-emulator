@@ -1099,3 +1099,256 @@ async fn requests_outside_the_modelled_constraints_are_refused() {
         "a refused request must not store a bot, got {listed:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------
+// The ID SPACE every create of this control plane mints from.
+//
+// One minter serves `botId`, `botAliasId`, `intentId`, `slotTypeId`, `slotId`,
+// `exportId` and `importId`, so the rule is asserted over the TABLE of minters rather
+// than on the bot alone: every identifier Amazon Lex V2 hands out is exactly ten
+// characters drawn from the UPPERCASE-alphanumeric subset `[0-9A-Z]`. The modelled `Id`
+// shape is wider (len 10..10, pattern `^[0-9a-zA-Z]+$`,
+// `smithy_query(query="shape",shape="Id")`) and permits lower case; Amazon Lex V2 emits
+// none, so a client that compares or guards ids case-sensitively against ones it has
+// seen never meets one.
+// ---------------------------------------------------------------------------------
+
+use crate::bot_locale::{locale_body, locales_uri};
+use crate::exports::create_export;
+use crate::intents_and_builds::{create_intent, intent_body, intents_uri};
+use crate::slot_type::{create_slot_type, slot_type_body, slot_types_uri};
+use crate::slots::{slot_body, slots_uri};
+
+/// How many consecutive draws the "every draw" assertion takes from the shared minter:
+/// enough that a lower-case character anywhere in the alphabet it draws from would show
+/// up, small enough to stay a handful of in-process calls.
+const CONSECUTIVE_DRAWS: usize = 24;
+
+/// The locales the per-minter walk creates its intents, slot types and slots under, so
+/// the ids are drawn for more than one locale of the same bot.
+const ID_SPACE_LOCALES: [&str; 2] = ["en_US", "de_DE"];
+
+/// Assert `id` is in the space this control plane mints from: ten characters, digits and
+/// upper-case letters only.
+fn assert_minted_id(case: &str, what: &str, id: &str) {
+    let shaped = id.chars().count() == 10
+        && id
+            .chars()
+            .all(|character| character.is_ascii_digit() || character.is_ascii_uppercase());
+    assert!(
+        shaped,
+        "case {case:?}: expected a minted {what} of ten [0-9A-Z] characters, got {id:?}"
+    );
+}
+
+/// Create one locale on a bot's `DRAFT` version, failing the test on any other answer.
+async fn create_draft_locale(router: &MultiServiceRouter, bot_id: &str, locale_id: &str) {
+    let (status, created) = call(
+        router,
+        "PUT",
+        &locales_uri(bot_id, "DRAFT"),
+        Some(locale_body(locale_id, 0.4, json!({}))),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "locale {locale_id}: expected CreateBotLocale to answer 202, got {status} {created:?}"
+    );
+}
+
+/// Create an alias of a bot and return its minted `botAliasId`.
+async fn create_minted_alias(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    alias_name: &str,
+) -> String {
+    let (status, created) = call(
+        router,
+        "PUT",
+        &format!("/bots/{bot_id}/botaliases"),
+        Some(json!({ "botAliasName": alias_name })),
+    )
+    .await;
+    assert_eq!(
+        status, 202,
+        "CreateBotAlias {alias_name}: expected 202, got {status} {created:?}"
+    );
+    text(&created, "botAliasId")
+}
+
+/// Ask for an upload location and return the `importId` it was issued under.
+async fn create_upload_url(router: &MultiServiceRouter) -> String {
+    let (status, issued) = call(router, "POST", "/createuploadurl", Some(json!({}))).await;
+    assert_eq!(
+        status, 200,
+        "expected CreateUploadUrl to answer 200, got {status} {issued:?}"
+    );
+    text(&issued, "importId")
+}
+
+/// The `slotTypeId` of every entry `ListSlotTypes` serves for one locale.
+async fn listed_slot_type_ids(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    locale_id: &str,
+) -> Vec<String> {
+    let (status, listed) = call(
+        router,
+        "POST",
+        &slot_types_uri(bot_id, "DRAFT", locale_id),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected ListSlotTypes to answer 200, got {status} {listed:?}"
+    );
+    member(&listed, "slotTypeSummaries")
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .map(|entry| text(entry, "slotTypeId"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `intentId` of every entry `ListIntents` serves for one locale.
+async fn listed_intent_ids(
+    router: &MultiServiceRouter,
+    bot_id: &str,
+    locale_id: &str,
+) -> Vec<String> {
+    let (status, listed) = call(
+        router,
+        "POST",
+        &intents_uri(bot_id, "DRAFT", locale_id),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected ListIntents to answer 200, got {status} {listed:?}"
+    );
+    member(&listed, "intentSummaries")
+        .as_array()
+        .map(|entries| entries.iter().map(|entry| text(entry, "intentId")).collect())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn every_minted_identifier_is_ten_uppercase_alphanumerics() {
+    let router = emulator();
+
+    // The bots the walk is run over: rows differ in the shape of the name, in which
+    // optional members the create carried, in the bot type and in the session TTL — none
+    // of which may change the space the ids are drawn from.
+    for (index, (case, request)) in bot_cases().into_iter().enumerate() {
+        // `botId`, the id every other resource of this bot hangs off.
+        let bot_id = create_bot(&router, &request).await;
+        assert_minted_id(case, "botId", &bot_id);
+
+        // `botAliasId`.
+        let alias_id = create_minted_alias(&router, &bot_id, &format!("IdSpaceAlias{index}")).await;
+        assert_minted_id(case, "botAliasId", &alias_id);
+
+        for locale_id in ID_SPACE_LOCALES {
+            create_draft_locale(&router, &bot_id, locale_id).await;
+
+            // `slotTypeId`, and the `slotId` of a slot that elicits values for it.
+            let slot_type_id = create_slot_type(
+                &router,
+                &bot_id,
+                locale_id,
+                &slot_type_body("Size", json!({})),
+            )
+            .await;
+            assert_minted_id(case, "slotTypeId", &slot_type_id);
+
+            // `intentId`.
+            let intent_id = create_intent(
+                &router,
+                &bot_id,
+                locale_id,
+                &intent_body("OrderShake", json!({})),
+            )
+            .await;
+            assert_minted_id(case, "intentId", &intent_id);
+
+            let (status, created) = call(
+                &router,
+                "PUT",
+                &slots_uri(&bot_id, "DRAFT", locale_id, &intent_id),
+                Some(slot_body(
+                    "Flavor",
+                    json!({ "slotTypeId": slot_type_id.clone() }),
+                )),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected CreateSlot to answer 200, got {status} {created:?}"
+            );
+            assert_minted_id(case, "slotId", &text(&created, "slotId"));
+
+            // Each id ADDRESSES what it was minted for: the listing of that locale
+            // reports it back exactly as it was handed out, so narrowing the space the
+            // ids are drawn from did not narrow what they reach.
+            let listed = listed_slot_type_ids(&router, &bot_id, locale_id).await;
+            assert!(
+                listed.contains(&slot_type_id),
+                "case {case:?}: ListSlotTypes must list the minted slotTypeId \
+                 {slot_type_id:?}, got {listed:?}"
+            );
+            let listed = listed_intent_ids(&router, &bot_id, locale_id).await;
+            assert!(
+                listed.contains(&intent_id),
+                "case {case:?}: ListIntents must list the minted intentId {intent_id:?}, \
+                 got {listed:?}"
+            );
+        }
+
+        // `exportId` and `importId` come off the same minter, so they are held to the
+        // same rule.
+        let export = create_export(
+            &router,
+            &json!({
+                "resourceSpecification": {
+                    "botExportSpecification": { "botId": bot_id, "botVersion": "DRAFT" },
+                },
+                "fileFormat": "LexJson",
+            }),
+        )
+        .await;
+        assert_minted_id(case, "exportId", &text(&export, "exportId"));
+        assert_minted_id(case, "importId", &create_upload_url(&router).await);
+    }
+}
+
+#[tokio::test]
+async fn consecutive_draws_stay_in_the_id_space_and_never_collide() {
+    let router = emulator();
+
+    // EVERY draw, not a lucky one: consecutive ids come off one counter, so a draw that
+    // leaves the subset leaves it for some counter values and not for others.
+    let mut minted: BTreeSet<String> = BTreeSet::new();
+    for draw in 0..CONSECUTIVE_DRAWS {
+        let case = format!("draw {draw}");
+        let bot_id = create_bot(
+            &router,
+            &create_body(&format!("IdSpaceDraw{draw}"), 300, json!({})),
+        )
+        .await;
+        assert_minted_id(&case, "botId", &bot_id);
+        assert!(
+            minted.insert(bot_id.clone()),
+            "case {case:?}: expected a botId no other bot carries, got {bot_id:?} again"
+        );
+    }
+    assert_eq!(
+        minted.len(),
+        CONSECUTIVE_DRAWS,
+        "expected {CONSECUTIVE_DRAWS} distinct minted ids, got {minted:?}"
+    );
+}

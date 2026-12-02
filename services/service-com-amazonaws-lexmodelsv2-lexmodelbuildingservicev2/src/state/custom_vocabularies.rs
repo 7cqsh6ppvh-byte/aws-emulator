@@ -196,12 +196,12 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     /// `smithy_query(query="shape",shape="CustomVocabularyItem")`); the id Amazon Lex V2
     /// hands out for a phrase is ten UPPERCASE alphanumerics, so this is the same
     /// ten-character id every other identifier of this control plane is minted as
-    /// ([`render_id`]) in upper case — checked against the phrases that vocabulary already
+    /// ([`render_id`]) — checked against the phrases that vocabulary already
     /// holds, so one vocabulary never carries an id twice.
     fn mint_custom_vocabulary_item_id(&mut self, held: &[CustomVocabularyItem]) -> String {
         loop {
             self.id_seq += 1;
-            let candidate = render_id(self.id_seq).to_ascii_uppercase();
+            let candidate = render_id(self.id_seq);
             if !held.iter().any(|item| item.item_id == candidate) {
                 return candidate;
             }

@@ -319,7 +319,7 @@ pub const IMPORT_RESOURCE_TYPE_CUSTOM_VOCABULARY: &str = "CustomVocabulary";
 pub const IMPORT_RESOURCE_TYPE_TEST_SET: &str = "TestSet";
 
 impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
-    /// Mint an unused `importId`, from the same counter and in the same `[0-9a-zA-Z]{10}`
+    /// Mint an unused `importId`, from the same counter and in the same `[0-9A-Z]{10}`
     /// space [`Self::mint_bot_id`] draws from, and checked against both the issued uploads
     /// and the recorded imports before it is handed out: an id is handed out once, so the
     /// id an import is recorded under is the id its upload was issued under.

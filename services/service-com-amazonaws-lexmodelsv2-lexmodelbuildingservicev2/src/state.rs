@@ -1400,8 +1400,9 @@ pub struct ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
 }
 
 impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
-    /// Mint an unused `botId`: exactly 10 characters from `[0-9a-zA-Z]`, as the
-    /// modelled `Id` shape requires (len 10..10, pattern `^[0-9a-zA-Z]+$`).
+    /// Mint an unused `botId`: exactly 10 characters from `[0-9A-Z]`, the subset of the
+    /// modelled `Id` shape (len 10..10, pattern `^[0-9a-zA-Z]+$`) Amazon Lex V2 mints
+    /// from ([`render_id`]).
     ///
     /// The id is derived from a monotonic counter, so two calls never collide, and the
     /// result is checked against the stored bots before it is handed out.
@@ -1416,7 +1417,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     }
 
     /// Mint an unused `slotTypeId`, from the same counter and in the same
-    /// `[0-9a-zA-Z]{10}` space [`mint_bot_id`] draws from, and checked against the
+    /// `[0-9A-Z]{10}` space [`mint_bot_id`] draws from, and checked against the
     /// stored slot types before it is handed out.
     pub fn mint_slot_type_id(&mut self) -> String {
         loop {
@@ -1436,7 +1437,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     }
 
     /// Mint an unused `intentId`, from the same counter and in the same
-    /// `[0-9a-zA-Z]{10}` space [`mint_bot_id`] draws from, and checked against the
+    /// `[0-9A-Z]{10}` space [`mint_bot_id`] draws from, and checked against the
     /// stored intents before it is handed out.
     pub fn mint_intent_id(&mut self) -> String {
         loop {
@@ -1453,7 +1454,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
         self.intents.keys().any(|(_, id)| id == intent_id)
     }
 
-    /// Mint an unused `slotId`, from the same counter and in the same `[0-9a-zA-Z]{10}`
+    /// Mint an unused `slotId`, from the same counter and in the same `[0-9A-Z]{10}`
     /// space [`Self::mint_bot_id`] draws from, and checked against the stored slots
     /// before it is handed out.
     pub fn mint_slot_id(&mut self) -> String {
@@ -1566,7 +1567,7 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
     }
 
     /// Mint an unused `botAliasId`, from the same counter and in the same
-    /// `[0-9a-zA-Z]{10}` space [`Self::mint_bot_id`] draws from, and checked against the
+    /// `[0-9A-Z]{10}` space [`Self::mint_bot_id`] draws from, and checked against the
     /// stored aliases before it is handed out.
     ///
     /// The id Amazon Lex keeps for a bot's test alias ([`TEST_BOT_ALIAS_ID`]) is never
@@ -2288,14 +2289,24 @@ pub fn decode_page_token(token: &str) -> Option<String> {
     String::from_utf8(hex::decode(token).ok()?).ok()
 }
 
-/// Render `seq` into the `[0-9a-zA-Z]{10}` space the modelled `Id` shape allows.
+/// Render `seq` into the `[0-9A-Z]{10}` space this control plane hands identifiers
+/// out from.
+///
+/// The modelled `Id` shape is wider than that — `@length(min:10,max:10)` with
+/// `@pattern("^[0-9a-zA-Z]+$")`, so lower-case letters are PERMITTED — but Amazon Lex
+/// V2 mints every identifier it owns (`botId`, `botAliasId`, `intentId`, `slotId`,
+/// `slotTypeId`, `importId`, `exportId`, `testSetId`, a vocabulary phrase's `itemId`)
+/// from the UPPERCASE-alphanumeric subset only, so a client that compares or guards ids
+/// case-sensitively against ones it has seen never meets any other. A caller-supplied
+/// id is still matched against the wider modelled pattern wherever it is validated:
+/// this is what minting hands OUT, not what an input has to be.
 ///
 /// The counter is mixed first (SplitMix64's finalizer) so consecutive ids do not read
 /// as consecutive numbers, the way a real Lex bot id does not; the mix is a bijection
-/// on `u64`, and the result is reduced into `62^10` values, so distinct counters can
+/// on `u64`, and the result is reduced into `36^10` values, so distinct counters can
 /// only collide after that reduction — which [`mint_bot_id`]'s re-draw covers.
 fn render_id(seq: u64) -> String {
-    const ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+    const ALPHABET: &[u8; 36] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
     const LEN: usize = 10;
 
     let mut z = seq.wrapping_add(0x9E37_79B9_7F4A_7C15);
