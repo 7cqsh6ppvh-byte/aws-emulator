@@ -16,6 +16,23 @@ use super::*;
 /// Each entry also carries the SHAPE that service's SDK words the diagnostic in
 /// ([`SdkDiagnostic`]), which is the SDK's and cannot be derived from the service.
 pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
+    // IAM Access Analyzer's SDK names it `AccessAnalyzer` — that model's own `sdkId`
+    // (`AccessAnalyzer`, `smithy_query(query="service_info")` on that service's model), which
+    // is also the middle segment of the type names of its resources, so the name is neither
+    // its signing name (`access-analyzer`) nor that name initial-capped. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::AccessAnalyzer::Analyzer` whose declared `Type` is outside the set that service
+    // publishes carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `accessanalyzer__cloudformation.deploy-accessanalyzer-analyzer-invalid-type-rejected-\
+    // and-rolled-back`, whose reason reads `<the service's sentence> (Service: AccessAnalyzer,
+    // Status Code: 400, Request ID: …) (SDK Attempt Count: …)`). The two resource types this
+    // emulator provisions over this signing name are both that service's
+    // ([`provisioner::access_analyzer`]).
+    (
+        crate::state::provisioner::access_analyzer::ACCESS_ANALYZER_SIGNING_NAME,
+        "AccessAnalyzer",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon Web Services Private CA's SDK names it `AWSACMPCA` — the name that service's own
     // SDK client carries, which is neither its signing name (`acm-pca`) nor its `sdkId` (`ACM
     // PCA`, `smithy_query(query="service_info")` on that service's model). The shape is the

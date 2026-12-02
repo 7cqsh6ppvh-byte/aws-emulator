@@ -13,6 +13,13 @@
 //! error. The `Template format error: Unrecognized resource types: [<types>]` refusal is
 //! reserved for a type CloudFormation does NOT know, which the misspelling table below pins.
 //!
+//! RULE on what a failed resource REPORTS: a type CloudFormation deploys through calls of its
+//! own, rather than through a registry extension of the owning service, has no provider answer
+//! to quote — so the `ResourceStatusReason` is the refused call's exception exactly as that
+//! service's SDK raises it (the sentence that service worded, then that SDK's diagnostic of the
+//! call) and nothing else: no quoted provider message, no resource-request token and no
+//! `HandlerErrorCode` class.
+//!
 //! The deploy rows differ along what the rule generalises over: which KIND of analyzer the
 //! template declares (four of the six values `Type` publishes, each with its own published
 //! per-Region limit), whether the archive rules are declared INLINE on the analyzer or as
@@ -61,6 +68,42 @@ const ORGANIZATION_UNUSED_ACCESS_TYPE: &str = "ORGANIZATION_UNUSED_ACCESS";
 /// The status IAM Access Analyzer reports for an analyzer it is monitoring with
 /// (`AnalyzerStatus`: "an `ACTIVE` analyzer successfully monitors supported resources").
 const ACTIVE: &str = "ACTIVE";
+
+/// The diagnostic IAM Access Analyzer's own SDK appends to the sentence that service worded,
+/// which is what a resource CloudFormation deploys through its own calls to that service
+/// reports and ALL it reports: the service as its SDK names it, the status it answered and
+/// the id of the call, then how many attempts the SDK made at it — one, a refused request not
+/// being a condition that clears on its own.
+///
+/// Split either side of the call's own id, which is per run.
+const SDK_DIAGNOSTIC_HEAD: &str = " (Service: AccessAnalyzer, Status Code: 400, Request ID: ";
+const SDK_DIAGNOSTIC_TAIL: &str = ") (SDK Attempt Count: 1)";
+
+/// The envelope CloudFormation quotes a RESOURCE PROVIDER's answer in, which a type it
+/// deploys through its own calls has no provider to supply: none of these three may appear in
+/// such a resource's reason.
+const PROVIDER_ENVELOPE: &[&str] = &[
+    "Resource handler returned message:",
+    "RequestToken:",
+    "HandlerErrorCode:",
+];
+
+/// Every analyzer kind IAM Access Analyzer's refusal of one outside the set states as
+/// admissible: the six the shipped Smithy model declares
+/// (`smithy_query(query="shape",shape="Type",model_path="services/\
+/// service-com-amazonaws-accessanalyzer-accessanalyzer/smithy-model/\
+/// com-amazonaws-accessanalyzer-accessanalyzer.json")`) and the two the live API admits
+/// beyond it, which the CloudFormation resource schema of an analyzer enumerates too.
+const PUBLISHED_ANALYZER_TYPES: &[&str] = &[
+    "ACCOUNT",
+    "ORGANIZATION",
+    "ACCOUNT_UNUSED_ACCESS",
+    "ORGANIZATION_UNUSED_ACCESS",
+    "ACCOUNT_INTERNAL_ACCESS",
+    "ORGANIZATION_INTERNAL_ACCESS",
+    "ACCOUNT_INTERNAL_ACCESS_V2",
+    "ORGANIZATION_INTERNAL_ACCESS_V2",
+];
 
 /// The error code that service answers for a resource it does not hold, the status it carries
 /// and the fixed texts of the two refusals this suite reads (its `ResourceNotFoundException`
@@ -1149,6 +1192,20 @@ async fn a_declaration_access_analyzer_refuses_rolls_the_stack_back() {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case:?}: no message in {refusal}"))
             .to_string();
+        // That sentence is that service's validating layer's own finding, which states the
+        // WHOLE set an analyzer's kind admits — so the reason a client reads lists every
+        // kind, the two the shipped Smithy model does not declare included.
+        assert!(
+            sentence.starts_with("[instance value ("),
+            "case {case:?}: expected that service's schema finding, got {sentence:?}"
+        );
+        for kind in PUBLISHED_ANALYZER_TYPES {
+            assert!(
+                sentence.contains(kind),
+                "case {case:?}: expected the refusal to list the admissible {kind:?}, got \
+                 {sentence:?}"
+            );
+        }
 
         // The template is ADMITTED — the type is one AWS publishes — and it is the owning
         // service that refuses the create, so the stack rolls back rather than being refused at
@@ -1168,8 +1225,9 @@ async fn a_declaration_access_analyzer_refuses_rolls_the_stack_back() {
             "case {case:?}: expected no output for a resource nothing created, got {described}"
         );
 
-        // The failure is the OWNING service's own refusal, on the resource that failed, inside
-        // the envelope a resource provider reports one in — and never a refusal of the template.
+        // The failure is the OWNING service's own refusal, on the resource that failed, and
+        // the diagnostic that service's SDK appends to it — and never a refusal of the
+        // template.
         let (_, events) = call(
             &router,
             "DescribeStackEvents",
@@ -1182,14 +1240,31 @@ async fn a_declaration_access_analyzer_refuses_rolls_the_stack_back() {
              {events}"
         );
         let reasons = stack_event_reasons(&router, REGION, row.stack_name).await;
-        let expected_suffix = "HandlerErrorCode: InvalidRequest";
+        let head = format!("{sentence}{SDK_DIAGNOSTIC_HEAD}");
+        let reported = reasons
+            .iter()
+            .find(|reason| reason.starts_with(&head))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a failure reason opening {head:?}, got {reasons:?}")
+            });
         assert!(
-            reasons
-                .iter()
-                .any(|reason| reason.contains(&sentence) && reason.contains(expected_suffix)),
-            "case {case:?}: expected a failure reason carrying {sentence:?} and \
-             {expected_suffix:?}, got {reasons:?}"
+            reported.ends_with(SDK_DIAGNOSTIC_TAIL),
+            "case {case:?}: expected the reason to close {SDK_DIAGNOSTIC_TAIL:?}, got \
+             {reported:?}"
         );
+        // Between the two halves stands the call's own id and nothing else.
+        let call_id = &reported[head.len()..reported.len() - SDK_DIAGNOSTIC_TAIL.len()];
+        assert!(
+            !call_id.is_empty() && !call_id.contains(' '),
+            "case {case:?}: expected the call's own id between the two halves, got {call_id:?}"
+        );
+        for quoted in PROVIDER_ENVELOPE {
+            assert!(
+                !reported.contains(quoted),
+                "case {case:?}: a type CloudFormation deploys through its own calls quotes no \
+                 provider, so the reason must not carry {quoted:?}, got {reported:?}"
+            );
+        }
 
         // And nothing was left behind: that service holds no analyzer at all.
         let listed = list_analyzers(&router).await;

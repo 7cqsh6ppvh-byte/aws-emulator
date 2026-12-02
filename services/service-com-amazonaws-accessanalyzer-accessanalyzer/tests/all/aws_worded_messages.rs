@@ -22,6 +22,12 @@
 //!    from the request and both statuses — the current one read from the service's own
 //!    state. It stays distinct from template 2, which the same operations render for an
 //!    identifier that names nothing.
+//! 5. A request BODY carrying a value outside the set an enumerated member admits is
+//!    refused by the validating layer in FRONT of this service, in that layer's own
+//!    bracketed finding: the value quoted from the request and the whole set the service
+//!    publishes, with no member path and no error count. The same value carried OUTSIDE
+//!    the body, and a body value outside a requirement of any other class, keep the
+//!    framework's clause naming the member.
 
 use std::time::{Duration, Instant};
 
@@ -32,8 +38,8 @@ use service_com_amazonaws_accessanalyzer_accessanalyzer::state::{
 
 use crate::fixed_refusal_texts::message;
 use crate::harness::{
-    member, named_fields, policy_generation_body, role_arn, start_policy_generation_ok, trail_arn,
-    user_arn, wire_reason, Emulator, Reply,
+    expected_arn, member, named_fields, policy_generation_body, role_arn,
+    start_policy_generation_ok, trail_arn, user_arn, wire_reason, Emulator, Reply,
 };
 
 /// The fixed halves of the syntax-error sentence, either side of the position triple.
@@ -887,5 +893,200 @@ fn the_illegal_status_change_sentence_renders_every_status_it_refuses_from() {
                 "case {case:?}: expected the refusal to blame jobId, got {named:?}"
             );
         }
+    }
+}
+
+/// Every analyzer kind the refusal of a value outside `Type` states as admissible: the six
+/// the shipped model declares (`smithy_query(query="shape",shape="Type")`) and the two the
+/// live API admits beyond it, in the order the refusal lists them.
+///
+/// Written out here as a literal, so a row cannot be satisfied by reading the
+/// implementation's own table back.
+const PUBLISHED_ANALYZER_TYPES: &[&str] = &[
+    "ACCOUNT",
+    "ORGANIZATION",
+    "ACCOUNT_UNUSED_ACCESS",
+    "ORGANIZATION_UNUSED_ACCESS",
+    "ACCOUNT_INTERNAL_ACCESS",
+    "ORGANIZATION_INTERNAL_ACCESS",
+    "ACCOUNT_INTERNAL_ACCESS_V2",
+    "ORGANIZATION_INTERNAL_ACCESS_V2",
+];
+
+/// The two values `FindingStatusUpdate` admits
+/// (`smithy_query(query="shape",shape="FindingStatusUpdate")`), which this service publishes
+/// no other set of, and the two `OrderBy` admits
+/// (`smithy_query(query="shape",shape="OrderBy")`).
+const FINDING_STATUS_UPDATES: &[&str] = &["ACTIVE", "ARCHIVED"];
+const SORT_ORDERS: &[&str] = &["ASC", "DESC"];
+
+/// The finding that layer states for a value outside an enumerated set: the value quoted,
+/// then every value the set holds, each quoted and separated by a bare comma, inside the
+/// brackets the list itself is written in.
+fn enum_finding(submitted: &str, admissible: &[&str]) -> String {
+    let quoted: Vec<String> = admissible
+        .iter()
+        .map(|value| format!("\"{value}\""))
+        .collect();
+    format!(
+        "[instance value (\"{submitted}\") not found in enum (possible values: [{}])]",
+        quoted.join(",")
+    )
+}
+
+/// One row of RULE 5: a request whose BODY carries a value outside an enumerated member's
+/// set, and the finding the refusal has to state.
+struct EnumeratedCase {
+    case: &'static str,
+    method: &'static str,
+    path: &'static str,
+    /// The request body, built per row because one row names an ARN.
+    body: Value,
+    /// The value the row submits for the enumerated member, which the finding quotes.
+    submitted: &'static str,
+    /// The set the finding has to list, as the service publishes it.
+    admissible: &'static [&'static str],
+}
+
+fn enumerated_cases() -> Vec<EnumeratedCase> {
+    let analyzer_arn = expected_arn("worded_enum_probe");
+    vec![
+        // The rows of ONE member differ along the CLASS of value that is not one of the
+        // kinds published: a lower-cased spelling of a real kind, a kind no value names,
+        // the empty value, and one carrying trailing space.
+        EnumeratedCase {
+            case: "a lower-cased spelling of a kind that exists",
+            method: "PUT",
+            path: "/analyzer",
+            body: json!({"analyzerName": "worded_enum_lower", "type": "account"}),
+            submitted: "account",
+            admissible: PUBLISHED_ANALYZER_TYPES,
+        },
+        EnumeratedCase {
+            case: "a kind no value of the set names",
+            method: "PUT",
+            path: "/analyzer",
+            body: json!({"analyzerName": "worded_enum_kind", "type": "NOT_A_REAL_TYPE"}),
+            submitted: "NOT_A_REAL_TYPE",
+            admissible: PUBLISHED_ANALYZER_TYPES,
+        },
+        EnumeratedCase {
+            case: "no kind at all",
+            method: "PUT",
+            path: "/analyzer",
+            body: json!({"analyzerName": "worded_enum_empty", "type": ""}),
+            submitted: "",
+            admissible: PUBLISHED_ANALYZER_TYPES,
+        },
+        EnumeratedCase {
+            case: "a kind that exists with trailing space",
+            method: "PUT",
+            path: "/analyzer",
+            body: json!({"analyzerName": "worded_enum_space", "type": "ACCOUNT "}),
+            submitted: "ACCOUNT ",
+            admissible: PUBLISHED_ANALYZER_TYPES,
+        },
+        // And the rule holds over every enumerated member a body carries, not over one:
+        // another operation's own required member, and a member nested inside a structure
+        // the body carries.
+        EnumeratedCase {
+            case: "the status an update moves findings to",
+            method: "PUT",
+            path: "/finding",
+            body: json!({"analyzerArn": analyzer_arn, "status": "SUPPRESSED"}),
+            submitted: "SUPPRESSED",
+            admissible: FINDING_STATUS_UPDATES,
+        },
+        EnumeratedCase {
+            case: "the order a listing sorts by, nested in the body",
+            method: "POST",
+            path: "/finding",
+            body: json!({
+                "analyzerArn": expected_arn("worded_enum_probe"),
+                "sort": {"attributeName": "resource", "orderBy": "SIDEWAYS"},
+            }),
+            submitted: "SIDEWAYS",
+            admissible: SORT_ORDERS,
+        },
+    ]
+}
+
+/// RULE 5: a value outside the set an enumerated member admits, carried in the request BODY,
+/// is refused with the bracketed finding the validating layer in front of this service
+/// states — the submitted value and the whole set the service publishes, with no member path
+/// and no `N validation error(s) detected` count — under the modelled 400
+/// `ValidationException` a client was already branching on.
+#[tokio::test]
+async fn a_body_value_outside_an_enumerated_set_is_refused_with_the_front_doors_finding() {
+    let emulator = Emulator::new();
+    for row in enumerated_cases() {
+        let case = row.case;
+        let refused = emulator
+            .send(row.method, row.path, Some(row.body.clone()))
+            .await;
+        assert_eq!(
+            (refused.status, refused.code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 ValidationException, got {refused:?}"
+        );
+        let expected = enum_finding(row.submitted, row.admissible);
+        assert_eq!(
+            message(&refused),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            message(&refused)
+        );
+        // None of the clause the layers BEHIND that door state reaches such a refusal.
+        for behind_the_door in ["validation error detected", "failed to satisfy constraint"] {
+            assert!(
+                !message(&refused).contains(behind_the_door),
+                "case {case:?}: expected no {behind_the_door:?} in a body finding, got {:?}",
+                message(&refused)
+            );
+        }
+    }
+}
+
+/// The other half of RULE 5: the SAME enumerated member carried OUTSIDE the body, and a body
+/// value outside a requirement of any other class, keep the framework's clause — which names
+/// the member a client has to correct and states no admissible set at all.
+///
+/// `type` is a body member of `CreateAnalyzer` and a query parameter of `ListAnalyzers`, so
+/// the two rows are the one member refused on each side of the door.
+#[tokio::test]
+async fn a_refusal_the_front_door_does_not_word_keeps_the_framework_clause() {
+    let emulator = Emulator::new();
+    // (case, the call, the member the clause has to name)
+    let rows: Vec<(&str, Reply, &str)> = vec![
+        (
+            "the analyzer kind, carried as a query parameter",
+            emulator.list_analyzers("?type=NOT_A_REAL_TYPE").await,
+            "type",
+        ),
+        (
+            "a body value outside its member's pattern",
+            emulator
+                .create_analyzer(json!({"analyzerName": "1-not-a-name", "type": "ACCOUNT"}))
+                .await,
+            "analyzerName",
+        ),
+    ];
+
+    for (case, refused, named) in rows {
+        assert_eq!(
+            (refused.status, refused.code()),
+            (400, "ValidationException"),
+            "case {case:?}: expected the modelled 400 ValidationException, got {refused:?}"
+        );
+        assert!(
+            message(&refused).contains(named),
+            "case {case:?}: expected the clause to name {named:?}, got {:?}",
+            message(&refused)
+        );
+        assert!(
+            !message(&refused).contains("not found in enum"),
+            "case {case:?}: expected no body finding behind the door, got {:?}",
+            message(&refused)
+        );
     }
 }

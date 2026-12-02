@@ -2255,8 +2255,27 @@ impl Owner {
     /// `AWS::ElasticLoadBalancingV2::ListenerCertificate` is provisioned by the calls
     /// CloudFormation makes itself ([`elbv2_listener_certificate`]), so a refusal of one of them
     /// is reported as the exception that call raised and nothing quotes a provider around it.
+    ///
+    /// Each `AWS::AccessAnalyzer::*` type is one of those too: the recorded
+    /// `ResourceStatusReason` of an analyzer whose declared `Type` IAM Access Analyzer refuses
+    /// carries that service's own sentence and the diagnostic its SDK appends and NOTHING else
+    /// — no quoted provider message, no resource-request token and no `HandlerErrorCode`
+    /// class, none of which a provider supplied (in the behavioral corpus
+    /// `simparity-behavioral-aws-v1`, check
+    /// `accessanalyzer__cloudformation.deploy-accessanalyzer-analyzer-invalid-type-rejected-and-rolled-back`,
+    /// whose reason reads `<the service's sentence> (Service: AccessAnalyzer, Status Code:
+    /// 400, Request ID: …) (SDK Attempt Count: …)`). Both types of that service are deployed
+    /// by the one family of arms CloudFormation calls itself
+    /// ([`crate::state::provisioner::access_analyzer`]), so a refusal of any of those calls is
+    /// reported the same way; a recorded reason carrying the envelope for one of them is what
+    /// would correct this.
     pub(super) fn reported_by_a_resource_provider(self) -> bool {
-        !matches!(self, Self::NestedStack | Self::ElbListenerCertificate)
+        !matches!(
+            self,
+            Self::NestedStack
+                | Self::ElbListenerCertificate
+                | Self::Builtin(Provisioner::AccessAnalyzerResource(_))
+        )
     }
 
     /// Which `HandlerErrorCode` class this type's provider reports a resource it could NOT
