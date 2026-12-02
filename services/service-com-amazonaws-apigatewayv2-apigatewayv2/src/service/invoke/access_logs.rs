@@ -132,13 +132,15 @@ fn planned<Eng: Send + Sync + 'static>(
     let context = context_of(
         api,
         &stage.stage_name,
-        // WHAT the api's own endpoint was addressed at, which is what `$context.path`
-        // reports: the stage's invoke path ([`super::endpoint_path`]), the same value the
-        // invocation's own event carries. The target the request ARRIVED on is not it — a
-        // client that cannot resolve the api's endpoint carries the api id or the local
-        // marker in the path instead ([`super::resolve`]), and none of that is part of the
-        // path the api was addressed at.
-        &super::endpoint_path(stage, &route),
+        // WHAT the front door this request arrived at was addressed at, which is what
+        // `$context.path` reports — the same value the invocation's own event carries
+        // ([`super::reported_path`]): the stage's invoke path for a request made on the api's
+        // own endpoint, and the path the client wrote for one made on a custom domain name. The
+        // target the request ARRIVED on is not it — a client that cannot resolve the api's
+        // endpoint carries the api id, the local marker or the domain name in the path instead
+        // ([`super::resolve`]), and none of that is part of the path the front door was
+        // addressed at.
+        &super::reported_path(stage, &route, resolved.arrived_at),
         &route_key,
         req,
         request_id,

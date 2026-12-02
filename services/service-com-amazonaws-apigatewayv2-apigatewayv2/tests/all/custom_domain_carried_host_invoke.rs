@@ -8,7 +8,8 @@
 //!
 //! > A custom domain name is a host of the CALLER's own choosing, and what answers under it is
 //! > the `{ApiId, Stage}` of the api mapping whose `ApiMappingKey` the request's path begins
-//! > with. A client on the machine this emulator runs on resolves none of those names, so it
+//! > with — the key being what SELECTS that api, and nothing the path the integration is told
+//! > about loses. A client on the machine this emulator runs on resolves none of those names, so it
 //! > reaches the emulator's own endpoint and carries in the PATH what it cannot carry in the
 //! > host — `/{namespace}/{domain-name}/{path}`, the same rewriting an api's own endpoint is
 //! > reached through. The name carried that way addresses exactly the record it spells, and the
@@ -109,19 +110,19 @@ const ROWS: &[Row] = &[
         served: (Api::Root, "$default", "/"),
     },
     Row {
-        case: "a one-segment key, which is stripped from the path the stage is given",
+        case: "a one-segment key, which the path the event reports keeps",
         path: "/shop/items",
-        served: (Api::Keyed, "prod", "/prod/items"),
+        served: (Api::Keyed, "prod", "/shop/items"),
     },
     Row {
         case: "the key itself, with nothing under it",
         path: "/shop",
-        served: (Api::Keyed, "prod", "/prod"),
+        served: (Api::Keyed, "prod", "/shop"),
     },
     Row {
         case: "the longer of two matching keys",
         path: "/shop/eu/items",
-        served: (Api::Keyed, "prod", "/prod/items"),
+        served: (Api::Keyed, "prod", "/shop/eu/items"),
     },
     Row {
         case: "a segment that merely starts with a key falls to the root mapping",
@@ -131,7 +132,7 @@ const ROWS: &[Row] = &[
     Row {
         case: "a query string under a mapping key",
         path: "/shop/items?colour=red&size=2",
-        served: (Api::Keyed, "prod", "/prod/items"),
+        served: (Api::Keyed, "prod", "/shop/items"),
     },
 ];
 

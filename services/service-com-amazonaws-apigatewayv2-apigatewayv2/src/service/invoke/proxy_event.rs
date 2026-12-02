@@ -86,11 +86,14 @@ pub const PAYLOAD_FORMAT_2_0: &str = "2.0";
 pub struct ProxyRequest {
     /// The request's method, exactly as it arrived.
     pub method: String,
-    /// The path the api's own endpoint was addressed at, which is what AWS's own event
-    /// reports: a NAMED stage's segment included, because that stage's invoke URL carries it
-    /// ("the stage name is typically appended to this URI to form a complete path to a
-    /// deployed API stage", `Api$ApiEndpoint`), and no stage segment at all for the stage
-    /// that serves the api's root.
+    /// The path the FRONT DOOR this request arrived at was addressed at, which is what AWS's
+    /// own event reports: on the api's own endpoint a NAMED stage's segment is included,
+    /// because that stage's invoke URL carries it ("the stage name is typically appended to
+    /// this URI to form a complete path to a deployed API stage", `Api$ApiEndpoint`), and no
+    /// stage segment at all for the stage that serves the api's root; on a CUSTOM DOMAIN NAME
+    /// it is the path the client addressed that NAME at — the api mapping key included, and no
+    /// stage segment, since that is the path a client of the name wrote
+    /// (`crate::service::invoke::reported_path` states both).
     pub raw_path: String,
     /// The path within the STAGE, which is what the route key matched.
     pub route_path: String,

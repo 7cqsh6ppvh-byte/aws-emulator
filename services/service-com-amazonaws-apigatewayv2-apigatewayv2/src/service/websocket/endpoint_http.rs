@@ -9,8 +9,9 @@
 //! * a WEBSOCKET api's own socket, for every request on it that is NOT an opening handshake
 //!   ([`super::transport`]) — handed to the router exactly as it arrived;
 //! * the socket a CUSTOM DOMAIN NAME is reached at
-//!   ([`crate::service::domain_name_socket`]) — RE-ADDRESSED first, at the api and stage that
-//!   domain name's api mapping routes the request's base path to;
+//!   ([`crate::service::domain_name_socket`]) — RE-ADDRESSED first, at the record's own name
+//!   carried in the reserved data-plane path namespace for an invoke of an HTTP api, and at the
+//!   api and stage the selected statement names for a request of another plane;
 //! * the socket every HTTP api's `ApiEndpoint` is published on
 //!   ([`crate::service::invoke_plane_socket`]) — handed on as it arrived, the api named by the
 //!   reserved data-plane path the endpoint was published under.
@@ -47,8 +48,8 @@
 //!
 //! A socket whose address stands for something the request's own target does not name hands a
 //! [`Readdress`] instead: that reading decides, per request, the URI and `Host` the router is
-//! asked about — which is how a custom domain name's socket serves the api and stage its api
-//! mapping names, and how a path no mapping of it answers to is refused here with no service
+//! asked about — which is how a custom domain name's socket places a request on the record it
+//! stands for, and how a path no statement of it answers to is refused here with no service
 //! asked at all.
 //!
 //! Before the dispatch, the transport-safety decisions the core makes for its own HTTP

@@ -473,6 +473,14 @@ struct Resolved<'s, 'r> {
     /// invoke your API, disable the default endpoint" (`Api$DisableExecuteApiEndpoint`), so a
     /// request that came through a domain name is served while the default endpoint is off.
     custom_domain: Option<&'s str>,
+    /// The path the CLIENT addressed a CUSTOM DOMAIN NAME at, for a request that arrived on
+    /// one, and `None` for a request addressed at the api's own endpoint — whose own invoke
+    /// path IS what the client addressed ([`endpoint_path`]).
+    ///
+    /// It is what the proxy event reports as the request's path ([`reported_path`]): the base
+    /// path of the selection is consumed for the selection alone, so the path a handler is told
+    /// about is the one the client asked for.
+    arrived_at: Option<&'r str>,
 }
 
 /// The HTTP api `addressed` addresses, or `None` when this data plane serves it not at all.
@@ -549,6 +557,7 @@ fn resolve<'s, 'r>(
             api,
             invoke_path: Cow::Owned(arrival.invoke_path),
             custom_domain: Some(arrival.domain_name),
+            arrived_at: Some(arrival.request_path),
         });
     }
     // LOCAL-ENDPOINT style next, because its marker is unambiguous on any host.
@@ -557,6 +566,7 @@ fn resolve<'s, 'r>(
             api,
             invoke_path: Cow::Borrowed(invoke_path),
             custom_domain: None,
+            arrived_at: None,
         });
     }
     if let Some(api_id) = addressed.host.and_then(api_id_of_host) {
@@ -564,6 +574,7 @@ fn resolve<'s, 'r>(
             api,
             invoke_path: Cow::Borrowed(addressed.path),
             custom_domain: None,
+            arrived_at: None,
         });
     }
     let (first, rest) = split_first_segment(addressed.path)?;
@@ -583,6 +594,7 @@ fn resolve<'s, 'r>(
             api,
             invoke_path: Cow::Borrowed(rest),
             custom_domain: None,
+            arrived_at: None,
         });
     }
     if host_service.is_some() {
@@ -600,6 +612,7 @@ fn resolve<'s, 'r>(
         api,
         invoke_path: Cow::Borrowed(addressed.path),
         custom_domain: None,
+        arrived_at: None,
     })
 }
 
@@ -1459,6 +1472,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
         request_id,
         authorizer,
         admitted_jwt,
+        resolved.arrived_at,
     )))
 }
 
@@ -1736,7 +1750,7 @@ fn stage_of<'s>(api: &'s Api, target: &Target) -> Option<(&'s Stage, Target)> {
 }
 
 /// The path the api's OWN endpoint was addressed at for this invoke, which is what a proxy
-/// event reports (`rawPath`, the `1.0` event's `path`, and `requestContext`'s own `path`).
+/// event reports for a request that arrived THERE ([`reported_path`] states the whole reading).
 ///
 /// It is the stage's invoke URL path, composed from the stage and the path within it rather
 /// than taken from the request as it arrived: "the stage name is TYPICALLY appended to this
@@ -1758,6 +1772,38 @@ fn endpoint_path(stage: &Stage, route: &Target) -> String {
         return format!("/{}", stage.stage_name);
     }
     format!("/{}{}", stage.stage_name, route.path())
+}
+
+/// The path a proxy event reports for this invoke (`rawPath`, the `1.0` event's `path`, and
+/// `requestContext`'s own `path`): the path the FRONT DOOR the request arrived at was addressed
+/// at, as the client wrote it.
+///
+/// One stage is reached at two kinds of address, and each reports the path a client of it
+/// really asked for:
+///
+/// * the api's OWN `execute-api` endpoint, whose path is the stage's invoke path
+///   ([`endpoint_path`]);
+/// * a CUSTOM DOMAIN NAME, where the path is the one the client addressed that name at —
+///   `arrived_at`, the api mapping key or the matched base path INCLUDED. The base path is read
+///   to SELECT the api and the stage ([`custom_domain_arrival`]) and is consumed by nothing
+///   else, so it stays in the path the integration is told about: a request made at
+///   `https://{domain}/{base-path}/{route-path}` reports exactly that path, and no stage
+///   segment, since no client of that name ever wrote one. Recorded behaviour — the proxy
+///   payload is a document this service's model shapes nowhere — and what makes a function
+///   ported from AWS rebuild the URL the client used, re-route on the path it was handed and log
+///   the path that was asked for.
+///
+/// `arrived_at` is decoded here the same number of passes as every other reader of a request
+/// target ([`Target`]), so the whole path on the event is the text AWS had already decoded for
+/// a handler; a base path no pass can read is reported as it arrived, since the request is
+/// served and the event has to state the path it was served for.
+fn reported_path(stage: &Stage, route: &Target, arrived_at: Option<&str>) -> String {
+    let Some(request_path) = arrived_at else {
+        return endpoint_path(stage, route);
+    };
+    Target::of(request_path)
+        .map(|target| target.path())
+        .unwrap_or_else(|_| request_path.to_string())
 }
 
 /// How many times an HTTP api PERCENT-DECODES each segment of the request target before it
@@ -1806,7 +1852,7 @@ struct MalformedTarget;
 ///
 /// Each remaining segment is then decoded [`TARGET_DECODE_PASSES`] times, so every reader of
 /// what the request addressed — the route key it is matched against ([`matching_route`]), the
-/// `rawPath` and `requestContext.http.path` the event reports ([`endpoint_path`]), the
+/// `rawPath` and `requestContext.http.path` the event reports ([`reported_path`]), the
 /// `pathParameters` captured off it, and the stage's own record and metrics of the request
 /// ([`routed_target`]) — reads the decoded path AWS had already decoded for a handler rather
 /// than the escaped bytes.
@@ -2348,6 +2394,7 @@ fn dispatch(
     request_id: &str,
     authorizer: Option<(Authorizer, Vec<String>)>,
     admitted_jwt: Option<jwt::Accepted>,
+    arrived_at: Option<&str>,
 ) -> dispatch::Dispatch {
     let integration: Option<Integration> = route
         .target
@@ -2359,10 +2406,10 @@ fn dispatch(
     dispatch::Dispatch {
         request: proxy_event::ProxyRequest {
             method: req.method().to_string(),
-            // The path AWS's own event reports is the one the api's OWN endpoint was
-            // addressed at ([`endpoint_path`]), whichever addressing a local client reached
-            // this emulator by.
-            raw_path: endpoint_path(stage, target),
+            // The path AWS's own event reports is the one the FRONT DOOR the request arrived
+            // at was addressed at ([`reported_path`]), whichever addressing a local client
+            // reached this emulator by.
+            raw_path: reported_path(stage, target, arrived_at),
             route_path: target.path(),
             route_segments: target.segments.clone(),
             raw_query_string: query_of(req.uri()).unwrap_or_default().to_string(),

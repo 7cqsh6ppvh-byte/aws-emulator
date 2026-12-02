@@ -14,8 +14,11 @@
 //! > values its globs match (`RoutingRuleMatchHeaders$AnyOf`, "matched if any of the header
 //! > name and header value globs are matched"), ANDed. The matching rule of the lowest
 //! > `Priority` value serves, on the `{ApiId, Stage}` its `invokeApi` action names, with the
-//! > matched base path left on the path that api is given unless the action's `StripBasePath`
-//! > asks for it to be removed. A request no statement the mode admits answers reaches no api
+//! > matched base path left on the path that api MATCHES A ROUTE against unless the action's
+//! > `StripBasePath` asks for it to be removed — while the path the request REPORTS to the
+//! > integration stays the one the client asked for, base path and all
+//! > (`custom_domain_event_path.rs` holds that half, where the capture of a greedy route makes
+//! > the stripping observable). A request no statement the mode admits answers reaches no api
 //! > at all.
 //!
 //! Nothing here is a value this emulator fills in: every served row is answered by a FUNCTION
@@ -227,13 +230,13 @@ async fn a_routing_rules_conditions_and_priority_decide_which_stage_serves_a_req
             case: "a path under the base path a rule names",
             path: "/widgets/42",
             headers: &[],
-            served: Some((Api::Alpha, "prod", "/prod/widgets/42")),
+            served: Some((Api::Alpha, "prod", "/widgets/42")),
         },
         Row {
             case: "the base path itself",
             path: "/widgets",
             headers: &[],
-            served: Some((Api::Alpha, "prod", "/prod/widgets")),
+            served: Some((Api::Alpha, "prod", "/widgets")),
         },
         Row {
             case: "a segment that merely starts with the base path",
@@ -260,40 +263,40 @@ async fn a_routing_rules_conditions_and_priority_decide_which_stage_serves_a_req
             served: None,
         },
         Row {
-            case: "the base path removed when the action asks for it",
+            case: "the base path the action's setting removes from the path the api matches",
             path: "/gadgets/42",
             headers: &[],
-            served: Some((Api::Beta, "live", "/live/42")),
+            served: Some((Api::Beta, "live", "/gadgets/42")),
         },
         Row {
             case: "the longest of two matching base paths is the one removed",
             path: "/gadgets/eu/42",
             headers: &[],
-            served: Some((Api::Beta, "live", "/live/42")),
+            served: Some((Api::Beta, "live", "/gadgets/eu/42")),
         },
         Row {
             case: "the stripping rule's base path with nothing under it",
             path: "/gadgets",
             headers: &[],
-            served: Some((Api::Beta, "live", "/live")),
+            served: Some((Api::Beta, "live", "/gadgets")),
         },
         Row {
             case: "a lower priority value whose header glob matches takes the request",
             path: "/widgets/42",
             headers: &[("x-tier", "gold")],
-            served: Some((Api::Beta, "live", "/live/widgets/42")),
+            served: Some((Api::Beta, "live", "/widgets/42")),
         },
         Row {
             case: "the same request whose header value the glob does not match",
             path: "/widgets/42",
             headers: &[("x-tier", "silver")],
-            served: Some((Api::Alpha, "prod", "/prod/widgets/42")),
+            served: Some((Api::Alpha, "prod", "/widgets/42")),
         },
         Row {
             case: "a field the header condition does not name",
             path: "/widgets/42",
             headers: &[("x-other", "gold")],
-            served: Some((Api::Alpha, "prod", "/prod/widgets/42")),
+            served: Some((Api::Alpha, "prod", "/widgets/42")),
         },
         Row {
             case: "the header rule's own base-path condition still has to hold",
@@ -303,12 +306,11 @@ async fn a_routing_rules_conditions_and_priority_decide_which_stage_serves_a_req
         },
         Row {
             // The query string is the client's and is carried on unchanged: the rule chooses
-            // the api and the stage, and nothing of the request's own target is rewritten
-            // beyond the base path the action removes.
+            // the api and the stage, and nothing of the request's own target is rewritten.
             case: "a query string under a matched base path",
             path: "/widgets/42?colour=red&size=2",
             headers: &[],
-            served: Some((Api::Alpha, "prod", "/prod/widgets/42")),
+            served: Some((Api::Alpha, "prod", "/widgets/42")),
         },
     ];
 
@@ -438,19 +440,19 @@ async fn the_routing_mode_decides_whether_the_rules_or_the_mappings_answer() {
                 ModeRow {
                     case: "the rule's own path",
                     path: "/widgets/42",
-                    served: Some((&beta, "/live/widgets/42")),
+                    served: Some((&beta, "/widgets/42")),
                 },
                 ModeRow {
                     case: "a path the rule does not match",
                     path: "/other/42",
-                    served: Some((&beta, "/live/other/42")),
+                    served: Some((&beta, "/other/42")),
                 },
             ],
             ROUTING_RULE_ONLY => [
                 ModeRow {
                     case: "the rule's own path",
                     path: "/widgets/42",
-                    served: Some((&alpha, "/prod/widgets/42")),
+                    served: Some((&alpha, "/widgets/42")),
                 },
                 ModeRow {
                     case: "a path the rule does not match",
@@ -462,12 +464,12 @@ async fn the_routing_mode_decides_whether_the_rules_or_the_mappings_answer() {
                 ModeRow {
                     case: "the rule's own path",
                     path: "/widgets/42",
-                    served: Some((&alpha, "/prod/widgets/42")),
+                    served: Some((&alpha, "/widgets/42")),
                 },
                 ModeRow {
                     case: "a path the rule does not match",
                     path: "/other/42",
-                    served: Some((&beta, "/live/other/42")),
+                    served: Some((&beta, "/other/42")),
                 },
             ],
         };

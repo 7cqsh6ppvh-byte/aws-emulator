@@ -15,8 +15,11 @@
 //!
 //! * the SOCKET the record publishes as its `ApiGatewayDomainName`
 //!   ([`crate::service::domain_name_socket`]), which is what a client that was handed that
-//!   address dials, and which re-addresses the request it accepted at the api's own invoke
-//!   path;
+//!   address dials, and which re-addresses the INVOKE it accepted with the record's own name
+//!   carried in the reserved path namespace and the client's path left as it arrived
+//!   ([`carried_domain_name`] is what reads it back) — a `@connections` call being the one
+//!   request it places at the api's own invoke path instead, since that space is
+//!   ApiGatewayManagementApi's rather than an invoke of the api;
 //! * this emulator's own ENDPOINT, which is the one address a client configured with a single
 //!   endpoint URL can reach at all: such a client sends the custom domain name as the `Host`
 //!   of a request made there, exactly as a client of AWS sends it to API Gateway's own front
@@ -29,10 +32,11 @@
 //!
 //! Both front doors read ONE statement of WHICH of the record's own statements answers a
 //! request (`crate::service::domain_name_socket::routing::target`), ONE statement of which
-//! host names a record ([`crate::service::domain_name_socket::host_names_domain_name`]) and
+//! record a host names ([`crate::service::domain_name_socket::record_named_by_host`]) and
 //! ONE statement of the path within the api a selection makes ([`invoke_path`], which the
-//! socket re-addresses with), so the address a request arrives at cannot change which api
-//! answers it.
+//! socket also re-addresses a `@connections` call with), so the address a request arrives at
+//! cannot change which api answers it — nor, since the client's own path travels with it, the
+//! path the api reports it was asked for ([`super::reported_path`]).
 //!
 //! Nothing here writes: every reading is of records the control plane persisted.
 
@@ -40,12 +44,13 @@ use super::Addressed;
 use crate::state::ComAmazonawsApigatewayv2Apigatewayv2State as ServiceStore;
 
 /// What a request addressed to a custom domain name reaches: the record it arrived on, the api
-/// the statement that answers it names, and the path within that api's endpoint.
+/// the statement that answers it names, the path within that api's endpoint, and the path the
+/// CLIENT addressed the name at.
 ///
-/// The path is OWNED, because it is COMPOSED — the stage the mapping names, then what the
-/// client carried under the base path — rather than a slice of the request.
+/// The within-api path is OWNED, because it is COMPOSED — the stage the mapping names, then
+/// what the client carried under the base path — rather than a slice of the request.
 #[derive(Debug)]
-pub(super) struct Arrival<'s> {
+pub(super) struct Arrival<'s, 'r> {
     /// The custom domain name the request was addressed to, which is what says it did NOT
     /// arrive on the api's own default `execute-api` endpoint.
     pub(super) domain_name: &'s str,
@@ -55,6 +60,14 @@ pub(super) struct Arrival<'s> {
     /// stage and the route are read from, exactly as for a request that reached the api's own
     /// endpoint host.
     pub(super) invoke_path: String,
+    /// The path the CLIENT addressed the custom domain name at, base path and all: the path of
+    /// the request as it was sent, with nothing of the selection consumed out of it.
+    ///
+    /// The selection READS this path and leaves it alone: what a base path decides is which api
+    /// and which stage answer ([`Arrival::invoke_path`]), so the request path a handler behind
+    /// the name is told about stays the one the client asked for
+    /// (`crate::service::invoke::reported_path`).
+    pub(super) request_path: &'r str,
 }
 
 /// What `addressed` reaches through the account's custom domain names, or `None` when it
@@ -63,16 +76,67 @@ pub(super) struct Arrival<'s> {
 pub(super) fn arrival<'s, 'r>(
     store: &'s ServiceStore,
     addressed: &Addressed<'r>,
-) -> Option<Arrival<'s>> {
-    let (record, path) = addressed_record(store, addressed)?;
-    let served =
-        crate::service::domain_name_socket::routing::target(record, path, addressed.headers)?;
+) -> Option<Arrival<'s, 'r>> {
+    let Addressing {
+        record,
+        path,
+        carried,
+    } = addressed_record(store, addressed)?;
+    // A rule of the record may condition the selection on a FIELD of the request
+    // (`RoutingRuleCondition$MatchHeaders`), `Host` among them, and a client that could not
+    // state the name carried it in the PATH instead — so for such a request the name it carried
+    // is what that field states ([`AddressedAs`]), and not the address it had to reach this
+    // emulator at. Where the client DID state the host, its own field is read as it sent it.
+    let addressed_as = AddressedAs {
+        sent: addressed.headers,
+        host: &record.domain_name,
+    };
+    let fields: &dyn crate::service::domain_name_socket::routing::MatchedHeaders = if carried {
+        &addressed_as
+    } else {
+        addressed.headers
+    };
+    let served = crate::service::domain_name_socket::routing::target(record, path, fields)?;
     Some(Arrival {
         domain_name: &record.domain_name,
         api_id: served.api_id,
         invoke_path: invoke_path(served.stage, served.under),
+        request_path: path,
     })
 }
+
+/// The fields a rule's `matchHeaders` condition is read from for a request that CARRIED the
+/// custom domain name in its path: the fields the client sent, with the `Host` read as the name
+/// the request was addressed TO.
+///
+/// A client that resolves no such name reaches this emulator's own endpoint, and a core-owned
+/// socket of this service re-addresses what it accepted at that endpoint too, so neither
+/// request carries the name in its `Host` field — the one place a rule's condition would look
+/// for it. Reading the carried name there is what makes a host-conditioned rule select the same
+/// api whichever of the record's doors the request arrived at; it invents nothing, since the
+/// name is the one the request was addressed to.
+///
+/// The field is named case-insensitively, as HTTP defines it (RFC 9110 §5.1). For a WILDCARD
+/// record the name a carried request was addressed to is that record's own name — the one the
+/// path carried and the one its mappings and rules are written about — so that is what the field
+/// states for it.
+#[derive(Debug)]
+struct AddressedAs<'r> {
+    sent: &'r dyn crate::service::domain_name_socket::routing::MatchedHeaders,
+    host: &'r str,
+}
+
+impl crate::service::domain_name_socket::routing::MatchedHeaders for AddressedAs<'_> {
+    fn values(&self, name: &str) -> Vec<&str> {
+        if name.eq_ignore_ascii_case(HOST_FIELD) {
+            return vec![self.host];
+        }
+        self.sent.values(name)
+    }
+}
+
+/// The field a request states the authority it was addressed to in (RFC 9110 §7.2).
+const HOST_FIELD: &str = "host";
 
 /// Whether `addressed` is a request to a custom domain name of this account AT ALL — whatever
 /// its path resolves to.
@@ -109,17 +173,27 @@ fn carried_domain_name<'s, 'p>(
     Some((record, under))
 }
 
-/// The record `host` names, read the one way a host is matched against a domain name of this
-/// account ([`crate::service::domain_name_socket::host_names_domain_name`], which is what the
-/// socket in front of a record asks too).
+/// The record `addressed` arrived on, the path left under the name, and WHERE the name was
+/// stated: carried in the path by a client that could not state it as the host, or stated as the
+/// host itself. What the last one decides is the field a rule's condition reads the authority
+/// from ([`AddressedAs`]).
+#[derive(Debug)]
+struct Addressing<'s, 'p> {
+    record: &'s crate::state::DomainName,
+    path: &'p str,
+    carried: bool,
+}
+
+/// The record `host` names, read the one way a host is matched against the domain names of this
+/// account ([`crate::service::domain_name_socket::record_named_by_host`], which is the reading
+/// every front door of a custom domain name shares: the record NAMED the host before any
+/// wildcard record that also stands for it).
 fn named_record<'s>(store: &'s ServiceStore, host: &str) -> Option<&'s crate::state::DomainName> {
     let host = ::service_common::data_plane_addressing::host_only(host);
     if host.is_empty() {
         return None;
     }
-    store.domain_names.values().find(|record| {
-        crate::service::domain_name_socket::host_names_domain_name(&record.domain_name, host)
-    })
+    crate::service::domain_name_socket::record_named_by_host(&store.domain_names, host)
 }
 
 /// The custom domain name record `addressed` arrived on, or `None` for a request that arrived
@@ -142,15 +216,19 @@ fn named_record<'s>(store: &'s ServiceStore, host: &str) -> Option<&'s crate::st
 fn addressed_record<'s, 'p>(
     store: &'s ServiceStore,
     addressed: &Addressed<'p>,
-) -> Option<(&'s crate::state::DomainName, &'p str)> {
+) -> Option<Addressing<'s, 'p>> {
     if store.domain_names.is_empty() {
         return None;
     }
     // The name a client that resolves none of these hosts carried across, which is read
     // BEFORE the host: such a request states the emulator's own endpoint as its host, which
     // stands for no record at all.
-    if let Some(carried) = carried_domain_name(store, addressed.path) {
-        return Some(carried);
+    if let Some((record, path)) = carried_domain_name(store, addressed.path) {
+        return Some(Addressing {
+            record,
+            path,
+            carried: true,
+        });
     }
     if addresses_another_plane(addressed.path) {
         return None;
@@ -163,7 +241,11 @@ fn addressed_record<'s, 'p>(
     if ::service_common::data_plane_addressing::addresses_an_aws_endpoint(addressed_host) {
         return None;
     }
-    named_record(store, host).map(|record| (record, addressed.path))
+    named_record(store, host).map(|record| Addressing {
+        record,
+        path: addressed.path,
+        carried: false,
+    })
 }
 
 /// Whether `path` names a PLANE of this emulator rather than a path an api mapping answers:

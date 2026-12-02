@@ -13,7 +13,8 @@
 //! > key, on a segment boundary, with the mapping carrying no key answering every path no
 //! > other mapping claims — to the `{ApiId, Stage}` that mapping binds, which then serves the
 //! > request exactly as that api's own `execute-api` endpoint serves it, under the stage the
-//! > mapping names. A path no mapping of the domain name answers to reaches no api at all.
+//! > mapping names, and with the path the client wrote reported as the request's own. A path no
+//! > mapping of the domain name answers to reaches no api at all.
 //!
 //! Nothing here is a value this emulator fills in: every served row is answered by a FUNCTION
 //! that ran, which is why AWS Lambda is mounted beside this service, and the handler reports
@@ -329,19 +330,19 @@ async fn a_request_to_a_custom_domain_name_is_served_by_the_stage_its_mapping_na
             served: (Api::Root, "$default", "/"),
         },
         Row {
-            case: "a one-segment key, which is stripped from the path the stage is given",
+            case: "a one-segment key, which the path the event reports keeps",
             path: "/shop/items",
-            served: (Api::Keyed, "prod", "/prod/items"),
+            served: (Api::Keyed, "prod", "/shop/items"),
         },
         Row {
             case: "the key itself, with nothing under it",
             path: "/shop",
-            served: (Api::Keyed, "prod", "/prod"),
+            served: (Api::Keyed, "prod", "/shop"),
         },
         Row {
             case: "the longer of two matching keys",
             path: "/shop/eu/items",
-            served: (Api::Keyed, "prod", "/prod/items"),
+            served: (Api::Keyed, "prod", "/shop/eu/items"),
         },
         Row {
             case: "a segment that merely starts with a key falls to the root mapping",
@@ -354,7 +355,7 @@ async fn a_request_to_a_custom_domain_name_is_served_by_the_stage_its_mapping_na
             // rewritten beyond the base path it was addressed under.
             case: "a query string under a mapping key",
             path: "/shop/items?colour=red&size=2",
-            served: (Api::Keyed, "prod", "/prod/items"),
+            served: (Api::Keyed, "prod", "/shop/items"),
         },
     ];
 

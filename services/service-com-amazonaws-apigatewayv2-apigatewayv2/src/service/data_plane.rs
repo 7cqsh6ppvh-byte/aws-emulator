@@ -176,14 +176,67 @@ pub fn readdressed_within(
     addressed: Readdressing<'_>,
     refused_with: (u16, &'static str),
 ) -> super::websocket::endpoint_http::Addressed {
-    use super::websocket::endpoint_http::Addressed;
-
     let Readdressing {
         label,
         resource_id,
         within,
         query,
     } = addressed;
+    let prefix = format!("/{LOCAL_ENDPOINT_PREFIX}/{label}/{resource_id}");
+    readdressed_under(&prefix, within, query, refused_with)
+}
+
+/// What a core-owned SOCKET of this service re-addresses one request as when that socket stands
+/// for a HOST of the CALLER's own choosing: the reserved namespace, the name itself, and the
+/// request's own path under it.
+pub struct CarriedHost<'r> {
+    /// The host the request is placed under, which is the name the socket stands for.
+    pub host: &'r str,
+    /// The path the CLIENT sent, rooted at `/` or empty.
+    pub within: &'r str,
+    /// The query string to carry on, with its leading `?`, or empty for a request that sent
+    /// none.
+    pub query: &'r str,
+}
+
+/// Where a request a core-owned SOCKET of this service accepted goes when that socket stands
+/// for a NAME of the caller's own rather than for one resource of this account: this emulator's
+/// own front door, with the name carried in the reserved path namespace
+/// (`/{LOCAL_ENDPOINT_PREFIX}/{host}`) and the client's own path and query carried under it.
+///
+/// It is the addressing a client that resolves that name NOWHERE writes for itself — the one
+/// every data plane of this tree is reached through — so the request the socket hands on and the
+/// request such a client sends are one shape, resolved by one reading
+/// ([`super::invoke::custom_domain_arrival`]).
+///
+/// The three guards are [`readdressed_within`]'s, over the endpoint the name makes: `within` is
+/// rooted at `/` or empty, it carries no dot segment, and the RENDERED target's path is that
+/// endpoint or a path under its own `/`. So a path the CLIENT chose cannot leave the record it
+/// was addressed to, whatever it spells.
+pub fn readdressed_at_carried_host(
+    addressed: CarriedHost<'_>,
+    refused_with: (u16, &'static str),
+) -> super::websocket::endpoint_http::Addressed {
+    let CarriedHost {
+        host,
+        within,
+        query,
+    } = addressed;
+    let prefix = format!("/{LOCAL_ENDPOINT_PREFIX}/{host}");
+    readdressed_under(&prefix, within, query, refused_with)
+}
+
+/// The request re-addressed at this emulator's own front door under the endpoint `prefix`, with
+/// `within` and `query` carried beneath it — the ONE composition and the ONE escape guard both
+/// re-addressings above are made of.
+fn readdressed_under(
+    prefix: &str,
+    within: &str,
+    query: &str,
+    refused_with: (u16, &'static str),
+) -> super::websocket::endpoint_http::Addressed {
+    use super::websocket::endpoint_http::Addressed;
+
     let refused = || Addressed::Refused(refused_with.0, refused_with.1);
     if !within.is_empty() && !within.starts_with('/') {
         return refused();
@@ -191,7 +244,6 @@ pub fn readdressed_within(
     if ::service_common::data_plane_addressing::carries_a_dot_segment(within) {
         return refused();
     }
-    let prefix = format!("/{LOCAL_ENDPOINT_PREFIX}/{label}/{resource_id}");
     let under = format!("{prefix}/");
     let uri = format!("https://{SERVICE_ENDPOINT_HOST}{prefix}{within}{query}");
     let stays_under = ::http::Uri::try_from(&uri)

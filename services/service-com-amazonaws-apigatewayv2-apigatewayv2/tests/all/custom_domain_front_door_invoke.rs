@@ -13,11 +13,12 @@
 //! > whichever of its addresses the request arrived at, so a request addressed to this
 //! > emulator's own endpoint carrying the domain name as its `Host` is served by the mapped
 //! > stage exactly as one made at the address the record published
-//! > (`DomainNameConfiguration$ApiGatewayDomainName`) is: the mapping's base path is stripped,
-//! > the stage the mapping names is applied, and the stage's own routes, authorization and
-//! > integration decide the answer. A path no mapping of the domain name answers to reaches no
-//! > api of the account; a `Host` naming no domain name of it reaches no api of this plane at
-//! > all.
+//! > (`DomainNameConfiguration$ApiGatewayDomainName`) is: the mapping's base path selects the
+//! > api and the stage — and stays in the path the integration is told about, since nothing
+//! > else consumes it — the stage the mapping names is applied, and the stage's own routes,
+//! > authorization and integration decide the answer. A path no mapping of the domain name
+//! > answers to reaches no api of the account; a `Host` naming no domain name of it reaches no
+//! > api of this plane at all.
 //!
 //! Nothing here is a value this emulator fills in: every served row is answered by a FUNCTION
 //! that ran, and the handler reports which api, which stage and which path it was given — so a
@@ -110,19 +111,19 @@ const ROWS: &[Row] = &[
         served: (Api::Root, "$default", "/"),
     },
     Row {
-        case: "a one-segment key, which is stripped from the path the stage is given",
+        case: "a one-segment key, which the path the event reports keeps",
         path: "/shop/items",
-        served: (Api::Keyed, "prod", "/prod/items"),
+        served: (Api::Keyed, "prod", "/shop/items"),
     },
     Row {
         case: "the key itself, with nothing under it",
         path: "/shop",
-        served: (Api::Keyed, "prod", "/prod"),
+        served: (Api::Keyed, "prod", "/shop"),
     },
     Row {
         case: "the longer of two matching keys",
         path: "/shop/eu/items",
-        served: (Api::Keyed, "prod", "/prod/items"),
+        served: (Api::Keyed, "prod", "/shop/eu/items"),
     },
     Row {
         case: "a segment that merely starts with a key falls to the root mapping",
@@ -135,7 +136,7 @@ const ROWS: &[Row] = &[
         // the base path it was addressed under.
         case: "a query string under a mapping key",
         path: "/shop/items?colour=red&size=2",
-        served: (Api::Keyed, "prod", "/prod/items"),
+        served: (Api::Keyed, "prod", "/shop/items"),
     },
 ];
 

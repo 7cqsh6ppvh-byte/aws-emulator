@@ -152,9 +152,9 @@ fn resolved<'s>(
 /// The custom domain name of this account the request's `host` addresses, or `None` when it
 /// addresses none.
 ///
-/// Which host stands for a record is the one reading both front doors of a custom domain name
-/// share ([`super::domain_name_socket::host_names_domain_name`]: the name itself, compared as a
-/// DNS name is, or one label under a wildcard record's suffix), and the two kinds of host no
+/// Which record a host names is the one reading every front door of a custom domain name shares
+/// ([`super::domain_name_socket::record_named_by_host`]: the record NAMED the host, compared as a
+/// DNS name is, before any wildcard record that also stands for it), and the two kinds of host no
 /// record stands for are the ones that plane's own arrival reading excludes
 /// ([`super::invoke::custom_domain_arrival`]): an ADDRESS of this emulator, which is the only
 /// endpoint a client on this machine can reach and is no name a customer can point anywhere,
@@ -172,9 +172,7 @@ fn addressed_domain_name<'s>(
     if ::service_common::data_plane_addressing::addresses_an_aws_endpoint(addressed) {
         return None;
     }
-    store.domain_names.values().find(|record| {
-        super::domain_name_socket::host_names_domain_name(&record.domain_name, name)
-    })
+    super::domain_name_socket::record_named_by_host(&store.domain_names, name)
 }
 
 /// The api the addressing NAMES, and the stage path left after it.
