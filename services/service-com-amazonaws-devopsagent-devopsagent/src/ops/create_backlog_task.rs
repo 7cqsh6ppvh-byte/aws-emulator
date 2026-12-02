@@ -230,10 +230,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let task_id = store.mint_id("task");
+        let task_id = store.mint_task_id();
         let record = crate::state::TaskRecord {
             task_id: task_id.clone(),
             agent_space_id: input.agent_space_id.clone(),
+            // Nothing links a task to another one on this path: `CreateBacklogTask`
+            // carries no primary task, so a created task is linked to none.
+            primary_task_id: None,
             title: input.title,
             description: input.description,
             task_type: input.task_type,

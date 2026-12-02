@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListBacklogTasks
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListBacklogTasks`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListBacklogTasks::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the backlog tasks one AgentSpace holds in [`crate::state`],
+//! narrowed by the request's filter, ordered by the field it names and served one
+//! page at a time.
 //!
 //! ## Shape of an operation
 //!
@@ -125,6 +119,158 @@ impl From<ListBacklogTasksErrorModeled> for ListBacklogTasksError {
     }
 }
 
+/// The page size `limit` defaults to, from the member's `@default(100)`.
+const DEFAULT_LIMIT: usize = 100;
+
+/// The `TaskSortField` value that orders a listing by the tasks' priority levels;
+/// the other value (`CREATED_AT`) and an absent member order it by the tasks'
+/// creation instants, which is the field a listing of a backlog is reported in
+/// order of unless the request names the other one.
+const SORT_FIELD_PRIORITY: &str = "PRIORITY";
+
+/// The `TaskSortOrder` value that orders a listing least-first. `DESC` is the
+/// member's `@default`, so every other value — including an absent member the codec
+/// left empty — is served greatest-first.
+const ORDER_ASCENDING: &str = "ASC";
+
+/// The priority levels in ASCENDING urgency.
+///
+/// `Priority` is documented as "Priority levels for tasks, from highest to lowest
+/// urgency" and lists `CRITICAL, HIGH, MEDIUM, LOW, MINIMAL` in that order
+/// (`smithy_query(query="shape", shape="Priority")`), so this is that list read
+/// backwards: sorting by priority orders the LEVELS rather than their spelling.
+const PRIORITY_LEVELS_ASCENDING: &[&str] = &["MINIMAL", "LOW", "MEDIUM", "HIGH", "CRITICAL"];
+
+/// The refusal a listing answers when its filter names a priority and a status
+/// without naming a type.
+///
+/// `ListBacklogTasksRequest$filter` states that restriction itself — "Filtering by
+/// Priority and Status at the same time when not filtering by Type is not
+/// permitted" — so it is a rule of the request rather than of any one member, which
+/// is why it is refused here instead of at the modelled-constraint boundary.
+const PRIORITY_AND_STATUS_WITHOUT_TYPE_MESSAGE: &str =
+    "Filtering by priority and status at the same time when not filtering by type is not permitted";
+
+/// The refusal a listing answers when it sorts by priority while filtering on a
+/// creation-time bound; from `ListBacklogTasksRequest$sortField`'s "Sorting by
+/// priority is not supported when using Timestamp filters (createdAfter,
+/// createdBefore)".
+const SORT_BY_PRIORITY_WITH_TIMESTAMPS_MESSAGE: &str =
+    "Sorting by priority is not supported when using timestamp filters";
+
+/// The refusal a listing answers when it sorts by priority while filtering on a
+/// priority or a status and on nothing else; from
+/// `ListBacklogTasksRequest$sortField`'s "Only sorting on createdAt is supported
+/// when using priority or status filters alone" — a filter used ALONE being one not
+/// accompanied by a type filter, which is the same pairing the filter member's own
+/// restriction is stated against.
+const SORT_BY_PRIORITY_WITH_FILTER_MESSAGE: &str =
+    "Only sorting on createdAt is supported when using priority or status filters alone";
+
+/// Where `priority` ranks among the levels: its position in
+/// [`PRIORITY_LEVELS_ASCENDING`] counted from 1, so a more urgent level ranks above
+/// a less urgent one. A value the enum does not list — which the boundary refuses
+/// before any task can carry one — ranks below every listed level.
+fn priority_rank(priority: &str) -> usize {
+    PRIORITY_LEVELS_ASCENDING
+        .iter()
+        .position(|level| *level == priority)
+        .map_or(0, |rank| rank + 1)
+}
+
+/// Where one instant sorts, exactly: the epoch seconds it falls in and the
+/// nanoseconds within that second.
+///
+/// Compared as integers, so a bound naming exactly a task's `createdAt` includes or
+/// excludes that task as the member says it does — which a seconds-as-float reading
+/// of a nanosecond instant cannot promise.
+fn instant_key(at: &::aws_smithy_types::DateTime) -> (i64, u32) {
+    (at.secs(), at.subsec_nanos())
+}
+
+/// Whether `task` is inside every filter the request named.
+///
+/// A member the filter omits narrows nothing, so a request carrying no filter at
+/// all selects every task of the space.
+fn selected_by(task: &crate::state::TaskRecord, filter: Option<&TaskFilter>) -> bool {
+    let Some(filter) = filter else {
+        return true;
+    };
+    let created_at = instant_key(&crate::state::to_date_time(task.created_at));
+    // `createdAfter` is "for tasks created after this timestamp inclusive" and
+    // `createdBefore` "for tasks created before this timestamp exclusive", so the
+    // window is closed at its start and open at its end.
+    if filter
+        .created_after
+        .as_ref()
+        .is_some_and(|after| created_at < instant_key(after))
+    {
+        return false;
+    }
+    if filter
+        .created_before
+        .as_ref()
+        .is_some_and(|before| created_at >= instant_key(before))
+    {
+        return false;
+    }
+    // Each value filter is a list the model bounds at exactly one element —
+    // `TaskFilter$priority`, `$status` and `$taskType` each carry
+    // `@length(min: 1, max: 1)` (`smithy_query(query="shape", shape="TaskFilter")`),
+    // so a list of any other size is refused before this handler runs — and a task
+    // is selected when its own value is the one the filter names.
+    if filter
+        .priority
+        .as_ref()
+        .is_some_and(|wanted| !wanted.contains(&task.priority))
+    {
+        return false;
+    }
+    if filter
+        .status
+        .as_ref()
+        .is_some_and(|wanted| !wanted.contains(&task.status))
+    {
+        return false;
+    }
+    if filter
+        .task_type
+        .as_ref()
+        .is_some_and(|wanted| !wanted.contains(&task.task_type))
+    {
+        return false;
+    }
+    // `primaryTaskId` filters "by primary task ID to get linked tasks", so a task is
+    // selected when the primary task IT is linked to is the one named.
+    if filter
+        .primary_task_id
+        .as_deref()
+        .is_some_and(|primary| task.primary_task_id.as_deref() != Some(primary))
+    {
+        return false;
+    }
+    true
+}
+
+/// Where one task sorts in a listing, under the field the request named.
+///
+/// Total over the tasks of one space: the sort field first, then the creation
+/// instant and the minted `taskId`, so two tasks of one priority level still have
+/// exactly one order and a page boundary can never fall inside a run of equal keys.
+/// The priority component is inert unless the request sorts by priority, which is
+/// what lets one key serve both sort fields.
+fn sort_key(task: &crate::state::TaskRecord, by_priority: bool) -> (usize, (i64, u32), &str) {
+    (
+        if by_priority {
+            priority_rank(&task.priority)
+        } else {
+            0
+        },
+        instant_key(&crate::state::to_date_time(task.created_at)),
+        task.task_id.as_str(),
+    )
+}
+
 /// The `ListBacklogTasks` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -161,18 +307,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListBacklogTasks` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListBacklogTasksErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListBacklogTasks"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListBacklogTasksErrorModeled::InternalServerException(InternalServerException {
+                message: "the DevOps Agent state store is unavailable".to_string(),
+            })
+        })?;
+
+        // `limit` carries `@default(100)` and `@range(1..1000)`, so a value outside
+        // the range is refused before this handler runs and the only way to see a
+        // non-positive value here is an absent member whose default was not applied.
+        let page_size = if input.limit > 0 {
+            input.limit as usize
+        } else {
+            DEFAULT_LIMIT
+        };
+
+        // Which filters the request names, and which field it sorts by: the
+        // restrictions below are stated over those, not over the values themselves.
+        let filter = input.filter.as_ref();
+        let names_priority = filter.is_some_and(|filter| filter.priority.is_some());
+        let names_status = filter.is_some_and(|filter| filter.status.is_some());
+        let names_type = filter.is_some_and(|filter| filter.task_type.is_some());
+        let names_window = filter
+            .is_some_and(|filter| filter.created_after.is_some() || filter.created_before.is_some());
+        let by_priority = input.sort_field.as_deref() == Some(SORT_FIELD_PRIORITY);
+
+        // The combinations the request's own documentation says this listing does
+        // not serve. None of them is a modelled constraint on a member — each is a
+        // rule about which members may be named TOGETHER — so the boundary passes
+        // them and they are refused here, with the modelled client error.
+        if names_priority && names_status && !names_type {
+            return Err(ListBacklogTasksErrorModeled::ValidationException(
+                ValidationException {
+                    message: PRIORITY_AND_STATUS_WITHOUT_TYPE_MESSAGE.to_string(),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+        if by_priority && names_window {
+            return Err(ListBacklogTasksErrorModeled::ValidationException(
+                ValidationException {
+                    message: SORT_BY_PRIORITY_WITH_TIMESTAMPS_MESSAGE.to_string(),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+        if by_priority && (names_priority || names_status) && !names_type {
+            return Err(ListBacklogTasksErrorModeled::ValidationException(
+                ValidationException {
+                    message: SORT_BY_PRIORITY_WITH_FILTER_MESSAGE.to_string(),
+                    field_list: None,
+                },
+            )
+            .into());
+        }
+
+        // A `nextToken` this service did not issue cannot name a position in the
+        // listing: refuse it with the modelled client error, in the words this
+        // service words that refusal in. The refusal names no member and echoes no
+        // value: the token is not a violation of a modelled constraint on the
+        // member, so there is no field to report one against.
+        let invalid_token = || {
+            ListBacklogTasksErrorModeled::ValidationException(ValidationException {
+                message: crate::state::INVALID_PAGINATION_TOKEN_MESSAGE.to_string(),
+                field_list: None,
+            })
+        };
+        let cursor = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(crate::state::decode_task_token(token).ok_or_else(invalid_token)?),
+        };
+
+        // The listing is computed from state and writes nothing.
+        let store = state.lock();
+
+        // A task is reachable only through the agent space that owns it, and the
+        // caller is authorised against that space before anything inside it can be
+        // known, so an `agentSpaceId` that resolves to no space fails CLOSED rather
+        // than disclosing which spaces exist.
+        let space = store.agent_spaces.get(&input.agent_space_id).ok_or_else(|| {
+            ListBacklogTasksErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+            })
+        })?;
+
+        // A cursor names the task the previous page stopped after, so a token whose
+        // task this space does not hold names no position in this listing either.
+        let resume_after = match cursor {
+            None => None,
+            Some(task_id) => Some(space.tasks.get(&task_id).ok_or_else(invalid_token)?),
+        };
+
+        // `order` sorts the tasks the filter selected on `sortField`, so the order
+        // is a total one over them: equal sort-field values are separated by the
+        // creation instant and then by the minted identifier.
+        let ascending = input.order == ORDER_ASCENDING;
+        let mut ordered: Vec<&crate::state::TaskRecord> = space
+            .tasks
+            .values()
+            .filter(|task| selected_by(task, filter))
+            .collect();
+        ordered.sort_by(|left, right| {
+            sort_key(left, by_priority).cmp(&sort_key(right, by_priority))
+        });
+        if !ascending {
+            ordered.reverse();
+        }
+
+        // The cursor is exclusive and read by COMPARING sort keys rather than by
+        // index, so a task created while a caller walks the pages never shifts the
+        // boundary behind it and a cursor the current filter excludes still resumes
+        // at the right place.
+        let mut remaining = ordered.into_iter().filter(|task| match resume_after {
+            None => true,
+            Some(cursor) => {
+                let (here, there) = (sort_key(task, by_priority), sort_key(cursor, by_priority));
+                if ascending {
+                    here > there
+                } else {
+                    here < there
+                }
+            }
+        });
+        let tasks: Vec<Task> = remaining
+            .by_ref()
+            .take(page_size)
+            .map(crate::state::TaskRecord::to_api)
+            .collect();
+        // A `nextToken` is issued only when a task follows the page just served, so
+        // the last page of a listing carries none.
+        let next_token = tasks
+            .last()
+            .filter(|_| remaining.next().is_some())
+            .map(|last| crate::state::encode_next_token(&last.task_id));
+
+        Ok(ListBacklogTasksOutput { tasks, next_token })
     }
 }

@@ -232,11 +232,23 @@ fn instant(seconds: u64) -> SystemTime {
 
 impl Seed {
     /// The record this seed persists.
+    ///
+    /// Each revision enters the record through `record_revision`, the one path a
+    /// revision enters one by, so a seed is held to the same retention bound a
+    /// writer of this plane would be.
     fn record(&self, agent_space_id: &str) -> RecommendationRecord {
-        let mut revisions = BTreeMap::new();
+        let mut record = RecommendationRecord {
+            recommendation_id: self.recommendation_id.to_string(),
+            agent_space_id: agent_space_id.to_string(),
+            task_id: self.task_id.to_string(),
+            goal_id: self.goal_id.map(str::to_string),
+            goal_version: self.goal_version,
+            created_at: instant(500),
+            revisions: BTreeMap::new(),
+        };
         for revision in &self.revisions {
             let version = revision.version;
-            revisions.insert(
+            record.record_revision(
                 version,
                 RecommendationRevision {
                     title: format!("{} at v{version}", self.case),
@@ -253,15 +265,7 @@ impl Seed {
                 },
             );
         }
-        RecommendationRecord {
-            recommendation_id: self.recommendation_id.to_string(),
-            agent_space_id: agent_space_id.to_string(),
-            task_id: self.task_id.to_string(),
-            goal_id: self.goal_id.map(str::to_string),
-            goal_version: self.goal_version,
-            created_at: instant(500),
-            revisions,
-        }
+        record
     }
 
     /// The highest version this seed holds, which a read naming no version resolves.

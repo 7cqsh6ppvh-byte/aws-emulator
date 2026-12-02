@@ -461,6 +461,21 @@ pub fn task_not_found_message(task_id: &str) -> String {
     format!("Task not found: {task_id}")
 }
 
+/// The kind of resource a backlog `taskId` is minted for, which is also the prefix
+/// [`mint_id`](ComAmazonawsDevopsagentDevopsagentState::mint_id) puts in front of
+/// its sequence — so it is what [`decode_task_token`] reads a pagination cursor
+/// back as.
+const TASK_ID_KIND: &str = "task";
+
+/// The backlog task a pagination token this service issued over one space's tasks
+/// resumes after, or `None` when the token is not one it issued.
+///
+/// A cursor in that listing names a task by the identifier this service minted for
+/// it, so it is read back through [`decode_minted_token`].
+pub fn decode_task_token(token: &str) -> Option<String> {
+    decode_minted_token(token, TASK_ID_KIND)
+}
+
 /// The UUID a minted goal identifier carries, rendered from `sequence`.
 ///
 /// The 16 bytes are the store's monotonic sequence and its complement, so no two
@@ -984,7 +999,10 @@ pub struct AgentSpaceRecord {
     /// Bounded by [`MAX_ASSETS_PER_AGENT_SPACE`]. An asset is reachable only
     /// through its space, so deleting the space takes its assets with it.
     pub assets: HashMap<String, AssetRecord>,
-    /// The recommendations this AgentSpace holds, keyed by `recommendationId`. A
+    /// The recommendations this AgentSpace holds, keyed by `recommendationId`.
+    /// Nothing mints one yet, so nothing grows this map;
+    /// [`MAX_RECOMMENDATIONS_PER_AGENT_SPACE`] is the ceiling the path that mints
+    /// one holds it to. A
     /// recommendation is reachable only through the space it belongs to, so an
     /// identifier belonging to another space is as absent as one that never
     /// existed.
@@ -1252,6 +1270,13 @@ impl IdpFlowRecord {
 pub struct TaskRecord {
     pub task_id: String,
     pub agent_space_id: String,
+    /// The task this one is linked to, absent while it is linked to none.
+    ///
+    /// `Task$primaryTaskId` is "the task ID of the primary investigation this task
+    /// is linked to", and nothing in this service links one task to another yet, so
+    /// every stored task carries `None` here — which is what makes a listing
+    /// filtered by a primary task select no task.
+    pub primary_task_id: Option<String>,
     pub title: String,
     pub description: Option<String>,
     pub task_type: String,
@@ -1283,7 +1308,7 @@ impl TaskRecord {
             version: self.version,
             support_metadata: None,
             metadata: self.metadata.clone(),
-            primary_task_id: None,
+            primary_task_id: self.primary_task_id.clone(),
             status_reason: None,
             has_linked_tasks: false,
         }
@@ -1812,6 +1837,28 @@ impl TriggerRecord {
     }
 }
 
+/// The most recommendations one AgentSpace holds.
+///
+/// CHOSEN for the same reason as [`MAX_AGENT_SPACES`]: the model states no
+/// recommendation quota. No operation of this service mints a recommendation yet,
+/// so this is the ceiling a path that mints one holds the space's map to —
+/// answering the service's `ServiceQuotaExceededException` past it, as the task,
+/// Trigger and asset planes do — which is what keeps the map a caller can grow
+/// bounded.
+pub const MAX_RECOMMENDATIONS_PER_AGENT_SPACE: usize = 1_000;
+
+/// The most revisions of one recommendation this service keeps readable behind the
+/// revision it is at.
+///
+/// CHOSEN for the same reason as [`MAX_ASSET_VERSIONS_RETAINED`], and bounding the
+/// same thing: the model lets a read name a version
+/// (`GetRecommendationRequest$recommendationVersion`) but bounds neither how many
+/// revisions a recommendation has nor how many are kept, so this is how far back
+/// this emulator serves. [`RecommendationRecord::record_revision`] drops the oldest
+/// retained revision past it, which is what keeps one recommendation's history
+/// bounded however many updates arrive.
+pub const MAX_RECOMMENDATION_REVISIONS_RETAINED: usize = 10;
+
 /// A persisted recommendation and every revision of it this service still serves.
 ///
 /// What a recommendation IS stays fixed once it exists — the task that generated
@@ -1833,9 +1880,12 @@ pub struct RecommendationRecord {
     /// The version that goal was at when this recommendation was generated.
     pub goal_version: Option<i64>,
     pub created_at: SystemTime,
-    /// Every revision of this recommendation, by the `version` that names it. The
-    /// highest is the one it is at; the earlier ones are what a read naming a
-    /// version still resolves.
+    /// The revisions of this recommendation this service still serves, by the
+    /// `version` that names each. The highest is the one it is at; the earlier ones
+    /// are what a read naming a version still resolves. Bounded by
+    /// [`MAX_RECOMMENDATION_REVISIONS_RETAINED`], which
+    /// [`RecommendationRecord::record_revision`] — the one path a revision enters a
+    /// record by — holds it to.
     pub revisions: BTreeMap<i64, RecommendationRevision>,
 }
 
@@ -1860,6 +1910,27 @@ pub struct RecommendationRevision {
 }
 
 impl RecommendationRecord {
+    /// Record `revision` as this recommendation's version `version`, dropping the
+    /// oldest retained revision while the record holds more than
+    /// [`MAX_RECOMMENDATION_REVISIONS_RETAINED`].
+    ///
+    /// The one path a revision enters a record by, so one recommendation's history
+    /// is bounded however many updates arrive and what it drops is always the
+    /// furthest back — exactly how an asset's content history is bounded
+    /// ([`AssetRecord::begin_next_version`]). A read naming a dropped version
+    /// resolves to no revision, which is already the not-found refusal
+    /// ([`recommendation_version_not_found_message`]).
+    pub fn record_revision(&mut self, version: i64, revision: RecommendationRevision) {
+        self.revisions.insert(version, revision);
+        while self.revisions.len() > MAX_RECOMMENDATION_REVISIONS_RETAINED {
+            let oldest = match self.revisions.keys().next() {
+                Some(version) => *version,
+                None => break,
+            };
+            self.revisions.remove(&oldest);
+        }
+    }
+
     /// The version of the latest revision this recommendation has, or `None` for a
     /// record holding no revision at all.
     pub fn latest_version(&self) -> Option<i64> {
@@ -2155,6 +2226,16 @@ impl ComAmazonawsDevopsagentDevopsagentState {
     /// is what [`decode_chat_token`] resumes a page of the chat list at.
     pub fn mint_chat_execution_id(&mut self) -> String {
         self.mint_id(CHAT_EXECUTION_ID_KIND)
+    }
+
+    /// Mint a fresh backlog `taskId`.
+    ///
+    /// Drawn from the backlog plane's own monotonic sequence ([`TASK_ID_KIND`]), so
+    /// no two tasks of one store share an identifier and the identifiers of one
+    /// space sort in creation order — which is what [`decode_task_token`] resumes a
+    /// page of the task list at.
+    pub fn mint_task_id(&mut self) -> String {
+        self.mint_id(TASK_ID_KIND)
     }
 
     /// Mint a fresh journal `recordId`.
