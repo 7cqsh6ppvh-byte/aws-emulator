@@ -2,6 +2,7 @@
 
 //! Engine state for the com-amazonaws-resiliencehub-awsresiliencehub service.
 
+pub mod grouping_recommendations;
 pub mod mapped_resources;
 pub mod metrics_export;
 
@@ -507,7 +508,10 @@ impl ResourceResolution {
 /// times [`MAX_RESOLUTIONS_PER_APP_VERSION`] (each resolution holding the mapping
 /// it captured, itself bounded by [`MAX_RESOURCES_PER_APP_VERSION`]), and
 /// `assessments` by `apps` times [`MAX_ASSESSMENTS_PER_APP`].
-/// `metrics_exports` is bounded by [`metrics_export::MAX_METRICS_EXPORTS`].
+/// `metrics_exports` is bounded by [`metrics_export::MAX_METRICS_EXPORTS`], and
+/// `grouping_tasks` by `apps` (an entry is recorded only for a stored application
+/// and `DeleteApp` drops it) times
+/// [`grouping_recommendations::MAX_GROUPING_TASKS_PER_APP`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsResiliencehubAwsresiliencehubState {
     /// Every stored application, keyed by its minted `appArn`. At most
@@ -569,6 +573,19 @@ pub struct ComAmazonawsResiliencehubAwsresiliencehubState {
     /// access: the entry-count ceiling cannot be bypassed by a handler inserting
     /// directly.
     metrics_exports: HashMap<String, metrics_export::MetricsExportRecord>,
+    /// The resource grouping recommendation tasks of each application, oldest
+    /// first: `appArn` -> that application's tasks. A task is recorded only for a
+    /// stored application and dropped by
+    /// [`Self::forget_grouping_tasks_of`], so this map never outlives `apps`; at
+    /// most [`grouping_recommendations::MAX_GROUPING_TASKS_PER_APP`] entries per
+    /// application.
+    ///
+    /// PRIVATE, with [`Self::start_grouping_task`] / [`Self::current_grouping_task`]
+    /// / [`Self::grouping_task`] / [`Self::grouping_task_mut`] /
+    /// [`Self::grouping_task_count_of`] / [`Self::forget_grouping_tasks_of`] (all in
+    /// [`grouping_recommendations`]) as the only access: the per-application ceiling
+    /// cannot be bypassed by a handler inserting directly.
+    grouping_tasks: HashMap<String, VecDeque<grouping_recommendations::GroupingRecommendationTask>>,
 }
 
 impl ComAmazonawsResiliencehubAwsresiliencehubState {

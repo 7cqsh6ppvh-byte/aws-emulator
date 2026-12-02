@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartResourceGroupingRecommendationTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartResourceGroupingRecommendationTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartResourceGroupingRecommendationTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: starts a resource grouping recommendation task for the application
+//! the request names, and answers the task it STARTED — the `groupingId` it minted
+//! and the non-terminal status. The task belongs to that application
+//! ([`crate::state::grouping_recommendations`]), so an `appArn` this service holds no
+//! application under is refused with the modelled 404 rather than recording a task of
+//! something that does not exist, and the task is forgotten with its application.
+//! Grouping takes time, so the terminal status is what a read finds one
+//! [`crate::state::grouping_recommendations::GROUPING_TASK_SPAN`] later; one task runs
+//! per application at a time, so a start while the application's newest task is still
+//! running answers THAT task, and a start once it has ended mints a new one.
 //!
 //! ## Shape of an operation
 //!
@@ -168,18 +170,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartResourceGroupingRecommendationTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartResourceGroupingRecommendationTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartResourceGroupingRecommendationTask"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // The one modelled constraint on this input — `appArn`'s pattern — is
+        // already refused by the boundary validator before this handler runs, so
+        // there is nothing left here to re-check.
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // A task is OF an application, so the ARN has to resolve: recording a task
+        // for an application this service holds none of would make a later read
+        // report a task of something that does not exist.
+        if !store.apps.contains_key(&input.app_arn) {
+            return Err(app_not_found(&input.app_arn));
+        }
+
+        // One task runs per application at a time: while the application's newest
+        // task has not finished, the grouping this call asks for is already being
+        // computed, so the call answers THAT task instead of starting a second over
+        // the same resources. A start once it has ended mints a new task.
+        if let Some(running) = store
+            .current_grouping_task(&input.app_arn)
+            .filter(|task| !task.has_finished_at(now))
+        {
+            return Ok(StartResourceGroupingRecommendationTaskOutput {
+                grouping_id: running.grouping_id.clone(),
+                status: running.status_at(now).to_string(),
+                app_arn: input.app_arn,
+                // A task this emulator starts always reaches its terminal status:
+                // nothing fails it, and `errorMessage` is the channel for a task
+                // that ran and produced no grouping recommendation.
+                error_message: None,
+            });
+        }
+
+        let started = store.start_grouping_task(&input.app_arn, now);
+        Ok(StartResourceGroupingRecommendationTaskOutput {
+            status: started.status_at(now).to_string(),
+            grouping_id: started.grouping_id,
+            app_arn: input.app_arn,
+            error_message: None,
+        })
     }
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> StartResourceGroupingRecommendationTaskError {
+    StartResourceGroupingRecommendationTaskErrorModeled::InternalServerException(
+        InternalServerException {
+            message: Some("resiliencehub state is unavailable on this engine".to_string()),
+        },
+    )
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for an `appArn` this service holds no
+/// application under, worded as this service words that refusal wherever an `appArn`
+/// fails to resolve ([`crate::state::app_not_found_message`]).
+fn app_not_found(app_arn: &str) -> StartResourceGroupingRecommendationTaskError {
+    StartResourceGroupingRecommendationTaskErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::app_not_found_message(app_arn)),
+            resource_id: Some(app_arn.to_string()),
+            resource_type: Some("App".to_string()),
+        },
+    )
+    .into()
 }

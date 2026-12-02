@@ -1692,3 +1692,414 @@ async fn a_replayed_metrics_export_token_answers_the_first_task() {
     );
 }
 
+// --------------------------------------------------------------------------------
+// The resource grouping recommendation task: `StartResourceGroupingRecommendationTask`
+// and `DescribeResourceGroupingRecommendationTask`.
+//
+// The rule pinned here: a task is started only for an application this service HOLDS,
+// it is addressed by the `groupingId` the start minted, it reports the non-terminal
+// status until the clock reaches its end and the terminal one from then on, and it is
+// readable only under the application it was started for — one task runs per
+// application at a time, so a start while the newest task is still running answers
+// THAT task and a start once it has ended mints a new one. The same rule through the
+// assembled router is
+// `core/router/tests/all/resiliencehub_resource_grouping_recommendation_task.rs`.
+// --------------------------------------------------------------------------------
+
+use service_com_amazonaws_resiliencehub_awsresiliencehub::state::grouping_recommendations::GROUPING_TASK_SPAN;
+
+/// The two `ResourcesGroupingRecGenStatusType` values a task of this emulator
+/// reports, written out here rather than read from `crate::state` so a wrong value in
+/// `src/` cannot make this section pass (the modelled enum is
+/// `Pending | InProgress | Failed | Success`, `smithy_query query="shape"
+/// shape="ResourcesGroupingRecGenStatusType"`).
+const GROUPING_PENDING: &str = "Pending";
+const GROUPING_SUCCESS: &str = "Success";
+
+/// An application named `name`, and the `appArn` `CreateApp` minted for it.
+async fn create_an_app(router: &MultiServiceRouter, name: &str) -> String {
+    let created = post(router, "/create-app", &json!({"name": name})).await;
+    created.ok(name)["app"]["appArn"]
+        .as_str()
+        .expect("a minted appArn")
+        .to_string()
+}
+
+/// `StartResourceGroupingRecommendationTask` for one application.
+async fn start_grouping_task(router: &MultiServiceRouter, app_arn: &str) -> Reply {
+    post(
+        router,
+        "/start-resource-grouping-recommendation-task",
+        &json!({"appArn": app_arn}),
+    )
+    .await
+}
+
+/// `DescribeResourceGroupingRecommendationTask` for one application, naming
+/// `grouping_id` when the case gives one.
+async fn describe_grouping_task(
+    router: &MultiServiceRouter,
+    app_arn: &str,
+    grouping_id: Option<&str>,
+) -> Reply {
+    let body = match grouping_id {
+        Some(grouping_id) => json!({"appArn": app_arn, "groupingId": grouping_id}),
+        None => json!({"appArn": app_arn}),
+    };
+    post(
+        router,
+        "/describe-resource-grouping-recommendation-task",
+        &body,
+    )
+    .await
+}
+
+/// A string member of a reply's body, or the empty string when it carries none.
+fn member(reply: &Reply, name: &str) -> String {
+    reply
+        .body
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Assert `reply` is the modelled 404 of this service, carrying `sentence` as its
+/// message.
+fn refused_as_not_found(reply: &Reply, case: &str, sentence: &str) {
+    reply.refused(case, 404, "ResourceNotFoundException");
+    assert_eq!(
+        member(reply, "message"),
+        sentence,
+        "case {case:?}: expected the message {sentence:?}, got {:?}",
+        reply.body
+    );
+}
+
+/// The sentence this service states for an `appArn` it holds no application under,
+/// written out here rather than read from `crate::state`.
+fn app_not_found_sentence(app_arn: &str) -> String {
+    format!("App not found for appArn {app_arn}")
+}
+
+/// Move the clock one grouping task is waiting on into the PAST, so a case can read
+/// what the finished task reports without sleeping through its span.
+fn finish_the_grouping_task(
+    engine: &Arc<engine::InMemoryEngine>,
+    app_arn: &str,
+    grouping_id: &str,
+) {
+    engine
+        .state::<ComAmazonawsResiliencehubAwsresiliencehubState>()
+        .lock()
+        .grouping_task_mut(app_arn, grouping_id)
+        .expect("the task the call recorded")
+        .completes_at = ::std::time::SystemTime::now() - ::std::time::Duration::from_secs(1);
+}
+
+/// How many grouping tasks of one application this service remembers — what a READ
+/// has to leave alone.
+fn remembered_grouping_tasks(engine: &Arc<engine::InMemoryEngine>, app_arn: &str) -> usize {
+    engine
+        .state::<ComAmazonawsResiliencehubAwsresiliencehubState>()
+        .lock()
+        .grouping_task_count_of(app_arn)
+}
+
+/// The task a read reports is the one the START recorded: its minted handle and the
+/// non-terminal status while it runs, the terminal status once the clock has reached
+/// its end, and the same answer whether or not the read names the handle. A start
+/// while it runs answers it instead of starting a second; a start after it has ended
+/// mints a new handle, and the ended task stays readable under its own.
+#[tokio::test]
+async fn a_grouping_recommendation_task_is_the_one_the_start_recorded() {
+    let (router, engine) = emulator_and_engine();
+    let app_arn = create_an_app(&router, "grouping-round-trip").await;
+
+    let before = ::std::time::SystemTime::now();
+    let started = start_grouping_task(&router, &app_arn).await;
+    let after = ::std::time::SystemTime::now();
+    let body = started.ok("the start").clone();
+    let first = member(&started, "groupingId");
+    assert_eq!(
+        member(&started, "appArn"),
+        app_arn,
+        "case \"the start\": the answer is about the application asked for, got {body}"
+    );
+    assert!(
+        !first.is_empty() && first != app_arn && is_uuid(&first),
+        "case \"the start\": a server-minted groupingId, got {body}"
+    );
+    assert_eq!(
+        member(&started, "status"),
+        GROUPING_PENDING,
+        "case \"the start\": a task that has just started has not finished, got {body}"
+    );
+    assert!(
+        started.body.get("errorMessage").is_none(),
+        "case \"the start\": a running task reports no error, got {body}"
+    );
+
+    // The task finishes one span after the call — the instant the clock owes its
+    // move to the terminal status, whether or not anybody asks.
+    let completes_at = engine
+        .state::<ComAmazonawsResiliencehubAwsresiliencehubState>()
+        .lock()
+        .grouping_task(&app_arn, &first)
+        .expect("the task the call recorded")
+        .completes_at;
+    assert!(
+        completes_at >= before + GROUPING_TASK_SPAN && completes_at <= after + GROUPING_TASK_SPAN,
+        "case \"the span\": the task must finish one {GROUPING_TASK_SPAN:?} after the call, \
+         which ran between {before:?} and {after:?}, got {completes_at:?}"
+    );
+
+    // The read is about that task, named or not.
+    for (case, named) in [
+        ("read by its own handle", Some(first.as_str())),
+        ("read with no handle", None),
+    ] {
+        let read = describe_grouping_task(&router, &app_arn, named).await;
+        let body = read.ok(case).clone();
+        assert_eq!(
+            (member(&read, "groupingId"), member(&read, "status")),
+            (first.clone(), GROUPING_PENDING.to_string()),
+            "case {case:?}: the running task the start minted, got {body}"
+        );
+    }
+
+    // A start while it runs is the SAME task: one grouping task per application at a
+    // time, so nothing is recorded twice.
+    let again = start_grouping_task(&router, &app_arn).await;
+    let body = again.ok("a start while the task runs").clone();
+    assert_eq!(
+        (member(&again, "groupingId"), member(&again, "status")),
+        (first.clone(), GROUPING_PENDING.to_string()),
+        "case \"a start while the task runs\": the running task, got {body}"
+    );
+    assert_eq!(
+        remembered_grouping_tasks(&engine, &app_arn),
+        1,
+        "case \"a start while the task runs\": no second task was recorded"
+    );
+
+    // Once the clock has reached its end the task reports the terminal status, and
+    // reading it over and over neither moves it on nor records anything.
+    finish_the_grouping_task(&engine, &app_arn, &first);
+    for case in ["the first read of the ended task", "and the read after it"] {
+        let read = describe_grouping_task(&router, &app_arn, Some(&first)).await;
+        let body = read.ok(case).clone();
+        assert_eq!(
+            member(&read, "status"),
+            GROUPING_SUCCESS,
+            "case {case:?}: the ended task reports its terminal status, got {body}"
+        );
+    }
+    assert_eq!(
+        remembered_grouping_tasks(&engine, &app_arn),
+        1,
+        "case \"reads of an ended task\": a read records no task"
+    );
+
+    // A start after the end mints a new handle, which is what a read with no handle
+    // is then about; the ended task keeps its own handle and its terminal status.
+    let restarted = start_grouping_task(&router, &app_arn).await;
+    let body = restarted.ok("a restart after the end").clone();
+    let second = member(&restarted, "groupingId");
+    assert!(
+        second != first && is_uuid(&second),
+        "case \"a restart after the end\": a new task is minted, got {body}"
+    );
+    assert_eq!(
+        member(&restarted, "status"),
+        GROUPING_PENDING,
+        "case \"a restart after the end\": the new task has just started, got {body}"
+    );
+
+    let newest = describe_grouping_task(&router, &app_arn, None).await;
+    let body = newest.ok("the read with no handle after the restart").clone();
+    assert_eq!(
+        member(&newest, "groupingId"),
+        second,
+        "case \"the read with no handle after the restart\": the newest task, got {body}"
+    );
+
+    let ended = describe_grouping_task(&router, &app_arn, Some(&first)).await;
+    let body = ended.ok("the ended task after the restart").clone();
+    assert_eq!(
+        (member(&ended, "groupingId"), member(&ended, "status")),
+        (first.clone(), GROUPING_SUCCESS.to_string()),
+        "case \"the ended task after the restart\": it stays readable as it ended, got {body}"
+    );
+}
+
+/// An application this service holds none of has no task to start and none to read,
+/// whatever form the `appArn` takes: an id nothing was created under, an application
+/// deleted since — whose tasks go with it — or the live id re-pointed at another
+/// account or Region. Each is the one sentence this service states wherever an
+/// `appArn` does not resolve.
+#[tokio::test]
+async fn an_application_this_service_holds_none_of_has_no_grouping_task() {
+    let (router, engine) = emulator_and_engine();
+
+    // A live application with a task of its own, so no row below is answered out of
+    // an empty store, and a deleted one that had a task when it was deleted.
+    let live = create_an_app(&router, "grouping-live").await;
+    start_grouping_task(&router, &live)
+        .await
+        .ok("seeding the live application");
+    let deleted = create_an_app(&router, "grouping-deleted").await;
+    let doomed = start_grouping_task(&router, &deleted).await;
+    doomed.ok("seeding the application to delete");
+    let doomed_id = member(&doomed, "groupingId");
+    post(&router, "/delete-app", &json!({"appArn": deleted}))
+        .await
+        .ok("deleting the application");
+    assert_eq!(
+        remembered_grouping_tasks(&engine, &deleted),
+        0,
+        "deleting an application forgets the tasks that grouped ITS resources"
+    );
+
+    // The resource part of the live ARN, so a row can re-point the same application
+    // id at another account or Region.
+    let resource = live
+        .rsplit_once(':')
+        .expect("a minted ARN has a resource part")
+        .1
+        .to_string();
+
+    // (case, appArn) — the rows differ in WHY the ARN resolves to no application.
+    let rows: Vec<(&str, String)> = vec![
+        (
+            "an application id nothing was created under",
+            format!(
+                "arn:aws:resiliencehub:{REGION}:{ACCOUNT}:app/00000000-0000-4000-8000-000000000000"
+            ),
+        ),
+        ("an application deleted since", deleted.clone()),
+        (
+            "the live application id under another account",
+            format!("arn:aws:resiliencehub:{REGION}:123456789012:{resource}"),
+        ),
+        (
+            "the live application id in another Region",
+            format!("arn:aws:resiliencehub:eu-west-1:{ACCOUNT}:{resource}"),
+        ),
+        ("one character past the live ARN", format!("{live}0")),
+    ];
+
+    for (case, app_arn) in rows {
+        let sentence = app_not_found_sentence(&app_arn);
+        refused_as_not_found(
+            &start_grouping_task(&router, &app_arn).await,
+            &format!("{case} (start)"),
+            &sentence,
+        );
+        refused_as_not_found(
+            &describe_grouping_task(&router, &app_arn, None).await,
+            &format!("{case} (read, no handle)"),
+            &sentence,
+        );
+        // Even the handle a deleted application's task really had is refused as the
+        // missing APPLICATION: a task cannot outlive the application it grouped.
+        refused_as_not_found(
+            &describe_grouping_task(&router, &app_arn, Some(&doomed_id)).await,
+            &format!("{case} (read, handle)"),
+            &sentence,
+        );
+    }
+
+    // The live application is untouched by every refusal above.
+    describe_grouping_task(&router, &live, None)
+        .await
+        .ok("the live application after the refusals");
+}
+
+/// A `groupingId` addresses a task only under the application it was minted for, and
+/// an application nobody has started a task for has none to report — a different
+/// refusal from the missing application, because the application itself resolved.
+#[tokio::test]
+async fn a_grouping_id_addresses_a_task_only_under_its_own_application() {
+    let router = emulator();
+    let first_app = create_an_app(&router, "grouping-one").await;
+    let second_app = create_an_app(&router, "grouping-two").await;
+    let untouched_app = create_an_app(&router, "grouping-none").await;
+
+    let first_started = start_grouping_task(&router, &first_app).await;
+    first_started.ok("seeding the first application");
+    let first_id = member(&first_started, "groupingId");
+    let second_started = start_grouping_task(&router, &second_app).await;
+    second_started.ok("seeding the second application");
+    let second_id = member(&second_started, "groupingId");
+    assert_ne!(
+        first_id, second_id,
+        "two applications' tasks carry distinct handles"
+    );
+
+    // (case, appArn, groupingId) — each handle addresses no task of the application
+    // it is asked under, whatever form it takes.
+    let rows: Vec<(&str, &str, String)> = vec![
+        (
+            "another application's handle",
+            first_app.as_str(),
+            second_id.clone(),
+        ),
+        (
+            "the first application's handle under the second",
+            second_app.as_str(),
+            first_id.clone(),
+        ),
+        (
+            "a handle this service never minted",
+            first_app.as_str(),
+            "00000000-0000-4000-8000-000000000000".to_string(),
+        ),
+        (
+            "a handle that is not of the minted form at all",
+            first_app.as_str(),
+            "task-1".to_string(),
+        ),
+        (
+            "the longest handle the modelled String255 allows",
+            first_app.as_str(),
+            "g".repeat(255),
+        ),
+        (
+            "an application with no task, asked by a handle",
+            untouched_app.as_str(),
+            first_id.clone(),
+        ),
+    ];
+
+    for (case, app_arn, grouping_id) in rows {
+        refused_as_not_found(
+            &describe_grouping_task(&router, app_arn, Some(&grouping_id)).await,
+            case,
+            &format!("Invalid groupingId {grouping_id}"),
+        );
+    }
+
+    // And an application nobody started a task for reports no TASK rather than no
+    // application.
+    refused_as_not_found(
+        &describe_grouping_task(&router, &untouched_app, None).await,
+        "an application with no task, asked with no handle",
+        &format!("Resource grouping recommendation task not found for appArn {untouched_app}"),
+    );
+
+    // Each application still reads back its OWN task after every refusal.
+    for (case, app_arn, grouping_id) in [
+        ("the first application", first_app.as_str(), &first_id),
+        ("the second application", second_app.as_str(), &second_id),
+    ] {
+        let read = describe_grouping_task(&router, app_arn, Some(grouping_id)).await;
+        let body = read.ok(case).clone();
+        assert_eq!(
+            member(&read, "groupingId"),
+            grouping_id.as_str(),
+            "case {case:?}: its own task, got {body}"
+        );
+    }
+}
+

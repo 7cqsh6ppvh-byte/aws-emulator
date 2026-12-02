@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeResourceGroupingRecommendationTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeResourceGroupingRecommendationTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeResourceGroupingRecommendationTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports one resource grouping recommendation task of the
+//! application the request names — the task the `groupingId` addresses, or the
+//! application's newest for a request that names none — as
+//! [`crate::state::grouping_recommendations`] holds it. A REPORTING operation: it
+//! writes nothing, and the status it answers is the one the clock owes the task
+//! ([`crate::state::grouping_recommendations::GROUPING_TASK_SPAN`] after the start),
+//! so two readers at the same instant cannot disagree about it. An `appArn` this
+//! service holds no application under, and a `groupingId` that addresses no task of
+//! that application, are each refused with the modelled 404.
 //!
 //! ## Shape of an operation
 //!
@@ -159,18 +160,106 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeResourceGroupingRecommendationTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeResourceGroupingRecommendationTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeResourceGroupingRecommendationTask"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        // Both modelled constraints on this input — `appArn`'s pattern and
+        // `groupingId`'s length — are already refused by the boundary validator
+        // before this handler runs, so there is nothing left here to re-check.
+        let now = ::std::time::SystemTime::now();
+        let store = state.lock();
+
+        // A task is read UNDER its application, so the ARN has to resolve first:
+        // that is what lets a client probing for a task tell "no such task" from
+        // "no such application".
+        if !store.apps.contains_key(&input.app_arn) {
+            return Err(app_not_found(&input.app_arn));
+        }
+
+        // "Identifier of the grouping recommendation task"
+        // (`DescribeResourceGroupingRecommendationTaskRequest$groupingId`), which is
+        // optional: a request that names one is about THAT task of this application,
+        // and a request that names none is about the application's newest task.
+        let task = match input.grouping_id.as_deref() {
+            Some(grouping_id) => store
+                .grouping_task(&input.app_arn, grouping_id)
+                .ok_or_else(|| task_not_found(grouping_id))?,
+            None => store
+                .current_grouping_task(&input.app_arn)
+                .ok_or_else(|| no_task_started(&input.app_arn))?,
+        };
+
+        Ok(DescribeResourceGroupingRecommendationTaskOutput {
+            grouping_id: task.grouping_id.clone(),
+            status: task.status_at(now).to_string(),
+            // A task this emulator starts always reaches its terminal status:
+            // nothing fails it, and `errorMessage` is the channel for a task that
+            // ran and produced no grouping recommendation.
+            error_message: None,
+        })
     }
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> DescribeResourceGroupingRecommendationTaskError {
+    DescribeResourceGroupingRecommendationTaskErrorModeled::InternalServerException(
+        InternalServerException {
+            message: Some("resiliencehub state is unavailable on this engine".to_string()),
+        },
+    )
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for an `appArn` this service holds no
+/// application under, worded as this service words that refusal wherever an `appArn`
+/// fails to resolve ([`crate::state::app_not_found_message`]).
+fn app_not_found(app_arn: &str) -> DescribeResourceGroupingRecommendationTaskError {
+    DescribeResourceGroupingRecommendationTaskErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::app_not_found_message(app_arn)),
+            resource_id: Some(app_arn.to_string()),
+            resource_type: Some("App".to_string()),
+        },
+    )
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for a `groupingId` that addresses no task of the
+/// application the request named — one this service never minted for it, one minted
+/// for another application, or one this emulator no longer remembers.
+fn task_not_found(grouping_id: &str) -> DescribeResourceGroupingRecommendationTaskError {
+    DescribeResourceGroupingRecommendationTaskErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(
+                crate::state::grouping_recommendations::grouping_task_not_found_message(
+                    grouping_id,
+                ),
+            ),
+            resource_id: Some(grouping_id.to_string()),
+            resource_type: Some(
+                crate::state::grouping_recommendations::GROUPING_TASK_RESOURCE_TYPE.to_string(),
+            ),
+        },
+    )
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for a read of an application that has had no
+/// grouping recommendation task started for it: the application resolved, so there is
+/// no task to report rather than no application.
+fn no_task_started(app_arn: &str) -> DescribeResourceGroupingRecommendationTaskError {
+    DescribeResourceGroupingRecommendationTaskErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(crate::state::grouping_recommendations::no_grouping_task_message(
+                app_arn,
+            )),
+            resource_id: Some(app_arn.to_string()),
+            resource_type: Some(
+                crate::state::grouping_recommendations::GROUPING_TASK_RESOURCE_TYPE.to_string(),
+            ),
+        },
+    )
+    .into()
 }

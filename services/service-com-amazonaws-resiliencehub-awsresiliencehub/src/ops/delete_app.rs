@@ -190,6 +190,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // application: an assessment of an application that no longer exists is a
         // record no read could place.
         store.forget_assessments_of(&input.app_arn);
+        // And the resource grouping recommendation tasks of this application, which
+        // group ITS resources: a task of an application that no longer exists is a
+        // record no read could place.
+        store.forget_grouping_tasks_of(&input.app_arn);
 
         Ok(DeleteAppOutput {
             app_arn: input.app_arn,
