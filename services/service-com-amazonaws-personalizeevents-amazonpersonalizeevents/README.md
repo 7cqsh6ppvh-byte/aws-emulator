@@ -114,10 +114,10 @@ comes from `CreateEventTracker` — or, for an Action interactions dataset, from
 `CreateDataset`, all in the *Amazon Personalize* service
 (`service-com-amazonaws-personalize-amazonpersonalize`), not here. So all five
 operations serve only a target that is in this crate's registry and refuse anything
-else: a metadata put answers `InvalidInputException` (400) for a `datasetArn` that
-resolves to no dataset (`Invalid datasetArn`) or to a dataset of another type
-(`<arn> is not a valid <TYPE> dataset.`), and the event streams refuse an unresolvable
-`trackingId`.
+else: a metadata put answers `InvalidInputException` (400) with the fixed field-level
+message `Invalid datasetArn` for a `datasetArn` that resolves to no dataset or to a
+dataset of a type that operation does not write, and the event streams refuse an
+unresolvable `trackingId`.
 
 The registry is seeded through the two seam methods on the state struct:
 

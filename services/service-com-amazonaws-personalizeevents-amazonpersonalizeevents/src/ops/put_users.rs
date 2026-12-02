@@ -8,10 +8,10 @@
 //!
 //! A repeated `userId` REPLACES the record stored for it — the latest call for an id is
 //! that record, not a second one. The `datasetArn` must resolve to a dataset this
-//! emulator knows (`InvalidInputException`, 400, "Invalid datasetArn", when it does not),
-//! that dataset must be a USERS dataset — the type the ARN's last segment names —
-//! (`InvalidInputException`, 400, "<arn> is not a valid USERS dataset.", for a dataset of
-//! any other type), and a dataset marked in use is `ResourceInUseException`, 409.
+//! emulator knows, and that dataset must be a USERS dataset — the type the ARN's last
+//! segment names. Either fault is the same field-level refusal of `datasetArn`
+//! (`InvalidInputException`, 400, "Invalid datasetArn", with nothing from the request or
+//! from state in it), and a dataset marked in use is `ResourceInUseException`, 409.
 //! `properties` must be a JSON object
 //! (`InvalidInputException`, 400). User metadata documents no reserved property keys —
 //! that rule belongs to the two event streams. Each record's `properties` are then the

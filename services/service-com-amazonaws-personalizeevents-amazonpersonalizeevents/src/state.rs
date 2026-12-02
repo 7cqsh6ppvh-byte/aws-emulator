@@ -28,15 +28,15 @@
 //!
 //! A metadata put asks two things of its `datasetArn` — does it resolve, and does it
 //! resolve to a dataset of the type this operation serves? — and each failure is an INPUT
-//! fault, `InvalidInputException` (400) and never a not-found: an ARN resolving to no
-//! dataset is refused with [`INVALID_DATASET_ARN_MESSAGE`], one resolving to a dataset of
-//! another type with [`not_a_valid_dataset_message`].
+//! fault, `InvalidInputException` (400) and never a not-found. Both are the SAME
+//! field-level refusal of the same member, so both answer the one fixed message
+//! [`INVALID_DATASET_ARN_MESSAGE`].
 //!
 //! An ingestion put asks the same of its `trackingId`, and a tracking id this service
 //! cannot ingest the requested stream through is an INPUT fault too — never a not-found,
 //! whatever each operation's modelled error set also allows: `PutEvents` refuses it with
 //! [`invalid_tracking_id_message`] and `PutActionInteractions` with
-//! [`ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE`]. Like the two dataset refusals, neither
+//! [`ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE`]. Like the dataset refusal, neither
 //! echoes the value the caller submitted.
 //!
 //! ## What this store retains
@@ -491,25 +491,15 @@ impl MetadataKind {
     }
 }
 
-/// What a metadata put answers for a `datasetArn` that resolves to no dataset at all.
+/// What a metadata put answers for a `datasetArn` it cannot serve — whether it resolves
+/// to no dataset at all or to a dataset whose type is not the one the operation writes.
 ///
-/// The whole sentence is fixed: Amazon Personalize names the member that cannot be
-/// resolved and nothing else, so the refusal never echoes the ARN the caller submitted
-/// (and never reveals whether some other account holds it).
+/// Both are the same field-level refusal of the same input member, so Amazon Personalize
+/// states them the same way: the whole message is FIXED text, the member's name prefixed
+/// with `Invalid `. Nothing from the request or from state is interpolated into it, so
+/// the refusal never echoes the ARN the caller submitted, never names a dataset type, and
+/// never reveals whether some other account holds the ARN.
 pub const INVALID_DATASET_ARN_MESSAGE: &str = "Invalid datasetArn";
-
-/// What a metadata put answers when its `datasetArn` resolves to a dataset that is NOT
-/// of the type the operation serves.
-///
-/// The dataset type is named the way a dataset ARN's last segment spells it (upper case),
-/// so the only variable parts are the ARN from the request and the type the operation
-/// serves.
-pub fn not_a_valid_dataset_message(dataset_arn: &str, required: DatasetType) -> String {
-    format!(
-        "{dataset_arn} is not a valid {} dataset.",
-        required.as_str().to_ascii_uppercase()
-    )
-}
 
 impl Dataset {
     /// The collection `kind` names, for reading.
@@ -560,9 +550,9 @@ pub enum MetadataPutError {
 /// The `datasetArn` must resolve, and it must resolve to a dataset of the TYPE these
 /// records are ([`MetadataKind::dataset_type`]) — two input faults, both
 /// `InvalidInputException` (400) and neither a not-found: an ARN that resolves to no
-/// dataset is [`INVALID_DATASET_ARN_MESSAGE`], and one that resolves to a dataset of
-/// another type (or of no published type at all) is
-/// [`not_a_valid_dataset_message`] — a batch of users is not a batch of items. Neither
+/// dataset, and one that resolves to a dataset of another type (or of no published type
+/// at all, since a batch of users is not a batch of items), are the same field-level
+/// refusal of `datasetArn` and both answer [`INVALID_DATASET_ARN_MESSAGE`]. Neither
 /// stores anything.
 ///
 /// The target is resolved FIRST, so a request that names an unusable (or busy) dataset
@@ -595,10 +585,9 @@ pub fn put_metadata_records(
     // and the `datasetArn` the dataset's, and a dataset that is not of the records' type
     // is not a dataset this put can serve.
     if dataset.dataset_type != Some(records_type) {
-        return Err(MetadataPutError::InvalidInput(not_a_valid_dataset_message(
-            dataset_arn,
-            records_type,
-        )));
+        return Err(MetadataPutError::InvalidInput(
+            INVALID_DATASET_ARN_MESSAGE.to_string(),
+        ));
     }
 
     let mut parsed = Vec::with_capacity(records.len());

@@ -38,6 +38,12 @@ const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIAIOSFODNN7EXAMPLE/20260101/us-east-1/personalize/aws4_request, \
      SignedHeaders=host, Signature=0000000000000000000000000000000000000000000000000000000000000000";
 
+/// What a metadata put answers for a `datasetArn` it cannot serve — one that resolves to
+/// no dataset, or to a dataset whose type is not the one the operation writes. Written out
+/// here rather than taken from the ingesting crate's constant, so this suite grades the
+/// wording itself: it is the whole message, fixed text naming the offending input member.
+const UNSERVABLE_DATASET_ARN_MESSAGE: &str = "Invalid datasetArn";
+
 /// How long a case waits for a create to complete before calling it stuck. Far above the
 /// control plane's own create span, so a slow machine does not fail the suite.
 const ACTIVE_DEADLINE: Duration = Duration::from_secs(10);
@@ -344,8 +350,8 @@ async fn the_data_plane_ingests_into_the_targets_the_control_plane_minted_and_re
         created.push((dataset_type, dataset_arn));
     }
 
-    // A put into a dataset of ANOTHER type is refused for the type, naming the type the
-    // operation serves.
+    // A put into a dataset of ANOTHER type is refused as the field-level fault of
+    // `datasetArn` it is: the member's name only, naming neither the ARN nor a type.
     for (dataset_type, dataset_arn) in &created {
         for (_, route, batch_member, id_member) in METADATA_PUTS {
             let required = route.trim_start_matches('/').to_ascii_uppercase();
@@ -367,11 +373,18 @@ async fn the_data_plane_ingests_into_the_targets_the_control_plane_minted_and_re
                 put.error_code(),
                 put.body
             );
-            let expected = format!("{dataset_arn} is not a valid {required} dataset.");
             assert_eq!(
                 put.message(),
-                expected,
-                "case {case:?}: expected the message {expected:?}, got {:?}",
+                UNSERVABLE_DATASET_ARN_MESSAGE,
+                "case {case:?}: expected the message {UNSERVABLE_DATASET_ARN_MESSAGE:?}, got \
+                 {:?}",
+                put.message()
+            );
+            assert!(
+                !put.message().contains(dataset_arn.as_str())
+                    && !put.message().contains(&required),
+                "case {case:?}: the refusal must state neither the submitted ARN nor a dataset \
+                 type, got {:?}",
                 put.message()
             );
         }

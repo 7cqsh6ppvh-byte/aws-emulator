@@ -2125,20 +2125,152 @@ async fn a_metadata_put_serves_only_a_dataset_whose_type_matches_its_records() {
                     "case {case_label:?}: a refused put must store nothing, got {:?}",
                     stored.keys().collect::<Vec<_>>()
                 );
-                // The refusal names the dataset the caller addressed and the type the
-                // operation serves, whatever type (or non-type) the ARN names.
-                let expected = format!(
-                    "{dataset_arn} is not a valid {} dataset.",
-                    records_type.as_str().to_ascii_uppercase()
-                );
-                assert!(
-                    reply.body.contains(&expected),
-                    "case {case_label:?}: expected the message {expected:?}, got {:?}",
-                    reply.body
+                // The refusal names the input member and nothing else, whatever type (or
+                // non-type) the ARN names: it is the same field-level refusal of
+                // `datasetArn` an unresolvable ARN earns.
+                assert_eq!(
+                    refusal_message(&reply),
+                    INVALID_DATASET_ARN_MESSAGE,
+                    "case {case_label:?}: expected the message \
+                     {INVALID_DATASET_ARN_MESSAGE:?}, got {:?}",
+                    refusal_message(&reply)
                 );
             }
         }
     }
+}
+
+/// RULE: a metadata put whose `datasetArn` it cannot serve — the ARN resolves to no
+/// dataset, or to a dataset whose type is not the one the operation writes — is refused
+/// with the modelled `InvalidInputException` (400) and the fixed field-level message
+/// `Invalid datasetArn`: the offending input member's name and nothing else, with no part
+/// of the request or of the store interpolated into it.
+///
+/// Both faults are one refusal class, so every row answers the SAME bytes. The rows
+/// differ along what the rule generalises over: which fault it is (unresolved, another
+/// published type, a segment naming no published type at all), the operation, and the
+/// ARN's own shape — partition, region, account, dataset-group name and the casing of the
+/// type segment.
+#[tokio::test]
+async fn a_dataset_arn_a_metadata_put_cannot_serve_is_refused_with_the_member_name_only() {
+    let emulator = Emulator::new();
+
+    // The ARN shapes every fault is addressed through: the pattern the model declares on
+    // `datasetArn` (`^arn:([a-z\d-]+):personalize:.*:.*:.+$`) admits each of these, and
+    // none of them may reach the message.
+    let shapes: [(&str, &str, &str); 3] = [
+        ("aws", "us-east-1", "123456789012"),
+        ("aws-cn", "cn-north-1", "210987654321"),
+        ("aws-us-gov", "us-gov-west-1", ""),
+    ];
+
+    // (case, route, the ARN sent, whether the dataset is registered at all)
+    let mut rows: Vec<(String, &'static str, String, bool)> = Vec::new();
+    for (index, (partition, region, account)) in shapes.into_iter().enumerate() {
+        for case in &METADATA_CASES {
+            let records_type = case.kind.dataset_type();
+            // The type segments the put cannot serve: every other published type (in the
+            // casing an ARN renders it), one of them in the lower case the control plane
+            // documents as equivalent, and segments naming no published type at all.
+            let mut segments: Vec<String> = Vec::new();
+            for other in METADATA_CASES.iter().filter(|other| other.kind != case.kind) {
+                segments.push(other.kind.dataset_type().as_str().to_ascii_uppercase());
+                segments.push(other.kind.dataset_type().as_str().to_ascii_lowercase());
+            }
+            // Published types no metadata put serves at all, then segments naming no
+            // published type: a near miss and a name.
+            for unserved in [DatasetType::Interactions, DatasetType::ActionInteractions] {
+                segments.push(unserved.as_str().to_ascii_uppercase());
+            }
+            for nameless in ["ITEM", "my-dataset"] {
+                segments.push(nameless.to_string());
+            }
+
+            for segment in segments {
+                let group = format!("fixed-message-{index}-{}", case.collection);
+                let dataset_arn = format!(
+                    "arn:{partition}:personalize:{region}:{account}:dataset/{group}/{segment}"
+                );
+                rows.push((
+                    format!("{} into a {segment:?} dataset", case.route),
+                    case.route,
+                    dataset_arn,
+                    true,
+                ));
+            }
+
+            // The same refusal for an ARN that resolves to nothing: a dataset of the very
+            // type this operation serves, which was never registered.
+            let unknown = format!(
+                "arn:{partition}:personalize:{region}:{account}:dataset/never-registered-{index}/{}",
+                records_type.as_str().to_ascii_uppercase()
+            );
+            rows.push((
+                format!("{} into an unregistered dataset", case.route),
+                case.route,
+                unknown,
+                false,
+            ));
+        }
+    }
+
+    let mut messages: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (case, route, dataset_arn, registered) in &rows {
+        if *registered {
+            emulator.seed_dataset(dataset_arn);
+        }
+        let metadata_case = METADATA_CASES
+            .iter()
+            .find(|candidate| candidate.route == *route)
+            .expect("every row names a metadata route");
+        let reply = emulator
+            .post(route, &metadata_body(metadata_case, dataset_arn, "record-1"))
+            .await;
+        assert_refused(case, &reply, 400, "InvalidInputException");
+
+        let message = refusal_message(&reply);
+        assert_eq!(
+            message, INVALID_DATASET_ARN_MESSAGE,
+            "case {case:?}: expected the message {INVALID_DATASET_ARN_MESSAGE:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(dataset_arn.as_str()),
+            "case {case:?}: the refusal must not echo the submitted ARN, got {message:?}"
+        );
+        // Nothing the refusal could have taken from the request or the store: the type
+        // the operation serves, in either spelling, and any fragment of an ARN.
+        let served = metadata_case.kind.dataset_type().as_str();
+        let served_upper = served.to_ascii_uppercase();
+        for part in [served, served_upper.as_str(), "personalize:", "dataset/"] {
+            assert!(
+                !message.contains(part),
+                "case {case:?}: the refusal must not state {part:?}, got {message:?}"
+            );
+        }
+        for kind in [
+            MetadataKind::Items,
+            MetadataKind::Users,
+            MetadataKind::Actions,
+        ] {
+            let stored = emulator.stored_records(dataset_arn, kind);
+            assert!(
+                stored.is_empty(),
+                "case {case:?}: a refused put must store nothing in {kind:?}, got {:?}",
+                stored.keys().collect::<Vec<_>>()
+            );
+        }
+        messages.insert(message);
+    }
+
+    // One refusal class, so one message across every row — and it is graded against the
+    // recorded text written out here, not against the crate's own constant, so a drift in
+    // that constant fails this test.
+    assert_eq!(
+        messages.iter().map(String::as_str).collect::<Vec<_>>(),
+        vec!["Invalid datasetArn"],
+        "case \"every unservable datasetArn\": the two faults are one refusal class and \
+         must answer the same fixed bytes, got {messages:?}"
+    );
 }
 
 /// The issue's own step, and the put that IS served: a users put addressed at the
