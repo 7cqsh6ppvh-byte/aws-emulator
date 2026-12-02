@@ -6,10 +6,11 @@
 //! `MaximumRetryAttempts` is "Discard records after the specified number of retries. The
 //! default value is infinite (-1). When set to infinite (-1), failed records are retried
 //! until the record expires", so the count a mapping states bounds the attempts ONE batch
-//! gets ([`super::attempts_allowed`]) and a mapping that states none keeps attempting it. The
-//! discard itself — reading on past the batch — is [`super::failed_attempt`]'s; this module is
-//! the other half of it, the only thing a client can still learn about the records that were
-//! dropped:
+//! gets ([`super::attempts_allowed`]) and a mapping that states none keeps attempting it until
+//! the records EXPIRE — which is the other end of the same give-up, the mapping's own
+//! `MaximumRecordAgeInSeconds` ([`super::record_age`]). The discard itself — reading on past
+//! the batch — is [`super::failed_attempt`]'s and the pass's; this module is the other half of
+//! it, the only thing a client can still learn about the records that were dropped:
 //!
 //! * WHAT EVERY DESTINATION IS TOLD IS THE BATCH. The destination gets one record per
 //!   discarded batch ([`batch_record`]) naming the function, what ended the batch, how many
@@ -55,9 +56,16 @@ use crate::state::ShardSource;
 /// The schema version of the record one discarded batch is written as.
 pub const RECORD_SCHEMA_VERSION: &str = "1.0";
 
-/// What `requestContext.condition` reports for a batch that had every attempt the mapping's
-/// `MaximumRetryAttempts` allows it: the retries are what ran out.
+/// What `requestContext.condition` reports for a batch Lambda gave up on because every
+/// attempt the mapping's `MaximumRetryAttempts` allows it has been made: the retries are what
+/// ran out.
 pub const CONDITION_RETRY_ATTEMPTS_EXHAUSTED: &str = "RetryAttemptsExhausted";
+
+/// What it reports for a batch Lambda gave up on because its records passed the age the
+/// mapping's `MaximumRecordAgeInSeconds` allows them: the records expired rather than the
+/// retries running out, which is the give-up a mapping retrying on the infinite default is
+/// bounded by ("failed records are retried until the record expires").
+pub const CONDITION_RECORD_AGE_EXCEEDED: &str = "RecordAgeExceeded";
 
 /// The member the batch of an Amazon Kinesis data stream is described under.
 pub const KINESIS_BATCH_INFO: &str = "KinesisBatchInfo";
@@ -87,7 +95,48 @@ pub fn on_failure_destination(destination_config: Option<&DestinationConfig>) ->
     )
 }
 
+/// WHY a mapping gave one batch up, which is what the record written for that batch reports as
+/// its `requestContext.condition` — and what else that record carries.
+///
+/// A batch is given up on for one of two reasons, and they are not the same event: one is the
+/// FUNCTION's answer running out of attempts, the other is the CLOCK passing the age the
+/// mapping allows its records (`MaximumRecordAgeInSeconds`), which is the bound a mapping
+/// retrying on the infinite default is held by at all ("failed records are retried until the
+/// record expires").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GaveUp {
+    /// Every attempt the mapping's `MaximumRetryAttempts` allows the batch has been made.
+    AttemptsExhausted,
+    /// The batch's records passed the age the mapping's `MaximumRecordAgeInSeconds` allows
+    /// them, while the mapping was still attempting the batch.
+    RecordsExpired,
+}
+
+impl GaveUp {
+    /// What `requestContext.condition` reports for a batch given up on for this reason.
+    pub(crate) fn condition(self) -> &'static str {
+        match self {
+            Self::AttemptsExhausted => CONDITION_RETRY_ATTEMPTS_EXHAUSTED,
+            Self::RecordsExpired => CONDITION_RECORD_AGE_EXCEEDED,
+        }
+    }
+
+    /// Whether the record reports what the last attempt ANSWERED.
+    ///
+    /// What ended a batch whose attempts ran out IS that last answer, so the record of it
+    /// carries the response context describing it. A batch whose records expired was ended by
+    /// the clock instead — the next attempt was simply never made — so the record of it
+    /// describes the batch and the attempts it had, and reports no answer as the thing that
+    /// ended it.
+    fn reports_the_last_answer(self) -> bool {
+        matches!(self, Self::AttemptsExhausted)
+    }
+}
+
 /// One batch a mapping has given up on: everything the record written for it is built from.
+///
+/// The record says WHY the mapping gave the batch up in its own [`FailedBatch::gave_up`], and
+/// what else it carries follows from that ([`GaveUp`]).
 pub(super) struct FailedBatch<'batch> {
     /// The mapping's own `UUID`, which the KEY of the object a batch recorded in a bucket is
     /// written under names ([`record_object_key_suffix`]).
@@ -101,6 +150,8 @@ pub(super) struct FailedBatch<'batch> {
     pub(super) records: &'batch [ShardRecord],
     /// How many attempts the batch had.
     pub(super) attempts: u32,
+    /// WHY the mapping gave the batch up ([`GaveUp`]).
+    pub(super) gave_up: GaveUp,
     /// What the LAST attempt's invocation answered, and `None` when that attempt could not
     /// invoke the function at all.
     pub(super) answered: Option<&'batch Answered>,
@@ -192,14 +243,15 @@ fn withheld_write(
 ///
 /// The request context is the invocation that last attempted the batch — its own request id,
 /// the function it was made against, what ended the batch and how many attempts it had — and
-/// the response context is what that attempt answered. An attempt that could not invoke the
-/// function at all answers nothing, so no response context is reported for it rather than one
-/// the record would be inventing. The batch is described under the member its own source is
-/// described under ([`batch_info_member`]).
+/// the response context is what that attempt answered, for the give-up that answer IS
+/// ([`GaveUp::reports_the_last_answer`]). An attempt that could not invoke the function at all
+/// answers nothing, so no response context is reported for it rather than one the record would
+/// be inventing. The batch is described under the member its own source is described under
+/// ([`batch_info_member`]).
 pub(super) fn batch_record(batch: &FailedBatch<'_>, at: SystemTime) -> Value {
     let mut request_context = json!({
         "functionArn": batch.run.function_arn,
-        "condition": CONDITION_RETRY_ATTEMPTS_EXHAUSTED,
+        "condition": batch.gave_up.condition(),
         "approximateInvokeCount": batch.attempts,
     });
     let mut record = json!({
@@ -212,20 +264,22 @@ pub(super) fn batch_record(batch: &FailedBatch<'_>, at: SystemTime) -> Value {
         {
             context.insert("requestId".to_string(), json!(request_id));
         }
-        let mut response_context = json!({});
-        if let Some(context) = response_context.as_object_mut() {
-            if let Some(status_code) = answered.status_code {
-                context.insert("statusCode".to_string(), json!(status_code));
+        if batch.gave_up.reports_the_last_answer() {
+            let mut response_context = json!({});
+            if let Some(context) = response_context.as_object_mut() {
+                if let Some(status_code) = answered.status_code {
+                    context.insert("statusCode".to_string(), json!(status_code));
+                }
+                if let Some(executed_version) = answered.executed_version.as_deref() {
+                    context.insert("executedVersion".to_string(), json!(executed_version));
+                }
+                if let Some(function_error) = answered.function_error.as_deref() {
+                    context.insert("functionError".to_string(), json!(function_error));
+                }
             }
-            if let Some(executed_version) = answered.executed_version.as_deref() {
-                context.insert("executedVersion".to_string(), json!(executed_version));
+            if let Some(object) = record.as_object_mut() {
+                object.insert("responseContext".to_string(), response_context);
             }
-            if let Some(function_error) = answered.function_error.as_deref() {
-                context.insert("functionError".to_string(), json!(function_error));
-            }
-        }
-        if let Some(object) = record.as_object_mut() {
-            object.insert("responseContext".to_string(), response_context);
         }
     }
     if let Some(object) = record.as_object_mut() {
@@ -579,23 +633,26 @@ mod tests {
     }
 
     /// One row of the record table: the case, the source the batch was read from, the
-    /// records it held, how many attempts it had and what the last of them answered.
+    /// records it held, how many attempts it had, WHY the mapping gave it up and what the last
+    /// of those attempts answered.
     struct Row {
         case: &'static str,
         source: ShardSource,
         records: Vec<ShardRecord>,
         attempts: u32,
+        gave_up: GaveUp,
         last: Option<Answered>,
     }
 
     /// RULE: the record of a discarded batch describes the BATCH — the stream, the shard, the
     /// sequence-number window, the arrival instants and the record count — under the member
-    /// its own source is described under, beside the function, the condition and the attempt
-    /// count; it carries no record payload.
+    /// its own source is described under, beside the function, the condition that ended it and
+    /// the attempt count; it carries no record payload, and it reports what the last attempt
+    /// answered for the give-up that answer IS.
     ///
     /// The rows differ along what the rule generalises over: which shard source the batch was
-    /// read from, how many records it held, whether its records carry an arrival instant and
-    /// what the last attempt answered.
+    /// read from, how many records it held, whether its records carry an arrival instant,
+    /// which of the two give-ups ended the batch and what the last attempt answered.
     #[test]
     fn the_record_of_a_discarded_batch_describes_the_batch() {
         let arrived_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
@@ -608,6 +665,7 @@ mod tests {
                     Some(arrived_at),
                 )],
                 attempts: 1,
+                gave_up: GaveUp::AttemptsExhausted,
                 last: Some(answered(Some("Unhandled"))),
             },
             Row {
@@ -624,6 +682,7 @@ mod tests {
                     ),
                 ],
                 attempts: 3,
+                gave_up: GaveUp::AttemptsExhausted,
                 last: Some(answered(Some("Unhandled"))),
             },
             Row {
@@ -631,6 +690,7 @@ mod tests {
                 source: ShardSource::DynamoDbStream,
                 records: vec![record("800000000003126276949", Some(arrived_at))],
                 attempts: 2,
+                gave_up: GaveUp::AttemptsExhausted,
                 last: Some(answered(None)),
             },
             Row {
@@ -638,7 +698,19 @@ mod tests {
                 source: ShardSource::DynamoDbStream,
                 records: vec![record("800000000003126276950", None)],
                 attempts: 2,
+                gave_up: GaveUp::AttemptsExhausted,
                 last: None,
+            },
+            Row {
+                case: "a-batch-whose-records-passed-the-mappings-record-age",
+                source: ShardSource::Kinesis,
+                records: vec![record(
+                    "49590338271490256608559692538361571095921575989136588900",
+                    Some(arrived_at),
+                )],
+                attempts: 4,
+                gave_up: GaveUp::RecordsExpired,
+                last: Some(answered(Some("Unhandled"))),
             },
         ];
         for row in rows {
@@ -647,6 +719,7 @@ mod tests {
                 source,
                 records,
                 attempts,
+                gave_up,
                 last,
             } = row;
             let run = run(source);
@@ -657,6 +730,7 @@ mod tests {
                 shard: "shardId-000000000000",
                 records: &records,
                 attempts,
+                gave_up,
                 answered: last.as_ref(),
                 event: &event,
             };
@@ -693,7 +767,7 @@ mod tests {
             );
             assert_eq!(
                 written["requestContext"]["condition"],
-                json!(CONDITION_RETRY_ATTEMPTS_EXHAUSTED),
+                json!(gave_up.condition()),
                 "case {case:?}: the record must say what ended the batch, got {written}"
             );
             assert_eq!(
@@ -726,7 +800,7 @@ mod tests {
                 !rendered.contains("Records") && !rendered.contains(RECORD_PAYLOAD),
                 "case {case:?}: the record must carry no record payload, got {rendered}"
             );
-            match last.as_ref() {
+            match last.as_ref().filter(|_| gave_up.reports_the_last_answer()) {
                 Some(last) => {
                     assert_eq!(
                         written["responseContext"]["statusCode"],
@@ -746,8 +820,8 @@ mod tests {
                 None => assert_eq!(
                     written.get("responseContext"),
                     None,
-                    "case {case:?}: an attempt that answered nothing reports no response \
-                     context, got {written}"
+                    "case {case:?}: a record that reports no answer of the last attempt \
+                     carries no response context, got {written}"
                 ),
             }
         }
@@ -994,6 +1068,7 @@ mod tests {
             shard,
             records,
             attempts: 1,
+            gave_up: GaveUp::AttemptsExhausted,
             answered: None,
             event,
         }

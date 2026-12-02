@@ -36,10 +36,11 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mapping_role_access::{
     allow, assert_refused, call_refusal, create_function_as, given_role, logs_only,
-    router_with_iam_on, QUEUE_READS,
+    router_with_iam_on, KINESIS_READS, QUEUE_READS,
 };
 use crate::event_source_mappings::{
-    call, create_mapping, create_request, get_mapping, list_mappings, Answer, QUEUE_SOURCE,
+    call, create_mapping, create_request, get_mapping, list_mappings, Answer, KINESIS_SOURCE,
+    QUEUE_SOURCE,
 };
 use crate::function_lifecycle::seed_network;
 use crate::vpc_attachment_interfaces::Network;
@@ -49,6 +50,11 @@ const FUNCTIONS_URI: &str = "/2015-03-31/functions";
 
 /// The IAM action namespace the Amazon SQS calls below are named in.
 const SQS_NAMESPACE: &str = "sqs";
+
+/// The same for the reads a mapping on a Kinesis data stream makes — the source the failure
+/// destination gate's mapping polls, since a `DestinationConfig` is a setting of the stream
+/// sources alone ("(Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka)").
+const KINESIS_NAMESPACE: &str = "kinesis";
 
 /// The same for the calls an attachment to a VPC takes.
 const EC2_NAMESPACE: &str = "ec2";
@@ -176,6 +182,16 @@ impl Gate {
         }
     }
 
+    /// The event source the mapping this gate's call wires names: the queue whose reads the
+    /// source-read gate decides, and — for the gate decided by a `DestinationConfig`, which is
+    /// a setting of the STREAM sources alone — a Kinesis data stream.
+    fn event_source(self) -> &'static str {
+        match self {
+            Self::MappingFailureWrite => KINESIS_SOURCE,
+            Self::SourceRead | Self::DeadLetterTarget | Self::VpcAttachment => QUEUE_SOURCE,
+        }
+    }
+
     /// What the call this gate decides answers when the role may make it.
     fn served_status(self) -> u16 {
         match self {
@@ -199,13 +215,16 @@ impl Gate {
             Self::SourceRead | Self::MappingFailureWrite => {
                 create_function_as(router, case, function, role).await;
                 let extras = if matches!(self, Self::MappingFailureWrite) {
-                    json!({ "DestinationConfig": { "OnFailure": { "Destination": LETTER_QUEUE } } })
+                    json!({
+                        "StartingPosition": "LATEST",
+                        "DestinationConfig": { "OnFailure": { "Destination": LETTER_QUEUE } },
+                    })
                 } else {
                     json!({})
                 };
                 create_mapping(
                     router,
-                    &create_request(function, Some(QUEUE_SOURCE), &extras),
+                    &create_request(function, Some(self.event_source()), &extras),
                 )
                 .await
             }
@@ -271,10 +290,11 @@ impl Gate {
                     .string("UUID")
                     .unwrap_or_else(|| panic!("case {case:?}: no UUID in {}", answer.text()));
                 let reading = get_mapping(router, &uuid).await;
+                let expected = self.event_source();
                 assert_eq!(
                     (reading.status, reading.string("EventSourceArn")),
-                    (200, Some(QUEUE_SOURCE.to_string())),
-                    "case {case:?}: the mapping must read back on {QUEUE_SOURCE}, got {} {}",
+                    (200, Some(expected.to_string())),
+                    "case {case:?}: the mapping must read back on {expected}, got {} {}",
                     reading.status,
                     reading.text()
                 );
@@ -362,7 +382,7 @@ fn rows() -> Vec<Row> {
             gate: Gate::MappingFailureWrite,
             statements: json!([
                 logs_only(),
-                allow(SQS_NAMESPACE, &QUEUE_READS, QUEUE_SOURCE)
+                allow(KINESIS_NAMESPACE, &KINESIS_READS, KINESIS_SOURCE)
             ]),
             refusal: Some(call_refusal(QUEUE_WRITE, SQS)),
         },
@@ -371,7 +391,7 @@ fn rows() -> Vec<Row> {
             gate: Gate::MappingFailureWrite,
             statements: json!([
                 logs_only(),
-                allow(SQS_NAMESPACE, &QUEUE_READS, QUEUE_SOURCE),
+                allow(KINESIS_NAMESPACE, &KINESIS_READS, KINESIS_SOURCE),
                 allow(SQS_NAMESPACE, &[QUEUE_WRITE], LETTER_QUEUE)
             ]),
             refusal: None,
@@ -492,6 +512,7 @@ async fn a_withheld_call_is_refused_with_the_sentence_of_whose_call_it_is() {
                 &role,
                 &function,
                 QUEUE_SOURCE,
+                KINESIS_SOURCE,
                 LETTER_QUEUE,
                 &network.subnet_ids[0],
             ],
@@ -516,7 +537,8 @@ async fn one_withheld_write_is_worded_by_whose_call_it_would_have_been() {
         "role-opening-pair",
         Some(json!([
             logs_only(),
-            allow(SQS_NAMESPACE, &QUEUE_READS, QUEUE_SOURCE)
+            allow(SQS_NAMESPACE, &QUEUE_READS, QUEUE_SOURCE),
+            allow(KINESIS_NAMESPACE, &KINESIS_READS, KINESIS_SOURCE)
         ])),
     )
     .await;

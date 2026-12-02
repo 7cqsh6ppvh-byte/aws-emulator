@@ -26,6 +26,13 @@
 //! not be a topic that mapping consumes — so the same two calls hold a Kafka topic to both
 //! ([`unsupported_kafka_topic_destination`]).
 //!
+//! And WHETHER the mapping has a destination configuration at all follows from the source it
+//! polls: the configuration is documented for the STREAM sources alone — "(Kinesis, DynamoDB
+//! Streams, Amazon MSK, and self-managed Apache Kafka)" — so a destination stated for a
+//! mapping on any other source is refused with that same modelled error
+//! ([`destination_unsupported_for_source`]) rather than stored as a dead-letter path nothing
+//! would ever write to.
+//!
 //! A READ of the request and of the stores the decision is made from: it decides, and changes
 //! nothing.
 
@@ -81,6 +88,51 @@ pub fn unsupported_mapping_destination(
         .iter()
         .any(|destination| !is_supported_mapping_destination(destination))
         .then(|| UNSUPPORTED_MAPPING_DESTINATION_MESSAGE.to_string())
+}
+
+/// The sentence a request stating a destination for a mapping on an event source that HAS no
+/// destination configuration is refused with (see [`destination_unsupported_for_source`]).
+///
+/// Entirely FIXED text — it names neither the source nor the sources that DO have such a
+/// configuration, so a caller compares it exactly — and it states the one thing the request
+/// got wrong: the parameter is not one a mapping of this kind takes.
+pub const UNSUPPORTED_DESTINATION_FOR_SOURCE_MESSAGE: &str =
+    "Unsupported DestinationConfig parameter for given event source mapping type.";
+
+/// The refusal for a request stating a `DestinationConfig` for a mapping whose event source is
+/// not one of the sources that configuration applies to — and `None` for a mapping on one of
+/// them, which includes every request that states no destination at all.
+///
+/// `DestinationConfig` is documented for the STREAM sources alone: "(Kinesis, DynamoDB
+/// Streams, Amazon MSK, and self-managed Apache Kafka) A configuration object that specifies
+/// the destination of an event after Lambda processes it." A mapping on any other source — an
+/// Amazon SQS queue, an Amazon MQ broker, an Amazon DocumentDB cluster — has no such
+/// configuration at all: it is not polled as batches of a shard that Lambda gives up on and
+/// records, so a destination stated for one would report a dead-letter path nothing is ever
+/// written to. The two calls that STATE a mapping's destinations refuse it instead, before
+/// anything is stored or changed, exactly as they refuse a destination of a service nothing is
+/// delivered to ([`unsupported_mapping_destination`]).
+///
+/// `self_managed` says whether the request named a self-managed Apache Kafka cluster instead
+/// of an event source ARN, which is a stream source with no ARN to read a vendor from; a
+/// request that names neither states no source this rule could judge, and is refused by the
+/// call's own reading of the source.
+///
+/// A READ of the request: it decides, and changes nothing.
+#[must_use]
+pub fn destination_unsupported_for_source(
+    destination_config: Option<&DestinationConfig>,
+    vendor: Option<&str>,
+    self_managed: bool,
+) -> Option<String> {
+    if super::is_stream_source(vendor, self_managed) {
+        return None;
+    }
+    // The destinations a request STATES, in the one reading of a `DestinationConfig` this
+    // crate has — which holds the empty string the member's pattern admits as no destination
+    // at all, so a request taking a destination away states none.
+    (!super::requested_destinations(destination_config).is_empty())
+        .then(|| UNSUPPORTED_DESTINATION_FOR_SOURCE_MESSAGE.to_string())
 }
 
 /// The topic a `kafka://<topic>` destination names, and `None` for a destination of any
@@ -500,5 +552,127 @@ mod tests {
             Some(KAFKA_DESTINATION_WITHOUT_PROVISIONED_MODE_MESSAGE),
             "a Kafka topic in the on-success slot must be judged alike, got {message:?}"
         );
+    }
+
+    /// RULE: a destination configuration is a setting of the STREAM sources alone, so a
+    /// request stating one for a mapping on any other source is refused, and one on a stream
+    /// source — or one stating no destination at all — is not.
+    ///
+    /// The rows differ along what the rule generalises over: which source the mapping polls
+    /// (each vendor `EventSourceArn` enumerates, and the self-managed cluster that carries no
+    /// ARN), which slot states the destination, and what the configuration states at all (one
+    /// slot, both, neither, the empty destination the member's pattern admits).
+    #[test]
+    fn a_destination_is_a_setting_of_the_stream_sources_alone() {
+        let queue = "arn:aws:sqs:us-east-1:123456789012:order-dlq";
+        let topic = "arn:aws:sns:us-east-1:123456789012:failed-batches";
+        let refused = Some(UNSUPPORTED_DESTINATION_FOR_SOURCE_MESSAGE.to_string());
+
+        /// One row: the source the mapping polls, the configuration stated, and the refusal
+        /// the pair earns.
+        struct Row<'row> {
+            case: &'row str,
+            vendor: Option<&'row str>,
+            self_managed: bool,
+            config: Option<DestinationConfig>,
+            refusal: Option<String>,
+        }
+
+        let rows = [
+            Row {
+                case: "a queue source with an on-failure destination",
+                vendor: Some("sqs"),
+                self_managed: false,
+                config: Some(destination_config(None, Some(queue))),
+                refusal: refused.clone(),
+            },
+            Row {
+                case: "a queue source with an on-success destination",
+                vendor: Some("sqs"),
+                self_managed: false,
+                config: Some(destination_config(Some(topic), None)),
+                refusal: refused.clone(),
+            },
+            Row {
+                case: "a broker source with an on-failure destination",
+                vendor: Some("mq"),
+                self_managed: false,
+                config: Some(destination_config(None, Some(queue))),
+                refusal: refused.clone(),
+            },
+            Row {
+                case: "a change-stream cluster with both slots stated",
+                vendor: Some("rds"),
+                self_managed: false,
+                config: Some(destination_config(Some(topic), Some(queue))),
+                refusal: refused.clone(),
+            },
+            Row {
+                case: "a queue source stating no destination at all",
+                vendor: Some("sqs"),
+                self_managed: false,
+                config: None,
+                refusal: None,
+            },
+            Row {
+                case: "a queue source clearing its destination with the empty value",
+                vendor: Some("sqs"),
+                self_managed: false,
+                config: Some(destination_config(None, Some(""))),
+                refusal: None,
+            },
+            Row {
+                case: "a queue source whose configuration names no slot",
+                vendor: Some("sqs"),
+                self_managed: false,
+                config: Some(DestinationConfig {
+                    on_success: None,
+                    on_failure: None,
+                }),
+                refusal: None,
+            },
+            Row {
+                case: "a data stream source",
+                vendor: Some("kinesis"),
+                self_managed: false,
+                config: Some(destination_config(None, Some(queue))),
+                refusal: None,
+            },
+            Row {
+                case: "a table stream source",
+                vendor: Some("dynamodb"),
+                self_managed: false,
+                config: Some(destination_config(None, Some(queue))),
+                refusal: None,
+            },
+            Row {
+                case: "a managed Kafka cluster source",
+                vendor: Some("kafka"),
+                self_managed: false,
+                config: Some(destination_config(None, Some(queue))),
+                refusal: None,
+            },
+            Row {
+                case: "a self-managed Apache Kafka cluster, which carries no ARN",
+                vendor: None,
+                self_managed: true,
+                config: Some(destination_config(None, Some(queue))),
+                refusal: None,
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            let message = destination_unsupported_for_source(
+                row.config.as_ref(),
+                row.vendor,
+                row.self_managed,
+            );
+            assert_eq!(
+                message, row.refusal,
+                "case {case:?}: expected {:?}, got {message:?}",
+                row.refusal
+            );
+        }
     }
 }

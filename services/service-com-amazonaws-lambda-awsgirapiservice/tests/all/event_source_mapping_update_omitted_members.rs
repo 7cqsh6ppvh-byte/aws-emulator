@@ -186,10 +186,13 @@ fn rows() -> Vec<Row> {
             settles_into: STATE_ENABLED,
         },
         Row {
-            name: "two structure members, on a mapping created with neither",
+            name: "two structure members, on a mapping whose create stated neither",
             function: "esm-omitted-structures",
-            event_source: QUEUE_SOURCE,
-            create_extras: json!({ "BatchSize": 4 }),
+            // A `DestinationConfig` is a setting of the STREAM sources — "(Kinesis, DynamoDB
+            // Streams, Amazon MSK, and self-managed Apache Kafka)" — so the mapping this row
+            // updates polls one of them.
+            event_source: DYNAMODB_SOURCE,
+            create_extras: json!({ "StartingPosition": "LATEST", "BatchSize": 4 }),
             update: json!({
                 "DestinationConfig": { "OnFailure": { "Destination": FAILURE_DESTINATION } },
                 "FilterCriteria": { "Filters": [{ "Pattern": "{\"body\":{\"kind\":[\"order\"]}}" }] },

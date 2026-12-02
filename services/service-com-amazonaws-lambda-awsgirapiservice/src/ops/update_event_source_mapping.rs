@@ -34,7 +34,11 @@
 //! each destination it names has to be one of the resources Lambda writes a record of a
 //! failed batch to — the kinds `OnFailure$Destination` enumerates — and one of any other
 //! service is refused with that same modelled 400 and changes nothing (see
-//! [`crate::state::unsupported_mapping_destination`]); and the write that record takes has to
+//! [`crate::state::unsupported_mapping_destination`]); it is held to the SOURCE the mapping
+//! polls, which no update changes, since the configuration is documented for the stream
+//! sources alone, so one stated for a mapping on any other source is refused with that same
+//! modelled 400 (see [`crate::state::destination_unsupported_for_source`]); and the write that
+//! record takes has to
 //! be one the EXECUTION ROLE of the function the mapping invokes after this update may make,
 //! since that is the identity it is written under (see
 //! [`crate::state::unwritable_mapping_destination`]). A `kafka://<topic>` destination, the one
@@ -518,6 +522,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) =
             crate::state::unsupported_mapping_destination(input.destination_config.as_ref())
         {
+            return Err(invalid_parameter(message));
+        }
+
+        // And it is held to the SOURCE the mapping polls, which no update changes: the
+        // configuration is documented for the stream sources alone — "(Kinesis, DynamoDB
+        // Streams, Amazon MSK, and self-managed Apache Kafka)" — so a destination stated for a
+        // mapping on any other source changes nothing and is refused exactly as the create's
+        // is (see [`crate::state::destination_unsupported_for_source`]).
+        if let Some(message) = crate::state::destination_unsupported_for_source(
+            input.destination_config.as_ref(),
+            mapped_source
+                .as_deref()
+                .and_then(crate::state::event_source_vendor),
+            self_managed,
+        ) {
             return Err(invalid_parameter(message));
         }
 

@@ -3096,10 +3096,11 @@ pub use durable_config_key::{
 /// `crate::state::…`.
 pub mod event_source_mapping_destination;
 pub use event_source_mapping_destination::{
-    is_supported_mapping_destination, kafka_destination_is_a_consumed_topic_message,
-    kafka_destination_topic, unsupported_kafka_topic_destination, unsupported_mapping_destination,
+    destination_unsupported_for_source, is_supported_mapping_destination,
+    kafka_destination_is_a_consumed_topic_message, kafka_destination_topic,
+    unsupported_kafka_topic_destination, unsupported_mapping_destination,
     unwritable_mapping_destination, KAFKA_DESTINATION_WITHOUT_PROVISIONED_MODE_MESSAGE,
-    UNSUPPORTED_MAPPING_DESTINATION_MESSAGE,
+    UNSUPPORTED_DESTINATION_FOR_SOURCE_MESSAGE, UNSUPPORTED_MAPPING_DESTINATION_MESSAGE,
 };
 
 /// What such a mapping's KAFKA SCHEMA REGISTRY configuration has to state lives in

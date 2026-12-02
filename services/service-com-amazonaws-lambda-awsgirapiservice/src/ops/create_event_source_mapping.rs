@@ -91,7 +91,12 @@
 //! `OnFailure$Destination` enumerates are the ones it writes to, so a destination naming a
 //! resource of any other service is refused with that same modelled 400 and no mapping is
 //! created (see [`crate::state::unsupported_mapping_destination`]) rather than stored as a
-//! dead-letter path nothing could ever write to. It is held to the invoked function's
+//! dead-letter path nothing could ever write to. WHETHER the mapping has such a configuration
+//! at all follows from the source too, because the configuration is documented for the STREAM
+//! sources alone — "(Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka)" —
+//! so a destination stated for a mapping on any other source is refused with that same
+//! modelled 400 (see [`crate::state::destination_unsupported_for_source`]). It is held to the
+//! invoked function's
 //! EXECUTION ROLE too, since that is the identity the record is written under: a destination
 //! whose write the policies in force on that role withhold is refused with that same modelled
 //! 400 (see [`crate::state::unwritable_mapping_destination`]). The one kind of that
@@ -607,6 +612,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(message) =
             crate::state::unsupported_mapping_destination(input.destination_config.as_ref())
         {
+            return Err(invalid_parameter(message));
+        }
+
+        // And whether the mapping has a destination configuration AT ALL follows from the
+        // source it would poll: the configuration is documented for the stream sources alone
+        // — "(Kinesis, DynamoDB Streams, Amazon MSK, and self-managed Apache Kafka)" — so a
+        // destination stated for a mapping on any other source is refused here rather than
+        // stored as a dead-letter path nothing would ever write to (see
+        // [`crate::state::destination_unsupported_for_source`]).
+        if let Some(message) = crate::state::destination_unsupported_for_source(
+            input.destination_config.as_ref(),
+            vendor,
+            self_managed,
+        ) {
             return Err(invalid_parameter(message));
         }
 

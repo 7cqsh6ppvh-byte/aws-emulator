@@ -58,7 +58,11 @@
 //!   ([`record_age`]), and such a record is accounted for by the pass exactly as one the
 //!   criteria rejected — so the shard reads on past it, and a mapping whose whole backlog has
 //!   aged out makes no invocation at all while still reading on. A mapping carrying the
-//!   infinite default discards nothing.
+//!   infinite default discards nothing. A batch the mapping was still ATTEMPTING when its
+//!   records passed that age is a batch it GAVE UP on, so it is recorded where its
+//!   `DestinationConfig$OnFailure` points exactly as one whose retries ran out
+//!   ([`failure_destination`]); a record that passed the age before any invocation was made
+//!   with it was no batch the function failed on, and is recorded nowhere.
 //! * A MAPPING WITH A TUMBLING WINDOW AGGREGATES OVER IT. "(Kinesis and DynamoDB Streams
 //!   only) The duration in seconds of a processing window" (`TumblingWindowInSeconds`): every
 //!   invocation of such a mapping carries the window ITS OWN RECORDS fall in — the fixed
@@ -590,7 +594,10 @@ struct Attempt {
 ///
 /// Every member is the invocation's own answer (`InvocationResponse`), kept because the
 /// record of a DISCARDED batch reports what the last attempt at it came to
-/// ([`failure_destination`]).
+/// ([`failure_destination`]) — including a batch discarded a pass LATER, for having passed the
+/// mapping's record age, whose last attempt was made before that pass
+/// ([`BatchAttempts::answered`]).
+#[derive(Clone, Debug)]
 pub(crate) struct Answered {
     /// `StatusCode`: "The HTTP status code is in the 200 range for a successful request."
     pub(crate) status_code: Option<i32>,
@@ -903,6 +910,14 @@ struct BatchAttempts {
     head: String,
     /// How many attempts at that batch have been made, the first one included.
     made: u32,
+    /// What the LAST of those attempts answered, and `None` when that attempt could not invoke
+    /// the function at all.
+    ///
+    /// Kept because the record of a batch the mapping gives up on reports what its last
+    /// attempt came to ([`failure_destination::batch_record`]), and a batch given up on for
+    /// having passed the mapping's own record age is given up on by a LATER pass than the one
+    /// that last attempted it ([`move_batches`]).
+    answered: Option<Answered>,
 }
 
 /// How many attempts one batch of a mapping carrying `maximum_retry_attempts` gets: the
@@ -1171,6 +1186,62 @@ async fn move_batches(
         // instant the batch was read, so a record past that age is handed to no invocation
         // and the pass itself accounts for it ([`record_age`]).
         let aged_out = record_age::aged_out(run.maximum_record_age, &records, SystemTime::now());
+        // A batch the mapping has been ATTEMPTING whose records have now passed that age is
+        // one it GIVES UP on, exactly as one whose `MaximumRetryAttempts` are spent: the
+        // attempts stop, the shard reads on past those records below, and the only thing a
+        // client can still learn about them is the record written where the mapping's
+        // `DestinationConfig$OnFailure` points ([`failure_destination`]). A record that passed
+        // the age before any invocation was made with it is no batch the function failed on —
+        // "Lambda reads items from the event source and invokes the function" never happened
+        // for it — so nothing is recorded for it, exactly as nothing is recorded for a record
+        // the criteria rejected.
+        let expired_at_the_position = aged_out
+            .iter()
+            .any(|sequence_number| sequence_number == position)
+            && work
+                .attempts
+                .get(shard)
+                .is_some_and(|held| held.head == position);
+        if let Some(attempted) = expired_at_the_position
+            .then(|| work.attempts.remove(shard))
+            .flatten()
+        {
+            // The records of the batch those attempts were made with that the age discards:
+            // the batch started at the shard's own position and held at most the records one
+            // batch of this mapping holds.
+            let discarded: Vec<ShardRecord> = records
+                .iter()
+                .take(limit)
+                .filter(|record| aged_out.contains(&record.sequence_number))
+                .cloned()
+                .collect();
+            // What the invocations of that batch were MADE WITH, which a BUCKET destination's
+            // record carries whole beside the pointer to the batch
+            // ([`failure_destination::object_record`]).
+            let handed_over = batch_event(&discarded);
+            failure_destination::discard_batch(
+                callback,
+                &mut work.clients,
+                &stores.policies,
+                &failure_destination::FailedBatch {
+                    uuid,
+                    run,
+                    shard,
+                    records: &discarded,
+                    attempts: attempted.made,
+                    // The age the mapping allows its records is what ended this batch, not the
+                    // count of attempts it allows: the attempts stopped because the records
+                    // expired.
+                    gave_up: failure_destination::GaveUp::RecordsExpired,
+                    answered: attempted.answered.as_ref(),
+                    event: &handed_over,
+                },
+            )
+            .await;
+            // The batch is gone from the shard's reach, so a split it was being read in is
+            // over with it: the records behind it are read at the mapping's own `BatchSize`.
+            work.bisected.remove(shard);
+        }
         // What the mapping's criteria admit of the records it did not discard, decided
         // before anything is handed over: a record no pattern matches is not handed to the
         // function at all, and the shard still reads on past it ([`admitted_of`]).
@@ -1438,7 +1509,7 @@ async fn move_batches(
                 discarded_through: checkpointed_through(&sequence_numbers, &accounted).as_deref(),
                 // An invocation that was not made at all is no attempt at these records
                 // ([`failed_attempt`]).
-                reached_function: attempt.answered.is_some(),
+                answered: attempt.answered.as_ref(),
             },
             &mut work.attempts,
             detail,
@@ -1469,6 +1540,8 @@ async fn move_batches(
                     // batch of this pass took was never handed over at all.
                     records: given_up,
                     attempts,
+                    // Every attempt the mapping allows this batch has been made.
+                    gave_up: failure_destination::GaveUp::AttemptsExhausted,
                     answered: attempt.answered.as_ref(),
                     event: &handed_over,
                 },
@@ -1694,7 +1767,7 @@ fn failed_attempt(
             discarded: None,
         };
     };
-    if !batch.reached_function {
+    if !batch.reached_function() {
         checkpoint(
             state,
             uuid,
@@ -1716,6 +1789,7 @@ fn failed_attempt(
         // attempt at the SAME batch.
         Some(held) if &held.head == head => {
             held.made = held.made.saturating_add(1);
+            held.answered = batch.answered.cloned();
             held.made
         }
         // A batch read from a position the shard has since moved to is a different batch,
@@ -1726,6 +1800,7 @@ fn failed_attempt(
                 BatchAttempts {
                     head: head.clone(),
                     made: 1,
+                    answered: batch.answered.cloned(),
                 },
             );
             1
@@ -1771,10 +1846,18 @@ struct GivenUpBatch<'pass> {
     /// records the pass accounted for reach, and `None` when that is nowhere, which leaves
     /// the position where it was.
     discarded_through: Option<&'pass str>,
-    /// Whether the batch REACHED the function — whether an invocation was made with it at
-    /// all — which is what decides whether this failure is one of the attempts the mapping
-    /// allows the batch ([`failed_attempt`]).
-    reached_function: bool,
+    /// What the invocation of this batch ANSWERED, and `None` when no invocation was made with
+    /// it at all — which is what decides whether this failure is one of the attempts the
+    /// mapping allows the batch ([`failed_attempt`]), and what the record of a batch given up
+    /// on reports as its last attempt.
+    answered: Option<&'pass Answered>,
+}
+
+impl GivenUpBatch<'_> {
+    /// Whether the batch REACHED the function — whether an invocation was made with it at all.
+    fn reached_function(&self) -> bool {
+        self.answered.is_some()
+    }
 }
 
 /// What one failed attempt at a batch came to: the sentence it is logged with, and — when
