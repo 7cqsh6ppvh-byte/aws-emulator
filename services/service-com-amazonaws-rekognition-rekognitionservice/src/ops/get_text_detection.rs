@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetTextDetection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetTextDetection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetTextDetection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Getting the text detection results of a stored-video analysis REPORTS THE JOB
+//! `StartTextDetection` recorded under the identifier this call is given: the status the clock
+//! owes that job, the job's own identity as the start wrote it, and the analysis's results one
+//! page at a time. That sequence is the one every `Get…` operation of this API runs, so it
+//! lives once in [`crate::state::video_report`]; what this file owns is which modelled error
+//! each refusal is answered with and what a finished TEXT analysis reports. Nothing is
+//! written: a job's status is the same for the caller that polls it and the caller that does
+//! not.
 //!
 //! ## Shape of an operation
 //!
@@ -126,6 +126,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::SystemTime;
+
+// Every modelled error this handler answers with is built through this trait, so each one
+// carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+use crate::state::video_jobs::JobStatus;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -198,20 +205,100 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        // Reporting a job reads this service's own store and nothing of the request beyond
+        // its modelled members, so no request metadata is needed here.
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetTextDetection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetTextDetectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetTextDetection"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetTextDetectionErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+
+        // Reporting a stored-video analysis job is one sequence for the whole `Get…` family —
+        // the identifier resolved to a job of THIS analysis, the status the clock owes it, then
+        // the page of results asked for — so it is run from [`crate::state::video_report`]
+        // rather than written out here. Nothing is written: this operation reports a job, and a
+        // job's status is the same for the caller that polls it and the caller that does not.
+        let reported =
+            crate::state::video_report::report(&state, ANALYSIS, &input.job_id, SystemTime::now())
+                .map_err(not_reported)?;
+
+        // "An array of text detected in the video" — which words a frame shows, and which lines
+        // they belong to, is the text-detection model's reading of the pictures, and no such
+        // model runs in this process, so this analysis read no word and the array it reports is
+        // EMPTY rather than carrying a detection nothing measured. The page is still computed,
+        // because WHICH results a caller is served is the request's to say: a `NextToken` no
+        // page of this analysis minted is refused whatever the results hold.
+        let detected: Vec<TextDetectionResult> = Vec::new();
+        let page = crate::state::video_report::results_page(
+            ANALYSIS,
+            &detected,
+            input.max_results,
+            input.next_token.as_deref(),
+        )
+        .map_err(not_reported)?;
+
+        // "To get the results of the text detection operation, first check that the status value
+        // published to the Amazon SNS topic is SUCCEEDED": the results of an analysis that is
+        // still running are not reported, and neither is a cursor into them or what was measured
+        // of the media.
+        let measured = match reported.status {
+            JobStatus::Succeeded => reported.job.media.as_ref(),
+            JobStatus::InProgress => None,
+        };
+        let (text_detections, next_token) = match reported.status {
+            JobStatus::Succeeded => (Some(page.results), page.next_token),
+            JobStatus::InProgress => (None, None),
+        };
+
+        Ok(GetTextDetectionOutput {
+            // "Current status of the text detection job", which is the clock's answer.
+            job_status: Some(reported.status.modeled().to_string()),
+            // "If the job fails, StatusMessage provides a descriptive error message": no job of
+            // this service fails, so nothing describes one.
+            status_message: None,
+            // "Information about a video that Amazon Rekognition analyzed" — its codec, format,
+            // duration, frame rate and pixel dimensions, as the media the job runs on declares
+            // them ([`crate::state::video_media`]). Media this process could not read measured
+            // none of it, so for such a job the member stays absent rather than carrying a
+            // property of a video nothing read.
+            video_metadata: measured.map(|media| media.metadata.clone()),
+            text_detections,
+            next_token,
+            // "Version number of the text detection model that was used to detect text": no
+            // such model ran, so there is no version of one to report.
+            text_model_version: None,
+            // The job's own identity, as the start that minted it recorded it.
+            job_id: Some(reported.job.job_id.clone()),
+            video: Some(reported.job.video.modeled()),
+            job_tag: reported.job.job_tag.clone(),
+        })
     }
+}
+
+/// The analysis whose jobs this operation reports: the `Start…` operation that minted them.
+///
+/// "You start text detection by calling StartTextDetection which returns a job identifier
+/// (JobId)", so the jobs this operation can report are that operation's, and an identifier
+/// minted by another analysis of the family names none of them.
+const ANALYSIS: &str = "StartTextDetection";
+
+/// The modelled answer for a job this operation did not report: one modelled error per reason,
+/// each carrying the reason's own message.
+fn not_reported(reason: crate::state::video_report::NotReported) -> GetTextDetectionError {
+    use crate::state::video_report::NotReported;
+
+    let message = reason.message().to_string();
+    match reason {
+        NotReported::UnknownJob(_) => GetTextDetectionErrorModeled::ResourceNotFoundException(
+            ResourceNotFoundException::with_message(message),
+        ),
+        NotReported::InvalidPaginationToken(_) => {
+            GetTextDetectionErrorModeled::InvalidPaginationTokenException(
+                InvalidPaginationTokenException::with_message(message),
+            )
+        }
+    }
+    .into()
 }

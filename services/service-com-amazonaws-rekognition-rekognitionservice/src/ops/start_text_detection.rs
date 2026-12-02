@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTextDetection
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTextDetection`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTextDetection::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Starting a text detection on a stored video RECORDS A JOB: the video the request names is
+//! confirmed against this emulator's own Amazon S3, the request is written to this service's
+//! video-job store ([`crate::state::video_jobs`]) and the `JobId` that store keyed it by is
+//! what the caller gets back, so the same token sent again answers with that same job rather
+//! than starting a second one. That sequence is the one every `Start…` operation of this API
+//! runs, so it lives once in [`crate::state::video_analysis`]; what this file owns is the
+//! input members that configure a TEXT analysis — the word filter and the regions of the
+//! frame it is narrowed to — and which modelled error each refusal is answered with. Which
+//! words the analysis read is the business of `GetTextDetection`.
 //!
 //! ## Shape of an operation
 //!
@@ -113,6 +114,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Every modelled error this handler answers with is built through this trait, so each
+// one carries its `Code` member beside its `Message`.
+use crate::state::modeled_error::ModeledError;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -189,18 +194,173 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTextDetection` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTextDetectionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTextDetection"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartTextDetectionErrorModeled::InternalServerError(
+                crate::state::modeled_error::store_unavailable(),
+            )
+        })?;
+
+        // Starting a stored-video analysis is one sequence for the whole `Start…` family —
+        // the token it may already have committed, the object store's answer about the video,
+        // the ceiling on running jobs, then the job record — so it is run from
+        // [`crate::state::video_analysis`] rather than written out here. What is this
+        // operation's own are the input members that configure ITS analysis.
+        let job_id = crate::state::video_analysis::start(
+            &state,
+            ctx,
+            crate::state::video_analysis::StartRequest {
+                analysis: Self::NAME,
+                video: &input.video,
+                client_request_token: input.client_request_token.as_deref(),
+                job_tag: input.job_tag.as_deref(),
+                notification_channel: input.notification_channel.as_ref(),
+                // Which words a frame shows, and which lines they belong to, is the reading of
+                // the text-detection MODEL — which is why a reported detection carries the
+                // version of the model that read it — and no such model runs in this process,
+                // so what the start measures off the media is its own properties.
+                measurement: crate::state::video_media::Measurement::Properties,
+                parameters: analysis_parameters(&input),
+            },
+        )
+        .await
+        .map_err(not_started)?;
+
+        // "StartTextDetection returns a job identifier (JobId) which you use to get the
+        // results of the operation", and that is the response's only member.
+        Ok(StartTextDetectionOutput {
+            job_id: Some(job_id),
+        })
     }
+}
+
+/// `Filters.RegionsOfInterest`, as the job records the regions this start was asked to narrow
+/// the analysis to: one stated member per leaf of each region, named after the member, the
+/// region's position and the leaf's own path.
+const REGIONS_OF_INTEREST_MEMBER: &str = "Filters.RegionsOfInterest";
+
+/// The input members that configure THIS analysis, by their modelled member names and as the
+/// request stated them: the criteria a word must meet to be reported (`Filters.WordFilter` —
+/// "a word's height, width and minimum confidence") and the areas of the frame the analysis is
+/// narrowed to (`Filters.RegionsOfInterest`), which
+/// `smithy_query(query="shape",shape="StartTextDetectionFilters")` models as the two members of
+/// `Filters`.
+///
+/// They are what the job records beyond the video, the channel and the tag, and together with
+/// those they are also "the other input parameters" a reused `ClientRequestToken` is compared
+/// against. A member the request left out is stated as absent rather than as the value the
+/// analysis would apply for it: the documented floor of 80 percent a word filter that states
+/// none leaves the words at is a property of the ANALYSIS, which nothing in this process runs,
+/// so recording it would report a request the caller did not make.
+fn analysis_parameters(
+    input: &StartTextDetectionInput,
+) -> Vec<crate::state::video_analysis::StatedMember> {
+    let word_filter = input
+        .filters
+        .as_ref()
+        .and_then(|filters| filters.word_filter.as_ref());
+    let mut parameters: Vec<crate::state::video_analysis::StatedMember> = [
+        (
+            "Filters.WordFilter.MinConfidence",
+            word_filter.and_then(|filter| filter.min_confidence),
+        ),
+        (
+            "Filters.WordFilter.MinBoundingBoxHeight",
+            word_filter.and_then(|filter| filter.min_bounding_box_height),
+        ),
+        (
+            "Filters.WordFilter.MinBoundingBoxWidth",
+            word_filter.and_then(|filter| filter.min_bounding_box_width),
+        ),
+    ]
+    .into_iter()
+    .map(|(member, value)| (member.to_string(), value.map(|value| value.to_string())))
+    .collect();
+    parameters.extend(region_members(
+        input
+            .filters
+            .as_ref()
+            .and_then(|filters| filters.regions_of_interest.as_deref()),
+    ));
+    parameters
+}
+
+/// The regions of the frame a start narrows its analysis to, flattened leaf by leaf: for each
+/// region, its position in the list and then each coordinate of the box or of the polygon
+/// `RegionOfInterest` states it by (`smithy_query(query="shape",shape="RegionOfInterest")`
+/// models the two).
+///
+/// Flattened rather than joined into one value, for the reason
+/// [`crate::state::video_jobs::list_members`] states for a list of scalars: two requests
+/// differing in how many regions they name, in the order they name them or in any one
+/// coordinate are two different requests, which a joined rendering would let compare equal. A
+/// region that states no box, and a point that states no coordinate, state that leaf as absent.
+fn region_members(
+    regions: Option<&[RegionOfInterest]>,
+) -> Vec<crate::state::video_analysis::StatedMember> {
+    let mut members = Vec::new();
+    for (index, region) in regions.unwrap_or_default().iter().enumerate() {
+        let at = format!("{REGIONS_OF_INTEREST_MEMBER}.{}", index + 1);
+        let bounding_box = region.bounding_box.as_ref();
+        for (leaf, value) in [
+            ("BoundingBox.Width", bounding_box.and_then(|box_| box_.width)),
+            (
+                "BoundingBox.Height",
+                bounding_box.and_then(|box_| box_.height),
+            ),
+            ("BoundingBox.Left", bounding_box.and_then(|box_| box_.left)),
+            ("BoundingBox.Top", bounding_box.and_then(|box_| box_.top)),
+        ] {
+            members.push((
+                format!("{at}.{leaf}"),
+                value.map(|value| value.to_string()),
+            ));
+        }
+        for (point_index, point) in region
+            .polygon
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            for (leaf, value) in [("X", point.x), ("Y", point.y)] {
+                members.push((
+                    format!("{at}.Polygon.{}.{leaf}", point_index + 1),
+                    value.map(|value| value.to_string()),
+                ));
+            }
+        }
+    }
+    members
+}
+
+/// The modelled answer for a start this operation did not carry out: one modelled error per
+/// reason, each carrying the reason's own message.
+fn not_started(reason: crate::state::video_analysis::NotStarted) -> StartTextDetectionError {
+    use crate::state::video_analysis::NotStarted;
+    use crate::state::video_source::UnreachableVideo;
+
+    let message = reason.message().to_string();
+    match reason {
+        NotStarted::IdempotentParameterMismatch(_) => {
+            StartTextDetectionErrorModeled::IdempotentParameterMismatchException(
+                IdempotentParameterMismatchException::with_message(message),
+            )
+        }
+        NotStarted::ConcurrencyLimitReached(_) => {
+            StartTextDetectionErrorModeled::LimitExceededException(
+                LimitExceededException::with_message(message),
+            )
+        }
+        NotStarted::Unreachable(UnreachableVideo::Incomplete(_)) => {
+            StartTextDetectionErrorModeled::InvalidParameterException(
+                InvalidParameterException::with_message(message),
+            )
+        }
+        NotStarted::Unreachable(UnreachableVideo::Unreadable(_)) => {
+            StartTextDetectionErrorModeled::InvalidS3ObjectException(
+                InvalidS3ObjectException::with_message(message),
+            )
+        }
+    }
+    .into()
 }

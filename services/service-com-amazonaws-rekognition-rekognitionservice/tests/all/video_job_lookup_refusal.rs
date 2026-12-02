@@ -97,6 +97,11 @@ const FAMILY: &[Analysis] = &[
         get: "GetSegmentDetection",
         extra: &[("SegmentTypes", "SHOT")],
     },
+    Analysis {
+        start: "StartTextDetection",
+        get: "GetTextDetection",
+        extra: &[],
+    },
 ];
 
 /// The emulator with the video of this suite staged in [`BUCKET`].
