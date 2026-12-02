@@ -1,0 +1,53 @@
+Issue-Source: trace-sweep-divergence
+Issue-Trace: transcribe-polly-speech-transcribed-to-s3-transcript
+Issue-Step: task#6
+Issue-Severity: HIGH
+Issue-Corpus: simparity-wire-aws-v1
+Issue-Corpus-Kind: wire
+Issue-Trace-Ids: transcribe-polly-speech-transcribed-to-s3-transcript
+Issue-Shape-Id: com.amazonaws.transcribe#Transcribe
+Issue-Key: s3|GetObject|2xx->2xx|$.results.audio_segments[*]
+Issue-Related: 20261112T121939Z-s3-serves-the-transcribe-transcript-document-with-an.md
+Issue-Commit: 670aca3827a9afdedcbe74ad4cb7e62cc3df292b
+
+# GetObject returns the completed job's transcript document holding no transcribed words
+
+> _Note: this issue was identified against the code base at commit `670aca3827a9afdedcbe74ad4cb7e62cc3df292b`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+GetObject
+
+## Description
+1 cause.
+
+Cause 1 of 1: GetObject on the transcript document that a COMPLETED transcription job reports in Transcript.TranscriptFileUri answers 200, but the JSON document it serves carries no transcription result at all: the transcript string is empty and the per-token and per-segment arrays hold no entries, so the final step of the canonical speech-to-text workflow succeeds while yielding nothing. Fixture transcribe-polly-speech-transcribed-to-s3-transcript, step task#6.
+
+AWS: Smithy (model services/service-com-amazonaws-s3-amazons3/smithy-model/com-amazonaws-s3-amazons3.json, operation GetObject) — GET /{Bucket}/{Key+}?x-id=GetObject, success code 200, output Body (httpPayload, streaming blob) plus the object's stored metadata headers (ContentType -> Content-Type, ChecksumCRC64NVME -> x-amz-checksum-crc64nvme, httpChecksum responseAlgorithms CRC64NVME first); modelled errors NoSuchKey (404) and InvalidObjectState (403). S3's own contract is therefore that an existing key answers 200 with exactly the bytes stored for it, so S3's read path is not what is wrong here — the BYTES that were stored are. The SCHEMA of the Transcribe transcript document is recorded behavior only: it is not modelled in the S3 model, and the recording is the evidence for it. The recording shows the document Amazon Transcribe writes to a job's output location: an envelope (jobName, accountId, status "COMPLETED") plus `results` holding (a) transcripts[0].transcript — the full spoken text of the processed media as one string; (b) items[] — one entry per token in order, each with `id` (0-based ordinal), `type` ("pronunciation" or "punctuation"), `alternatives` as a one-element list of {confidence, content}, and, for pronunciations only, `start_time`/`end_time` as second-valued strings; and (c) audio_segments[] — the segment breakdown over those items. Fixed vs variable: the fixed requirement is that shape and the ordering/consistency rules above (one items entry per token of the transcript text, ids ascending from 0, punctuation entries carrying no times, audio_segments spanning those items). The particular words ("The quick brown fox jumps over the lazy dog."), the confidence numbers (0.971, 0.993, ...), the start/end times (0.04/0.24, ...), and the bucket, key, job name and account id in the recording are this run's values taken from the request and the emulator's state and are NOT themselves requirements; the requirement is that the transcript text is the speech contained in the media the job processed and that items and audio_segments are present and consistent with that text.
+
+Emulator: the status matches (200), but the body diverges. $.results.transcripts[0].transcript is value_mismatch: expected the spoken text of the media, got ''. $.results.items[0] through $.results.items[9] are each reported missing (got None) — the items array is served with no entries, so no index resolves. $.results.audio_segments[0] is likewise missing (got None) — the segment array is served with no entries. Note that the headers are no longer part of this cluster's divergence key (the key is service=s3|GetObject|status=200->200|keys=$.results.audio_segments[0],$.results.items[0..9],$.results.transcripts[0].transcript), i.e. the JSON content type and the CRC64NVME checksum header are now served correctly and only the CONTENT is empty. This is deliberate in the current design rather than an accident: the transcribe state module header (services/service-com-amazonaws-transcribe-transcribe/src/state.rs, lines ~41-65) states that no audio is transcribed and that the stored output document holds "the envelope the service itself owns (the job, the account, the status) with an EMPTY transcript and no caption, because no engine read the audio", with "every member of a result PRESENT and empty rather than absent" ([`transcript_document`], [`subtitle_document`], stored via [`store_job_outputs`]).
+
+Why: a client running the canonical workflow — PutObject the audio, StartTranscriptionJob against it, poll GetTranscriptionJob to COMPLETED, GetObject the reported Transcript.TranscriptFileUri — gets a 200 that contains none of the spoken words. Every downstream consumer (keyword extraction, captioning, search indexing, word timings, diarization) silently receives nothing instead of failing loudly, and there is no status or error code to key on, so the failure is indistinguishable from "the media really was silent". A client that iterates results.items or results.audio_segments to read word timings or confidences terminates immediately on an empty list and produces an empty derived artifact, where AWS returns one entry per token of the transcript.
+
+Fix: not GetObject's read path or serializer, which correctly serve the stored bytes and now the correct headers too. The WRITE side owns this: the transcript-document builder on the transcribe side (the `transcript_document` / `store_job_outputs` path reached from the transcription-job lifecycle in services/service-com-amazonaws-transcribe-transcribe/src/state.rs) must render the words of the media the job pointed at into results.transcripts[0].transcript and emit results.items and results.audio_segments consistent with that text (one items entry per token, ascending ids, pronunciation entries with start_time/end_time, punctuation entries without them, audio_segments spanning those items), rather than storing an envelope with an empty string and empty arrays. The same applies to the redacted-transcript and subtitle documents built alongside it (`subtitle_document`).
+
+Related but NOT covering this cluster (the replay reports owned_by empty for it, so no open issue carries this cluster's replay key): open issue 20261125T014745Z-s3-getobject-serves-the-transcribe-transcript-document-with.md and open issue 20261112T121939Z-s3-serves-the-transcribe-transcript-document-with-an.md describe the same empty document on the same fixture and step, but both were keyed on a cluster that ALSO included $headers.content-type and $headers.x-amz-checksum-crc64nvme and the uindexed $.results.audio_segments; those headers are now served correctly and the cluster's key list has changed accordingly, which is why this residue is reported unowned. Open behavioral issue 20261118T015953Z-transcribe-a-completed-transcription-job-serves-a-transcript-document.md records the same root cause from the behavioral corpus under service transcribe / StartTranscriptionJob, and 20261130T063636Z-transcribe-a-completed-call-analytics-job-s-output-document.md covers the Call Analytics sibling document.
+
+Traces: transcribe-polly-speech-transcribed-to-s3-transcript#task#6.
+
+## Evidence
+transcribe-polly-speech-transcribed-to-s3-transcript#task#6, GetObject, service s3, expected status 200 and got 200, verdict mismatch. Divergence key: service=s3|GetObject|status=200->200|keys=$.results.audio_segments[0],$.results.items[0],$.results.items[1],$.results.items[2],$.results.items[3],$.results.items[4],$.results.items[5],$.results.items[6],$.results.items[7],$.results.items[8],$.results.items[9],$.results.transcripts[0].transcript. affected_count 1.
+
+Reported diffs:
+- $.results.transcripts[0].transcript: value_mismatch — expected the spoken text of the processed media ('The quick brown fox jumps over the lazy dog.' in this recording), got ''.
+- $.results.items[0] .. $.results.items[9]: missing (got None) — expected one entry per token, e.g. {'id': 0, 'type': 'pronunciation', 'alternatives': [{'confidence': '0.971', 'content': 'The'}], 'start_time': '0.04', 'end_time': '0.24'} ... {'id': 8, 'type': 'pronunciation', 'alternatives': [{'confidence': '0.985', 'content': 'dog'}], 'start_time': '2.2', 'end_time': '2.56'} and a trailing punctuation entry {'id': 9, 'type': 'punctuation', 'alternatives': [{'confidence': '0.0', 'content': '.'}]}.
+- $.results.audio_segments[0]: missing (got None) — expected the first segment of the segment breakdown over those items.
+
+Fixed vs variable: the fixed requirement is the document's shape — envelope (jobName, accountId, status 'COMPLETED') plus results.transcripts[0].transcript, results.items[] with id/type/alternatives[{confidence,content}]/start_time/end_time, and results.audio_segments[] — together with the consistency rules (one items entry per token of the transcript text, ids ascending from 0, punctuation entries with no times). The specific words, confidence numbers, start/end times, bucket, key, job name and account id in the recording are per-run values drawn from the request and the emulator's state and are not requirements. No status or error-code divergence is reported: the status is 200 on both sides and the response headers now match.
+
+## Steps to Reproduce
+1. Create a bucket and PutObject the audio object into it.
+2. Call StartTranscriptionJob with Media.MediaFileUri pointing at that object and an output location (OutputBucketName/OutputKey).
+3. Poll GetTranscriptionJob until TranscriptionJobStatus is COMPLETED and read Transcript.TranscriptFileUri (transcripts/<job-name>.json).
+4. GetObject that bucket/key.
+5. Observed: 200 with {'jobName': ..., 'accountId': ..., 'status': 'COMPLETED', 'results': {'transcripts': [{'transcript': ''}], 'items': [], 'audio_segments': []}} — the transcript string is empty and neither items nor audio_segments has any entry, so results.items[0] and results.audio_segments[0] do not resolve. Expected: 200 with results.transcripts[0].transcript holding the speech in the submitted media, results.items carrying one entry per token of that text (ascending ids, pronunciation entries with start_time/end_time, punctuation entries without), and results.audio_segments carrying the segment breakdown over those items.
+Replay: transcribe-polly-speech-transcribed-to-s3-transcript#task#6.
