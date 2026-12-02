@@ -27,9 +27,9 @@
 //!   answered is known ([`front_door_identity`]). The operation itself is still the one
 //!   the generated routing table names.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. EDITED here: this service words two refusal classes
-//!   itself — a resource ARN of another vendor, and a `@range` violation — and
-//!   keeps the framework's wording for the rest. The two classes also carry
+//!   before any handler ran. EDITED here: this service words a resource ARN of
+//!   another vendor itself, and states every member-constraint refusal from the
+//!   member path and the modelled constraint alone. The two classes carry
 //!   DIFFERENT error-type identities, because two different layers refuse them:
 //!   see `WRONG_VENDOR_ERROR_TYPE` and `invalid_refusal` below.
 //! - `override_routing_error` — how this service words a request that reached it
@@ -82,24 +82,20 @@ mod error_type_locator;
 /// per-operation layer `override_operation` hands back.
 mod front_door_identity;
 mod read_projection;
+/// How this service words the framework's refusal of the VALUES a request carried: the
+/// clause each broken constraint gets, and what it does not say.
+mod validation;
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as WireResponse};
 use aws_smithy_schema::Schema;
-use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
+use aws_smithy_schema_server::constraints::Violation;
 use aws_smithy_schema_server::{ProtocolError, ServerProtocol};
 use service_common::no_content_responses::without_content;
+use service_common::validation_message::expected_vendor;
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
 use read_projection::ReadProjection;
-
-/// The wire error code every input refusal this service words carries.
-///
-/// `ValidationException` is the client-input error the model declares on every
-/// operation that takes one (`smithy_query(query="operation",…)` lists it with
-/// `httpError` 400), and it is the code the framework's own default picks, so rewording
-/// a refusal never moves the code a client branches on.
-const VALIDATION_EXCEPTION: &str = "ValidationException";
 
 /// The error-type identity the resource-ARN vendor check answers with.
 ///
@@ -116,9 +112,9 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// declares `ValidationException` for the values it refuses itself), and the recorded
 /// answer to a tag request carrying an ARN of another vendor is this identity with the
 /// vendor-naming message below, while the recorded answer to a member-constraint
-/// refusal of this service's own surface (`maxResults` outside its `@range`) is the
-/// modelled `ValidationException` that [`VALIDATION_EXCEPTION`] names. The two layers
-/// keep their own identities here for that reason.
+/// refusal of this service's own surface (`maxResults` outside its `@range`, a `jobRunId`
+/// outside its `@pattern`) is the modelled `ValidationException` the shared envelope
+/// answers with. The two layers keep their own identities here for that reason.
 ///
 /// It is this front door's BAD-REQUEST shape; its not-found counterpart, for an ARN that
 /// names no resource, is [`error_type_locator::TAGGING_NOT_FOUND`] — one identity per
@@ -167,36 +163,6 @@ fn wrong_vendor_resource_arn(violation: &Violation) -> bool {
         .is_some_and(|vendor| vendor != crate::state::ARN_NAMESPACE)
 }
 
-/// The clause this service states for one violated constraint.
-///
-/// A `@range` violation names the member and the bound and does NOT quote the submitted
-/// value — the value is already known to the caller, and the constraint is what the
-/// refusal is about. Every other class keeps the framework's clause, which is the one
-/// this service's refusals are otherwise worded with.
-fn clause(violation: &Violation) -> String {
-    match &violation.kind {
-        ViolationKind::MinValue(min) => format!(
-            "Value at '{}' failed to satisfy constraint: Member must have value greater than \
-             or equal to {min}",
-            violation.path
-        ),
-        ViolationKind::MaxValue(max) => format!(
-            "Value at '{}' failed to satisfy constraint: Member must have value less than or \
-             equal to {max}",
-            violation.path
-        ),
-        _ => violation.message(),
-    }
-}
-
-/// True for the violation classes this service words differently from the framework.
-fn reworded(violation: &Violation) -> bool {
-    matches!(
-        violation.kind,
-        ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
-    )
-}
-
 /// How this service states a refusal of the values a request carried, or `None` to keep
 /// the framework's wording.
 ///
@@ -206,30 +172,18 @@ fn reworded(violation: &Violation) -> bool {
 ///    the vendor that was expected and neither the caller's ARN nor the member's regex,
 ///    and carries the front door's [`WRONG_VENDOR_ERROR_TYPE`] identity rather than a
 ///    shape this service's model declares.
-/// 2. Otherwise the refusal keeps the `N validation error(s) detected: …` envelope, with
-///    a `@range` clause stating the member and the bound but not the submitted value.
-fn invalid_refusal(violations: &[Violation]) -> Option<Refused> {
+/// 2. Otherwise the refusal is about the MEMBERS the request carried, which
+///    [`validation`] words: the `N validation error(s) detected: …` envelope, each clause
+///    naming the member path and the constraint the model declares and nothing of the
+///    value that broke it.
+fn invalid_refusal(refusal: &Refusal, violations: &[Violation]) -> Option<Refused> {
     if violations.iter().any(wrong_vendor_resource_arn) {
         return Some(Refused {
             code: WRONG_VENDOR_ERROR_TYPE.to_string(),
-            message: format!(
-                "Invalid input resource arn: expected vendor {}",
-                crate::state::ARN_NAMESPACE
-            ),
+            message: expected_vendor(crate::state::ARN_NAMESPACE),
         });
     }
-    if !violations.iter().any(reworded) {
-        return None;
-    }
-    let clauses: Vec<String> = violations.iter().map(clause).collect();
-    let message = match clauses.len() {
-        1 => format!("1 validation error detected: {}", clauses[0]),
-        n => format!("{n} validation errors detected: {}", clauses.join("; ")),
-    };
-    Some(Refused {
-        code: VALIDATION_EXCEPTION.to_string(),
-        message,
-    })
+    validation::member_constraint_refusal(refusal)
 }
 
 /// The `com-amazonaws-emrserverless-awstoledowebservice` emulated service: the generated [`ServiceDefinition`] plus
@@ -303,10 +257,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // either way.
         //
         // What is reworded, and why, is in [`invalid_refusal`]: the resource-ARN
-        // vendor check, and the `@range` clause that names the member and the bound
-        // without quoting the value. Everything else keeps the framework's wording.
+        // vendor check, and [`validation`]'s clause, which names the member and the
+        // modelled constraint without the value the request carried.
         match refusal {
-            Refusal::Invalid(violations) => invalid_refusal(violations),
+            Refusal::Invalid(violations) => invalid_refusal(refusal, violations),
             // An unauthenticated caller is the framework's own 403; this service has
             // nothing of its own to say about it.
             _ => None,
