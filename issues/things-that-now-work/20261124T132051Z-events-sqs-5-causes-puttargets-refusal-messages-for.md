@@ -68,3 +68,78 @@ Cause 2: PutRule with an SQS target t1 carrying InputPath "$.detail"; then PutTa
 Cause 3: create buses A, B, C; a role allowing events:PutEvents on B and C; rule on A targeting B's ARN with that RoleArn; rule on B targeting C's ARN with that RoleArn; rules on B and C targeting one SQS queue each (with an events.amazonaws.com queue policy). PutEvents on B and poll queue_c (liveness), then PutEvents once on A and poll queue_b.
 Cause 4: create a custom bus; four rules with patterns {detail.tenant prefix "t-000"}, {detail.n numeric >= 500}, {detail-type ...}, {detail.tenant anything-but "t-000"}, each to its own queue; PutEvents 1,000 entries across 20 tenants and drain all four queues.
 Cause 5: create an archive on a bus, PutEvents a set of events, then StartReplay with an EventStartTime/EventEndTime window that includes some and excludes one, and drain the rule's queue.
+
+## Resolution
+
+Causes 1 and 2 are FIXED; cause 4 was already served when this was re-replayed; causes 3
+and 5 are DECLINED as defects of this emulator, with the measurements that decide them
+recorded here so the next reader does not re-file them.
+
+### Causes 1 and 2 — the refusal carries the parser's account under each member's lead-in
+
+(a) The difference: a target whose `InputTemplate` does not parse was refused
+`Invalid InputTemplate for target <Id> : [Source: (String)"<read>"; line: 1, column: 1]`,
+without the period that ends AWS's sentence; a target whose `Input` is not a JSON document
+was refused the wholly emulator-authored `Input for target <Id> is not valid JSON.`, which
+drops the lead-in and the whole parse-location clause.
+
+(b) The rule: when `PutTargets` refuses a target because a member that has to hold a JSON
+document holds text that does not PARSE, the refusal carries the parser's own account of
+the text it read and where the reading stopped —
+`[Source: (String)"<the text read>"; line: <line>, column: <column>]` — under the lead-in
+AWS words for that member: `Invalid InputTemplate for target <Id> : <account>.` for an
+`InputTransformer`'s `InputTemplate`, read with every placeholder its `InputPathsMap`
+declares standing for the value that fills it, and
+`JSON syntax error in input for target <Id>: <account>` for the constant `Input`, read as
+submitted. `PutTargets` models no `ValidationException` at all, so the wording is the
+recorded refusal's.
+
+(c) The root cause, in `src/state/request_validation.rs`: the parser's account existed only
+inside `state/input_transform::not_a_json_document` and was reachable from the template path
+alone, so the `Input` path wrote a sentence of its own; the template path left off the
+period. The account is now `state/input_transform::parse_account`, the one account every
+target member read as a JSON document reports, and both refusals carry it.
+
+Pinned by `tests/all/target_input_refusal_wording.rs` (a table over the member, the reason
+the text is no document, where the reading stops and the `Id` the request gave the target).
+
+### Causes 3 and 5 — served, and not what the replayed checks spend their 60 s on
+
+Both scenarios were driven against the ASSEMBLED router with request authentication on —
+every service mounted, every signature verified — in the shapes the checks use: three buses
+in a chain, a role `events.amazonaws.com` may assume whose inline policy allows
+`events:PutEvents` on the destination buses BY ARN, and a queue per bus whose policy admits
+only the rules of its own bus by an `ArnLike` condition on the rule ARN. What the service
+does with it:
+
+* the publication reaches its own bus's sink and the forward reaches the destination bus's
+  sink, carrying the published `source`, `detail-type`, `detail`, `resources`, `account` and
+  `region` under an `id` the receiving bus minted and with no `replay-name`; the copy that
+  arrived by the forward is not forwarded on, so the third bus's sink holds nothing;
+* an archive of a bus captures the published events and reports both `EventCount` and
+  `SizeBytes`; `StartReplay` over a window redelivers exactly the in-window events, once
+  each, each stamped with the replay's name, never the out-of-window one, and does not
+  archive them again; `DescribeReplay` settles `COMPLETED` with a `ReplayEndTime`.
+
+That is every observable the two checks await, and it now has a suite of its own:
+`core/router/tests/all/zz_probe_forward_replay.rs`. The whole forward-and-replay scenario —
+the buses, the role, the queues and their policies, every rule and target, the publications
+and every drain — costs that assembled router about 0.6 s; the suite's own wall clock (6.5 s)
+is almost all the replay's two clock-owed state transitions.
+
+Why the replay still reports `Check timed out after 60.0s`: what the checks spend is
+client-side waiting that no emulator latency shortens. Both are ABSENCE checks — cause 3 has
+to show bus C receives nothing for the forwarded event, cause 5 that the out-of-window event
+is never redelivered and the in-window ones never twice — and an absence is only provable by
+waiting the window out. Their own budgets say so (120 s liveness / 90 s delivery for cause 3;
+300 s archive-settle, 180 s live-delivery drain, 1500 s archive-ingest and 400 s replay-settle
+for cause 5), each against a harness that caps every check at 60 s; and both replay keys land
+INSIDE `sqs.receive_message(..., WaitTimeSeconds=…)`, which is where a long poll over a queue
+that is (correctly) empty spends exactly the seconds the client asked for. The same shape was
+measured and recorded for `events__sqs.events-pattern-empty-string-operands-deliver-strings-only`
+in `issues/things-that-now-work/20261125T024526Z-events-sqs-the-empty-string-operand-pattern-delivery.md`.
+
+The in-process half of cause 3 stays pinned by
+`services/service-com-amazonaws-eventbridge-awsevents/tests/all/zz_probe.rs` (the same
+forward over three scopings of the destination queue's grant and two scopings of the role's),
+beside the existing `tests/all/bus_forward_happens_once.rs` and `tests/all/archive_replay.rs`.

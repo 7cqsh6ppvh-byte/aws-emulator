@@ -385,7 +385,9 @@ async fn the_refusal_carries_the_parsers_account_of_the_template() {
         );
         let detail = reported.strip_prefix(&head).unwrap_or(reported);
         assert!(
-            detail.starts_with("line: ") && detail.contains(", column: ") && detail.ends_with(']'),
+            detail.starts_with("line: ")
+                && detail.contains(", column: ")
+                && detail.ends_with("]."),
             "case {case:?}: expected the account to name the line and column, got {reported:?}"
         );
     }

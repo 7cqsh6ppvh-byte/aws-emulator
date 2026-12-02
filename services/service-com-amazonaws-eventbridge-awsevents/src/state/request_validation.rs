@@ -935,14 +935,15 @@ fn target_input_template_violation(target: &Target) -> Option<String> {
     )
 }
 
-/// What the service states for an `Input` that is no JSON document: the member a
-/// caller has to change, the `Id` the request gave the target, and the
-/// requirement its documentation states for it — "valid JSON text passed to the
-/// target" (`Target$Input`). Worded for the member and the target, as this
-/// service's other refusals of a target's input are
-/// ([`target_input_path_violation`], [`target_input_template_violation`]).
-fn input_not_json(target_id: &str) -> String {
-    format!("Input for target {target_id} is not valid JSON.")
+/// What the service states for an `Input` that is no JSON document: that the text
+/// is a JSON syntax error, the `Id` the request gave the target it was submitted
+/// for, and the parser's own account of the text it read and where in it the
+/// reading stopped (`detail`) — which is what tells a caller WHERE its input
+/// stopped being a document. The text is read AS SUBMITTED: `Input` is "valid JSON
+/// text passed to the target" (`Target$Input`) and carries no placeholder for
+/// anything to stand in for.
+fn json_syntax_error_in_input(target_id: &str, detail: &str) -> String {
+    format!("JSON syntax error in input for target {target_id}: {detail}")
 }
 
 /// What the service states for an `InputTemplate` that states no JSON document:
@@ -951,7 +952,7 @@ fn input_not_json(target_id: &str) -> String {
 /// it the reading stopped (`detail`) — which is what tells a caller WHERE its
 /// template stopped being a document.
 fn invalid_input_template(target_id: &str, detail: &str) -> String {
-    format!("Invalid InputTemplate for target {target_id} : {detail}")
+    format!("Invalid InputTemplate for target {target_id} : {detail}.")
 }
 
 /// What the service states for a target that asks to be handed its input in more
@@ -999,15 +1000,17 @@ fn target_input_form_violation(target: &Target) -> Option<String> {
 /// such a value leaves the target the rule already holds exactly as it was, rather
 /// than replacing a working one with a target whose every firing would fail.
 ///
-/// The refusal is worded for the MEMBER and the target that carried it, as the
-/// service words the other refusal of a target's input
-/// ([`target_input_path_violation`]): the member a caller has to change, the `Id`
-/// the request gave the target, and that the value is not one the member admits.
+/// The refusal is worded for the target that carried it, as the service words the
+/// other refusal of a target's input ([`target_input_path_violation`]), and it
+/// carries the parser's own account of the text it read and where the reading
+/// stopped ([`super::input_transform::parse_account`]) — the same account the
+/// refusal of a template that states no document carries
+/// ([`target_input_template_form_violation`]), because what a caller has to know
+/// is the same: which text was read, and where in it it stopped being a document.
 fn target_input_violation(target: &Target) -> Option<String> {
     let input = target.input.as_deref()?;
-    ::serde_json::from_str::<::serde_json::Value>(input.trim())
-        .is_err()
-        .then(|| input_not_json(&target.id))
+    super::input_transform::parse_account(input)
+        .map(|detail| json_syntax_error_in_input(&target.id, &detail))
 }
 
 /// Why the template a target renders its input with states no document a target

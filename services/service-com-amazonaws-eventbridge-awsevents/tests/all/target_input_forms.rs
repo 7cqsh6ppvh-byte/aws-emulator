@@ -23,7 +23,7 @@
 //!   one, while bare unquoted text, a structure never closed, a placeholder
 //!   standing where an object's key does and a raw line break inside a string
 //!   literal state none and are refused `Invalid InputTemplate for target <id> :
-//!   [<the parser's account>]`.
+//!   [<the parser's account>].`
 //!   (`tests/all/input_template_states_a_json_document.rs` is the suite for that
 //!   rule over the whole class of template.)
 //! * A refused request is refused WHOLE and before anything is stored, so the target
@@ -312,10 +312,10 @@ async fn an_input_that_is_no_json_document_is_refused() {
             "ValidationException",
             "case {case:?}: expected ValidationException, got {body}"
         );
-        assert_eq!(
-            message(&body),
-            format!("Input for target {target_id} is not valid JSON."),
-            "case {case:?}: expected the Input refusal naming the target, got {body}"
+        let head = format!("JSON syntax error in input for target {target_id}: [Source: (String)\"{input}\"; line: ");
+        assert!(
+            message(&body).starts_with(&head),
+            "case {case:?}: expected a message beginning {head:?}, got {body}"
         );
         let ids = stored_ids(&emulator).await;
         assert_eq!(

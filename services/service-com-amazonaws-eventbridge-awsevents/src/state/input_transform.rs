@@ -547,11 +547,26 @@ fn quoted_source(read: &str) -> String {
 /// than the one read here, and that half is charged at delivery time, where such
 /// an input is dead-lettered rather than handed over (`crate::ops::put_events`).
 pub fn not_a_json_document(template: &str) -> Option<String> {
-    let read = as_a_parser_reads_it(template);
-    let error = ::serde_json::from_str::<Value>(&read).err()?;
+    parse_account(&as_a_parser_reads_it(template))
+}
+
+/// The parser's own account of `read` — the text it read, bounded
+/// ([`quoted_source`]), and the line and column the reading stopped at — or `None`
+/// when `read` IS a JSON document.
+///
+/// The one account this service reports for every member it reads a JSON document
+/// out of: the `InputTemplate` a target renders its input with (read with each
+/// placeholder standing for what fills it, [`not_a_json_document`]) and the
+/// constant `Input` a target is handed (read as it was submitted,
+/// `crate::state::request_validation`). What a caller has to know is the same in
+/// both cases — which text was read and where in it the reading stopped — so the
+/// two refusals carry one account, under the lead-in the service words each member
+/// with.
+pub fn parse_account(read: &str) -> Option<String> {
+    let error = ::serde_json::from_str::<Value>(read).err()?;
     Some(format!(
         "[Source: (String){}; line: {}, column: {}]",
-        quoted_source(&read),
+        quoted_source(read),
         error.line(),
         error.column()
     ))
