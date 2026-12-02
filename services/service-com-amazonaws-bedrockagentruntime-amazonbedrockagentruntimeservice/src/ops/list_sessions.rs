@@ -236,17 +236,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ordered.sort_by_key(|session| session.order);
 
         let limit = requested as usize;
-        let has_more = ordered.len() > limit;
         ordered.truncate(limit);
 
-        // A token is emitted ONLY when a further page exists.
-        let next_token = if has_more {
-            ordered
-                .last()
-                .map(|session| crate::state::encode_next_token(&scope, session.order))
-        } else {
-            None
-        };
+        // The cursor says where the PAGE SIZE stopped this page, not whether another
+        // session remains, so a page filled to `maxResults` hands one back and a short
+        // page ends the listing ([`crate::state::page_next_token`]).
+        let next_token = crate::state::page_next_token(
+            &scope,
+            limit,
+            ordered.len(),
+            ordered.last().map(|session| session.order),
+        );
 
         Ok(ListSessionsOutput {
             session_summaries: ordered

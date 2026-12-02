@@ -103,19 +103,21 @@ fn instant(case: &str, member: &str, value: &Value) -> DateTime {
 }
 
 /// RULE: a paginated list returns at most `maxResults` items per page from stored state,
-/// in a stable order, emits a `nextToken` only while items remain, and the pages
-/// concatenate to every item exactly once. The rows vary the stored session count and the
-/// page size, including the published bounds of `maxResults` (1..1000,
-/// `smithy_query(query="operation",operation="ListSessions")`).
+/// in a stable order, hands back a `nextToken` for every page the page size bounded and
+/// none for a short page, and the pages concatenate to every item exactly once. The rows
+/// vary the stored session count and the page size, including the published bounds of
+/// `maxResults` (1..1000, `smithy_query(query="operation",operation="ListSessions")`), and
+/// span both ways a walk can end: on a short page, and on the empty page that follows a
+/// full last one.
 #[tokio::test]
 async fn list_sessions_pages_stored_state_without_loss_or_repetition() {
     // (stored session count, maxResults, expected page sizes)
     let cases: [(usize, i64, &[usize]); 7] = [
         (0, 1, &[0]),
-        (1, 1, &[1]),
-        (3, 1, &[1, 1, 1]),
+        (1, 1, &[1, 0]),
+        (3, 1, &[1, 1, 1, 0]),
         (5, 2, &[2, 2, 1]),
-        (4, 4, &[4]),
+        (4, 4, &[4, 0]),
         (4, 1000, &[4]),
         (7, 3, &[3, 3, 1]),
     ];
@@ -361,7 +363,9 @@ async fn max_results_defaults_and_is_refused_outside_the_published_range() {
                     "case {case:?}: maxResults={value:?} must page at {size}, got {status} \
                      {body:?}"
                 );
-                let expects_token = size < stored;
+                // A cursor is due exactly when the page size bounded the page.
+                let limit = value.map_or(MODELLED_DEFAULT, |requested| requested as usize);
+                let expects_token = size >= limit;
                 assert_eq!(
                     next_token(&body).is_some(),
                     expects_token,

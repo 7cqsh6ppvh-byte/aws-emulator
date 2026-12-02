@@ -449,8 +449,8 @@ async fn the_session_workflow_runs_end_to_end_and_reports_persisted_state() {
         "ListInvocationSteps: the summary must be built from state, got {listed:?}"
     );
     assert!(
-        listed.get("nextToken").is_none_or(Value::is_null),
-        "ListInvocationSteps: no nextToken is due when nothing remains, got {listed:?}"
+        listed.get("nextToken").is_some_and(|token| token.is_string()),
+        "ListInvocationSteps: a page the page size bounded carries a nextToken, got {listed:?}"
     );
 
     // 6. GetSession, addressed by ARN, reports the metadata CreateSession stored.
@@ -909,19 +909,22 @@ async fn drain_steps(
 }
 
 /// RULE: a paginated list returns at most `maxResults` items per page from stored
-/// state, in a stable order, emits a `nextToken` only while items remain, and the
-/// pages concatenate to every item exactly once. The rows vary the stored item count
-/// and the page size, including the published bounds of `maxResults` (1..1000,
-/// `smithy_query(query="operation",operation="ListInvocationSteps")`).
+/// state, in a stable order, hands back a `nextToken` for every page the page size
+/// bounded and none for a short page, and the pages concatenate to every item exactly
+/// once. The rows vary the stored item count and the page size, including the published
+/// bounds of `maxResults` (1..1000,
+/// `smithy_query(query="operation",operation="ListInvocationSteps")`), and span both
+/// ways a walk can end: on a short page, and on the empty page that follows a full last
+/// one.
 #[tokio::test]
 async fn list_invocation_steps_pages_stored_state_without_loss_or_repetition() {
     // (stored step count, maxResults, expected page sizes)
     let cases: [(usize, usize, &[usize]); 7] = [
         (0, 1, &[0]),
-        (1, 1, &[1]),
-        (3, 1, &[1, 1, 1]),
+        (1, 1, &[1, 0]),
+        (3, 1, &[1, 1, 1, 0]),
         (5, 2, &[2, 2, 1]),
-        (4, 4, &[4]),
+        (4, 4, &[4, 0]),
         (4, 1000, &[4]),
         (7, 3, &[3, 3, 1]),
     ];
@@ -1101,14 +1104,19 @@ async fn an_omitted_max_results_pages_at_the_modelled_default() {
         .await;
     }
 
-    // (case, the query string, the first page's expected size)
-    let cases: [(&str, &str, usize); 3] = [
-        ("maxResults omitted", "", MODELLED_DEFAULT),
-        ("maxResults below the default", "?maxResults=3", 3),
-        ("maxResults above the stored count", "?maxResults=50", stored),
+    // (case, the query string, the page size in force, the first page's expected size)
+    let cases: [(&str, &str, usize, usize); 3] = [
+        ("maxResults omitted", "", MODELLED_DEFAULT, MODELLED_DEFAULT),
+        ("maxResults below the default", "?maxResults=3", 3, 3),
+        (
+            "maxResults above the stored count",
+            "?maxResults=50",
+            50,
+            stored,
+        ),
     ];
 
-    for (case, query, expected) in cases {
+    for (case, query, limit, expected) in cases {
         let (status, page) = call(
             &router,
             "POST",
@@ -1121,7 +1129,8 @@ async fn an_omitted_max_results_pages_at_the_modelled_default() {
             (200, Some(expected)),
             "case {case:?}: expected a first page of {expected}, got {status} {page:?}"
         );
-        let expects_token = expected < stored;
+        // A cursor is due exactly when the page size bounded the page.
+        let expects_token = expected >= limit;
         assert_eq!(
             page.get("nextToken").is_some_and(|t| !t.is_null()),
             expects_token,

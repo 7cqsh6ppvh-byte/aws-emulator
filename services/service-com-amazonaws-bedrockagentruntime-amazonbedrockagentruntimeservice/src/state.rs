@@ -695,6 +695,31 @@ pub fn encode_next_token(scope: &str, last_order: u64) -> String {
     ::aws_smithy_types::base64::encode(format!("v1:{scope}:{last_order}"))
 }
 
+/// The cursor the page a session listing just served hands back, or `None` when that
+/// page ENDS the listing.
+///
+/// A page of this store stops for one of two reasons: the items ran out, or the page
+/// size stopped it. The cursor records the SECOND — it is the position the page size
+/// stopped the scan at — so a page filled to `limit` carries one whether or not another
+/// item sits behind it, and only a SHORT page (the empty one included) carries none.
+/// A caller therefore learns the listing has ended by being handed a page the page size
+/// did not bound, which is one call more than a client that counts items would make, and
+/// which is what every page boundary of this store reports.
+///
+/// `page_len` is how many items the page carries and `last_order` the store order of its
+/// last item, so the cursor a full page hands back resumes strictly after that item.
+pub fn page_next_token(
+    scope: &str,
+    limit: usize,
+    page_len: usize,
+    last_order: Option<u64>,
+) -> Option<String> {
+    if page_len < limit {
+        return None;
+    }
+    last_order.map(|order| encode_next_token(scope, order))
+}
+
 /// Decode a cursor [`encode_next_token`] issued for `scope`. `None` for anything
 /// else — a malformed token, or one issued for a different session or filter —
 /// which a handler answers with the modelled `ValidationException`.

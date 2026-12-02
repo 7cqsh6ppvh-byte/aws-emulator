@@ -262,17 +262,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let limit = requested as usize;
-        let has_more = ordered.len() > limit;
         ordered.truncate(limit);
 
-        // A token is emitted ONLY when a further page exists.
-        let next_token = if has_more {
-            ordered
-                .last()
-                .map(|step| crate::state::encode_next_token(&scope, step.order))
-        } else {
-            None
-        };
+        // The cursor says where the PAGE SIZE stopped this page, not whether another step
+        // remains, so a page filled to `maxResults` hands one back and a short page ends
+        // the listing ([`crate::state::page_next_token`]).
+        let next_token = crate::state::page_next_token(
+            &scope,
+            limit,
+            ordered.len(),
+            ordered.last().map(|step| step.order),
+        );
 
         Ok(ListInvocationStepsOutput {
             invocation_step_summaries: ordered

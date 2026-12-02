@@ -89,19 +89,21 @@ async fn drain_invocations(
 }
 
 /// RULE: a paginated list returns at most `maxResults` items per page from stored
-/// state, in a stable order, emits a `nextToken` only while items remain, and the
-/// pages concatenate to every stored item exactly once. The rows vary the stored
-/// invocation count and the page size, including the published bounds of `maxResults`
-/// (1..1000, `smithy_query(query="operation",operation="ListInvocations")`).
+/// state, in a stable order, hands back a `nextToken` for every page the page size
+/// bounded and none for a short page, and the pages concatenate to every stored item
+/// exactly once. The rows vary the stored invocation count and the page size, including
+/// the published bounds of `maxResults` (1..1000,
+/// `smithy_query(query="operation",operation="ListInvocations")`), and span both ways a
+/// walk can end: on a short page, and on the empty page that follows a full last one.
 #[tokio::test]
 async fn list_invocations_pages_stored_state_without_loss_or_repetition() {
     // (stored invocation count, maxResults, expected page sizes)
     let cases: [(usize, i64, &[usize]); 7] = [
         (0, 1, &[0]),
-        (1, 1, &[1]),
-        (3, 1, &[1, 1, 1]),
+        (1, 1, &[1, 0]),
+        (3, 1, &[1, 1, 1, 0]),
         (5, 2, &[2, 2, 1]),
-        (4, 4, &[4]),
+        (4, 4, &[4, 0]),
         (4, 1000, &[4]),
         (7, 3, &[3, 3, 1]),
     ];
@@ -224,8 +226,8 @@ async fn each_summary_reports_the_invocation_create_persisted() {
             );
             assert!(
                 listed.get("nextToken").is_none_or(Value::is_null),
-                "case {case:?} via {identifier}: no nextToken is due when nothing remains, got \
-                 {listed:?}"
+                "case {case:?} via {identifier}: a page the page size did not bound carries no \
+                 nextToken, got {listed:?}"
             );
         }
     }
@@ -314,7 +316,10 @@ async fn an_omitted_max_results_pages_at_the_modelled_default() {
             (200, expected),
             "case {case:?}: expected a page of {expected}, got {status} {page:?}"
         );
-        let expects_token = expected < stored;
+        // A cursor is due exactly when the page size bounded the page, which every row
+        // here does: each stores more invocations than its page holds.
+        let limit = max_results.map_or(MODELLED_DEFAULT as usize, |value| value as usize);
+        let expects_token = expected >= limit;
         assert_eq!(
             page.get("nextToken").is_some_and(|t| !t.is_null()),
             expects_token,
