@@ -222,12 +222,12 @@ async fn a_published_policy_attaches_to_every_identity_kind() {
     }
 }
 
-/// RULE: the catalog decides what can be READ of a policy of AWS's namespace, not whether it
-/// exists — so an ARN the catalog carries no entry for is refused by `GetPolicy` (404
-/// `NoSuchEntity`, which has no metadata to report) while the attach of it is SERVED, the
-/// namespace being AWS's rather than this account's.
+/// RULE: the catalog is what this emulator knows AWS's namespace holds, so an ARN it carries
+/// no entry for resolves to nothing: `GetPolicy` has no policy to report (404 `NoSuchEntity`)
+/// and the attach of it is refused with the same code in the attachment family's own wording,
+/// leaving the role carrying nothing.
 #[tokio::test]
-async fn an_arn_the_catalog_does_not_carry_is_attachable_but_unreadable() {
+async fn an_arn_the_catalog_does_not_carry_is_neither_readable_nor_attachable() {
     let router = router();
     let role_name = "unpublished-arn-role";
     create_role(&router, role_name, role_name).await;
@@ -259,12 +259,17 @@ async fn an_arn_the_catalog_does_not_carry_is_attachable_but_unreadable() {
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the attach \
-             is served, got {status}: {body}"
+            status, 404,
+            "case {case:?}: an ARN AWS publishes no policy under names nothing to attach, got \
+             {status}: {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, "NoSuchEntity",
+            "case {case:?}: the attach must refuse with NoSuchEntity, got {code:?}: {body}"
         );
 
-        // The served attach really wrote one, and it is the caller's to undo.
+        // And the refused attach wrote nothing.
         let (status, listed) = call(
             &router,
             "ListAttachedRolePolicies",
@@ -276,23 +281,9 @@ async fn an_arn_the_catalog_does_not_carry_is_attachable_but_unreadable() {
             "case {case:?}: ListAttachedRolePolicies must succeed, got {status}: {listed}"
         );
         let reported = attached(&listed);
-        assert_eq!(
-            reported
-                .iter()
-                .map(|(_, attached_arn)| attached_arn.clone())
-                .collect::<Vec<String>>(),
-            vec![arn.clone()],
-            "case {case:?}: the role must carry the ARN it was attached with, got {reported:?}"
-        );
-        let (status, body) = call(
-            &router,
-            "DetachRolePolicy",
-            &[("RoleName", role_name), ("PolicyArn", arn.as_str())],
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: DetachRolePolicy must undo the attachment, got {status}: {body}"
+        assert!(
+            reported.is_empty(),
+            "case {case:?}: the role must carry nothing, got {reported:?}"
         );
     }
 }

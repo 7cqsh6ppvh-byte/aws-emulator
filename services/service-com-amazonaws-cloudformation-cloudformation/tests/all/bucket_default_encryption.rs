@@ -29,12 +29,13 @@
 //! SPELLING (JSON and YAML), and whether the declared key is a CONDITIONAL that resolves to
 //! `AWS::NoValue` or to the key a parameter names.
 //!
-//! What a bucket reports is what its declaration stated, and nothing it did not: the
-//! conditional rows assert that for `BlockedEncryptionTypes` — "you can also block
-//! encryption types using this operation"
-//! (`smithy_query(query="doc",shape="PutBucketEncryption")`, in the s3 model), something a
-//! request DOES rather than a state a bucket is in, so a declaration that states no block
-//! leaves the bucket reporting none.
+//! What a bucket reports is what its declaration stated for every member a declaration
+//! states: the conditional rows assert that a declared `KMSMasterKeyID` appears exactly where
+//! the declaration resolves to one. The blocked set is not such a member — it is "a
+//! bucket-level setting for Amazon S3 general purpose buckets"
+//! (`smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BlockedEncryptionTypes")`,
+//! in the s3 model) that the owning service carries whether or not anything configured one — so
+//! a declared bucket reports it exactly as an API-configured one does.
 //!
 //! Every expected value is computed from what the row declares, never read back out of the
 //! answer under test.
@@ -340,12 +341,19 @@ const CONDITIONAL_TEMPLATE: &str = r#"{
 const PARAMETERISED_KEY_ARN: &str =
     "arn:aws:kms:us-west-2:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab";
 
-/// The element a reported rule would carry a blocked encryption type in, which a bucket
-/// whose declaration states none must not report at all.
+/// The element a reported rule carries its blocked encryption types in. It is not part of a
+/// declaration: the set is "a bucket-level setting for Amazon S3 general purpose buckets"
+/// (`smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BlockedEncryptionTypes")`,
+/// in the s3 model) that such a bucket carries whether or not anything configured one, so a
+/// bucket a stack declared reports it exactly as a bucket configured through the API does.
 const BLOCKED_ELEMENT: &str = "BlockedEncryptionTypes";
 
+/// The one `EncryptionType` a general purpose bucket's setting blocks while its configuration
+/// names no set of its own, as the s3 crate's own encryption suites pin it.
+const BLOCKED_TYPE: &str = "SSE-C";
+
 #[tokio::test]
-async fn a_declared_default_is_reported_with_only_the_members_it_declared() {
+async fn a_declared_default_is_reported_with_the_members_it_declared() {
     let router = router();
 
     // The rows differ along which branch the conditional key takes — and so along whether
@@ -414,13 +422,15 @@ async fn a_declared_default_is_reported_with_only_the_members_it_declared() {
             "case {case:?}: {name:?} must report {expected:?}, got {reported:?} ({body})"
         );
 
-        // And nothing the declaration did not state: blocking an encryption type is
-        // something a `PutBucketEncryption` does, so a `BucketEncryption` that states no
-        // block leaves the bucket reporting no blocked set at all.
+        // The declared members are reported as declared; the bucket-level blocked set, which a
+        // `BucketEncryption` states nothing about, is reported as the owning service's own
+        // setting rather than as something the declaration asked for.
         assert!(
-            !body.contains(&format!("<{BLOCKED_ELEMENT}>")),
-            "case {case:?}: {name:?} declared no block, so it must report no \
-             <{BLOCKED_ELEMENT}>, got {body}"
+            body.contains(&format!(
+                "<{BLOCKED_ELEMENT}><EncryptionType>{BLOCKED_TYPE}</EncryptionType></{BLOCKED_ELEMENT}>"
+            )),
+            "case {case:?}: {name:?} must report the bucket-level <{BLOCKED_ELEMENT}> the owning \
+             service carries, got {body}"
         );
     }
 }

@@ -5,19 +5,19 @@
 //! judged by are the SAME set, row by row.
 //!
 //! RULE: the types a bucket's default encryption configuration blocks are what its
-//! configuration in force NAMED — "you can also block encryption types using this
-//! operation" (`smithy_query(query="doc",shape="PutBucketEncryption")`), and
-//! `BlockedEncryptionTypes` "prevent[s] the upload of new objects encrypted with the
-//! specified server-side encryption type", where "currently, this parameter only supports
-//! blocking or unblocking server-side encryption with customer-provided keys (SSE-C)"
+//! configuration in force NAMED, or — where it named none — what the bucket carries of its
+//! own: `BlockedEncryptionTypes` is "a bucket-level setting for Amazon S3 general purpose
+//! buckets" that "prevent[s] the upload of new objects encrypted with the specified
+//! server-side encryption type", where "currently, this parameter only supports blocking or
+//! unblocking server-side encryption with customer-provided keys (SSE-C)"
 //! (`smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BlockedEncryptionTypes")`)
-//! — so every rule the report carries names the set that rule established, if any, and that
-//! same set is what refuses a write presenting a customer-provided key.
+//! — so every rule the report carries names the set in force on it, and that same set is what
+//! refuses a write presenting a customer-provided key.
 //!
 //! Two consequences, which are what this suite pins together:
 //!
-//! * a reader of the subresource is told the set in force and no set the bucket never had,
-//!   so a bucket nothing has blocked on reports no blocked member at all; and
+//! * a reader of the subresource is told the set in force, so a bucket nothing has configured
+//!   reports the customer-key type its default blocks; and
 //! * the report can never disagree with what the bucket does, so a client that reads the set
 //!   and a client that writes an object see one bucket rather than two.
 //!
@@ -161,7 +161,9 @@ fn rows() -> Vec<Row> {
             reset: false,
             hardened: false,
             key_seed: 37,
-            reported: vec![Rule::by_default(SSE_S3).with_bucket_key(true)],
+            reported: vec![Rule::by_default(SSE_S3)
+                .with_bucket_key(true)
+                .blocking(&[CUSTOMER_KEY_TYPE])],
         },
         Row {
             case: "a configuration naming SSE-KMS with a key",
@@ -172,7 +174,8 @@ fn rows() -> Vec<Row> {
             key_seed: 53,
             reported: vec![Rule::by_default(SSE_KMS)
                 .with_key(KEY_ARN)
-                .with_bucket_key(BUCKET_KEY_OFF)],
+                .with_bucket_key(BUCKET_KEY_OFF)
+                .blocking(&[CUSTOMER_KEY_TYPE])],
         },
         Row {
             case: "a configuration naming the set that blocks nothing",
@@ -232,7 +235,8 @@ fn rows() -> Vec<Row> {
             reported: vec![default_rule()],
         },
         Row {
-            case: "two rules, only the first of which names a set",
+            case: "two rules, only the first of which names a set, so neither takes the \
+                   bucket's own",
             bucket_name: "in-force-two-rules",
             puts: vec![vec![
                 Rule::by_default(SSE_S3).blocking(&[PERMITTED_TYPE]),
@@ -322,9 +326,8 @@ async fn the_blocked_set_a_bucket_reports_is_the_set_its_writes_are_judged_by() 
             );
         }
 
-        // What the bucket REPORTS: every rule with the set its configuration established,
-        // so a rule that established none carries no blocked member and a reader is never
-        // told of a block the bucket never had.
+        // What the bucket REPORTS: every rule with the set in force on it, so a rule whose
+        // configuration named none carries the set the bucket itself carries.
         let read = get_encryption(&router, name).await;
         assert_eq!(
             read.status, 200,

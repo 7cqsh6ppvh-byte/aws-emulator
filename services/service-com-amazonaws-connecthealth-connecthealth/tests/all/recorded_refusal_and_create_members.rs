@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
     AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
-    DOMAIN_UNRESOLVABLE_MESSAGE,
+    DOMAIN_NOT_VALID_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::domain_not_found_message;
 
@@ -348,7 +348,7 @@ async fn every_refusal_reports_its_detail_text_in_the_modelled_member() {
         body: Some(minimal_body()),
         status: AUTHORIZER_REFUSAL_STATUS,
         code: AUTHORIZER_REFUSAL_CODE,
-        opening: DOMAIN_UNRESOLVABLE_MESSAGE.to_string(),
+        opening: DOMAIN_NOT_VALID_MESSAGE.to_string(),
         whole: true,
         member: AUTHORIZER_DETAIL_KEY,
     });

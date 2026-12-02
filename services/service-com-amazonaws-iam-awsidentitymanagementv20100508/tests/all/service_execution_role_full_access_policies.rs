@@ -153,13 +153,12 @@ async fn a_published_service_full_access_policy_resolves_and_attaches() {
     }
 }
 
-/// RULE (the other half): the catalog decides what can be READ of a policy of AWS's
-/// namespace, not whether it exists — so an ARN of the same shape the catalog does not
-/// carry is still attachable (AWS publishes that namespace, and this emulator's catalog is a
-/// sample of it), while a read of the policy itself has no metadata to report and answers
-/// the missing entity.
+/// RULE (the other half): the catalog is what this emulator knows AWS's namespace holds, so an
+/// ARN of the same shape it does not carry resolves to nothing — the attachment of it is
+/// refused as the missing entity and the role holds nothing, which is the same answer a read of
+/// the policy itself gives.
 #[tokio::test]
-async fn an_arn_the_catalog_does_not_carry_is_attachable_but_unreadable() {
+async fn an_arn_the_catalog_does_not_carry_is_neither_attachable_nor_readable() {
     let router = router();
     let role_name = "UnpublishedPolicyRole";
     given_role(&router, role_name).await;
@@ -173,20 +172,25 @@ async fn an_arn_the_catalog_does_not_carry_is_attachable_but_unreadable() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the attachment \
-         is served, got {status}: {body}"
+        status, 404,
+        "case {case:?}: an ARN AWS publishes no policy under names nothing to attach, got \
+         {status}: {body}"
+    );
+    assert_eq!(
+        error_code(&body),
+        "NoSuchEntity",
+        "case {case:?}: expected the modelled NoSuchEntity, got {body}"
     );
     assert!(
-        attached(&router, role_name).await.contains(&arn),
-        "case {case:?}: the role must report the policy it now holds, got {:?}",
+        attached(&router, role_name).await.is_empty(),
+        "case {case:?}: a refused attachment must leave the role holding nothing, got {:?}",
         attached(&router, role_name).await
     );
 
     let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
     assert_eq!(
         status, 404,
-        "case {case:?}: the catalog carries no content for this policy, so the read has \
+        "case {case:?}: the catalog carries no policy under this ARN, so the read has \
          nothing to report, got {status}: {body}"
     );
     assert_eq!(

@@ -275,17 +275,17 @@ pub fn aws_managed_policy_named(policy_name: &str) -> Option<&'static AwsManaged
 /// any other path is carried by no entry — the path is not a hint AWS ignores, it is
 /// part of the published identifier.
 ///
-/// [`AWS_MANAGED_POLICIES`] is a SAMPLE of that namespace rather than its membership: AWS
-/// publishes the namespace and adds to it, so whether a policy of it EXISTS is not this
-/// emulator's to deny
-/// ([`ComAmazonawsIamAwsidentitymanagementv20100508State::managed_policy_exists`] answers
-/// that question, and answers it yes for the whole namespace). What the catalog decides is
-/// what can be READ of such a policy — its metadata, its versions and its document — which
-/// is why a read resolves through [`aws_managed_policy`] and reports an uncarried entry as
-/// missing. This predicate is that membership question, for a caller that needs to know
-/// whether the catalog can report on the ARN; growing what can be reported is done by
-/// ADDING an entry (its document included, or [`AwsManagedPolicy::document`] left unheld
-/// where only its publication is known).
+/// [`AWS_MANAGED_POLICIES`] is what this emulator knows of that namespace: AWS publishes the
+/// namespace and adds to it, so being short of AWS's full list is a gap in what this emulator
+/// knows, closed by ADDING the missing entry. It is nevertheless the resolution every member
+/// taking a `PolicyArn` in that namespace goes through
+/// ([`ComAmazonawsIamAwsidentitymanagementv20100508State::managed_policy_exists`]), because an
+/// ARN answered as published is one an attach may put on an identity and every read would then
+/// report as absent. What the catalog decides is therefore both whether such a policy EXISTS
+/// here and what can be READ of it — its metadata, its versions and its document, which a read
+/// resolves through [`aws_managed_policy`]. This predicate is that membership question;
+/// growing what the namespace holds is done by ADDING an entry (its document included, or
+/// [`AwsManagedPolicy::document`] left unheld where only its publication is known).
 pub fn is_published_aws_managed_policy_arn(arn: &str) -> bool {
     let Some(parsed) = parse_policy_arn(arn) else {
         return false;

@@ -4,20 +4,20 @@
 //! and what it decides on each kind.
 //!
 //! RULE: the `BlockedEncryptionTypes` a `GetBucketEncryption` rule is reported with is the set
-//! that rule's configuration NAMED — blocking an encryption type is something a request does
-//! ("you can also block encryption types using this operation",
-//! `smithy_query(query="doc",shape="PutBucketEncryption")`) — so a bucket of either kind is
-//! reported with no such member until a put names one, whichever algorithm or Bucket Key
-//! setting its configuration states.
-//!
-//! What the KIND of bucket decides is what the setting then DOES: it is "a bucket-level setting
-//! for Amazon S3 general purpose buckets used to prevent the upload of new objects encrypted
-//! with the specified server-side encryption type"
+//! that rule's configuration NAMED, or — where it named none — the set the bucket carries of
+//! its own: the blocked set is "a bucket-level setting for Amazon S3 general purpose buckets
+//! used to prevent the upload of new objects encrypted with the specified server-side
+//! encryption type"
 //! (`smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BlockedEncryptionTypes")`),
-//! so a general purpose bucket whose configuration names the customer-key type refuses a write
-//! presenting such a key for that setting, while a DIRECTORY bucket — not the kind of bucket
-//! the setting belongs to — refuses that write for its own, differently worded reason whatever
-//! its encryption configuration says.
+//! and a general purpose bucket carries the customer-key type blocked until a put names a set
+//! of its own, whichever algorithm or Bucket Key setting its configuration states. A DIRECTORY
+//! bucket is not the kind of bucket the setting belongs to, so no rule of one is reported with
+//! that member at all.
+//!
+//! What the KIND of bucket decides is what the setting then DOES: a general purpose bucket
+//! whose set in force names the customer-key type refuses a write presenting such a key for
+//! that setting, while a DIRECTORY bucket refuses that write for its own, differently worded
+//! reason whatever its encryption configuration says.
 //!
 //! Why it matters: the set this read reports is the set the WRITE path refuses an upload for
 //! (`state::Bucket::blocks_customer_key_encryption` reads the same rules in force), so a member
@@ -34,8 +34,8 @@ use service_com_amazonaws_s3_amazons3::state::DEFAULT_SSE_ALGORITHM;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_encryption::{
-    default_rule, get_encryption, put_encryption, reported_rules, Rule, ENCRYPTION_TYPE_VALUES,
-    SERVER_SIDE_ENCRYPTION_VALUES,
+    default_rule, directory_default_rule, get_encryption, put_encryption, reported_rules, Rule,
+    ENCRYPTION_TYPE_VALUES, SERVER_SIDE_ENCRYPTION_VALUES,
 };
 use super::bucket_lifecycle::{router, Answer};
 use super::directory_bucket_sessions_and_appends::directory_bucket;
@@ -106,9 +106,9 @@ fn rows() -> Vec<Row> {
             kind: Kind::GeneralPurpose,
             base_name: "blockedkind-gp-unconfigured",
             configured: None,
-            // The encryption suite's own reading of the rule a bucket with no configuration of
-            // its own reports: the SSE-S3 default with the S3 Bucket Key off, and no blocked
-            // set, because no configuration has named one.
+            // The encryption suite's own reading of the rule a general purpose bucket with no
+            // configuration of its own reports: the SSE-S3 default with the S3 Bucket Key off,
+            // and the customer-key type blocked, the set such a bucket carries.
             reported: vec![default_rule()],
         },
         Row {
@@ -116,7 +116,9 @@ fn rows() -> Vec<Row> {
             kind: Kind::GeneralPurpose,
             base_name: "blockedkind-gp-sse-s3",
             configured: Some(vec![Rule::by_default(DEFAULT_SSE_ALGORITHM)]),
-            reported: vec![Rule::by_default(DEFAULT_SSE_ALGORITHM).with_bucket_key(false)],
+            reported: vec![Rule::by_default(DEFAULT_SSE_ALGORITHM)
+                .with_bucket_key(false)
+                .blocking(&[CUSTOMER_KEY_TYPE])],
         },
         Row {
             case: "a general purpose bucket configured with an SSE-KMS rule naming a key",
@@ -127,7 +129,8 @@ fn rows() -> Vec<Row> {
             ]),
             reported: vec![Rule::by_default(KMS_ALGORITHM)
                 .with_key(DECLARED_KEY_REFERENCE)
-                .with_bucket_key(false)],
+                .with_bucket_key(false)
+                .blocking(&[CUSTOMER_KEY_TYPE])],
         },
         Row {
             case: "a general purpose bucket whose rule NAMES the set that blocks nothing",
@@ -156,7 +159,7 @@ fn rows() -> Vec<Row> {
             kind: Kind::Directory,
             base_name: "blockedkind-dir-unconfigured",
             configured: None,
-            reported: vec![default_rule()],
+            reported: vec![directory_default_rule()],
         },
         Row {
             case: "a directory bucket configured with a plain SSE-S3 rule",
@@ -185,15 +188,17 @@ fn rows() -> Vec<Row> {
                 Rule::bucket_key_only(true),
             ]),
             reported: vec![
-                Rule::by_default(DEFAULT_SSE_ALGORITHM).with_bucket_key(false),
-                Rule::bucket_key_only(true),
+                Rule::by_default(DEFAULT_SSE_ALGORITHM)
+                    .with_bucket_key(false)
+                    .blocking(&[CUSTOMER_KEY_TYPE]),
+                Rule::bucket_key_only(true).blocking(&[CUSTOMER_KEY_TYPE]),
             ],
         },
     ]
 }
 
 #[tokio::test]
-async fn the_blocked_set_a_rule_is_reported_with_is_the_one_its_configuration_named() {
+async fn the_blocked_set_a_rule_is_reported_with_is_the_one_in_force_on_its_bucket() {
     let router = router();
 
     for row in rows() {
@@ -229,9 +234,9 @@ async fn the_blocked_set_a_rule_is_reported_with_is_the_one_its_configuration_na
             text(&read)
         );
 
-        // On the WIRE as well as in the parsed view: the container appears once per rule whose
-        // configuration named a set and not at all for a rule that named none, which is what a
-        // client reading the element sees.
+        // On the WIRE as well as in the parsed view: the container appears once per rule with a
+        // set in force on it and not at all for a rule of a bucket the setting does not belong
+        // to, which is what a client reading the element sees.
         let carrying_rules = expected
             .iter()
             .filter(|rule| rule.blocked_encryption_types.is_some())
@@ -312,10 +317,10 @@ fn reported_block(answer: &Answer) -> Vec<String> {
 }
 
 /// RULE, the other side of it: a general purpose bucket refuses a write presenting its own
-/// encryption key exactly where its configuration NAMED that type blocked — so the same bucket
-/// serves the write before the blocking put and refuses it after — while a directory bucket,
-/// which the setting does not belong to, refuses that write for its own reason and reports no
-/// blocked set at all.
+/// encryption key exactly where the set IN FORCE on it names that type — so the bucket refuses
+/// the write while it carries its default set and serves it once a configuration names the
+/// value that blocks nothing — while a directory bucket, which the setting does not belong to,
+/// refuses that write for its own reason and reports no blocked set at all.
 #[tokio::test]
 async fn the_reported_block_is_the_one_the_write_path_refuses_a_customer_key_for() {
     let router = router();
@@ -325,13 +330,15 @@ async fn the_reported_block_is_the_one_the_write_path_refuses_a_customer_key_for
     let directory = format!("blockedkind-enforced--{ZONE_ID}--x-s3");
     directory_bucket(&router, &directory, ZONE_ID).await;
 
-    // Nothing configured: neither bucket reports a blocked set, read before anything is
-    // written so each refusal below is compared against what a client was told.
+    // Nothing configured: the general purpose bucket reports the set it carries and the
+    // directory bucket reports none, read before anything is written so each refusal below is
+    // compared against what a client was told.
     let unconfigured = get_encryption(&router, general_purpose).await;
-    assert!(
-        reported_block(&unconfigured).is_empty(),
-        "case \"a general purpose bucket no put configured\": the read must report no blocked \
-         set, got {:?}",
+    assert_eq!(
+        reported_block(&unconfigured),
+        vec![CUSTOMER_KEY_TYPE.to_string()],
+        "case \"a general purpose bucket no put configured\": the read must report the set the \
+         bucket carries, got {:?}",
         text(&unconfigured)
     );
     let directory_read = get_encryption(&router, &directory).await;
@@ -341,12 +348,41 @@ async fn the_reported_block_is_the_one_the_write_path_refuses_a_customer_key_for
         text(&directory_read)
     );
 
-    // So the general purpose bucket SERVES the write, and the object is there under that key.
+    // So the general purpose bucket REFUSES the write for that setting, and nothing is stored.
+    let refused_by_default =
+        write_presenting_a_customer_key(&router, general_purpose, "refused.bin").await;
+    assert_eq!(
+        (
+            refused_by_default.error_code().as_str(),
+            refused_by_default.status
+        ),
+        ACCESS_DENIED,
+        "case \"a general purpose bucket no put configured\": the set it carries blocks the \
+         type, so the write must be refused, got {} with body {:?}",
+        refused_by_default.status,
+        text(&refused_by_default)
+    );
+
+    // Once its configuration names the value that blocks nothing, the same write is served and
+    // the object is there under that key.
+    let permitting = put_encryption(
+        &router,
+        general_purpose,
+        &[Rule::by_default(DEFAULT_SSE_ALGORITHM).blocking(&[PERMITTED_TYPE])],
+    )
+    .await;
+    assert_eq!(
+        permitting.status, 200,
+        "case \"a general purpose bucket configured to block nothing\": the put must answer \
+         200, got {} with body {:?}",
+        permitting.status,
+        text(&permitting)
+    );
     let served = write_presenting_a_customer_key(&router, general_purpose, "served.bin").await;
     assert_eq!(
         served.status, 200,
-        "case \"a general purpose bucket no put configured\": nothing blocks the type, so the \
-         write must be served, got {} with body {:?}",
+        "case \"a general purpose bucket configured to block nothing\": nothing blocks the \
+         type, so the write must be served, got {} with body {:?}",
         served.status,
         text(&served)
     );
@@ -354,8 +390,8 @@ async fn the_reported_block_is_the_one_the_write_path_refuses_a_customer_key_for
     assert_eq!(
         (read_back.status, read_back.body.as_ref()),
         (200, b"an object".as_slice()),
-        "case \"a general purpose bucket no put configured\": the served object must read back, \
-         got {} with body {:?}",
+        "case \"a general purpose bucket configured to block nothing\": the served object must \
+         read back, got {} with body {:?}",
         read_back.status,
         text(&read_back)
     );

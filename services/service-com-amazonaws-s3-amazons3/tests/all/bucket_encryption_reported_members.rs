@@ -3,28 +3,25 @@
 //! Which MEMBERS a general purpose bucket's default encryption is reported with.
 //!
 //! RULE: `GetBucketEncryption` reports, for every rule, the settings IN FORCE on the
-//! bucket — a setting with a documented default is materialised at that default, and a
-//! blocked set is reported exactly where a configuration established one.
+//! bucket — a bucket-level setting the rule named none of is materialised at the value the
+//! bucket carries for it, and one the rule named is reported exactly as named.
 //!
-//! The two documented defaults are the algorithm ("by default, all buckets have a default
+//! The three settings are the algorithm ("by default, all buckets have a default
 //! encryption configuration that uses server-side encryption with Amazon S3 managed keys
-//! (SSE-S3)", `GetBucketEncryption`'s own documentation) and the S3 Bucket Key ("general
+//! (SSE-S3)", `GetBucketEncryption`'s own documentation), the S3 Bucket Key ("general
 //! purpose buckets - by default, S3 Bucket Key is not enabled",
-//! `smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BucketKeyEnabled")`),
-//! so both are reported whatever a rule named. A blocked set has no such default: blocking
-//! an encryption type is something a request DOES ("you can also block encryption types
-//! using this operation",
-//! `smithy_query(query="doc",shape="PutBucketEncryption")`), and
-//! `BlockedEncryptionTypes$EncryptionType` is "the object encryption type that you want to
-//! block or unblock"
-//! (`smithy_query(query="shape",shape="BlockedEncryptionTypes")`) — so a rule that named no
-//! set has none in force and is reported without the member, while a rule that named one is
-//! reported with exactly that set.
+//! `smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BucketKeyEnabled")`)
+//! and the blocked set, which is "a bucket-level setting for Amazon S3 general purpose
+//! buckets used to prevent the upload of new objects encrypted with the specified
+//! server-side encryption type"
+//! (`smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BlockedEncryptionTypes")`)
+//! whose value on a general purpose bucket is the customer-key type until a configuration
+//! names a set of its own — so all three are reported whatever a rule named, a rule that
+//! named a set being reported with exactly that set.
 //!
 //! Why it matters on the wire rather than only in a parsed view: a compliance reader asks
 //! this operation which encryption types the bucket blocks, and a client that round-trips the
-//! rules it is handed (Get → Put) must be handed the set in force — and no set the bucket
-//! never had.
+//! rules it is handed (Get → Put) must be handed the set in force.
 //!
 //! The rows differ along what the rule generalises over: whether the bucket was configured
 //! at all, WHICH algorithm a rule names (every `ServerSideEncryption` value the model
@@ -47,7 +44,9 @@
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
-use service_com_amazonaws_s3_amazons3::state::{DEFAULT_BUCKET_KEY_ENABLED, DEFAULT_SSE_ALGORITHM};
+use service_com_amazonaws_s3_amazons3::state::{
+    DEFAULT_BUCKET_KEY_ENABLED, DEFAULT_SSE_ALGORITHM, SSE_C_ENCRYPTION_TYPE,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_encryption::{
@@ -105,8 +104,8 @@ async fn assert_reports(
     );
 
     // The container's presence, asserted on the bytes as well: a rule in force carries the
-    // set its configuration established and no other, so the element appears once per rule
-    // that has one and not at all for a rule that has none.
+    // set in force on the bucket, so the element appears once per rule that has one and not
+    // at all for a rule that has none.
     let blocking_rules = expected
         .iter()
         .filter(|rule| rule.blocked_encryption_types.is_some())
@@ -128,25 +127,22 @@ struct Row {
     configured: Option<Vec<Rule>>,
 }
 
-/// The rule every bucket reports while no `PutBucketEncryption` has configured one: the
-/// documented SSE-S3 algorithm with the Bucket Key off, and no blocked set.
+/// The rule every general purpose bucket reports while no `PutBucketEncryption` has
+/// configured one: the documented SSE-S3 algorithm with the Bucket Key off and the
+/// customer-key type blocked, the settings such a bucket carries until a put names others.
 fn base_default() -> Rule {
-    Rule::by_default(DEFAULT_SSE_ALGORITHM).with_bucket_key(DEFAULT_BUCKET_KEY_ENABLED)
+    Rule::by_default(DEFAULT_SSE_ALGORITHM)
+        .with_bucket_key(DEFAULT_BUCKET_KEY_ENABLED)
+        .blocking(&[SSE_C_ENCRYPTION_TYPE])
 }
 
-/// The rules each row must report: the configured ones with `BucketKeyEnabled` materialised,
-/// the blocked set exactly where a rule named one, and every other member exactly as
-/// configured — or the base default.
+/// The rules each row must report: the configured ones with the two bucket-level settings
+/// materialised where the rule named none of them ([`Rule::as_reported`]) and every other
+/// member exactly as configured — or the base default.
 fn expected_of(row: &Row) -> Vec<Rule> {
     match &row.configured {
         None => vec![base_default()],
-        Some(rules) => rules
-            .iter()
-            .map(|rule| Rule {
-                bucket_key_enabled: Some(rule.bucket_key_enabled.unwrap_or(false)),
-                ..rule.clone()
-            })
-            .collect(),
+        Some(rules) => as_reported(rules),
     }
 }
 
@@ -226,7 +222,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn a_bucket_reports_the_encryption_members_its_configuration_established() {
+async fn a_bucket_reports_the_encryption_members_in_force_on_it() {
     let router = router();
     for row in rows() {
         bucket(&router, row.bucket, row.case).await;
@@ -249,7 +245,7 @@ async fn a_bucket_reports_the_encryption_members_its_configuration_established()
 }
 
 #[tokio::test]
-async fn a_blocked_set_a_put_named_is_withdrawn_by_a_put_that_names_none() {
+async fn a_blocked_set_a_put_named_is_replaced_by_what_the_next_put_leaves_in_force() {
     let router = router();
     let [unblocked, customer_key] = ENCRYPTION_TYPE_VALUES;
     let name = "members-block-withdrawn";
@@ -275,9 +271,9 @@ async fn a_blocked_set_a_put_named_is_withdrawn_by_a_put_that_names_none() {
     )
     .await;
 
-    // A put is a REPLACEMENT of the rules, so a rule that names NO block has none in force
-    // — the block the earlier put established is withdrawn with the configuration that
-    // carried it — while a put that names the unblocking value IS the bucket's set.
+    // A put is a REPLACEMENT of the rules, so a rule that names NO block leaves the bucket on
+    // the set it carries by default rather than on the one the earlier put established, while
+    // a put that names the unblocking value IS the bucket's set.
     let replacement = vec![Rule::by_default(SERVER_SIDE_ENCRYPTION_VALUES[3])];
     let replaced = put_encryption(&router, name, &replacement).await;
     assert_eq!(
@@ -291,7 +287,8 @@ async fn a_blocked_set_a_put_named_is_withdrawn_by_a_put_that_names_none() {
         name,
         "a replacement that names no block",
         &[Rule::by_default(SERVER_SIDE_ENCRYPTION_VALUES[3])
-            .with_bucket_key(DEFAULT_BUCKET_KEY_ENABLED)],
+            .with_bucket_key(DEFAULT_BUCKET_KEY_ENABLED)
+            .blocking(&[SSE_C_ENCRYPTION_TYPE])],
     )
     .await;
 
@@ -467,9 +464,10 @@ async fn get_encryption_from_host(router: &MultiServiceRouter, bucket: &str) -> 
 }
 
 /// Assert, on the bytes, that the reported document carries one `Rule` per rule in force and
-/// that each rule whose configuration established a blocked set carries it as a
-/// `BlockedEncryptionTypes` child whose `EncryptionType` values are its own direct children —
-/// and that a rule that established none carries no such child at all.
+/// that each rule carries the set IN FORCE on it as a `BlockedEncryptionTypes` child whose
+/// `EncryptionType` values are its own direct children — and that a rule with no set in force
+/// (a directory bucket's, the kind of bucket the setting does not belong to) carries no such
+/// child at all.
 fn assert_blocked_set_structure(case: &str, form: &str, read: &Answer, expected: &[Rule]) {
     let reported = document(read);
     assert_eq!(
@@ -498,7 +496,7 @@ fn assert_blocked_set_structure(case: &str, form: &str, read: &Answer, expected:
             // handed without asserting a block the bucket never had.
             assert!(
                 blocked.is_empty(),
-                "case {case:?} ({form}): rule {position} established no blocked set, so it \
+                "case {case:?} ({form}): rule {position} has no blocked set in force, so it \
                  must carry no <{BLOCKED_ELEMENT}> child, got {} in body {:?}",
                 blocked.len(),
                 text(read)
@@ -543,16 +541,15 @@ fn assert_blocked_set_structure(case: &str, form: &str, read: &Answer, expected:
     }
 }
 
-/// RULE: the blocked set a configuration established is reported INSIDE the rule that
-/// established it, as a `BlockedEncryptionTypes` element whose `EncryptionType` values are
-/// its direct children — and a rule that established none carries no such element, whichever
-/// address form asked for it.
+/// RULE: the blocked set in force on a bucket is reported INSIDE every rule, as a
+/// `BlockedEncryptionTypes` element whose `EncryptionType` values are its direct children,
+/// whichever address form asked for it.
 ///
 /// The rows are the table [`rows`] already spans (configured or not, which algorithm, which
 /// Bucket Key setting, which blocked set, how many rules), read in both address forms: where
 /// a request was addressed is not part of what a bucket reports.
 #[tokio::test]
-async fn every_reported_rule_carries_the_blocked_set_its_configuration_established() {
+async fn every_reported_rule_carries_the_blocked_set_in_force_on_it() {
     let router = router();
     for row in rows() {
         bucket(&router, row.bucket, row.case).await;
@@ -593,9 +590,9 @@ async fn every_reported_rule_carries_the_blocked_set_its_configuration_establish
 
 /// RULE, on the two configuration states no put leaves behind: a bucket no put has
 /// configured and a bucket whose configuration was DELETED both report the base default —
-/// the SSE-S3 algorithm with the Bucket Key off and no blocked set at all.
+/// the SSE-S3 algorithm with the Bucket Key off and the customer-key type blocked.
 #[tokio::test]
-async fn a_bucket_with_no_configuration_of_its_own_reports_no_blocked_set() {
+async fn a_bucket_with_no_configuration_of_its_own_reports_the_default_blocked_set() {
     let router = router();
     let name = "members-structure-after-reset";
     let case = "a bucket configured and then reset";
@@ -701,8 +698,8 @@ async fn a_bucket_hardened_elsewhere_reports_the_same_members() {
         text(&read)
     );
     // What the put is owed back, through the reader the encryption suite already owns:
-    // the Bucket Key materialised at its documented off state, and no blocked set, which
-    // the rule named nothing about.
+    // the Bucket Key materialised at its documented off state and the blocked set at the one
+    // the bucket carries, neither of which the rule named.
     let expected = as_reported(&configured);
     assert_blocked_set_structure(case, "hardened and configured", &read, &expected);
     let parsed = reported_rules(&read);

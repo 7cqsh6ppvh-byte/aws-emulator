@@ -2002,15 +2002,15 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// says who owns the policy. A customer-managed policy exists exactly when THIS
     /// account holds it under that ARN ([`policy_by_arn`](Self::policy_by_arn)).
     ///
-    /// A policy in AWS's OWN namespace is not account state and is not this emulator's to
-    /// enumerate: AWS publishes that namespace and adds to it continually, and the catalog
-    /// this crate carries ([`AWS_MANAGED_POLICIES`]) is a SAMPLE of it rather than the
-    /// namespace itself — so an ARN of that namespace names a policy AWS owns, and
-    /// reporting it absent would refuse an attachment AWS serves. It is the same reading an
-    /// evaluation already makes of an attached policy whose document this emulator does not
-    /// hold ([`uncarried_aws_managed_policy`]): the catalog decides what can be READ of such
-    /// a policy — its metadata, its versions and its document, which the readers resolve
-    /// through [`aws_managed_policy`] — never whether it exists.
+    /// A policy in AWS's OWN namespace is not account state: AWS publishes that namespace,
+    /// and the catalog this crate carries ([`AWS_MANAGED_POLICIES`]) is what this emulator
+    /// knows of it, so an ARN of that namespace names a policy exactly when the catalog
+    /// carries it ([`is_published_aws_managed_policy_arn`]) — the path AND the friendly name
+    /// it spells, both of which are part of the published identifier. Being short of AWS's
+    /// full list is a gap in what this emulator knows AWS publishes, closed by ADDING the
+    /// entry; answering as though an unknown name were published would attach a policy no
+    /// read of this emulator can resolve, so an identity would carry a grant that resolves to
+    /// nothing.
     ///
     /// A value that is not a managed-policy ARN at all names no policy either — an
     /// operation taking a `PolicyArn` refuses such a value as an invalid input before it
@@ -2024,7 +2024,7 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             return false;
         };
         if parsed.account == AWS_MANAGED_POLICY_ACCOUNT {
-            return true;
+            return is_published_aws_managed_policy_arn(arn);
         }
         self.policy_by_arn(arn).is_some()
     }

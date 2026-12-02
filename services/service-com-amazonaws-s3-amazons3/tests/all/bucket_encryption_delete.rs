@@ -30,6 +30,7 @@
 
 use service_com_amazonaws_s3_amazons3::state::{
     DEFAULT_BUCKET_KEY_ENABLED, DEFAULT_SSE_ALGORITHM, MAX_SERVER_SIDE_ENCRYPTION_RULES,
+    SSE_C_ENCRYPTION_TYPE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -64,24 +65,29 @@ pub(crate) async fn delete_encryption(
 /// `ServerSideEncryption` value `AES256` ("server-side encryption with Amazon S3 managed
 /// keys (SSE-S3)", this operation's and `GetBucketEncryption`'s documentation) and "General
 /// purpose buckets - By default, S3 Bucket Key is not enabled"
-/// (`ServerSideEncryptionRule$BucketKeyEnabled`). It names NO blocked encryption type:
-/// blocking one is something a put does ("you can also block encryption types using this
-/// operation", `PutBucketEncryption`'s own documentation), so a reset — which withdraws the
-/// bucket's own configuration in full — leaves the bucket blocking nothing.
+/// (`ServerSideEncryptionRule$BucketKeyEnabled`). It names the customer-key type as blocked:
+/// that set is "a bucket-level setting for Amazon S3 general purpose buckets used to prevent
+/// the upload of new objects encrypted with the specified server-side encryption type"
+/// (`ServerSideEncryptionRule$BlockedEncryptionTypes`) which such a bucket carries until a put
+/// names a set of its own, so a reset — which withdraws the bucket's own configuration in full
+/// — leaves the bucket blocking that type again.
 ///
 /// Every assertion about the restored default compares against THIS form, so a change to
 /// the crate's own defaults cannot make the suite agree with itself;
 /// [`the_restored_default_is_the_one_the_crate_publishes`] is what ties the two together.
 fn documented_default_rule() -> Rule {
-    Rule::by_default("AES256").with_bucket_key(false)
+    Rule::by_default("AES256")
+        .with_bucket_key(false)
+        .blocking(&["SSE-C"])
 }
 
 #[test]
 fn the_restored_default_is_the_one_the_crate_publishes() {
     // The constants the handlers compute the default from must be the documented default
     // above; otherwise one of the two is wrong, whichever way they were changed.
-    let published =
-        Rule::by_default(DEFAULT_SSE_ALGORITHM).with_bucket_key(DEFAULT_BUCKET_KEY_ENABLED);
+    let published = Rule::by_default(DEFAULT_SSE_ALGORITHM)
+        .with_bucket_key(DEFAULT_BUCKET_KEY_ENABLED)
+        .blocking(&[SSE_C_ENCRYPTION_TYPE]);
     assert_eq!(
         published,
         documented_default_rule(),

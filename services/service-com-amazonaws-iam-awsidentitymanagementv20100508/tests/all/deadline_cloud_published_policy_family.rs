@@ -207,12 +207,12 @@ async fn every_published_deadline_cloud_policy_resolves_for_reads_and_attachment
     }
 }
 
-/// RULE's other half: a name of this family's SHAPE the catalog carries no entry for is still a
-/// policy OF AWS — the catalog is a sample of a namespace AWS adds to — so the attachment of it
-/// is served and reads back off the role, and it is the READ of the policy itself that has
-/// nothing to report.
+/// RULE's other half: a name of this family's SHAPE the catalog carries no entry for resolves to
+/// nothing — the catalog is what this emulator knows AWS publishes — so both the READ of the
+/// policy and the attachment of it are refused as the missing entity, each in the wording its
+/// own family uses, and the role carries nothing.
 #[tokio::test]
-async fn a_deadline_cloud_name_the_catalog_does_not_carry_still_attaches() {
+async fn a_deadline_cloud_name_the_catalog_does_not_carry_is_refused() {
     let router = router();
     let role = "DeadlineAbsentRole";
     let (status, body) = call(
@@ -237,7 +237,6 @@ async fn a_deadline_cloud_name_the_catalog_does_not_carry_still_attaches() {
         ("a carried name with a suffix", "AWSDeadlineCloud-FleetWorker2"),
         ("the family prefix alone", "AWSDeadlineCloud-"),
     ];
-    let mut expected_attachments: Vec<String> = Vec::new();
     for (form, name) in rows {
         let arn = format!("arn:aws:iam::aws:policy/{name}");
         assert!(
@@ -245,7 +244,7 @@ async fn a_deadline_cloud_name_the_catalog_does_not_carry_still_attaches() {
             "case {form}: the row must name no catalog entry, got {arn:?}"
         );
 
-        // The read of the policy: the catalog holds no content for it, so there is nothing to
+        // The read of the policy: the catalog holds no policy under it, so there is nothing to
         // report and the read answers the absence its own family words.
         let case = format!("{form} through GetPolicy");
         let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
@@ -268,7 +267,7 @@ async fn a_deadline_cloud_name_the_catalog_does_not_carry_still_attaches() {
             element(&body, "Message")
         );
 
-        // The attachment: the namespace is AWS's, so the policy exists to be attached.
+        // The attachment: the ARN names no policy, so there is nothing to attach.
         let case = format!("{form} through AttachRolePolicy");
         let (status, body) = call(
             &router,
@@ -277,23 +276,32 @@ async fn a_deadline_cloud_name_the_catalog_does_not_carry_still_attaches() {
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the attach \
-             is served, got {status}: {body}"
+            status, 404,
+            "case {case:?}: an ARN AWS publishes no policy under names nothing to attach, got \
+             {status}: {body}"
         );
-        expected_attachments.push(arn);
+        assert_eq!(
+            error_code(&body),
+            "NoSuchEntity",
+            "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
+            error_code(&body)
+        );
+        assert_eq!(
+            element(&body, "Message"),
+            format!("Policy {arn} does not exist or is not attachable."),
+            "case {case:?}: expected the attachment's own sentence, got {:?}",
+            element(&body, "Message")
+        );
     }
 
     let (status, body) = call(&router, "ListAttachedRolePolicies", &[("RoleName", role)]).await;
     assert_eq!(
         status, 200,
-        "the served rows: ListAttachedRolePolicies must answer 200, got {status}: {body}"
+        "the refused rows: ListAttachedRolePolicies must answer 200, got {status}: {body}"
     );
-    let mut reported = elements(&body, "PolicyArn");
-    reported.sort();
-    expected_attachments.sort();
-    assert_eq!(
-        reported, expected_attachments,
-        "the served rows: the role must carry every ARN attached, once each, got {reported:?}"
+    assert!(
+        elements(&body, "PolicyArn").is_empty(),
+        "the refused rows: the role must carry nothing, got {:?}",
+        elements(&body, "PolicyArn")
     );
 }

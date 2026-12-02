@@ -337,13 +337,12 @@ async fn a_published_provisioning_policy_goes_on_to_every_identity() {
     }
 }
 
-/// RULE (the other half): AWS's namespace is AWS's to publish and this emulator's catalog
-/// only samples it, so an ARN of the same shape whose name the catalog carries no entry for
-/// is served by every one of those operations just the same — the attachment and the
-/// boundary read back off the identity — and what the catalog decides is only what a read of
-/// the POLICY itself can report.
+/// RULE (the other half): the catalog is what this emulator knows AWS's namespace holds, so an
+/// ARN of the same shape whose name it carries no entry for resolves to nothing and every one
+/// of those operations refuses it as the missing entity — nothing is attached and no boundary
+/// is set — which is the same answer a read of the POLICY itself gives.
 #[tokio::test]
-async fn an_arn_the_catalog_does_not_carry_is_served_by_the_same_operations() {
+async fn an_arn_the_catalog_does_not_carry_is_refused_by_the_same_operations() {
     let router = router();
     let (role, user, group) = ("UnpublishedRole", "UnpublishedUser", "UnpublishedGroup");
     given_identities(&router, role, user, group).await;
@@ -357,43 +356,58 @@ async fn an_arn_the_catalog_does_not_carry_is_served_by_the_same_operations() {
                 "case {case:?}: the row must name no catalog entry"
             );
 
-            for (action, params) in [
+            for (action, params, message) in [
                 (
                     "AttachRolePolicy",
                     vec![("RoleName", role), ("PolicyArn", arn.as_str())],
+                    format!("Policy {arn} does not exist or is not attachable."),
                 ),
                 (
                     "AttachUserPolicy",
                     vec![("UserName", user), ("PolicyArn", arn.as_str())],
+                    format!("Policy {arn} does not exist or is not attachable."),
                 ),
                 (
                     "AttachGroupPolicy",
                     vec![("GroupName", group), ("PolicyArn", arn.as_str())],
+                    format!("Policy {arn} does not exist or is not attachable."),
                 ),
                 (
                     "PutRolePermissionsBoundary",
                     vec![("RoleName", role), ("PermissionsBoundary", arn.as_str())],
+                    format!("Scope ARN: {arn} does not exist or is not attachable."),
                 ),
                 (
                     "PutUserPermissionsBoundary",
                     vec![("UserName", user), ("PermissionsBoundary", arn.as_str())],
+                    format!("Scope ARN: {arn} does not exist or is not attachable."),
                 ),
             ] {
                 let (status, body) = call(&router, action, &params).await;
                 assert_eq!(
-                    status, 200,
-                    "case {case:?} through {action}: an ARN of AWS's namespace names a policy \
-                     AWS owns, so the call is served, got {status}: {body}"
+                    status, 404,
+                    "case {case:?} through {action}: an ARN AWS publishes no policy under \
+                     names nothing, so the call is refused, got {status}: {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "NoSuchEntity",
+                    "case {case:?} through {action}: expected NoSuchEntity, got {body}"
+                );
+                assert_eq!(
+                    element(&body, "Message"),
+                    message,
+                    "case {case:?} through {action}: expected {message:?}, got {:?}",
+                    element(&body, "Message")
                 );
             }
 
-            // A read of the POLICY itself has no metadata to report for an entry the
-            // catalog does not carry.
+            // A read of the POLICY itself answers the same absence.
             let (status, body) = call(&router, "GetPolicy", &[("PolicyArn", arn.as_str())]).await;
             assert_eq!(
                 status, 404,
-                "case {case:?} through GetPolicy: the catalog carries no content for this \
-                 policy, got {status}: {body}"
+                "case {case:?} through GetPolicy: the catalog carries no policy under this \
+                 ARN, got {status}: {body}"
             );
             assert_eq!(
                 error_code(&body),
@@ -403,27 +417,15 @@ async fn an_arn_the_catalog_does_not_carry_is_served_by_the_same_operations() {
         }
     }
 
-    // Every call above was served, so each identity carries what was put on it — read back
-    // through the operations a client reads them with.
+    // Every call above was refused, so nothing was put on any identity — read back through
+    // the operations a client reads them with.
     let last = published_arn("/service-role/", UNPUBLISHED[UNPUBLISHED.len() - 1].1);
-    for (action, params, member) in [
-        (
-            "ListAttachedRolePolicies",
-            vec![("RoleName", role)],
-            "PolicyArn",
-        ),
-        (
-            "ListAttachedUserPolicies",
-            vec![("UserName", user)],
-            "PolicyArn",
-        ),
-        (
-            "ListAttachedGroupPolicies",
-            vec![("GroupName", group)],
-            "PolicyArn",
-        ),
-        ("GetRole", vec![("RoleName", role)], "PermissionsBoundary"),
-        ("GetUser", vec![("UserName", user)], "PermissionsBoundary"),
+    for (action, params) in [
+        ("ListAttachedRolePolicies", vec![("RoleName", role)]),
+        ("ListAttachedUserPolicies", vec![("UserName", user)]),
+        ("ListAttachedGroupPolicies", vec![("GroupName", group)]),
+        ("GetRole", vec![("RoleName", role)]),
+        ("GetUser", vec![("UserName", user)]),
     ] {
         let (status, body) = call(&router, action, &params).await;
         assert_eq!(
@@ -431,9 +433,8 @@ async fn an_arn_the_catalog_does_not_carry_is_served_by_the_same_operations() {
             "the reader {action} must answer 200, got {status}: {body}"
         );
         assert!(
-            body.contains(member) && body.contains(last.as_str()),
-            "a served call writes, so {action} must report {member} carrying {last:?}, got \
-             {body}"
+            !body.contains(last.as_str()),
+            "a refused call writes nothing, so {action} must not report {last:?}, got {body}"
         );
     }
 }

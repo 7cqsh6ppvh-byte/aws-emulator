@@ -1,27 +1,27 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Blocking an encryption type is an OPT-IN: what a bucket reports blocked, and what it
-//! refuses, is what a `PutBucketEncryption` NAMED.
+//! Where a bucket's block on an encryption type COMES FROM: the set a `PutBucketEncryption`
+//! named, or the set the bucket carries while none has.
 //!
-//! RULE: a bucket-level block on an encryption type exists only where the configuration in
-//! force named one — "you can also block encryption types using this operation"
-//! (`smithy_query(query="doc",shape="PutBucketEncryption")`), and
-//! `BlockedEncryptionTypes$EncryptionType` is "the object encryption type that you want to
-//! block or unblock" (`smithy_query(query="shape",shape="BlockedEncryptionTypes")`), while the
-//! configuration a bucket carries until a put configures one is the algorithm default alone
-//! ("by default, all buckets have a default encryption configuration that uses server-side
-//! encryption with Amazon S3 managed keys (SSE-S3)", same documentation). So a rule that named
-//! no set is reported WITHOUT a `BlockedEncryptionTypes` member, and a write presenting its own
-//! encryption key into such a bucket is served.
+//! RULE: the blocked set in force on a bucket is the one the configuration in force NAMED
+//! — `BlockedEncryptionTypes$EncryptionType` is "the object encryption type that you want to
+//! block or unblock" (`smithy_query(query="shape",shape="BlockedEncryptionTypes")`) — and,
+//! where that configuration named none, the set the bucket carries of its own:
+//! `BlockedEncryptionTypes` is "a bucket-level setting for Amazon S3 general purpose buckets"
+//! (`smithy_query(query="doc",shape="ServerSideEncryptionRule",member="BlockedEncryptionTypes")`)
+//! whose value on such a bucket is the customer-key type. So a rule that named no set is
+//! reported with that set, and a write presenting its own encryption key into such a bucket is
+//! REFUSED — while a rule that named the value blocking nothing is reported with it and such a
+//! write is served.
 //!
 //! Two consequences this suite pins, which the suites beside it do not:
 //!
 //! * the reported configuration ROUND-TRIPS: a client that hands the rules it was given back
 //!   to `PutBucketEncryption` (Get → Put → Get) gets the same rules again and the same verdict
-//!   on a write supplying its own key — a report carrying a block the bucket never had would
-//!   turn that round-trip into a hardening the caller never asked for; and
-//! * a bucket nothing has configured SERVES a write that supplies its own encryption key, and
-//!   serves it back to a read presenting the same key.
+//!   on a write supplying its own key — a report that dropped the set in force would turn that
+//!   round-trip into an unblocking the caller never asked for; and
+//! * a bucket nothing has configured REFUSES a write that supplies its own encryption key, and
+//!   stores no object for it.
 //!
 //! The rows differ along what the rule generalises over: whether the bucket was configured at
 //! all, WHICH algorithm the configuration names and whether a KMS key or the S3 Bucket Key
@@ -40,7 +40,7 @@ use super::bucket_encryption_delete::delete_encryption;
 use super::bucket_lifecycle::router;
 use super::object_and_tagging_roundtrip::{bucket, get_object, put_object, text};
 use super::object_customer_key_encryption::{
-    borrowed, customer_key, key_digest, presenting, KEY_MD5_HEADER,
+    borrowed, customer_key, presenting, KEY_MD5_HEADER,
 };
 
 /// The element a rule carries a blocked set in — the member's own name, since the model puts
@@ -285,10 +285,10 @@ async fn assert_reports(
     reported
 }
 
-/// RULE: a rule is reported with a blocked set exactly where the configuration in force named
-/// one, so a bucket nothing has blocked on reports no such member at all.
+/// RULE: a rule is reported with the blocked set in force on its bucket — the one its
+/// configuration named, or the one the bucket carries where it named none.
 #[tokio::test]
-async fn a_blocked_set_is_reported_only_where_a_configuration_named_one() {
+async fn a_blocked_set_is_reported_as_the_configuration_in_force_leaves_it() {
     let router = router();
     for row in rows() {
         let expected = in_force(&row);
@@ -390,7 +390,7 @@ async fn the_reported_rules_round_trip_through_a_put_unchanged() {
     }
 }
 
-/// One row of the served-write table: the case, the object key it writes and the bytes it
+/// One row of the refused-write table: the case, the object key it writes and the bytes it
 /// writes there.
 struct Served {
     case: &'static str,
@@ -399,16 +399,16 @@ struct Served {
     body: Vec<u8>,
 }
 
-/// RULE: a bucket no `PutBucketEncryption` has configured blocks no encryption type, so a
-/// write that supplies its OWN encryption key is served and the object is served back to a
-/// read presenting the same key.
+/// RULE: a bucket no `PutBucketEncryption` has configured carries the customer-key type
+/// blocked, so a write that supplies its OWN encryption key is refused for that setting and no
+/// object is stored for it.
 ///
 /// The rows differ along the key material, the FORM of the object key and the size of the
 /// payload — none of which the rule depends on.
 #[tokio::test]
-async fn a_bucket_no_put_has_configured_serves_a_write_supplying_its_own_key() {
+async fn a_bucket_no_put_has_configured_refuses_a_write_supplying_its_own_key() {
     let router = router();
-    let name = "opt-in-default-permits";
+    let name = "opt-in-default-blocks";
     bucket(&router, name).await;
 
     let rows = [
@@ -440,39 +440,34 @@ async fn a_bucket_no_put_has_configured_serves_a_write_supplying_its_own_key() {
     } in &rows
     {
         let key = customer_key(*key_seed);
-        let digest = key_digest(&key);
         let headers = presenting(&key);
         let written = put_object(&router, name, object_key, body, &borrowed(&headers)).await;
         assert_eq!(
-            written.status, 200,
-            "case {case:?}: a bucket no put has configured blocks nothing, so the write must be \
-             served, got {} with body {:?}",
+            (written.status, written.error_code()),
+            (403, ACCESS_DENIED.to_string()),
+            "case {case:?}: a bucket no put has configured blocks the customer-key type, so the \
+             write must be refused, got {} with body {:?}",
             written.status,
             text(&written)
         );
-        assert_eq!(
-            written.header(KEY_MD5_HEADER).as_deref(),
-            Some(digest.as_str()),
-            "case {case:?}: the write must report the digest of the key it was given, got {:?}",
-            written.header(KEY_MD5_HEADER)
+        assert!(
+            written.error_message().contains("Customer provided keys"),
+            "case {case:?}: the refusal must name the setting that refused it, got {:?}",
+            written.error_message()
         );
 
-        let served = get_object(&router, name, object_key, "", &borrowed(&headers)).await;
+        // And nothing was stored: the read presenting the very key the write offered finds no
+        // object at all.
+        let absent = get_object(&router, name, object_key, "", &borrowed(&headers)).await;
         assert_eq!(
-            served.status, 200,
-            "case {case:?}: a read presenting the same key must be served, got {} with body {:?}",
-            served.status,
-            text(&served)
-        );
-        assert_eq!(
-            served.body.as_ref(),
-            body.as_slice(),
-            "case {case:?}: the read must serve the stored bytes, got {} bytes",
-            served.body.len()
+            absent.status, 404,
+            "case {case:?}: the refused write must leave no object, got {} with body {:?}",
+            absent.status,
+            text(&absent)
         );
     }
 
-    // And the bucket still reports what it always did: serving such a write configures
+    // And the bucket still reports what it always did: refusing such a write configures
     // nothing.
     let read = get_encryption(&router, name).await;
     let reported = reported_rules(&read);

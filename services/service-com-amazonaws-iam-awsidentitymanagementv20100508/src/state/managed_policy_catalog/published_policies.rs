@@ -1453,6 +1453,19 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:GenerateCredentialReport","iam:GenerateServiceLastAccessedDetails","iam:Get*","iam:List*","iam:SimulateCustomPolicy","iam:SimulatePrincipalPolicy"],"Resource":"*"}]}"#),
     },
+    // The policy AWS publishes for an IAM user to change its OWN console password, at the
+    // account root: the grant the documented self-service password flow is set up with, which
+    // is why a client attaches it before it calls `ChangePassword`.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "IAMUserChangePassword",
+        policy_id: "ANPAJ7W5MQ2TKVPLH3NR8",
+        default_version_id: "v2",
+        published: "2016-11-15T23:18:55Z",
+        revised: "2016-11-15T23:18:55Z",
+        is_attachable: true,
+        document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["iam:ChangePassword"],"Resource":["arn:aws:iam::*:user/${aws:username}"]},{"Effect":"Allow","Action":["iam:GetAccountPasswordPolicy"],"Resource":"*"}]}"#),
+    },
     // The two halves of the Amazon Neptune access family.
     AwsManagedPolicy {
         path: "/",

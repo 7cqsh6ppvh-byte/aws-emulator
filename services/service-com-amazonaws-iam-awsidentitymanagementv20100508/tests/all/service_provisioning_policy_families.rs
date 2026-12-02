@@ -178,6 +178,12 @@ fn not_found(policy_arn: &str) -> String {
     format!("Policy {policy_arn} was not found.")
 }
 
+/// IAM's `NoSuchEntityException` message for an ATTACHMENT addressed by an ARN it resolves no
+/// policy under.
+fn not_attachable(policy_arn: &str) -> String {
+    format!("Policy {policy_arn} does not exist or is not attachable.")
+}
+
 /// The policy ARNs `ListAttachedRolePolicies` reports for `role_name`.
 async fn attached_arns(router: &MultiServiceRouter, role_name: &str) -> Vec<String> {
     let (status, body) = call(
@@ -360,13 +366,12 @@ async fn a_published_family_member_goes_onto_the_role_it_provisions() {
     }
 }
 
-/// RULE: the catalog's published ARN is what a READ of the policy resolves — a family
-/// member's friendly name under any OTHER published path, and a name the catalog carries no
-/// entry for, have no metadata to report — while an ATTACHMENT of such an ARN is served,
-/// because AWS's namespace is AWS's to publish and this catalog only samples it. The one
-/// attachment refused is from the path AWS reserves for service-linked roles.
+/// RULE: the catalog's published ARN is what every operation addressed by a `PolicyArn`
+/// resolves — a family member's friendly name under any OTHER published path, and a name the
+/// catalog carries no entry for, resolve to nothing, so a READ of such an ARN and an
+/// ATTACHMENT of it are both refused as the missing entity and the role carries nothing.
 #[tokio::test]
-async fn a_name_outside_its_published_arn_is_unreadable_but_attachable() {
+async fn a_name_outside_its_published_arn_is_neither_readable_nor_attachable() {
     let router = router();
     let role_name = "unresolved-arn-role";
     create_role(&router, role_name, ROLE_PATH).await;
@@ -420,47 +425,36 @@ async fn a_name_outside_its_published_arn_is_unreadable_but_attachable() {
                 &[("RoleName", role_name), ("PolicyArn", arn.as_str())],
             )
             .await;
-            if arn.contains(SERVICE_LINKED_ROLE_PATH) {
-                assert_eq!(
-                    status, 400,
-                    "case {case:?}: a policy of the path AWS reserves may not be put on an \
-                     identity, got {status}: {body}"
-                );
-                assert_eq!(
-                    error_code(&body),
-                    "PolicyNotAttachable",
-                    "case {case:?}: expected PolicyNotAttachable, got {:?}: {body}",
-                    error_code(&body)
-                );
-                continue;
-            }
             assert_eq!(
-                status, 200,
-                "case {case:?}: an ARN of AWS's namespace names a policy AWS owns, so the \
-                 attachment is served, got {status}: {body}"
+                status, 404,
+                "case {case:?}: an ARN AWS publishes no policy under names nothing to attach, \
+                 got {status}: {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "NoSuchEntity",
+                "case {case:?}: expected NoSuchEntity, got {:?}: {body}",
+                error_code(&body)
+            );
+            assert_eq!(
+                element(&body, "Message"),
+                not_attachable(&arn),
+                "case {case:?}: expected the attachment's own sentence, got {:?}",
+                element(&body, "Message")
             );
             assert!(
-                attached_arns(&router, role_name).await.contains(&arn),
-                "case {case:?}: the role must report the policy it now holds, got {:?}",
+                attached_arns(&router, role_name).await.is_empty(),
+                "case {case:?}: a refused attachment must leave the role carrying nothing, got \
+                 {:?}",
                 attached_arns(&router, role_name).await
-            );
-            let (status, body) = call(
-                &router,
-                "DetachRolePolicy",
-                &[("RoleName", role_name), ("PolicyArn", arn.as_str())],
-            )
-            .await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: DetachRolePolicy must undo the attachment, got {status}: {body}"
             );
         }
     }
 
-    // Every attachment above was undone, so the role carries nothing.
+    // Every attachment above was refused, so the role carries nothing.
     let attached = attached_arns(&router, role_name).await;
     assert!(
         attached.is_empty(),
-        "the detaches must leave the role carrying nothing, got {attached:?}"
+        "the refusals must leave the role carrying nothing, got {attached:?}"
     );
 }

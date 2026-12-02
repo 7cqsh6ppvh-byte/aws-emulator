@@ -37,7 +37,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
-    AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS, DOMAIN_UNRESOLVABLE_MESSAGE,
+    AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS, DOMAIN_NOT_VALID_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::{
     domain_not_found_message, resource_not_found_message, subscription_not_found_message,
@@ -345,7 +345,7 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
             "POST",
             format!("/domain/{domain_id}/patient-insights-job"),
             Some(start_job_body()),
-            DOMAIN_UNRESOLVABLE_MESSAGE.to_string(),
+            DOMAIN_NOT_VALID_MESSAGE.to_string(),
             NOT_AUTHORIZED,
         ),
         (
@@ -353,7 +353,7 @@ async fn every_operation_that_resolves_a_domain_refuses_one_of_another_region() 
             "GET",
             format!("/domain/{domain_id}/patient-insights-job/{job_id}"),
             None,
-            DOMAIN_UNRESOLVABLE_MESSAGE.to_string(),
+            DOMAIN_NOT_VALID_MESSAGE.to_string(),
             NOT_AUTHORIZED,
         ),
         (

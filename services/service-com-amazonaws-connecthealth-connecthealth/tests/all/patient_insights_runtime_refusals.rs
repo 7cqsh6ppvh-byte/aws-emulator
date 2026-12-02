@@ -9,10 +9,10 @@
 //!
 //! 1. That host resolves the domain a request addresses BEFORE the request's own values are
 //!    judged, and refuses a caller it cannot resolve one for with its own AUTHORIZATION
-//!    refusal: HTTP `AUTHORIZER_REFUSAL_STATUS` and one of two FIXED sentences, carrying
-//!    nothing read off the request — `DOMAIN_NOT_VALID_MESSAGE` for a value that is not a
-//!    domain id at all (outside what `DomainId` declares), and
-//!    `DOMAIN_UNRESOLVABLE_MESSAGE` for one that is and resolves to no domain this account
+//!    refusal: HTTP `AUTHORIZER_REFUSAL_STATUS` and ONE FIXED sentence, carrying
+//!    nothing read off the request — `DOMAIN_NOT_VALID_MESSAGE`, which is the answer both for
+//!    a value that is not a domain id at all (outside what `DomainId` declares) and for one
+//!    that is and resolves to no domain this account
 //!    holds live in the Region. Every way each can happen is a row, for BOTH operations of
 //!    the endpoint: a value of a foreign prefix, below and above the modelled length, with
 //!    characters outside the modelled class; and an id this service never allocated (both
@@ -51,7 +51,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
     AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
-    DOMAIN_NOT_VALID_MESSAGE, DOMAIN_UNRESOLVABLE_MESSAGE,
+    DOMAIN_NOT_VALID_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::REQUEST_VALIDATION_FAILED_MESSAGE;
 use service_com_amazonaws_connecthealth_connecthealth::state::{
@@ -273,8 +273,8 @@ async fn the_runtime_hosts_authorizer_refuses_every_domain_it_cannot_resolve() {
     // passes on one machine and fails on a loaded or a faster one.
     poll_until_unheld(&emulator, &purged).await;
 
-    // One row per way the authorization layer can fail to resolve a domain, with the
-    // sentence it states for that question. The first group is not a domain id at all —
+    // One row per way the authorization layer can fail to resolve a domain, each expecting
+    // the ONE sentence it states for all of them. The first group is not a domain id at all —
     // outside `DomainId`'s own `@pattern` or `@length`, at each published bound and one past
     // each; the second IS one and resolves to nothing for this account in this Region.
     let rows: Vec<(String, String, &str)> = vec![
@@ -306,37 +306,37 @@ async fn the_runtime_hosts_authorizer_refuses_every_domain_it_cannot_resolve() {
         (
             "a never-allocated id at the shortest modelled length".to_string(),
             unallocated_domain_id("dom-", 'a', 20),
-            DOMAIN_UNRESOLVABLE_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a never-allocated id at the longest modelled length".to_string(),
             unallocated_domain_id("dom-", 'z', 25),
-            DOMAIN_UNRESOLVABLE_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a never-allocated id of the other modelled prefix".to_string(),
             unallocated_domain_id("hai-", '0', 21),
-            DOMAIN_UNRESOLVABLE_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a never-allocated id of digits".to_string(),
             unallocated_domain_id("dom-", '3', 24),
-            DOMAIN_UNRESOLVABLE_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "an id this service allocated and no longer holds".to_string(),
             purged.clone(),
-            DOMAIN_UNRESOLVABLE_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a domain on its way out".to_string(),
             deleting.clone(),
-            DOMAIN_UNRESOLVABLE_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
         (
             "a live domain of another Region".to_string(),
             other_region.clone(),
-            DOMAIN_UNRESOLVABLE_MESSAGE,
+            DOMAIN_NOT_VALID_MESSAGE,
         ),
     ];
 
@@ -866,8 +866,8 @@ fn the_endpoints_fixed_sentences_are_the_ones_aws_states() {
         ),
         (
             "a domain id that resolves to nothing for this account",
-            DOMAIN_UNRESOLVABLE_MESSAGE,
-            "Domain cannot be found for this account.",
+            DOMAIN_NOT_VALID_MESSAGE,
+            "Domain is not valid.",
         ),
         (
             "a value of the request body outside its shape",

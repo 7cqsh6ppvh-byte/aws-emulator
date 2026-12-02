@@ -3531,10 +3531,10 @@ pub struct BucketEncryptionRule {
 /// enabled" (`ServerSideEncryptionRule$BucketKeyEnabled`) — so the rule a never-configured
 /// bucket reports is [`DEFAULT_SSE_ALGORITHM`] with the Bucket Key off.
 ///
-/// It names NO blocked encryption type: blocking one is something a request does ("you can
-/// also block encryption types using this operation", `PutBucketEncryption`'s own
-/// documentation), so the configuration a bucket carries until one does blocks nothing and
-/// reports no `BlockedEncryptionTypes` at all.
+/// It names no blocked set of its own: the blocked set is a bucket-level setting the bucket
+/// carries whether or not a configuration named one, so it is filled in where every reader of
+/// the rules in force resolves it ([`blocked_encryption_types_in_force`]), rather than being
+/// spelled twice.
 ///
 /// COMPUTED rather than stored, so a read of a bucket that was never configured reports
 /// this without writing anything: [`Bucket::encryption`] stays `None` and a later reader
@@ -3545,6 +3545,51 @@ pub fn default_encryption_rule() -> BucketEncryptionRule {
         kms_master_key_id: None,
         bucket_key_enabled: Some(DEFAULT_BUCKET_KEY_ENABLED),
         blocked_encryption_types: None,
+    }
+}
+
+/// The `EncryptionType` values a GENERAL PURPOSE bucket blocks while no
+/// `PutBucketEncryption` has named a set of its own.
+///
+/// `BlockedEncryptionTypes` is "a bucket-level setting for Amazon S3 general purpose buckets
+/// used to prevent the upload of new objects encrypted with the specified server-side
+/// encryption type" (`ServerSideEncryptionRule$BlockedEncryptionTypes`), and the one type it
+/// supports today is server-side encryption with customer-provided keys
+/// ([`SSE_C_ENCRYPTION_TYPE`]) — which is the setting a general purpose bucket is in until a
+/// configuration names another: a bucket nothing has configured, one configured with an
+/// algorithm alone, and one configured with an algorithm and a Bucket Key setting all report
+/// that type blocked and refuse an upload supplying its own key.
+pub fn default_blocked_encryption_types() -> Vec<String> {
+    vec![SSE_C_ENCRYPTION_TYPE.to_string()]
+}
+
+/// The blocked set IN FORCE on `rules`, the default encryption configuration of one bucket:
+/// where NO rule of the configuration names a set, every rule carries the bucket's own
+/// ([`default_blocked_encryption_types`]); where one does, the configuration states the
+/// bucket's setting and every rule is left exactly as it was configured.
+///
+/// The set is "a bucket-level setting for Amazon S3 general purpose buckets"
+/// (`ServerSideEncryptionRule$BlockedEncryptionTypes`), which is why one rule naming a set
+/// settles it for the whole configuration. A directory bucket carries no such setting — it is a
+/// general purpose bucket setting, and that kind of bucket refuses a customer-provided key for
+/// its own reason — so nothing is filled in for one.
+///
+/// The ONE place the setting is resolved, so what `GetBucketEncryption` reports and what a
+/// write supplying its own key is judged by can never disagree
+/// ([`Bucket::effective_encryption_rules`]).
+pub fn apply_default_blocked_encryption_types(
+    rules: &mut [BucketEncryptionRule],
+    directory_bucket: bool,
+) {
+    if directory_bucket
+        || rules
+            .iter()
+            .any(|rule| rule.blocked_encryption_types.is_some())
+    {
+        return;
+    }
+    for rule in rules {
+        rule.blocked_encryption_types = Some(default_blocked_encryption_types());
     }
 }
 

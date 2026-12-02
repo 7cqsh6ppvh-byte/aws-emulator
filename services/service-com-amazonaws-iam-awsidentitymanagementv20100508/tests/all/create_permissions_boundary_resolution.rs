@@ -16,8 +16,8 @@
 //! identity is created, which store the ARN resolves through (a policy this account holds,
 //! AWS's own catalog), and HOW a value fails to resolve — a well-formed policy ARN of this
 //! account that names nothing, the right name under the wrong path, another account's
-//! policy, an ARN of another service, an ARN of another IAM resource type, and a value that
-//! is no ARN at all.
+//! policy, an ARN of AWS's namespace the catalog publishes nothing under, an ARN of another
+//! service, an ARN of another IAM resource type, and a value that is no ARN at all.
 //!
 //! The awsQuery harness is the one `tests/all/user_lifecycle.rs` owns, and the AWS-managed
 //! policy ARNs are the ones `tests/all/user_permissions_boundary.rs` owns, so a policy is
@@ -138,6 +138,13 @@ fn refused_rows() -> Vec<Refused> {
             )),
         },
         Refused {
+            case: "a policy of AWS's own namespace the catalog publishes nothing under",
+            boundary: "arn:aws:iam::aws:policy/service-role/PowerUserAccess".to_string(),
+            status: 404,
+            code: "NoSuchEntity",
+            message: scope_not_attachable("arn:aws:iam::aws:policy/service-role/PowerUserAccess"),
+        },
+        Refused {
             case: "an ARN of another service",
             boundary: "arn:aws:s3:::a-bucket-of-objects".to_string(),
             status: 400,
@@ -182,10 +189,10 @@ async fn given_policy(router: &MultiServiceRouter) -> String {
     element(&body, "Arn")
 }
 
-/// RULE: a boundary that RESOLVES — to a policy this account holds, or to any policy of
-/// AWS's own namespace, which AWS publishes and this emulator's catalog only samples — is
-/// accepted and reported back on a read of the identity, so the refusals below are about
-/// resolution and not about the member being carried at all.
+/// RULE: a boundary that RESOLVES — to a policy this account holds, or to a policy AWS
+/// publishes at the ARN the value spells — is accepted and reported back on a read of the
+/// identity, so the refusals below are about resolution and not about the member being
+/// carried at all.
 #[tokio::test]
 async fn a_boundary_naming_a_held_policy_is_accepted_and_read_back() {
     let router = router();
@@ -193,15 +200,15 @@ async fn a_boundary_naming_a_held_policy_is_accepted_and_read_back() {
 
     let mut resolving: Vec<String> = vec![held];
     resolving.extend(AWS_MANAGED_POLICIES.iter().map(|arn| (*arn).to_string()));
-    // An ARN of AWS's namespace the catalog carries no entry for — a carried friendly name
-    // under a path AWS does not publish it at. The namespace is AWS's rather than this
-    // account's, so it resolves like any other policy of it.
-    let uncarried = "arn:aws:iam::aws:policy/service-role/PowerUserAccess".to_string();
-    assert!(
-        state::aws_managed_policy(&uncarried).is_none(),
-        "the uncarried row must name no catalog entry, got {uncarried:?}"
-    );
-    resolving.push(uncarried);
+    // Every AWS-namespace row above is an ARN the catalog publishes a policy at, which is
+    // what makes it resolve; the row that spells a carried name under another path is in the
+    // refusal table instead.
+    for arn in &resolving[1..] {
+        assert!(
+            state::aws_managed_policy(arn).is_some(),
+            "the resolving rows must name catalog entries, got {arn:?}"
+        );
+    }
 
     for identity in [Identity::User, Identity::Role] {
         for (index, boundary) in resolving.iter().enumerate() {

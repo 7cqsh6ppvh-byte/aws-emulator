@@ -926,10 +926,10 @@ async fn the_import_operations_refuse_an_uninitialized_account() {
     }
 }
 
-/// RULE: the account gate refuses only an account this service is not initialized in, and the
-/// account this emulator SERVES is not such an account — it is presented as initialized — so
-/// a client's FIRST call to a freshly started emulator is answered by the operation's own
-/// contract, while an account this emulator does not serve stays refused.
+/// RULE: the account gate refuses every account this service is not initialized in — the
+/// account this emulator SERVES until `InitializeService` has run for it included — and
+/// answers the operation's own contract once it has, while an account this emulator cannot
+/// initialize stays refused.
 ///
 /// The rows differ along what the rule generalises over: which gated entry point of the
 /// import flow is called (the import itself, the two reads of it, and the wave and
@@ -937,8 +937,8 @@ async fn the_import_operations_refuse_an_uninitialized_account() {
 /// absent, an id nothing holds), and whether the request names the served account explicitly,
 /// names none at all, or names an account this emulator does not serve.
 #[tokio::test]
-async fn a_fresh_emulator_serves_the_import_flow_of_the_account_it_serves() {
-    let emulator = Imports::fresh().await;
+async fn the_import_flow_runs_once_the_served_account_is_initialized() {
+    let emulator = Imports::new().await;
     emulator.stage(SHEET_KEY, "mgn:wave:name\nfirst-wave\n").await;
 
     // (case, operation, the request, the status the served account must be answered with,
@@ -1020,15 +1020,15 @@ async fn a_fresh_emulator_serves_the_import_flow_of_the_account_it_serves() {
 }
 
 /// RULE: the whole import contract — the task the call answers, the state it places and the
-/// refusal an idempotency token's reuse gets — runs on a client's first call to a freshly
-/// started emulator, the account it serves needing no initialization of its own.
+/// refusal an idempotency token's reuse gets — runs on the first import of an account
+/// `InitializeService` has just onboarded.
 #[tokio::test]
-async fn the_import_contract_runs_on_a_fresh_emulator() {
+async fn the_import_contract_runs_on_a_newly_initialized_account() {
     const FIRST_KEY: &str = "plan/first.csv";
     const OTHER_KEY: &str = "plan/second.csv";
     const TOKEN: &str = "an-idempotency-token";
 
-    let emulator = Imports::fresh().await;
+    let emulator = Imports::new().await;
     emulator
         .stage(
             FIRST_KEY,
@@ -1043,7 +1043,7 @@ async fn the_import_contract_runs_on_a_fresh_emulator() {
         )
         .await;
 
-    let case = "the first import of a fresh emulator";
+    let case = "the first import of a newly initialized account";
     let task = emulator.started(case, FIRST_KEY, json!({"clientToken": TOKEN})).await;
     let import_id = task["importID"]
         .as_str()

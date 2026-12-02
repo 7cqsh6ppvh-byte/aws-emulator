@@ -2026,21 +2026,27 @@ impl Bucket {
     /// `PutBucketEncryption` associated with it, or the single SSE-S3 rule every bucket
     /// carries until one does ([`default_encryption_rule`]).
     ///
-    /// A configured rule is in force with exactly the members it was configured with. That
-    /// includes the blocked set: blocking an encryption type is something a request does
-    /// ("you can also block encryption types using this operation",
-    /// `PutBucketEncryption`'s own documentation), so a rule that named no
-    /// `BlockedEncryptionTypes` has none in force and the bucket blocks nothing.
+    /// A configured rule is in force with the members it was configured with, and with the
+    /// bucket's OWN value for each member no rule named — the same filling in that makes
+    /// a rule naming no `BucketKeyEnabled` a rule with the Bucket Key off. The blocked set is
+    /// one of those settings: it is "a bucket-level setting for Amazon S3 general purpose
+    /// buckets used to prevent the upload of new objects encrypted with the specified
+    /// server-side encryption type" (`ServerSideEncryptionRule$BlockedEncryptionTypes`), and a
+    /// general purpose bucket whose configuration names no set carries the customer-key type
+    /// blocked ([`apply_default_blocked_encryption_types`]). A
+    /// DIRECTORY bucket carries no such setting at all, so no rule of one is filled in.
     ///
     /// COMPUTED, never stored: a bucket that was never configured keeps [`Self::encryption`]
     /// at `None`, so reading this changes nothing a later caller sees. This is what
     /// `GetBucketEncryption` reports and what [`Self::default_object_encryption`] resolves a
     /// write's inherited encryption from, so the two can never disagree.
     pub fn effective_encryption_rules(&self) -> Vec<BucketEncryptionRule> {
-        match self.encryption() {
+        let mut rules = match self.encryption() {
             Some(configured) => configured.to_vec(),
             None => vec![default_encryption_rule()],
-        }
+        };
+        apply_default_blocked_encryption_types(&mut rules, self.is_directory());
+        rules
     }
 
     /// Whether the bucket's default encryption configuration BLOCKS an upload that supplies
@@ -2056,7 +2062,7 @@ impl Bucket {
     /// Read off the rules IN FORCE ([`Self::effective_encryption_rules`]), the same accessor
     /// `GetBucketEncryption` reports from, so what a write is refused for is exactly what a read
     /// of the subresource says the bucket blocks — and a bucket whose configuration in force
-    /// names no blocked set blocks nothing, so such a write is served. A DIRECTORY bucket
+    /// names a set that does NOT carry that type serves such a write. A DIRECTORY bucket
     /// carries no such setting —
     /// it is a general purpose bucket setting, and that kind of bucket refuses a
     /// customer-provided key for its own reason

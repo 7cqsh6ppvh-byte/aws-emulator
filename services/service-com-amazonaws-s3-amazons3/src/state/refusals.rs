@@ -970,12 +970,10 @@ pub const DEFAULT_BUCKET_KEY_ENABLED: bool = false;
 /// only supports blocking or unblocking server-side encryption with customer-provided keys
 /// (SSE-C)" (`ServerSideEncryptionRule$BlockedEncryptionTypes`).
 ///
-/// Blocking it is something a request DOES: "you can also block encryption types using this
-/// operation" (`PutBucketEncryption`'s own documentation), and the configuration every bucket
-/// carries until one does is the algorithm default alone ("by default, all buckets have a
-/// default encryption configuration that uses server-side encryption with Amazon S3 managed
-/// keys (SSE-S3)", same documentation) — so this type is blocked on a bucket exactly where a
-/// configuration in force names it, and nowhere else.
+/// Blocking it is a bucket-level SETTING rather than an echo of a request: a general purpose
+/// bucket carries this type blocked until a configuration names a set of its own
+/// ([`default_blocked_encryption_types`]), which is what a read of the subresource reports and
+/// what an upload supplying its own key is judged by.
 pub const SSE_C_ENCRYPTION_TYPE: &str = "SSE-C";
 
 /// The REASON clause S3 refuses an upload that supplies its own encryption key into a bucket

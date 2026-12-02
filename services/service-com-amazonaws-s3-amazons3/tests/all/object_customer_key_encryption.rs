@@ -152,12 +152,12 @@ const BLOCKED_ENCRYPTION_TYPE: &str = ENCRYPTION_TYPE_VALUES[1];
 /// `CreateBucket` of `name`, followed by the default encryption configuration that names the
 /// published value blocking no upload at all.
 ///
-/// A bucket nothing has configured already permits such an upload — blocking an encryption type
-/// is something a put does ("you can also block encryption types using this operation",
-/// `PutBucketEncryption`'s own documentation) — so what this adds is the EXPLICIT permitting
-/// configuration, the other state in which a write supplying its own key is served
-/// ([`a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_type`] pins both,
-/// against a bucket a configuration blocks the type on).
+/// A general purpose bucket carries the customer-key type blocked while its configuration names
+/// no set — the blocked set is "a bucket-level setting for Amazon S3 general purpose buckets"
+/// (`ServerSideEncryptionRule$BlockedEncryptionTypes`) — so this EXPLICIT permitting
+/// configuration is what puts a bucket in the state where a write supplying its own key is
+/// served ([`a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_type`] pins
+/// both states against each other).
 ///
 /// `pub(crate)`: the entity-tag suite beside this one seals its objects with a caller-supplied
 /// key too ([`super::object_etag_under_encryption`]), so it stands its buckets up through this
@@ -1778,26 +1778,26 @@ struct BlockedRow {
 /// encryption key at all — `BlockedEncryptionTypes` "prevent[s] the upload of new objects
 /// encrypted with the specified server-side encryption type"
 /// (`ServerSideEncryptionRule$BlockedEncryptionTypes`) — so a write presenting such a key into a
-/// bucket whose configuration in force blocks that type is refused 403 `AccessDenied` naming the
+/// bucket whose set in force blocks that type is refused 403 `AccessDenied` naming the
 /// principal, the write action, the object and that setting, and stores nothing; the same write
-/// into a bucket whose configuration in force blocks it nowhere is served.
+/// into a bucket whose set in force blocks it nowhere is served.
 ///
-/// Blocking is something a request DOES ("you can also block encryption types using this
-/// operation", `PutBucketEncryption`'s own documentation), so the bucket that blocks nothing
-/// here is the one nothing has configured: the write it refuses is the write a CONFIGURATION
-/// refused it.
+/// The set in force is a bucket-level setting a general purpose bucket carries whether or not a
+/// put named one, so the bucket that blocks nothing here is one whose configuration NAMES the
+/// published value that blocks nothing: a bucket nothing has configured blocks the
+/// customer-key type like the configured ones.
 ///
 /// The rows differ along WHICH write presents the key (`PutObject` and the multipart
 /// `CreateMultipartUpload`, both authorized under the same `s3:PutObject` action), the FORM of
 /// the object key, the key material and the size of the payload — none of which the rule depends
-/// on — and the bucket's state spans the two ways a configuration names the type blocked: on its
-/// own, and beside the other published `EncryptionType` value.
+/// on — and the bucket's state spans the three ways the type comes to be blocked: named on its
+/// own, named beside the other published `EncryptionType` value, and named by nothing at all.
 #[tokio::test]
 async fn a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_type() {
     let router = router();
     // Two buckets a configuration names the customer-key type blocked on — alone, and beside
-    // the published value that blocks nothing — and one nothing has configured, which blocks
-    // nothing at all.
+    // the published value that blocks nothing — and one nothing has configured, which carries
+    // the same block as its own setting.
     let never_configured = "sse-c-blocked-default";
     let configured = "sse-c-blocked-configured";
     let configured_both = "sse-c-blocked-both";
@@ -1867,6 +1867,22 @@ async fn a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_t
             key_seed: 85,
             body: Vec::new(),
         },
+        BlockedRow {
+            case: "a one-shot write into a bucket no put has configured",
+            bucket: never_configured,
+            write: BlockedWrite::Object,
+            object_key: "default/secret.bin",
+            key_seed: 86,
+            body: b"the bytes the bucket's own setting refuses".to_vec(),
+        },
+        BlockedRow {
+            case: "a multipart initiation into a bucket no put has configured",
+            bucket: never_configured,
+            write: BlockedWrite::Initiation,
+            object_key: "default/multipart.bin",
+            key_seed: 87,
+            body: Vec::new(),
+        },
     ];
 
     for row in &rows {
@@ -1912,9 +1928,9 @@ async fn a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_t
         );
     }
 
-    // Nothing was stored and no upload was registered: neither blocking bucket holds an object
-    // or an upload after the refusals above.
-    for name in [configured, configured_both] {
+    // Nothing was stored and no upload was registered: no bucket that blocks the type holds an
+    // object or an upload after the refusals above.
+    for name in [configured, configured_both, never_configured] {
         let listed = send(&router, "GET", &format!("/{name}?list-type=2"), &[], "").await;
         assert!(
             listed.elements("Key").is_empty(),
@@ -1949,39 +1965,38 @@ async fn a_write_supplying_its_own_key_is_refused_where_the_bucket_blocks_that_t
         read_back.status
     );
 
-    // And the refusal is a CONFIGURATION's doing rather than anything about the request: the
-    // byte-identical writes into a bucket whose configuration in force blocks the customer-key
-    // type nowhere are served — whether it names the published value that blocks nothing, or
-    // nothing has configured it at all.
+    // And the refusal is the SETTING's doing rather than anything about the request: the
+    // byte-identical writes into a bucket whose set in force blocks the customer-key type
+    // nowhere — one whose configuration names the published value that blocks nothing — are
+    // served.
     let permitting = "sse-c-permitted";
     bucket_permitting_customer_keys(&router, permitting).await;
-    for name in [permitting, never_configured] {
-        for row in &rows {
-            let headers = presenting(&customer_key(row.key_seed));
-            let served = match row.write {
-                BlockedWrite::Object => {
-                    put_object(&router, name, row.object_key, &row.body, &borrowed(&headers)).await
-                }
-                BlockedWrite::Initiation => {
-                    send_bytes(
-                        &router,
-                        "POST",
-                        &format!("/{name}/{}?uploads", row.object_key),
-                        &borrowed(&headers),
-                        b"",
-                    )
-                    .await
-                }
-            };
-            assert_eq!(
-                served.status, 200,
-                "case {:?}: bucket {name:?} blocks the type nowhere, so it must serve the same \
-                 write, got {} with body {:?}",
-                row.case,
-                served.status,
-                text(&served)
-            );
-        }
+    let name = permitting;
+    for row in &rows {
+        let headers = presenting(&customer_key(row.key_seed));
+        let served = match row.write {
+            BlockedWrite::Object => {
+                put_object(&router, name, row.object_key, &row.body, &borrowed(&headers)).await
+            }
+            BlockedWrite::Initiation => {
+                send_bytes(
+                    &router,
+                    "POST",
+                    &format!("/{name}/{}?uploads", row.object_key),
+                    &borrowed(&headers),
+                    b"",
+                )
+                .await
+            }
+        };
+        assert_eq!(
+            served.status, 200,
+            "case {:?}: bucket {name:?} blocks the type nowhere, so it must serve the same \
+             write, got {} with body {:?}",
+            row.case,
+            served.status,
+            text(&served)
+        );
     }
 }
 
