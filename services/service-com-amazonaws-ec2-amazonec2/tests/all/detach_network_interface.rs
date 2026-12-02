@@ -252,8 +252,9 @@ fn seed_attached_interface(
         .cloned()
         .unwrap_or_else(|| panic!("the store holds the subnet {subnet_id}"));
     let cidr_block = subnet.cidr_block.clone().unwrap_or_default();
+    let vpc_id = subnet.vpc_id.clone().unwrap_or_default();
     let address = store
-        .mint_private_ip_in_cidr(&cidr_block)
+        .mint_private_ip_in_cidr(&vpc_id, &cidr_block)
         .unwrap_or_else(|| panic!("the subnet {subnet_id} has a free address to seed with"));
     let attachment_id = store.next_id(NETWORK_INTERFACE_ATTACHMENT_ID_PREFIX);
     let network_interface_id = store

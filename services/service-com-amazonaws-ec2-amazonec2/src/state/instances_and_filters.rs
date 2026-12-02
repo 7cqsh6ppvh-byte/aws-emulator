@@ -91,6 +91,16 @@ impl InstanceRecord {
     }
 }
 
+/// The pool a resource that sits in NO VPC of this account holds its private IPv4 addresses
+/// in: an address space of its own, named by the empty `VpcId`.
+///
+/// Every record a private address is kept for carries the VPC it sits in, except where this
+/// emulator holds none for it — an interface or an instance of an account with no default VPC.
+/// Such a resource still holds its addresses somewhere, and this is that somewhere, so the
+/// take and the give-back of one address always name the same pool
+/// ([`ComAmazonawsEc2Amazonec2State::address_scope`] is how a caller names it).
+pub const ADDRESSES_OUTSIDE_ANY_VPC: &str = "";
+
 impl ComAmazonawsEc2Amazonec2State {
     /// A fresh, unused `r-` reservation id.
     pub fn mint_reservation_id(&mut self) -> String {
@@ -142,87 +152,131 @@ impl ComAmazonawsEc2Amazonec2State {
         highest.saturating_add(1 + drawn_below(MAX_INSTANCE_IDENTIFIER_STEP))
     }
 
-    /// The next unused primary private IPv4 address, or `None` when the search is
-    /// exhausted.
+    /// The next unused primary private IPv4 address of the VPC `vpc_id` names, or `None`
+    /// when the search is exhausted.
     ///
     /// Drawn from `172.31.0.0/16`, the CIDR AWS gives a default VPC, skipping the
     /// first four addresses of each `/24` (AWS reserves them) and the broadcast
-    /// address. An address already in use is skipped in constant time, and the
+    /// address. An address already in use IN THAT VPC is skipped in constant time, and the
     /// search probes at most [`MAX_PRIVATE_IP_PROBES`] candidates so it cannot spin.
-    pub fn allocate_private_ip(&mut self) -> Option<String> {
+    pub fn allocate_private_ip(&mut self, vpc_id: &str) -> Option<String> {
         for _ in 0..MAX_PRIVATE_IP_PROBES {
             let host = self.next_private_ip;
             self.next_private_ip = self.next_private_ip.wrapping_add(1);
             let candidate = format!("172.31.{}.{}", (host / 251) % 256, 4 + host % 251);
-            if !self.assigned_private_ips.contains(&candidate) {
+            if !self.private_ip_in_use(vpc_id, &candidate) {
                 // Recorded here, not only in `insert_instance`, so a caller that
                 // allocates several addresses before storing any instance cannot be
                 // handed the same one twice.
-                self.assigned_private_ips.insert(candidate.clone());
+                self.take_private_ip(vpc_id, &candidate);
                 return Some(candidate);
             }
         }
         None
     }
 
-    /// Whether a stored instance already holds `address` as its primary private
+    /// Whether a resource of the VPC `vpc_id` names already holds `address` as a private
     /// IPv4 address.
-    pub fn private_ip_in_use(&self, address: &str) -> bool {
-        self.assigned_private_ips.contains(address)
+    ///
+    /// Asked of ONE VPC, because that is the scope a private address is unique in: the same
+    /// address in another VPC is another address, so a resource of this VPC is what makes
+    /// one taken.
+    pub fn private_ip_in_use(&self, vpc_id: &str, address: &str) -> bool {
+        self.assigned_private_ips
+            .get(vpc_id)
+            .is_some_and(|addresses| addresses.contains(address))
+    }
+    /// Record `address` as held inside the VPC `vpc_id` names, and answer whether it was
+    /// free there.
+    ///
+    /// The ONE write of the per-VPC pool, so every path that takes an address — a caller
+    /// naming one, the service choosing one, a stored record entering the store — records it
+    /// under the VPC the resource belongs to.
+    pub(super) fn take_private_ip(&mut self, vpc_id: &str, address: &str) -> bool {
+        self.assigned_private_ips
+            .entry(vpc_id.to_string())
+            .or_default()
+            .insert(address.to_string())
     }
 
-    /// Give an address allocated by [`Self::allocate_private_ip`] back to the pool.
+    /// Give an address allocated by [`Self::allocate_private_ip`] back to its VPC's pool.
     ///
     /// A launch takes one address per instance before storing any of them, so a
     /// launch that fails part way must hand back what it took or the pool shrinks
     /// for addresses no instance ever held.
-    pub fn release_private_ip(&mut self, address: &str) {
-        self.assigned_private_ips.remove(address);
+    pub fn release_private_ip(&mut self, vpc_id: &str, address: &str) {
+        if let Some(addresses) = self.assigned_private_ips.get_mut(vpc_id) {
+            addresses.remove(address);
+            if addresses.is_empty() {
+                self.assigned_private_ips.remove(vpc_id);
+            }
+        }
     }
 
     /// Take `address` for the caller that asked for it by name, answering `false` when
-    /// anything in the account already holds it.
+    /// something in THE SAME VPC already holds it.
     ///
     /// The counterpart of [`Self::allocate_private_ip`] for a request that names the
     /// private address it wants instead of letting the service choose. "Already held" is
     /// the one question [`Self::subnet_address_in_use`] answers, so a named address cannot
     /// collide with a minted one NOR with an address recorded somewhere else than in the
-    /// set this insert writes — a route server endpoint's network interface, say.
-    pub fn reserve_private_ip(&mut self, address: &str) -> bool {
-        if self.subnet_address_in_use(address) {
+    /// set this insert writes — a route server endpoint's network interface, say. A resource
+    /// of ANOTHER VPC holding the same address does not take it: that address is in another
+    /// VPC's space.
+    pub fn reserve_private_ip(&mut self, vpc_id: &str, address: &str) -> bool {
+        if self.subnet_address_in_use(vpc_id, address) {
             return false;
         }
-        self.assigned_private_ips.insert(address.to_string())
+        self.take_private_ip(vpc_id, address)
     }
 
-    /// Every subnet address the account's interfaces hold, from the TWO places one is
-    /// recorded: the private addresses this emulator has handed out
-    /// ([`Self::private_ip_in_use`] reads the same set) and the elastic network interface
-    /// addresses kept on the route server endpoint records themselves.
+    /// Every subnet address the resources of the VPC `vpc_id` names hold, from the TWO
+    /// places one is recorded: the private addresses this emulator has handed out in that
+    /// VPC ([`Self::private_ip_in_use`] reads the same set) and the elastic network
+    /// interface addresses kept on the route server endpoint records themselves.
     ///
     /// The ONE definition of "held", so the point question
     /// ([`Self::subnet_address_in_use`]) and the search ([`Self::free_subnet_address`])
     /// cannot disagree about who holds what.
-    pub(super) fn held_subnet_addresses(&self) -> impl Iterator<Item = &str> {
-        self.assigned_private_ips.iter().map(String::as_str).chain(
-            self.route_server_endpoints
-                .values()
-                .filter_map(|endpoint| endpoint.eni_address.as_deref()),
-        )
+    pub(super) fn held_subnet_addresses<'a>(
+        &'a self,
+        vpc_id: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        self.assigned_private_ips
+            .get(vpc_id)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .chain(
+                self.route_server_endpoints
+                    .values()
+                    .filter(move |endpoint| {
+                        // An endpoint's interface lives in its own subnet, so it holds an
+                        // address of THAT subnet's VPC and of no other.
+                        endpoint
+                            .subnet_id
+                            .as_deref()
+                            .and_then(|subnet_id| self.subnet_vpc(subnet_id))
+                            .is_some_and(|endpoint_vpc| endpoint_vpc == vpc_id)
+                    })
+                    .filter_map(|endpoint| endpoint.eni_address.as_deref()),
+            )
     }
 
-    /// Whether anything in the account already holds the subnet address `candidate`.
+    /// Whether anything in the VPC `vpc_id` names already holds the subnet address
+    /// `candidate`.
     ///
     /// Asking about both records ([`Self::held_subnet_addresses`]) is what stops one subnet
-    /// giving the same address to a NAT gateway address and to a route server interface.
-    pub fn subnet_address_in_use(&self, candidate: &str) -> bool {
-        self.held_subnet_addresses()
+    /// giving the same address to a NAT gateway address and to a route server interface,
+    /// while an identical address in another VPC leaves this VPC's one free.
+    pub fn subnet_address_in_use(&self, vpc_id: &str, candidate: &str) -> bool {
+        self.held_subnet_addresses(vpc_id)
             .any(|address| address == candidate)
     }
 
-    /// The lowest address of `cidr_block` a network interface may be given that nothing in
-    /// the account holds, WITHOUT taking it — or `None` when the block has none (or is not
-    /// a readable IPv4 block).
+    /// The lowest address of `cidr_block` a network interface of the VPC `vpc_id` names may
+    /// be given that nothing in that VPC holds, WITHOUT taking it — or `None` when the block
+    /// has none (or is not a readable IPv4 block).
     ///
     /// The candidates are the window [`assignable_subnet_window`] admits — every address
     /// of the block but the four at its bottom and its last, the
@@ -237,10 +291,10 @@ impl ComAmazonawsEc2Amazonec2State {
     /// one call into unbounded work: the search probes at most
     /// [`MAX_PRIVATE_IP_PROBES`] candidates, which is every assignable address of a
     /// subnet-sized block.
-    pub fn free_subnet_address(&self, cidr_block: &str) -> Option<String> {
+    pub fn free_subnet_address(&self, vpc_id: &str, cidr_block: &str) -> Option<String> {
         let window = assignable_subnet_window(cidr_block)?;
         let held: BTreeSet<u32> = self
-            .held_subnet_addresses()
+            .held_subnet_addresses(vpc_id)
             .filter_map(|address| address.parse::<::std::net::Ipv4Addr>().ok())
             .map(u32::from)
             .filter(|address| window.contains(address))
@@ -259,10 +313,20 @@ impl ComAmazonawsEc2Amazonec2State {
     /// choice is [`Self::free_subnet_address`]'s — the one scan every subnet address comes
     /// out of — and the address is recorded in the set [`Self::private_ip_in_use`] reads,
     /// so a service-chosen address and a caller-named one can never collide.
-    pub fn mint_private_ip_in_cidr(&mut self, cidr_block: &str) -> Option<String> {
-        let address = self.free_subnet_address(cidr_block)?;
-        self.assigned_private_ips.insert(address.clone());
+    pub fn mint_private_ip_in_cidr(&mut self, vpc_id: &str, cidr_block: &str) -> Option<String> {
+        let address = self.free_subnet_address(vpc_id, cidr_block)?;
+        self.take_private_ip(vpc_id, &address);
         Some(address)
+    }
+
+    /// The pool the addresses of a resource whose record carries `vpc_id` belong to.
+    ///
+    /// A record of this store may carry no VPC at all — an interface or an instance of an
+    /// account with no default VPC — and such a resource holds its addresses in a space of
+    /// its own: [`ADDRESSES_OUTSIDE_ANY_VPC`]. The ONE definition of that pool, so the take
+    /// and the give-back of one resource's address cannot name two different pools.
+    pub(super) fn address_scope(vpc_id: Option<&str>) -> &str {
+        vpc_id.unwrap_or(ADDRESSES_OUTSIDE_ANY_VPC)
     }
 
     /// Store a launched instance, appending it to its reservation — and create the two
@@ -320,7 +384,15 @@ impl ComAmazonawsEc2Amazonec2State {
         if let Some(reservation) = self.reservations.get_mut(&record.reservation_id) {
             reservation.instance_ids.push(record.instance_id.clone());
         }
-        self.assigned_private_ips.insert(record.private_ip.clone());
+        // A private address is held inside the instance's own VPC — the one its subnet
+        // belongs to — so the pool records it there, and an instance in no subnet (an account
+        // with no default VPC) holds it in the pool for a resource outside any VPC.
+        let instance_vpc_id = record
+            .subnet_id
+            .as_deref()
+            .and_then(|subnet_id| self.subnet_vpc(subnet_id));
+        let instance_vpc_id = Self::address_scope(instance_vpc_id.as_deref()).to_string();
+        self.take_private_ip(&instance_vpc_id, &record.private_ip);
         self.stored_bytes = self
             .stored_bytes
             .saturating_add(instance_payload_bytes(&record));
@@ -639,7 +711,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // while the moves are applied so each is released exactly ONCE: an instance already
         // at `terminated` has no transition left to apply, so a later sweep collects nothing
         // for it and cannot free an address a new holder has since been given.
-        let mut released: Vec<String> = Vec::new();
+        let mut released: Vec<(Option<String>, String)> = Vec::new();
         // The instances whose STOP and whose START completed in this sweep: a mapped public
         // IPv4 address is released at the first instant and a fresh one assigned at the
         // second ([`crate::state::instance_mapped_public_ipv4`]), and both are applied after
@@ -689,7 +761,9 @@ impl ComAmazonawsEc2Amazonec2State {
                 // the interface that held it goes at this same instant (below), so EC2 has
                 // freed the address for reuse and a later launch may be given it.
                 if state == InstanceStateName::Terminated {
-                    released.push(instance.private_ip.clone());
+                    // Recorded with the SUBNET it sat in, because an address is held inside
+                    // its own VPC: what is freed is this VPC's address and no other's.
+                    released.push((instance.subnet_id.clone(), instance.private_ip.clone()));
                 }
                 match state {
                     InstanceStateName::Stopped => stopped.push(instance.instance_id.clone()),
@@ -711,8 +785,12 @@ impl ComAmazonawsEc2Amazonec2State {
                 instance.monitoring_transition = None;
             }
         }
-        for address in released {
-            self.release_private_ip(&address);
+        for (subnet_id, address) in released {
+            let vpc_id = subnet_id
+                .as_deref()
+                .and_then(|subnet_id| self.subnet_vpc(subnet_id));
+            let vpc_id = Self::address_scope(vpc_id.as_deref()).to_string();
+            self.release_private_ip(&vpc_id, &address);
         }
         // The moves this sweep made, recorded for the events they are published as: the walk
         // above held this store's instances, so they are written once it has let go of them.

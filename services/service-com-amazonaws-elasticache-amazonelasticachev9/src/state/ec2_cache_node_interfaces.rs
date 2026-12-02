@@ -288,7 +288,7 @@ fn place_interface(ec2_store: &mut ComAmazonawsEc2Amazonec2State, wanted: &Wante
     // The address the interface holds comes out of its SUBNET, taken from the one pool every
     // address of that store is drawn from, so no other resource of the account can be handed
     // the address this cache node is reached at.
-    let Some(address) = ec2_store.mint_private_ip_in_cidr(&cidr_block) else {
+    let Some(address) = ec2_store.mint_private_ip_in_cidr(&vpc_id, &cidr_block) else {
         return;
     };
     let groups = group_identifiers(ec2_store, wanted);
@@ -313,7 +313,7 @@ fn place_interface(ec2_store: &mut ComAmazonawsEc2Amazonec2State, wanted: &Wante
     };
     let spec = ec2::NetworkInterfaceSpec {
         subnet_id: wanted.subnet_id.clone(),
-        vpc_id,
+        vpc_id: vpc_id.clone(),
         availability_zone,
         availability_zone_id,
         region: wanted.region.clone(),
@@ -332,6 +332,6 @@ fn place_interface(ec2_store: &mut ComAmazonawsEc2Amazonec2State, wanted: &Wante
     if ec2_store.insert_network_interface(spec).is_none() {
         // The inventory holds no more interfaces, so the address this one would have held
         // goes back to the subnet it came out of.
-        ec2_store.release_private_ip(&address);
+        ec2_store.release_private_ip(&vpc_id, &address);
     }
 }

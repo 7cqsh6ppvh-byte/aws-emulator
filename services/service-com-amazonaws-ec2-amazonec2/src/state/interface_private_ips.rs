@@ -176,16 +176,17 @@ pub fn requested_private_ips<E>(
 }
 
 impl ComAmazonawsEc2Amazonec2State {
-    /// Hand back every private IPv4 address a half-finished resolution had already taken.
+    /// Hand back every private IPv4 address a half-finished resolution had already taken
+    /// inside the VPC `vpc_id` names.
     ///
     /// The taking of an address is a WRITE ([`Self::reserve_private_ip`] and
-    /// [`Self::mint_private_ip_in_cidr`] both record it in the one in-use pool), so a request
-    /// that is refused after taking some has to give them back or they are held by nothing
-    /// for the lifetime of the store. One definition of that give-back, for every path that
-    /// takes addresses for an interface.
-    pub fn release_private_ips(&mut self, addresses: &[String]) {
+    /// [`Self::mint_private_ip_in_cidr`] both record it in that VPC's in-use pool), so a
+    /// request that is refused after taking some has to give them back or they are held by
+    /// nothing for the lifetime of the store. One definition of that give-back, for every
+    /// path that takes addresses for an interface.
+    pub fn release_private_ips(&mut self, vpc_id: &str, addresses: &[String]) {
         for address in addresses {
-            self.release_private_ip(address);
+            self.release_private_ip(vpc_id, address);
         }
     }
 }

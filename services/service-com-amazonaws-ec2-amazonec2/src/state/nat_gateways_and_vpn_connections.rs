@@ -1565,7 +1565,14 @@ impl ComAmazonawsEc2Amazonec2State {
                 }
             }
             self.nat_gateway_address_transitions.remove(&private_ip);
-            self.release_private_ip(&private_ip);
+            // The address goes back to the pool of the gateway's OWN VPC, which is the VPC
+            // of the subnet the gateway sits in.
+            let gateway_vpc_id = self
+                .nat_gateways
+                .get(&nat_gateway_id)
+                .and_then(|gateway| gateway.vpc_id.clone());
+            let gateway_vpc_id = Self::address_scope(gateway_vpc_id.as_deref()).to_string();
+            self.release_private_ip(&gateway_vpc_id, &private_ip);
         }
     }
 }

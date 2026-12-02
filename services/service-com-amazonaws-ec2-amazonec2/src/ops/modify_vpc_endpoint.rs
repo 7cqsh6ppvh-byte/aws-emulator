@@ -619,7 +619,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     cidr = placement.cidr_block,
                 )));
             }
-            if store.subnet_address_in_use(&asked) || claimed.contains(&asked) {
+            if store.subnet_address_in_use(&vpc_id, &asked) || claimed.contains(&asked) {
                 return Err(Scaffolded::invalid_ip_address_in_use(&asked));
             }
             claimed.push(asked.clone());
@@ -640,7 +640,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     cidr = placement.cidr_block,
                 )));
             }
-            if store.subnet_address_in_use(asked) || claimed.iter().any(|held| held == asked) {
+            if store.subnet_address_in_use(&vpc_id, asked)
+                || claimed.iter().any(|held| held == asked)
+            {
                 return Err(Scaffolded::invalid_ip_address_in_use(asked));
             }
             claimed.push(asked.to_string());
@@ -957,7 +959,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Judged against the subnet's range and against every address the account
                 // holds above, so the take itself cannot be refused for a reason the request
                 // has not already been told about.
-                (true, Some(asked)) if store.reserve_private_ip(asked) => Some(asked.to_string()),
+                (true, Some(asked)) if store.reserve_private_ip(&vpc_id, asked) => {
+                    Some(asked.to_string())
+                }
                 (true, Some(asked)) => {
                     release_interfaces(&mut store, &added_interface_ids);
                     for done in &routed {
@@ -965,16 +969,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                     return Err(Scaffolded::invalid_ip_address_in_use(asked));
                 }
-                (true, None) => match store.mint_private_ip_in_cidr(&placement.cidr_block) {
-                    Some(free) => Some(free),
-                    None => {
-                        release_interfaces(&mut store, &added_interface_ids);
-                        for done in &routed {
-                            store.drop_route_table_routes_to_gateway(done, endpoint_id);
+                (true, None) => {
+                    match store.mint_private_ip_in_cidr(&vpc_id, &placement.cidr_block) {
+                        Some(free) => Some(free),
+                        None => {
+                            release_interfaces(&mut store, &added_interface_ids);
+                            for done in &routed {
+                                store.drop_route_table_routes_to_gateway(done, endpoint_id);
+                            }
+                            return Err(Scaffolded::insufficient_free_addresses());
                         }
-                        return Err(Scaffolded::insufficient_free_addresses());
                     }
-                },
+                }
             };
             // The IPv6 address, for an endpoint reached over IPv6: taken out of the subnet's
             // own IPv6 range through the one resolution of an interface's IPv6 members this
@@ -988,7 +994,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Ok(assigned) => assigned.addresses,
                     Err(refusal) => {
                         if let Some(address) = address.as_deref() {
-                            store.release_private_ip(address);
+                            store.release_private_ip(&vpc_id, address);
                         }
                         release_interfaces(&mut store, &added_interface_ids);
                         for done in &routed {
@@ -1024,7 +1030,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(network_interface_id) => added_interface_ids.push(network_interface_id),
                 None => {
                     if let Some(address) = address.as_deref() {
-                        store.release_private_ip(address);
+                        store.release_private_ip(&vpc_id, address);
                     }
                     release_interfaces(&mut store, &added_interface_ids);
                     for done in &routed {
@@ -1065,11 +1071,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The address an interface the endpoint keeps was asked to move to, judged above
         // against the subnet's range and against everything the account holds.
         for readdress in &readdresses {
-            if !store.reserve_private_ip(&readdress.to) {
+            if !store.reserve_private_ip(&vpc_id, &readdress.to) {
                 // Unreachable: the address was free under this same lock.
                 continue;
             }
-            store.release_private_ip(&readdress.from);
+            store.release_private_ip(&vpc_id, &readdress.from);
             let moved_to = readdress.to.clone();
             let private_dns = state::private_dns_name(&moved_to, &region);
             if let Some(stored) = store

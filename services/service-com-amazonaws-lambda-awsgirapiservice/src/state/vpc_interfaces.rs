@@ -361,7 +361,7 @@ fn place_in_subnets(
         let Some(cidr_block) = cidr_block else {
             continue;
         };
-        let Some(address) = store.mint_private_ip_in_cidr(&cidr_block) else {
+        let Some(address) = store.mint_private_ip_in_cidr(&vpc_id, &cidr_block) else {
             continue;
         };
         // The attachment: the function holds the interface, and no instance of the account
@@ -394,7 +394,7 @@ fn place_in_subnets(
         };
         let spec = ec2::NetworkInterfaceSpec {
             subnet_id: subnet_id.clone(),
-            vpc_id,
+            vpc_id: vpc_id.clone(),
             availability_zone,
             availability_zone_id,
             region: region.to_string(),
@@ -434,7 +434,7 @@ fn place_in_subnets(
             None => {
                 // The inventory holds no more interfaces, so the address this one would have
                 // held goes back to the subnet it came out of.
-                store.release_private_ip(&address);
+                store.release_private_ip(&vpc_id, &address);
             }
         }
     }

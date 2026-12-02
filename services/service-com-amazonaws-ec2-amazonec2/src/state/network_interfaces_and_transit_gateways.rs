@@ -483,8 +483,11 @@ impl ComAmazonawsEc2Amazonec2State {
                 .collect(),
             None => interface.private_ip_address.clone().into_iter().collect(),
         };
+        // The addresses go back to the pool of the interface's OWN VPC: an identical
+        // address in another VPC was never this interface's to give back.
+        let interface_vpc_id = Self::address_scope(interface.vpc_id.as_deref()).to_string();
         for address in &released {
-            self.release_private_ip(address);
+            self.release_private_ip(&interface_vpc_id, address);
         }
         if let Some(subnet) = interface
             .subnet_id

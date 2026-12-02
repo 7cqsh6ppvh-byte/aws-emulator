@@ -235,18 +235,21 @@ fn take_node_address(
     let interface = ec2_store.primary_network_interface_of_instance(instance_id)?;
     let network_interface_id = interface.network_interface_id.clone()?;
     let subnet_id = interface.subnet_id.clone()?;
+    // The address comes out of the interface's own VPC, the scope a private address is
+    // unique in.
+    let vpc_id = interface.vpc_id.clone().unwrap_or_default();
     let held = interface.private_ip_addresses.iter().flatten().count();
     if held >= ec2::MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE {
         return None;
     }
     let cidr_block = ec2_store.subnets.get(&subnet_id)?.cidr_block.clone()?;
-    let address = ec2_store.mint_private_ip_in_cidr(&cidr_block)?;
+    let address = ec2_store.mint_private_ip_in_cidr(&vpc_id, &cidr_block)?;
     if !ec2_store
         .assign_secondary_private_ips(&network_interface_id, ::std::slice::from_ref(&address))
     {
         // The interface was read a moment ago under this same lock, so this is the
         // store losing it between two reads: the address goes back to the pool.
-        ec2_store.release_private_ips(&[address]);
+        ec2_store.release_private_ips(&vpc_id, &[address]);
         return None;
     }
     Some(PodAddress {

@@ -153,8 +153,9 @@ async fn a_reported_interface_names_who_created_it_and_its_public_hostname() {
             .expect("the account's default subnet")
             .clone();
         let cidr_block = subnet.cidr_block.clone().unwrap_or_default();
+        let vpc_id = subnet.vpc_id.clone().unwrap_or_default();
         let address = guard
-            .mint_private_ip_in_cidr(&cidr_block)
+            .mint_private_ip_in_cidr(&vpc_id, &cidr_block)
             .expect("the default subnet has a free address");
         guard
             .insert_network_interface(NetworkInterfaceSpec {

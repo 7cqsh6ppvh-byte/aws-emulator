@@ -219,8 +219,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .collect()
                 })
                 .unwrap_or_default();
+            // The private addresses the gateway's interface held go back to the pool of the
+            // gateway's OWN VPC, so another resource of that VPC can be given them.
+            let gateway_vpc_id = store
+                .nat_gateways
+                .get(&input.nat_gateway_id)
+                .and_then(|gateway| gateway.vpc_id.clone())
+                .unwrap_or_default();
             for private_ip in private_ips {
-                store.release_private_ip(&private_ip);
+                store.release_private_ip(&gateway_vpc_id, &private_ip);
             }
             let deleted_at = system_time_to_date_time(::std::time::SystemTime::now());
             if let Some(gateway) = store.nat_gateways.get_mut(&input.nat_gateway_id) {

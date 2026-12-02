@@ -187,7 +187,7 @@ impl CacheNetwork {
                 // "the security group itself" names: the groups on the interface of this
                 // account that holds the address the connection comes from. An address no
                 // interface of the account holds is a member of no group of it.
-                let source_groups = source_groups(&store, &source_ip);
+                let source_groups = source_groups(&store, placement, &source_ip);
                 store.security_groups_admit_ingress(
                     &guarding,
                     CACHE_PROTOCOL,
@@ -217,15 +217,7 @@ fn guarding_groups(
     if !placement.group_ids.is_empty() {
         return placement.group_ids.clone();
     }
-    let vpc_id = match placement.vpc_id.is_empty() {
-        false => placement.vpc_id.clone(),
-        true => placement
-            .subnet_ids
-            .iter()
-            .filter_map(|subnet_id| store.subnets.get(subnet_id))
-            .find_map(|subnet| subnet.vpc_id.clone())
-            .unwrap_or_default(),
-    };
+    let vpc_id = placement_vpc(store, placement);
     if vpc_id.is_empty() {
         return Vec::new();
     }
@@ -236,14 +228,41 @@ fn guarding_groups(
         .collect()
 }
 
+/// The VPC the cache `placement` describes sits in: the one it states, or the one its subnets
+/// belong to.
+///
+/// The ONE reading of that, so the groups that guard a cache and the groups its CLIENT is a
+/// member of are read in the same VPC — a private address names a resource only within its
+/// own VPC.
+fn placement_vpc(store: &ComAmazonawsEc2Amazonec2State, placement: &NodePlacement) -> String {
+    match placement.vpc_id.is_empty() {
+        false => placement.vpc_id.clone(),
+        true => placement
+            .subnet_ids
+            .iter()
+            .filter_map(|subnet_id| store.subnets.get(subnet_id))
+            .find_map(|subnet| subnet.vpc_id.clone())
+            .unwrap_or_default(),
+    }
+}
+
 /// The `GroupId` of each security group on the interface of this account that holds `address`
-/// as a private address — empty where no interface of it holds that address.
+/// as a private address IN THE CACHE'S OWN VPC — empty where no interface of it holds that
+/// address.
 ///
 /// The interface is found through that store's own reader of which interface holds an address
 /// ([`ComAmazonawsEc2Amazonec2State::interface_holding_private_ip`]), so an address a client
-/// states and an address Amazon EC2 reports for its interface resolve to the one record.
-fn source_groups(store: &ComAmazonawsEc2Amazonec2State, address: &str) -> Vec<String> {
-    let Some((network_interface_id, _)) = store.interface_holding_private_ip(address) else {
+/// states and an address Amazon EC2 reports for its interface resolve to the one record. The
+/// VPC is the cache's, because a private address identifies a resource only within its VPC.
+fn source_groups(
+    store: &ComAmazonawsEc2Amazonec2State,
+    placement: &NodePlacement,
+    address: &str,
+) -> Vec<String> {
+    let vpc_id = placement_vpc(store, placement);
+    let Some((network_interface_id, _)) =
+        store.interface_holding_private_ip(&vpc_id, address)
+    else {
         return Vec::new();
     };
     store

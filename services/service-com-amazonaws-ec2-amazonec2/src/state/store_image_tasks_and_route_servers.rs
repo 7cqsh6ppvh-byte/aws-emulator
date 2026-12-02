@@ -1416,10 +1416,11 @@ impl ComAmazonawsEc2Amazonec2State {
         Some(peer)
     }
 
-    /// The address the next route server endpoint in the subnet `cidr_block` gets for its
-    /// elastic network interface, or `None` when the block holds no free address.
+    /// The address the next route server endpoint in the subnet `cidr_block` of the VPC
+    /// `vpc_id` gets for its elastic network interface, or `None` when the block holds no
+    /// free address.
     ///
-    /// The lowest assignable address of the block that nothing in the account already holds
+    /// The lowest assignable address of the block that nothing in THAT VPC already holds
     /// — not another route server endpoint, and not an instance's primary private address —
     /// so one subnet cannot give the same address to two interfaces. That is
     /// [`Self::free_subnet_address`], the one scan every subnet address comes out of: AWS
@@ -1427,8 +1428,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// CIDR block" (the [`SUBNET_RESERVED_ADDRESSES`] this crate already counts against a
     /// subnet's available addresses), and the address is the service's choice, never the
     /// caller's.
-    pub fn mint_route_server_eni_address(&self, cidr_block: &str) -> Option<String> {
-        self.free_subnet_address(cidr_block)
+    pub fn mint_route_server_eni_address(
+        &self,
+        vpc_id: &str,
+        cidr_block: &str,
+    ) -> Option<String> {
+        self.free_subnet_address(vpc_id, cidr_block)
     }
 }
 

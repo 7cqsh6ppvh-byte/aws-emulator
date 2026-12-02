@@ -1056,19 +1056,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             cidr = placement.cidr_block,
                         )));
                     }
-                    if !store.reserve_private_ip(asked) {
+                    if !store.reserve_private_ip(&input.vpc_id, asked) {
                         release_interfaces(&mut store, &network_interface_ids);
                         return Err(Scaffolded::invalid_ip_address_in_use(asked));
                     }
                     Some(asked.to_string())
                 }
-                (true, None) => match store.mint_private_ip_in_cidr(&placement.cidr_block) {
-                    Some(free) => Some(free),
-                    None => {
-                        release_interfaces(&mut store, &network_interface_ids);
-                        return Err(Scaffolded::insufficient_free_addresses());
+                (true, None) => {
+                    match store.mint_private_ip_in_cidr(&input.vpc_id, &placement.cidr_block) {
+                        Some(free) => Some(free),
+                        None => {
+                            release_interfaces(&mut store, &network_interface_ids);
+                            return Err(Scaffolded::insufficient_free_addresses());
+                        }
                     }
-                },
+                }
             };
             // The IPv6 address, for an endpoint reached over IPv6: taken out of the SUBNET's
             // own IPv6 range through the one resolution of an interface's IPv6 members this
@@ -1090,7 +1092,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Ok(assigned) => assigned.addresses,
                     Err(refusal) => {
                         if let Some(address) = address.as_deref() {
-                            store.release_private_ip(address);
+                            store.release_private_ip(&input.vpc_id, address);
                         }
                         release_interfaces(&mut store, &network_interface_ids);
                         return Err(refusal);
@@ -1123,7 +1125,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(network_interface_id) => network_interface_ids.push(network_interface_id),
                 None => {
                     if let Some(address) = address.as_deref() {
-                        store.release_private_ip(address);
+                        store.release_private_ip(&input.vpc_id, address);
                     }
                     release_interfaces(&mut store, &network_interface_ids);
                     return Err(state::network_interface_limit_exceeded());

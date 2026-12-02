@@ -221,6 +221,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| CONNECTIVITY_TYPE_PUBLIC.to_string());
         let gateway_subnet_id = gateway.subnet_id.clone().unwrap_or_default();
+        // The VPC the gateway is in: the address space its addresses come out of, since a
+        // private address is unique inside its VPC and nowhere wider.
+        let gateway_vpc_id = gateway.vpc_id.clone().unwrap_or_default();
         let held_addresses = gateway.nat_gateway_addresses.clone().unwrap_or_default();
 
         // "available: The NAT gateway is able to process traffic. This status remains until
@@ -305,7 +308,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      ('{subnet_cidr}')"
                 )));
             }
-            if store.subnet_address_in_use(private_ip) || !planned.insert(*private_ip) {
+            if store.subnet_address_in_use(&gateway_vpc_id, private_ip)
+                || !planned.insert(*private_ip)
+            {
                 return Err(Scaffolded::invalid_ip_address_in_use(private_ip));
             }
         }
@@ -325,17 +330,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is EC2's own `InsufficientFreeAddressesInSubnet`.
         let mut taken: Vec<String> = Vec::new();
         for private_ip in &named {
-            if !store.reserve_private_ip(private_ip) {
-                store.release_private_ips(&taken);
+            if !store.reserve_private_ip(&gateway_vpc_id, private_ip) {
+                store.release_private_ips(&gateway_vpc_id, &taken);
                 return Err(Scaffolded::invalid_ip_address_in_use(private_ip));
             }
             taken.push((*private_ip).to_string());
         }
         while taken.len() < wanted_count {
-            match store.mint_private_ip_in_cidr(&subnet_cidr) {
+            match store.mint_private_ip_in_cidr(&gateway_vpc_id, &subnet_cidr) {
                 Some(private_ip) => taken.push(private_ip),
                 None => {
-                    store.release_private_ips(&taken);
+                    store.release_private_ips(&gateway_vpc_id, &taken);
                     return Err(Scaffolded::insufficient_free_addresses());
                 }
             }

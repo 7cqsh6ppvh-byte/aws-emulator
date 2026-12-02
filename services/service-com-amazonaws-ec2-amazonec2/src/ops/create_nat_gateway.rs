@@ -380,6 +380,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .get(subnet_id)
             .ok_or_else(|| crate::state::invalid_subnet_id_not_found(subnet_id))?;
         let vpc_id = subnet.vpc_id.clone();
+        // The VPC the gateway's addresses are taken out of: a private address is unique
+        // inside its VPC and nowhere wider.
+        let address_vpc_id = vpc_id.clone().unwrap_or_default();
         let availability_zone = subnet.availability_zone.clone();
         let availability_zone_id = subnet.availability_zone_id.clone();
         let subnet_cidr = subnet.cidr_block.clone().ok_or_else(|| {
@@ -429,7 +432,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      assignable address of the subnet '{subnet_id}' ('{subnet_cidr}')"
                 )));
             }
-            if store.subnet_address_in_use(private_ip) {
+            if store.subnet_address_in_use(&address_vpc_id, private_ip) {
                 return Err(Scaffolded::invalid_ip_address_in_use(private_ip));
             }
         }
@@ -469,18 +472,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for index in 0..address_count {
             let taken = match requested_private_ip.as_deref().filter(|_| index == 0) {
                 Some(private_ip) => store
-                    .reserve_private_ip(private_ip)
+                    .reserve_private_ip(&address_vpc_id, private_ip)
                     .then(|| private_ip.to_string())
                     .ok_or_else(|| Scaffolded::invalid_ip_address_in_use(private_ip)),
                 None => store
-                    .mint_private_ip_in_cidr(&subnet_cidr)
+                    .mint_private_ip_in_cidr(&address_vpc_id, &subnet_cidr)
                     .ok_or_else(Scaffolded::insufficient_free_addresses),
             };
             match taken {
                 Ok(private_ip) => private_ips.push(private_ip),
                 Err(refusal) => {
                     for private_ip in &private_ips {
-                        store.release_private_ip(private_ip);
+                        store.release_private_ip(&address_vpc_id, private_ip);
                     }
                     return Err(refusal);
                 }

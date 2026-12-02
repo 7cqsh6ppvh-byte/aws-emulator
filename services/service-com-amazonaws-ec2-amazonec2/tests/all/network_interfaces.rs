@@ -1263,13 +1263,14 @@ fn seed(engine: &engine::InMemoryEngine) -> Seeded {
             .expect("a seeded subnet")
             .clone();
         let cidr_block = subnet.cidr_block.clone().unwrap_or_default();
+        let seeded_vpc_id = subnet.vpc_id.clone().unwrap_or_default();
         // The addresses come out of the store's own one scan of the subnet
         // (`mint_private_ip_in_cidr`), which also takes them, so a seeded interface holds
-        // addresses nothing else in the account holds — the same way the create does.
+        // addresses nothing else in the same VPC holds — the same way the create does.
         let addresses: Vec<String> = (0..fixture.addresses)
             .map(|index| {
                 guard
-                    .mint_private_ip_in_cidr(&cidr_block)
+                    .mint_private_ip_in_cidr(&seeded_vpc_id, &cidr_block)
                     .unwrap_or_else(|| {
                         panic!("subnet {subnet_id} has a free address for seed {index}")
                     })
@@ -1881,9 +1882,10 @@ async fn pagination_walks_the_store_in_id_order() {
             .cloned()
             .expect("a seeded subnet");
         let cidr_block = subnet.cidr_block.clone().unwrap_or_default();
+        let paged_vpc_id = subnet.vpc_id.clone().unwrap_or_default();
         for index in 0..STORED.saturating_sub(seeded.ids.len()) {
             let address = guard
-                .mint_private_ip_in_cidr(&cidr_block)
+                .mint_private_ip_in_cidr(&paged_vpc_id, &cidr_block)
                 .unwrap_or_else(|| panic!("subnet {subnet_id} has a free address for {index}"));
             guard
                 .insert_network_interface(NetworkInterfaceSpec {

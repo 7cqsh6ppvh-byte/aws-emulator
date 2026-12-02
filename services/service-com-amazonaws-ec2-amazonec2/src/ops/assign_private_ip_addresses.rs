@@ -284,6 +284,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let subnet_id = interface.subnet_id.clone().unwrap_or_default();
+        // The VPC the interface belongs to: the address space every address below is taken
+        // out of, since a private address is unique inside its VPC and nowhere wider.
+        let vpc_id = interface.vpc_id.clone().unwrap_or_default();
         let interface_type = interface.interface_type.clone().unwrap_or_default();
         let held_here = interface.private_ip_addresses.iter().flatten().count();
 
@@ -338,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if reported.contains(&canonical) {
                 return Err(Scaffolded::invalid_ip_address_in_use(&canonical));
             }
-            match store.interface_holding_private_ip(&canonical) {
+            match store.interface_holding_private_ip(&vpc_id, &canonical) {
                 // Already on the interface the request names, which is what the request
                 // asks for: an assignment is IDEMPOTENT in the address it assigns, so the
                 // address is reported as assigned and nothing is recorded twice. That is
@@ -363,7 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // [`crate::state::ComAmazonawsEc2Amazonec2State::subnet_address_in_use`]
                 // answers for every resource at once.
                 None => {
-                    if store.subnet_address_in_use(&canonical) {
+                    if store.subnet_address_in_use(&vpc_id, &canonical) {
                         return Err(Scaffolded::invalid_ip_address_in_use(&canonical));
                     }
                     to_record.push(canonical.clone());
@@ -390,10 +393,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // another resource holds — and a refusal below hands back what it took.
         let mut minted: Vec<String> = Vec::new();
         while minted.len() < wanted_count {
-            let Some(free) = store.mint_private_ip_in_cidr(&cidr_block) else {
+            let Some(free) = store.mint_private_ip_in_cidr(&vpc_id, &cidr_block) else {
                 // "The specified subnet does not have enough free addresses to satisfy
                 // the request." — EC2's `InsufficientFreeAddressesInSubnet`.
-                store.release_private_ips(&minted);
+                store.release_private_ips(&vpc_id, &minted);
                 return Err(Scaffolded::insufficient_free_addresses());
             };
             minted.push(free);
@@ -405,7 +408,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so the store's budget is asked for exactly what the write will charge.
         let payload_bytes: usize = to_record.iter().map(String::len).sum();
         if store.would_exceed_stored_bytes(payload_bytes) {
-            store.release_private_ips(&minted);
+            store.release_private_ips(&vpc_id, &minted);
             return Err(Scaffolded::tag_limit_exceeded(format!(
                 "This emulator holds {held} of at most {max} bytes of caller-supplied \
                  data, so it cannot store {payload_bytes} more",
@@ -428,7 +431,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             store.restore_secondary_private_ips(&moved);
-            store.release_private_ips(&minted);
+            store.release_private_ips(&vpc_id, &minted);
             return Err(state::internal_error(
                 "a network interface checked a moment ago no longer holds the address \
                  the request reassigns",
@@ -436,7 +439,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if !store.assign_secondary_private_ips(network_interface_id, &to_record) {
             store.restore_secondary_private_ips(&moved);
-            store.release_private_ips(&minted);
+            store.release_private_ips(&vpc_id, &minted);
             return Err(state::internal_error(
                 "the network interface checked a moment ago could not be read back",
             ));

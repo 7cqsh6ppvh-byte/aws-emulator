@@ -1522,18 +1522,22 @@ pub fn place_endpoint_address<Eng: Send + Sync + 'static>(
         };
     };
     let mut store = state.lock();
+    // The VPC the placement is in: the scope a private address is unique in, so an address
+    // is taken out of that VPC's own space.
+    let placement_vpc_id = placement.vpc_id.clone().unwrap_or_default();
     let ip = match requested_ip {
         Some(asked) => {
             // Recording the named address in the one in-use pool is what stops
             // Amazon EC2 handing the endpoint's address to something else.
-            let _taken = store.reserve_private_ip(asked);
+            let _taken = store.reserve_private_ip(&placement_vpc_id, asked);
             asked.to_string()
         }
         None => {
             let Some(cidr_block) = placement.cidr_block.as_deref() else {
                 return PlacedAddress::default();
             };
-            let Some(assigned) = store.mint_private_ip_in_cidr(cidr_block) else {
+            let Some(assigned) = store.mint_private_ip_in_cidr(&placement_vpc_id, cidr_block)
+            else {
                 return PlacedAddress::default();
             };
             assigned

@@ -112,8 +112,9 @@ fn seed_attached_interface(
         .cloned()
         .unwrap_or_else(|| panic!("the store holds the subnet {subnet_id}"));
     let cidr_block = subnet.cidr_block.clone().unwrap_or_default();
+    let seeded_vpc_id = subnet.vpc_id.clone().unwrap_or_default();
     let address = store
-        .mint_private_ip_in_cidr(&cidr_block)
+        .mint_private_ip_in_cidr(&seeded_vpc_id, &cidr_block)
         .unwrap_or_else(|| panic!("the subnet {subnet_id} has a free address to seed with"));
     let prefix = if service_managed {
         SERVICE_ATTACHMENT_PREFIX

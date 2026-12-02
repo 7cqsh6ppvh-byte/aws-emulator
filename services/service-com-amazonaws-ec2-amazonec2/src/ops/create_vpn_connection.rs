@@ -370,7 +370,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .get(&vpc_id)
                     .and_then(|vpc| vpc.cidr_block.clone())
                     .ok_or_else(|| state::invalid_vpc_id_not_found(&vpc_id))?;
-                state::TunnelOutsideAddressSource::VpcPrivateIpv4(cidr_block)
+                state::TunnelOutsideAddressSource::VpcPrivateIpv4 {
+                    vpc_id,
+                    cidr_block,
+                }
             }
             _ => state::TunnelOutsideAddressSource::AmazonPublicIpv4,
         };

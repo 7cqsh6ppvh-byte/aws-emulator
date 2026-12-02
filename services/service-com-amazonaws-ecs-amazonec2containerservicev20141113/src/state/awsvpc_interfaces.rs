@@ -179,7 +179,7 @@ fn allocate_interface(
     // The address the interface holds comes out of its SUBNET, taken from the one pool every
     // address of that store is drawn from, so no other resource of the account can be handed
     // the address this task is reachable at.
-    let private_ipv4_address = ec2_store.mint_private_ip_in_cidr(&cidr_block)?;
+    let private_ipv4_address = ec2_store.mint_private_ip_in_cidr(&vpc_id, &cidr_block)?;
     let groups = if wanted.security_groups.is_empty() {
         ec2_store
             .default_security_group_of_vpc(&vpc_id)

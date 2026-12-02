@@ -95,9 +95,9 @@ fn pools(fixtures: &Fixtures) -> Pools {
             .unwrap_or_default(),
         ipv6_addresses: guard.assigned_ipv6_addresses().into_iter().collect(),
         ipv6_prefixes: guard.assigned_ipv6_prefixes().into_iter().collect(),
-        servable_ipv4_in_use: guard.private_ip_in_use(SERVABLE_IPV4),
-        free_ipv4_in_use: guard.private_ip_in_use(FREE_IPV4),
-        foreign_ipv4_in_use: guard.private_ip_in_use(FOREIGN_IPV4),
+        servable_ipv4_in_use: guard.private_ip_in_use(&fixtures.vpc_id, SERVABLE_IPV4),
+        free_ipv4_in_use: guard.private_ip_in_use(&fixtures.vpc_id, FREE_IPV4),
+        foreign_ipv4_in_use: guard.private_ip_in_use(&fixtures.vpc_id, FOREIGN_IPV4),
     }
 }
 

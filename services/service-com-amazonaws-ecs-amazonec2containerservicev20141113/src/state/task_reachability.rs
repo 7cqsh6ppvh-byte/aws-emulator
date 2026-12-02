@@ -97,14 +97,21 @@ impl TaskNetwork {
             return Reach::Dropped;
         };
         let store = self.0.lock();
-        let Some(destination_groups) = interface_group_ids(&store, destination) else {
+        // WHERE the destination is: the interface holding that address and the VPC it is in,
+        // which is the VPC this whole packet is read in — a private address identifies a
+        // resource only within its own VPC.
+        let Some((vpc_id, destination_interface)) =
+            store.any_interface_holding_private_ip(destination)
+        else {
             return Reach::OffNetwork;
         };
+        let destination_groups = interface_group_ids_of(&store, &destination_interface);
         // The groups the SENDER's own interface carries, which decide two things: a rule whose
         // source is "the security group itself" names a member of one of them, and the packet has
         // to LEAVE that interface in the first place. An address this account holds no interface
-        // for carries no groups, so it is a member of none and nothing of it filters what leaves.
-        let sender = interface_group_ids(&store, source);
+        // for IN THAT VPC carries no groups, so it is a member of none and nothing of it filters
+        // what leaves.
+        let sender = interface_group_ids(&store, &vpc_id, source);
         let source_groups = sender.clone().unwrap_or_default();
         // A security group filters BOTH directions, so a packet no outbound rule of the sender's
         // own groups names never reaches the destination's filter at all — read through the same
@@ -129,8 +136,8 @@ impl TaskNetwork {
     }
 }
 
-/// The `GroupId` of each security group on the interface of this account that holds `address`
-/// as a private IPv4 address — `None` when no interface of it holds that address.
+/// The `GroupId` of each security group on the interface OF THE VPC `vpc_id` that holds
+/// `address` as a private IPv4 address — `None` when no interface of that VPC holds it.
 ///
 /// The interface is found through that store's own reader of which interface holds an address
 /// ([`ComAmazonawsEc2Amazonec2State::interface_holding_private_ip`]), so an address a task's
@@ -138,19 +145,31 @@ impl TaskNetwork {
 /// record.
 fn interface_group_ids(
     store: &ComAmazonawsEc2Amazonec2State,
+    vpc_id: &str,
     address: &str,
 ) -> Option<Vec<String>> {
-    let (network_interface_id, _) = store.interface_holding_private_ip(address)?;
-    Some(
-        store
-            .network_interfaces
-            .get(&network_interface_id)?
-            .groups
-            .iter()
-            .flatten()
-            .filter_map(|group| group.group_id.clone())
-            .collect(),
-    )
+    let (network_interface_id, _) = store.interface_holding_private_ip(vpc_id, address)?;
+    Some(interface_group_ids_of(store, &network_interface_id))
+}
+
+/// The `GroupId` of each security group the interface `network_interface_id` carries, as this
+/// store holds it — empty for an interface it does not hold.
+fn interface_group_ids_of(
+    store: &ComAmazonawsEc2Amazonec2State,
+    network_interface_id: &str,
+) -> Vec<String> {
+    store
+        .network_interfaces
+        .get(network_interface_id)
+        .map(|interface| {
+            interface
+                .groups
+                .iter()
+                .flatten()
+                .filter_map(|group| group.group_id.clone())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The networks the unit tests of this crate read a reach against: two workloads of one

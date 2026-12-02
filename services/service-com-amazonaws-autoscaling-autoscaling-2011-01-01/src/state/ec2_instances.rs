@@ -116,6 +116,10 @@ struct Placement {
     /// of; `None` for a group that named no subnet, whose instances are addressed from
     /// the default VPC's block the way any launch without a subnet is.
     cidr_block: Option<String>,
+    /// The VPC the subnet belongs to — the scope a private address is unique in, so the
+    /// address of an instance placed here is taken out of that VPC's own space. Empty for a
+    /// placement with no subnet, whose instance sits in no VPC this store knows.
+    vpc_id: String,
 }
 
 /// The launch parameters a group's launch source gives every instance it launches.
@@ -343,8 +347,8 @@ pub fn launch<Eng: Send + Sync + 'static>(
         // group placed by zone alone is addressed the way a launch that names no subnet
         // is.
         let private_ip = match placement.cidr_block.as_deref() {
-            Some(cidr_block) => store.mint_private_ip_in_cidr(cidr_block),
-            None => store.allocate_private_ip(),
+            Some(cidr_block) => store.mint_private_ip_in_cidr(&placement.vpc_id, cidr_block),
+            None => store.allocate_private_ip(&placement.vpc_id),
         };
         let Some(private_ip) = private_ip else {
             break;
@@ -463,7 +467,7 @@ pub fn launch<Eng: Send + Sync + 'static>(
         // storing it applies, so a run of capacity changes cannot grow this process's
         // memory past the bound Amazon EC2 keeps on it.
         if store.would_exceed_stored_bytes(ec2::instance_payload_bytes(&record)) {
-            store.release_private_ip(&private_ip);
+            store.release_private_ip(&placement.vpc_id, &private_ip);
             break;
         }
         store.insert_reservation(ec2::ReservationRecord {
@@ -1014,6 +1018,7 @@ fn placements(
             availability_zone: zone,
             subnet_id: Some(subnet_id),
             cidr_block: subnet.cidr_block.clone(),
+            vpc_id: subnet.vpc_id.clone().unwrap_or_default(),
         });
     }
     if placements.is_empty() {
@@ -1024,6 +1029,7 @@ fn placements(
                 availability_zone: zone.clone(),
                 subnet_id: None,
                 cidr_block: None,
+                vpc_id: String::new(),
             })
             .collect();
     }

@@ -450,7 +450,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                      assignable address of the subnet '{subnet_id}' ('{subnet_cidr}')"
                 )));
             }
-            if store.subnet_address_in_use(private_ip) || !taken_in_this_call.insert(private_ip)
+            if store.subnet_address_in_use(&gateway_vpc_id, private_ip)
+                || !taken_in_this_call.insert(private_ip)
             {
                 return Err(Scaffolded::invalid_ip_address_in_use(private_ip));
             }
@@ -477,18 +478,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ways.
             let taken = match requested_private_ips.get(index) {
                 Some(private_ip) => store
-                    .reserve_private_ip(private_ip)
+                    .reserve_private_ip(&gateway_vpc_id, private_ip)
                     .then(|| private_ip.clone())
                     .ok_or_else(|| Scaffolded::invalid_ip_address_in_use(private_ip)),
                 None => store
-                    .mint_private_ip_in_cidr(&subnet_cidr)
+                    .mint_private_ip_in_cidr(&gateway_vpc_id, &subnet_cidr)
                     .ok_or_else(Scaffolded::insufficient_free_addresses),
             };
             match taken {
                 Ok(private_ip) => private_ips.push(private_ip),
                 Err(refusal) => {
                     for private_ip in &private_ips {
-                        store.release_private_ip(private_ip);
+                        store.release_private_ip(&gateway_vpc_id, private_ip);
                     }
                     return Err(refusal);
                 }

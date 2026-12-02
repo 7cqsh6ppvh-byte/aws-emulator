@@ -294,7 +294,11 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 
     /// The VPC the subnet `subnet_id` is a resource of, as this store holds the subnet.
-    fn subnet_vpc(&self, subnet_id: &str) -> Option<String> {
+    ///
+    /// The ONE reading of that, so every rule scoped to a VPC — which address space a
+    /// resource of the subnet draws from, which hosts a packet may reach — reads the same
+    /// answer.
+    pub fn subnet_vpc(&self, subnet_id: &str) -> Option<String> {
         self.subnets.get(subnet_id)?.vpc_id.clone()
     }
 

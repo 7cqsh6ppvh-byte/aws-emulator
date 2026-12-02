@@ -246,7 +246,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does.
         let eni_address = match replayed {
             Some(_) => None,
-            None => match store.mint_route_server_eni_address(&subnet_cidr_block) {
+            None => match store.mint_route_server_eni_address(
+                vpc_id.as_deref().unwrap_or_default(),
+                &subnet_cidr_block,
+            ) {
                 Some(eni_address) => Some(eni_address),
                 None => {
                     return Err(crate::scaffolded::Scaffolded::insufficient_free_addresses());

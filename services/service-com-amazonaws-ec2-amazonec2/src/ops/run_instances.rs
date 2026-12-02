@@ -1055,6 +1055,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or(availability_zone)
         };
 
+        // The VPC the launch lands in: the address space every private IPv4 address of this
+        // launch is taken out of, since such an address is unique inside its VPC and nowhere
+        // wider. An account with no subnet to land in (so no default VPC) places its
+        // instance outside any VPC, which is a space of its own.
+        let launch_vpc_id = store
+            .launch_subnet(input.subnet_id.as_deref(), &availability_zone)
+            .and_then(|subnet| subnet.vpc_id.clone())
+            .unwrap_or_default();
+
         // Every interface an instance holds sits in the instance's own Availability Zone:
         // "you can attach a network interface to an instance in the same Availability Zone"
         // (the EC2 User Guide's "Elastic network interfaces"), and an interface lives in one
@@ -1586,7 +1595,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An explicit primary private address must be free: EC2 refuses a second
             // launch onto an address another instance already holds.
             if let Some(address) = input.private_ip_address.as_deref() {
-                if store.private_ip_in_use(address) {
+                if store.private_ip_in_use(&launch_vpc_id, address) {
                     return Err(Scaffolded::invalid_ip_address_in_use(address));
                 }
             }
@@ -1601,7 +1610,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     continue;
                 }
                 for address in &interface.request.addresses.named {
-                    if store.private_ip_in_use(address) {
+                    if store.private_ip_in_use(&interface.vpc_id, address) {
                         return Err(Scaffolded::invalid_ip_address_in_use(address));
                     }
                 }
@@ -1736,8 +1745,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(address) => addresses.push(address),
                     None => {
                         let chosen = match subnet_cidr_block.as_deref() {
-                            Some(cidr_block) => store.mint_private_ip_in_cidr(cidr_block),
-                            None => store.allocate_private_ip(),
+                            Some(cidr_block) => {
+                                store.mint_private_ip_in_cidr(&launch_vpc_id, cidr_block)
+                            }
+                            None => store.allocate_private_ip(&launch_vpc_id),
                         };
                         match chosen {
                             Some(address) => addresses.push(address),
@@ -1750,7 +1761,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
             if exhausted {
-                store.release_private_ips(&addresses);
+                store.release_private_ips(&launch_vpc_id, &addresses);
                 return Err(Scaffolded::insufficient_free_addresses());
             }
         }
@@ -2909,14 +2920,16 @@ fn take_launch_interfaces(
     use crate::scaffolded::Scaffolded;
 
     let mut launched: Vec<LaunchedInterface> = Vec::with_capacity(planned.len());
-    let mut taken: Vec<String> = Vec::new();
+    // Each address this call took, with the VPC it was taken out of: a private address is
+    // unique inside its VPC, so a give-back has to name the same VPC the take did.
+    let mut taken: Vec<(String, String)> = Vec::new();
     for interface in planned {
         let mut addresses: Vec<String> = Vec::new();
         let groups: Vec<GroupIdentifier>;
         match interface.request.network_interface_id.as_deref() {
             Some(existing) => {
                 let Some(held) = store.network_interfaces.get(existing) else {
-                    store.release_private_ips(&taken);
+                    release_taken_addresses(store, &taken);
                     return Err(crate::state::invalid_network_interface_id_not_found(
                         existing,
                     ));
@@ -2958,7 +2971,7 @@ fn take_launch_interfaces(
                         &interface.cidr_block,
                         address,
                     ) {
-                        store.release_private_ips(&taken);
+                        release_taken_addresses(store, &taken);
                         return Err(crate::state::invalid_parameter_value(format!(
                             "Value ({address}) for parameter privateIpAddress is invalid. \
                              Address does not fall within the subnet's assignable address \
@@ -2966,11 +2979,11 @@ fn take_launch_interfaces(
                             interface.cidr_block
                         )));
                     }
-                    if !store.reserve_private_ip(address) {
-                        store.release_private_ips(&taken);
+                    if !store.reserve_private_ip(&interface.vpc_id, address) {
+                        release_taken_addresses(store, &taken);
                         return Err(Scaffolded::invalid_ip_address_in_use(address));
                     }
-                    taken.push(address.clone());
+                    taken.push((interface.vpc_id.clone(), address.clone()));
                     addresses.push(address.clone());
                 }
                 // The number of addresses this interface asks for is bounded BEFORE any of
@@ -2985,7 +2998,7 @@ fn take_launch_interfaces(
                 if interface.request.addresses.wanted
                     > crate::state::MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE
                 {
-                    store.release_private_ips(&taken);
+                    release_taken_addresses(store, &taken);
                     return Err(crate::state::invalid_parameter_value(format!(
                         "The request asks for {wanted} private IPv4 addresses, above the \
                          maximum of {max} per network interface",
@@ -2994,11 +3007,13 @@ fn take_launch_interfaces(
                     )));
                 }
                 while addresses.len() < interface.request.addresses.wanted {
-                    let Some(free) = store.mint_private_ip_in_cidr(&interface.cidr_block) else {
-                        store.release_private_ips(&taken);
+                    let Some(free) =
+                        store.mint_private_ip_in_cidr(&interface.vpc_id, &interface.cidr_block)
+                    else {
+                        release_taken_addresses(store, &taken);
                         return Err(Scaffolded::insufficient_free_addresses());
                     };
-                    taken.push(free.clone());
+                    taken.push((interface.vpc_id.clone(), free.clone()));
                     addresses.push(free);
                 }
             }
@@ -3051,6 +3066,19 @@ fn take_launch_interfaces(
     Ok(launched)
 }
 
+/// Hand back every `(vpc, address)` pair a half-finished interface resolution had taken.
+///
+/// An address is held inside the VPC it was taken out of, so each give-back names that VPC:
+/// one definition of it, for every refusal path of [`take_launch_interfaces`].
+fn release_taken_addresses(
+    store: &mut crate::state::ComAmazonawsEc2Amazonec2State,
+    taken: &[(String, String)],
+) {
+    for (vpc_id, address) in taken {
+        store.release_private_ip(vpc_id, address);
+    }
+}
+
 /// Hand back every private IPv4 address the interfaces of `launched` had taken.
 ///
 /// The reverse of [`take_launch_interfaces`]'s taking, for a launch refused after some of its
@@ -3067,7 +3095,7 @@ fn release_taken_interfaces(
             if interface.network_interface_id.is_some() {
                 continue;
             }
-            store.release_private_ips(&interface.private_ip_addresses);
+            store.release_private_ips(&interface.vpc_id, &interface.private_ip_addresses);
         }
     }
 }

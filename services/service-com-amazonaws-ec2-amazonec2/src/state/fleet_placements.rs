@@ -504,7 +504,15 @@ impl ComAmazonawsEc2Amazonec2State {
         if self.instances.len() >= MAX_STORED_INSTANCES {
             return None;
         }
-        let private_ip = self.allocate_private_ip()?;
+        // The address comes out of the VPC the launch lands in — a private address is unique
+        // inside its VPC and nowhere wider — which is the VPC of the subnet the placement
+        // named, or no VPC at all for a placement that named none.
+        let launch_vpc_id = launch
+            .subnet_id
+            .as_deref()
+            .and_then(|subnet_id| self.subnet_vpc(subnet_id))
+            .unwrap_or_default();
+        let private_ip = self.allocate_private_ip(&launch_vpc_id)?;
 
         // An instance a request or a fleet places is its own reservation: one instance
         // launched by one placement.

@@ -1541,6 +1541,9 @@ impl ComAmazonawsEc2Amazonec2State {
             })
             .collect();
         let assigned_addresses = private_ip_addresses.len();
+        // The VPC this interface belongs to, read off the spec before it is taken apart: a
+        // private address is held inside ITS VPC, so the pool records it under this id.
+        let interface_vpc_id = spec.vpc_id.clone();
         // The caller-chosen bytes this record will retain, counted from the SPEC before it
         // is taken apart — the one formula the create's own byte-budget question asks and
         // [`Self::remove_network_interface`] gives back.
@@ -1677,7 +1680,7 @@ impl ComAmazonawsEc2Amazonec2State {
         // accept one a caller names that an interface already holds
         // ([`Self::allocate_private_ip`] and [`Self::private_ip_in_use`] both read it).
         for address in &spec.private_ip_addresses {
-            self.assigned_private_ips.insert(address.clone());
+            self.take_private_ip(&interface_vpc_id, address);
         }
         if let Some(subnet) = self.subnets.get_mut(&spec.subnet_id) {
             let taken = i32::try_from(assigned_addresses).unwrap_or(i32::MAX);

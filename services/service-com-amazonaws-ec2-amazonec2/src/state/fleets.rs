@@ -1880,10 +1880,29 @@ pub const INSTANCE_TYPE_NOT_SUPPORTED_MESSAGE: &str =
 /// The members this service reads WITHOUT REGARD TO ASCII CASE, as `(the input shape that
 /// carries the member, the modelled member name, the values it is read against)`.
 ///
-/// EC2 holds a modelled enum to its value set, and this service's suites pin that: a value
-/// outside the set, in any case, is refused. The table is deliberately a list of MEMBERS
-/// rather than a rule about enums or about value sets — `[disabled, enabled]` is the value
-/// set of a dozen other members of this model, each of which is judged exactly as declared.
+/// ## The rule
+///
+/// EC2's surfaces do not agree about the case of an enum value, so the reading is a fact OF
+/// THE MEMBER: a member EC2 is recorded SERVING a declared value in another ASCII case under
+/// is read as the value it spells and re-spelled to the one the model declares; every other
+/// member is held to the declared spelling exactly, whatever its value set. Neither half is a
+/// rule about enums in general, and the table is a list of members rather than of value sets
+/// for that reason — `[disabled, enabled]` is the value set of a dozen members of this model,
+/// each judged exactly as declared.
+///
+/// The strict half is as pinned as the lenient one, which is what forbids widening this to
+/// every member whose target is an enum: `tests/all/modify_private_dns_name_options.rs` and
+/// `tests/all/modify_subnet_attribute.rs` both pin `PrivateDnsHostnameType=IP-Name` — the
+/// declared `ip-name` in another case — being REFUSED at the boundary, and
+/// `tests/all/enum_members_read_without_regard_to_case.rs` pins the same strict reading for
+/// `CreateIpamPoolRequest$PublicIpSource`, a modelled enum of the very input shape whose
+/// `AddressFamily` is in this table. A member-wide rewrite would have to serve those too.
+///
+/// A value that is no declared value in ANY case is always refused, by the framework's own
+/// constraint walk: only the SPELLING of a declared value is ever changed
+/// ([`declared_enum_spelling`]).
+///
+/// ## The rows
 ///
 /// `MacSystemIntegrityProtectionStatus` is in it because that is how this service's recorded
 /// traffic has EC2 reading it: the corpus unit
@@ -1905,6 +1924,20 @@ pub const INSTANCE_TYPE_NOT_SUPPORTED_MESSAGE: &str =
 /// member is one of a NESTED structure, and the row names the INPUT shape being read as every
 /// other row does: a nested member is reached by the name the request spells it with, which is
 /// what [`crate::service::member_at`] answers for one.
+///
+/// `CreateIpamPoolRequest$AddressFamily` is in it for the same reason: the recorded traffic
+/// has EC2 SERVING a `CreateIpamPool` whose `AddressFamily` differs from the declared
+/// `[ipv4, ipv6]` only in ASCII case, and answering it with the pool it created — so the
+/// family was read as the member it spells, where holding it to the declared spelling refuses
+/// the create at the boundary before the handler runs. What the created pool REPORTS is the
+/// declared spelling, which is what this rewrite leaves the handler to store.
+///
+/// `CreateNetworkAclEntryRequest$RuleAction` and `ReplaceNetworkAclEntryRequest$RuleAction`
+/// are in it for the same reason, and as ONE row each because the two operations that write a
+/// network ACL rule read the same members of the same rule
+/// (`crate::state::validated_network_acl_entry` holds both to one rule): the recorded traffic
+/// has EC2 SERVING an entry whose `RuleAction` differs from the declared `[allow, deny]` only
+/// in ASCII case, and reporting that entry with the declared spelling afterwards.
 ///
 /// Each row names the INPUT SHAPE as well as the member, because a bare member name does not
 /// identify one member of this model: `Protocol` is also a member of
@@ -1933,6 +1966,21 @@ pub const CASE_INSENSITIVE_MEMBERS: &[(&str, &str, &[&str])] = &[
         "CreateInstanceExportTaskRequest",
         "DiskImageFormat",
         crate::ops::types::DISK_IMAGE_FORMAT_VALUES,
+    ),
+    (
+        "CreateIpamPoolRequest",
+        "AddressFamily",
+        crate::ops::types::ADDRESS_FAMILY_VALUES,
+    ),
+    (
+        "CreateNetworkAclEntryRequest",
+        "RuleAction",
+        crate::ops::types::RULE_ACTION_VALUES,
+    ),
+    (
+        "ReplaceNetworkAclEntryRequest",
+        "RuleAction",
+        crate::ops::types::RULE_ACTION_VALUES,
     ),
 ];
 

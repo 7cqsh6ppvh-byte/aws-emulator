@@ -216,6 +216,8 @@ struct Seeded {
     subnet_id: String,
     /// That subnet's IPv4 CIDR block, which a service-chosen private address comes out of.
     cidr_block: String,
+    /// The VPC the subnet belongs to — the scope a private IPv4 address is unique in.
+    vpc_id: String,
     /// The allocation id of its primary Elastic IP address, when it has one.
     primary_allocation_id: Option<String>,
     /// The network interface its addresses are on, when it already has one.
@@ -245,6 +247,7 @@ async fn seed_gateway(
         .cloned()
         .expect("a fresh account's default VPC has a default subnet in every zone");
     let subnet_id = subnet.subnet_id.clone().unwrap_or_default();
+    let vpc_id = subnet.vpc_id.clone().unwrap_or_default();
     let cidr_block = subnet.cidr_block.clone().unwrap_or_default();
     let nat_gateway_id = guard.next_id("nat");
     let mut network_interface_id = None;
@@ -253,7 +256,7 @@ async fn seed_gateway(
         let interface_id = guard.next_id("eni");
         let association_id = guard.next_id("eipassoc");
         let private_ip = guard
-            .mint_private_ip_in_cidr(&cidr_block)
+            .mint_private_ip_in_cidr(&vpc_id, &cidr_block)
             .expect("the default subnet has a free private address");
         if let Some(address) = guard.addresses.get_mut(&allocation_id) {
             address.association_id = Some(association_id.clone());
@@ -289,6 +292,7 @@ async fn seed_gateway(
         nat_gateway_id,
         subnet_id,
         cidr_block,
+        vpc_id,
         primary_allocation_id: primary.map(|(allocation_id, _)| allocation_id),
         network_interface_id,
     }
@@ -1285,7 +1289,7 @@ async fn a_subnet_address_a_route_server_endpoint_holds_is_never_chosen_again() 
             let mut guard = store.lock();
             for index in 0..taken {
                 let eni_address = guard
-                    .mint_route_server_eni_address(&seeded.cidr_block)
+                    .mint_route_server_eni_address(&seeded.vpc_id, &seeded.cidr_block)
                     .unwrap_or_else(|| {
                         panic!("case {taken}: the subnet must have a free address for {index}")
                     });
@@ -1327,7 +1331,7 @@ async fn a_subnet_address_a_route_server_endpoint_holds_is_never_chosen_again() 
         let next = {
             let store = engine.state::<Ec2State>();
             let guard = store.lock();
-            guard.mint_route_server_eni_address(&seeded.cidr_block)
+            guard.mint_route_server_eni_address(&seeded.vpc_id, &seeded.cidr_block)
         };
         assert!(
             next.as_deref() != Some(private_ip.as_str()),

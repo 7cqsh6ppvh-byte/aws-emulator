@@ -93,8 +93,9 @@ pub fn primary_private_ip_is_not_unassignable<E>(network_interface_id: &str) -> 
 }
 
 impl ComAmazonawsEc2Amazonec2State {
-    /// Which network interface holds `address` as a private IPv4 address, and whether it
-    /// holds it as its PRIMARY one — `None` when no interface of the account does.
+    /// Which network interface OF THE VPC `vpc_id` names holds `address` as a private IPv4
+    /// address, and whether it holds it as its PRIMARY one — `None` when no interface of
+    /// that VPC does.
     ///
     /// A READ ONLY. The records are the pool for this question, so "already assigned to
     /// another network interface" (`AssignPrivateIpAddressesRequest$AllowReassignment`) is
@@ -102,10 +103,56 @@ impl ComAmazonawsEc2Amazonec2State {
     /// an interface cannot be left without — is distinguishable from a secondary one. An
     /// entry that carries no `Primary` is read as primary exactly when it leads the list,
     /// which is where [`Self::insert_network_interface`] records the primary address.
-    pub fn interface_holding_private_ip(&self, address: &str) -> Option<(String, bool)> {
+    ///
+    /// Scoped to ONE VPC, the scope a private address is unique in: an interface of another
+    /// VPC holding the same address holds an address of that VPC's own space, so it is not
+    /// the holder of this one.
+    pub fn interface_holding_private_ip(
+        &self,
+        vpc_id: &str,
+        address: &str,
+    ) -> Option<(String, bool)> {
+        self.interfaces_holding_private_ip(address)
+            .find(|(_, interface, _)| interface.vpc_id.as_deref() == Some(vpc_id))
+            .map(|(network_interface_id, _, primary)| (network_interface_id.clone(), primary))
+    }
+
+    /// WHERE an address is held, for a reader that has only the address: the VPC and the
+    /// network interface of the first interface of the account holding `address` as a private
+    /// IPv4 address — `None` when none does.
+    ///
+    /// A READ ONLY, and the entry point for a caller that cannot name the VPC itself, such as
+    /// a packet between two addresses: the VPC it answers is the one to ask every FURTHER
+    /// question of that packet in ([`Self::interface_holding_private_ip`]), because the
+    /// addresses of one conversation belong to one VPC — a private address identifies a
+    /// resource only within its own.
+    pub fn any_interface_holding_private_ip(&self, address: &str) -> Option<(String, String)> {
+        self.interfaces_holding_private_ip(address)
+            .next()
+            .map(|(network_interface_id, interface, _)| {
+                (
+                    Self::address_scope(interface.vpc_id.as_deref()).to_string(),
+                    network_interface_id.clone(),
+                )
+            })
+    }
+
+    /// Every interface of the account holding `address` as a private IPv4 address, as
+    /// `(its id, the record, whether it holds the address as its PRIMARY one)`.
+    ///
+    /// The ONE scan behind both readers of "who holds this address"
+    /// ([`Self::interface_holding_private_ip`] and
+    /// [`Self::any_interface_holding_private_ip`]), so the two cannot drift apart over which
+    /// entry of an interface answers for an address or which of them is the primary one. An
+    /// entry that carries no `Primary` is read as primary exactly when it leads the list,
+    /// which is where [`Self::insert_network_interface`] records the primary address.
+    fn interfaces_holding_private_ip<'a>(
+        &'a self,
+        address: &'a str,
+    ) -> impl Iterator<Item = (&'a String, &'a NetworkInterface, bool)> {
         self.network_interfaces
             .iter()
-            .find_map(|(network_interface_id, interface)| {
+            .filter_map(move |(network_interface_id, interface)| {
                 interface
                     .private_ip_addresses
                     .iter()
@@ -114,7 +161,8 @@ impl ComAmazonawsEc2Amazonec2State {
                     .find(|(_, entry)| entry.private_ip_address.as_deref() == Some(address))
                     .map(|(index, entry)| {
                         (
-                            network_interface_id.clone(),
+                            network_interface_id,
+                            interface,
                             entry.primary.unwrap_or(index == 0),
                         )
                     })
@@ -203,6 +251,10 @@ impl ComAmazonawsEc2Amazonec2State {
             return false;
         };
         let subnet_id = interface.subnet_id.clone();
+        // The VPC the interface belongs to: a private address is taken inside ITS VPC, and
+        // the same address in another VPC is another address. An interface this store holds
+        // no VPC for takes it in the pool for a resource outside any VPC.
+        let vpc_id = Self::address_scope(interface.vpc_id.as_deref()).to_string();
         let entries = interface.private_ip_addresses.get_or_insert_with(Vec::new);
         for address in addresses {
             entries.push(NetworkInterfacePrivateIpAddress {
@@ -221,7 +273,7 @@ impl ComAmazonawsEc2Amazonec2State {
         let charged: usize = addresses.iter().map(String::len).sum();
         self.add_stored_bytes(charged);
         for address in addresses {
-            self.assigned_private_ips.insert(address.clone());
+            self.take_private_ip(&vpc_id, address);
         }
         if let Some(subnet) = subnet_id.and_then(|subnet_id| self.subnets.get_mut(&subnet_id)) {
             let taken = i32::try_from(addresses.len()).unwrap_or(i32::MAX);
@@ -257,6 +309,7 @@ impl ComAmazonawsEc2Amazonec2State {
             return false;
         };
         let subnet_id = interface.subnet_id.clone();
+        let vpc_id = Self::address_scope(interface.vpc_id.as_deref()).to_string();
         let Some(entries) = interface.private_ip_addresses.as_mut() else {
             return false;
         };
@@ -271,7 +324,7 @@ impl ComAmazonawsEc2Amazonec2State {
         }
         entries.remove(position);
         self.release_stored_bytes(address.len());
-        self.release_private_ip(address);
+        self.release_private_ip(&vpc_id, address);
         if let Some(subnet) = subnet_id.and_then(|subnet_id| self.subnets.get_mut(&subnet_id)) {
             subnet.available_ip_address_count = Some(
                 subnet

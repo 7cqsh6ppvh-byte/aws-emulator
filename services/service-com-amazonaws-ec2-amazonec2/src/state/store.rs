@@ -1644,9 +1644,23 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// returns that reservation instead of launching again, and a request reusing the token
     /// with other parameters is refused ([`launch_idempotency`]).
     pub client_tokens: HashMap<String, LaunchClaim>,
-    /// Every primary private address in use, so allocating the next one is a
-    /// constant-time check rather than a scan of every stored instance.
-    pub(super) assigned_private_ips: ::std::collections::HashSet<String>,
+    /// Every private IPv4 address in use, PER VPC: the addresses the account's resources
+    /// hold inside each VPC, by `VpcId`.
+    ///
+    /// A private address identifies a resource only WITHIN its VPC — "the IPv4 address of
+    /// the network interface within the subnet" (`NetworkInterface$PrivateIpAddress`), and a
+    /// VPC's address space is its own, so two VPCs may each hold the same address and an
+    /// address is "in use" only against the VPC the request is about. Keyed by the VPC for
+    /// that reason, so allocating the next address of a VPC is still a constant-time check
+    /// rather than a scan of every stored resource.
+    ///
+    /// BOUNDED by the resources this store holds at all: an address is recorded when the
+    /// resource that holds it enters the store — a network interface, an instance, a NAT
+    /// gateway's address, an endpoint's interface — each of which refuses past its own
+    /// ceiling, and is given back when that resource leaves. Its keys are the VPCs those
+    /// resources sit in, which [`MAX_STORED_RECORDS_PER_STORE`] bounds.
+    pub(super) assigned_private_ips:
+        ::std::collections::HashMap<String, ::std::collections::HashSet<String>>,
     /// The caller-chosen bytes the stored instances hold, bounded by
     /// [`MAX_STORED_BYTES`].
     pub(super) stored_bytes: usize,
@@ -4203,7 +4217,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // Nor enabled ClassicLink DNS support for one.
             classic_link_dns_enabled_vpcs: BTreeSet::new(),
             client_tokens: HashMap::new(),
-            assigned_private_ips: ::std::collections::HashSet::new(),
+            assigned_private_ips: ::std::collections::HashMap::new(),
             stored_bytes: 0,
             issued_instance_identifiers: BTreeSet::new(),
             next_reservation: 0,

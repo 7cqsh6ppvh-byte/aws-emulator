@@ -432,8 +432,14 @@ pub enum TunnelOutsideAddressSource {
     /// `Ipv6`: an Amazon-owned IPv6 address.
     AmazonIpv6,
     /// `PrivateIpv4`: a private IPv4 address of the VPC the transport transit gateway
-    /// attachment attaches, carried here as that VPC's IPv4 CIDR block.
-    VpcPrivateIpv4(String),
+    /// attachment attaches, carried here as that VPC's id and its IPv4 CIDR block — the id
+    /// because a private address is taken inside its own VPC's space.
+    VpcPrivateIpv4 {
+        /// The VPC the address is taken out of.
+        vpc_id: String,
+        /// That VPC's IPv4 CIDR block, which the address is drawn from.
+        cidr_block: String,
+    },
 }
 
 /// Everything [`ComAmazonawsEc2Amazonec2State::insert_created_vpn_connection`] needs that it
@@ -1222,8 +1228,9 @@ impl ComAmazonawsEc2Amazonec2State {
                 let block = self.mint_amazon_ipv6_cidr();
                 block.split_once('/').map(|(address, _)| address.to_string())
             }
-            TunnelOutsideAddressSource::VpcPrivateIpv4(cidr_block) => {
-                self.mint_private_ip_in_cidr(cidr_block)
+            TunnelOutsideAddressSource::VpcPrivateIpv4 { vpc_id, cidr_block } => {
+                let (vpc_id, cidr_block) = (vpc_id.clone(), cidr_block.clone());
+                self.mint_private_ip_in_cidr(&vpc_id, &cidr_block)
             }
         }
     }

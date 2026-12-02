@@ -492,21 +492,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // addresses: outside its CIDR block, or one of the five AWS reserves in it,
             // there is nothing to assign.
             if !state::is_assignable_subnet_address(&cidr_block, &address) {
-                store.release_private_ips(&addresses);
+                store.release_private_ips(&vpc_id, &addresses);
                 return Err(state::invalid_parameter_value(format!(
                     "Value ({address}) for parameter privateIpAddress is invalid. \
                      Address does not fall within the subnet's assignable address range \
                      {cidr_block}"
                 )));
             }
-            // `reserve_private_ip` answers `false` when anything in the account already
+            // `reserve_private_ip` answers `false` when something in THE SAME VPC already
             // holds the address — including an address recorded on a route server endpoint
-            // rather than in the pool — so ONE question decides it for every resource, and
-            // a request naming one address twice is refused the second time. The sentence is
-            // the one AWS words this create's refusal with: fixed text that names no
-            // address ([`Scaffolded::specified_ip_address_already_in_use`]).
-            if !store.reserve_private_ip(&address) {
-                store.release_private_ips(&addresses);
+            // rather than in the pool — so ONE question decides it for every resource of
+            // that VPC, and a request naming one address twice is refused the second time.
+            // A resource of another VPC holding the same address does not take it: private
+            // addresses are unique inside a VPC and nowhere wider. The sentence is the one
+            // AWS words this create's refusal with: fixed text that names no address
+            // ([`Scaffolded::specified_ip_address_already_in_use`]).
+            if !store.reserve_private_ip(&vpc_id, &address) {
+                store.release_private_ips(&vpc_id, &addresses);
                 return Err(Scaffolded::specified_ip_address_already_in_use());
             }
             addresses.push(address);
@@ -516,10 +518,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Each one is the store's own choice-and-take, so a secondary address can collide
         // neither with one this request already took nor with one another resource holds.
         while addresses.len() < wanted {
-            let Some(free) = store.mint_private_ip_in_cidr(&cidr_block) else {
+            let Some(free) = store.mint_private_ip_in_cidr(&vpc_id, &cidr_block) else {
                 // "The specified subnet does not have enough free addresses to satisfy
                 // the request." — EC2's `InsufficientFreeAddressesInSubnet`.
-                store.release_private_ips(&addresses);
+                store.release_private_ips(&vpc_id, &addresses);
                 return Err(Scaffolded::insufficient_free_addresses());
             };
             addresses.push(free);
@@ -533,7 +535,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // entry that retains it.
         let spec = state::NetworkInterfaceSpec {
             subnet_id,
-            vpc_id,
+            vpc_id: vpc_id.clone(),
             availability_zone,
             availability_zone_id,
             region,
@@ -568,11 +570,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refusals hand the addresses back, so a refused create leaves the subnet's
         // addresses exactly as it found them.
         if !store.has_network_interface_capacity() {
-            store.release_private_ips(&addresses_taken);
+            store.release_private_ips(&vpc_id, &addresses_taken);
             return Err(state::network_interface_limit_exceeded());
         }
         if store.would_exceed_stored_bytes(payload_bytes) {
-            store.release_private_ips(&addresses_taken);
+            store.release_private_ips(&vpc_id, &addresses_taken);
             return Err(Scaffolded::tag_limit_exceeded(format!(
                 "This emulator holds {held} of at most {max} bytes of caller-supplied \
                  data, so it cannot store {payload_bytes} more",
@@ -585,7 +587,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // have the required permissions, the error response is DryRunOperation" (`DryRun`).
         // Nothing is stored, and the addresses the selection took go back.
         if input.dry_run.unwrap_or(false) {
-            store.release_private_ips(&addresses_taken);
+            store.release_private_ips(&vpc_id, &addresses_taken);
             return Err(state::dry_run_operation());
         }
 
@@ -594,7 +596,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the same refusal that question earns rather than unwrapped, handing the addresses
         // back the way every refusal above does.
         let Some(network_interface_id) = store.insert_network_interface(spec) else {
-            store.release_private_ips(&addresses_taken);
+            store.release_private_ips(&vpc_id, &addresses_taken);
             return Err(state::network_interface_limit_exceeded());
         };
         if let Some(token) = input.client_token.clone() {

@@ -68,10 +68,13 @@ fn mint_route_server_peers(
         .cloned()
         .unwrap_or_else(|| panic!("the account holds the subnet {subnet_id} the peers live in"));
     let route_server_id = store.next_id(ec2::state::ROUTE_SERVER_ID_PREFIX);
+    let endpoint_vpc_id = subnet.vpc_id.clone().unwrap_or_default();
     let eni_address = subnet
         .cidr_block
         .as_deref()
-        .and_then(|cidr_block| store.mint_route_server_eni_address(cidr_block));
+        .and_then(|cidr_block| {
+            store.mint_route_server_eni_address(&endpoint_vpc_id, cidr_block)
+        });
     let endpoint_id = store.insert_route_server_endpoint(ec2::state::RouteServerEndpointSpec {
         route_server_id,
         subnet_id: subnet_id.to_string(),

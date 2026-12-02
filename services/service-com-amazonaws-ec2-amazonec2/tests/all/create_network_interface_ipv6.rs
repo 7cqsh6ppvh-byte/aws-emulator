@@ -111,6 +111,9 @@ pub(crate) struct Fixtures {
     pub(crate) dual_stack_subnet: String,
     /// A subnet of the same VPC with no IPv6 block at all.
     pub(crate) ipv4_only_subnet: String,
+    /// The VPC both subnets belong to — the scope a private IPv4 address is unique in, so a
+    /// reader asking whether the account holds one asks it of this VPC.
+    pub(crate) vpc_id: String,
 }
 
 /// A VPC with an IPv6 block, a subnet holding a `/64` of it, and a subnet holding none.
@@ -152,6 +155,7 @@ pub(crate) async fn fixtures(case: &str) -> Fixtures {
         engine,
         dual_stack_subnet,
         ipv4_only_subnet,
+        vpc_id,
     }
 }
 
