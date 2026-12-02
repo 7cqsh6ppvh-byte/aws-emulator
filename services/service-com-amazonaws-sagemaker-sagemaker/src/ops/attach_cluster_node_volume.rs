@@ -196,13 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         // The `ClusterArn` says WHERE to attach, and it is resolved next.
         // The cluster is the one RESOURCE this request addresses by ARN, so a cluster this
-        // account does not hold is the operation's modelled `ResourceNotFound`. An ARN
-        // carries the cluster id the cluster's ORCHESTRATION component knows the cluster
-        // by, so the lookup that answers is that component's, and its refusal is relayed
-        // verbatim — the raising class in front of the sentence
-        // ([`crate::state::cluster_not_found`], which decides this from the FORM the
-        // identifier arrived in, so the readers handed the very same ARN word it the same
-        // way). It carries nothing from the request. The node's own refusal below states a
+        // account does not hold is the operation's modelled `ResourceNotFound`. The message
+        // is the cluster lookup's own fixed sentence and nothing else
+        // ([`crate::state::cluster_not_found`], which for an ARN names no identifier, since
+        // the ARN is not echoed back): the error CLASS travels in the response's error code,
+        // never prefixed onto the sentence. The node's own refusal below states a
         // DIFFERENT sentence under the same code, so a caller tells an unknown cluster from
         // an unknown node by the message.
         let Some(cluster) = store.cluster_by_arn_mut(&input.cluster_arn) else {

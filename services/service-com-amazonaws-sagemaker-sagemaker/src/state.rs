@@ -4139,38 +4139,14 @@ pub fn tuning_job_not_found(name: &str) -> String {
 /// never supplied or a name it can only match against its own input. Stated once here so
 /// every refusal of this fact words it the same way.
 ///
-/// It is the WHOLE message where the cluster is a request PARAMETER of an operation whose
-/// subject hangs off the cluster and that models no not-found of its own — a scheduling
-/// policy's create, refused 400 `ValidationException` — since there the class of the failure
-/// travels in that code. An operation that resolves a cluster IDENTIFIER and answers the
-/// modelled not-found words it from the form that identifier arrived in
-/// ([`cluster_not_found`]): a name states the name, and an ARN relays the cluster
-/// orchestration component's own refusal, the raising class in front of this sentence
-/// ([`orchestrated_cluster_not_found`]).
+/// It is the WHOLE message wherever a refusal states this condition without naming an
+/// identifier: the cluster as a request PARAMETER of an operation whose subject hangs off
+/// the cluster and that models no not-found of its own — a scheduling policy's create,
+/// refused 400 `ValidationException` — and the cluster as the ARN-addressed SUBJECT of an
+/// operation that answers the modelled not-found ([`cluster_not_found`]). No error class,
+/// code or exception name is ever prefixed onto it: the class of the failure travels in the
+/// response's error code, never inside the sentence a caller reads.
 pub const CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
-
-/// The class the cluster's orchestration component raises when it cannot resolve the
-/// cluster a request addresses, as that component names it.
-///
-/// A relayed refusal is the inner failure verbatim — `<class>: <sentence>` — so the class
-/// is part of the MESSAGE a caller matches, beside the modelled error code the operation
-/// answers with.
-const CLUSTER_NOT_EXISTS_CLASS: &str = "ClusterNotExistsException";
-
-/// How an operation that resolves the cluster INSIDE its orchestration component states a
-/// cluster this account does not hold: that component's refusal relayed verbatim — the
-/// raising class of [`CLUSTER_NOT_EXISTS_CLASS`], then `: `, then [`CLUSTER_NOT_FOUND`].
-///
-/// Which operations those are is decided by the FORM the identifier arrived in rather than by
-/// what the operation does: a `ClusterArn` carries the cluster id that component knows the
-/// cluster by, so an operation handed one resolves it there and relays what it raised
-/// ([`cluster_not_found`]) — the cluster readers and the node-volume attachment alike, which
-/// is the recorded refusal of both for a well-formed `ClusterArn` naming no cluster. An
-/// operation handed a cluster NAME resolves it in the control plane's own directory, which
-/// states the name instead.
-pub fn orchestrated_cluster_not_found() -> String {
-    format!("{CLUSTER_NOT_EXISTS_CLASS}: {CLUSTER_NOT_FOUND}")
-}
 
 /// How SageMaker words a HyperPod cluster this account does not hold, for the operations
 /// that address the cluster ITSELF.
@@ -4183,23 +4159,22 @@ pub fn orchestrated_cluster_not_found() -> String {
 ///   than resolved, because a cluster's ARN carries the minted cluster id rather than its
 ///   name, so resolving the name of a cluster that does not exist would report an
 ///   identifier nobody supplied;
-/// * an ARN is resolved in the cluster's orchestration component, the same lookup the
-///   ARN-only operations use, and that component's refusal is relayed verbatim
-///   ([`orchestrated_cluster_not_found`]) \u2014 it names no identifier at all, so no refusal
-///   echoes an ARN back either.
+/// * an ARN names no cluster this account holds, and the ARN is not echoed back, so the
+///   refusal is the condition alone \u2014 [`CLUSTER_NOT_FOUND`], the fixed sentence and
+///   nothing else.
 ///
-/// Both halves are the RECORDED wording for the form they answer: the name half is what the
+/// Each half is the RECORDED wording for the form it answers: the name half is what the
 /// node-scaling path answers for a `ClusterName` nothing was created under, and the ARN half
-/// is what the `DescribeCluster` CONTROL of the volume-attachment flow answers for the
-/// well-formed cluster ARN that flow made up — the same ARN its attach is refused the
-/// relayed sentence for, read back through the cluster's own reader. The two are told apart
-/// by the FORM alone, which is why one function decides both.
+/// is the bare sentence the node-volume attachment answers for a well-formed `ClusterArn`
+/// naming no cluster. Neither half carries an exception class name, a code or any other
+/// framing in front of the sentence — an error class is carried by the response's error code,
+/// and a message that repeats one tells a caller matching the service's sentence nothing.
 ///
 /// Stated once here so the cluster readers, the delete, the node-inventory, the node-batch
 /// and the node-volume operations cannot word the same fact differently.
 pub fn cluster_not_found(identifier: &str) -> String {
     if identifier.starts_with(ARN_PREFIX) {
-        return orchestrated_cluster_not_found();
+        return CLUSTER_NOT_FOUND.to_string();
     }
     format!("Cluster with name {identifier} not found")
 }

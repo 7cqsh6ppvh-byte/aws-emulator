@@ -31,10 +31,9 @@ use crate::inference_deployment_lifecycle::{error_code, message, str_field, Emul
 const REGION: &str = "us-east-1";
 
 /// The sentence an operation handed a cluster ARN states for a cluster this account does not
-/// hold: the class the cluster's orchestration component raised, then its own sentence. The
-/// ARN is resolved in that component whatever the operation's subject is, so the cluster
-/// readers and the volume-attachment path word it alike.
-const RELAYED_CLUSTER_NOT_FOUND: &str = "ClusterNotExistsException: Specified cluster not found";
+/// hold: the condition alone — the ARN is not echoed back, and no error class is prefixed
+/// onto it. The cluster readers and the volume-attachment path word it alike.
+const BARE_CLUSTER_NOT_FOUND: &str = "Specified cluster not found";
 
 /// The sentence the node lookup states for a `NodeId` naming no node of the cluster.
 const CLUSTER_NODE_NOT_FOUND: &str = "Specified cluster node not found";
@@ -289,16 +288,16 @@ async fn an_event_time_feature_of_an_unusable_type_is_refused_with_the_stores_se
     }
 }
 
-/// RULE: an operation handed a cluster ARN resolves it in the cluster's orchestration
-/// component, so a cluster this account does not hold is the operation's modelled
-/// `ResourceNotFound` relaying that component's own refusal — the class it raised in front of
-/// the condition's sentence — for the volume-attachment path and the cluster READER alike. A
+/// RULE: an operation handed a cluster ARN answers a cluster this account does not hold with
+/// the operation's modelled `ResourceNotFound` carrying the condition's fixed sentence alone —
+/// no identifier echoed back and no error class in front of it — for the volume-attachment
+/// path and the cluster READER alike. A
 /// node REFERENCE that resolves to no node is answered the node lookup's own sentence
 /// instead, by the attach and by the node reader alike, under that same modelled not-found
 /// code: a reference that resolves to no node is a resource the operation could not find,
 /// whichever half of it — the cluster or the node — is the missing one.
 #[tokio::test]
-async fn the_cluster_node_operations_relay_their_cluster_class_and_validate_their_node() {
+async fn the_cluster_node_operations_state_their_cluster_sentence_and_validate_their_node() {
     let emulator = Emulator::new();
     let (cluster_arn, node) = in_service_cluster_with_a_node(&emulator, "hyperpod-attach").await;
     // `VolumeId` is `^vol-[a-f0-9]{8}(?:[a-f0-9]{9})?$` and `ClusterArn` is
@@ -318,7 +317,7 @@ async fn the_cluster_node_operations_relay_their_cluster_class_and_validate_thei
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            RELAYED_CLUSTER_NOT_FOUND,
+            BARE_CLUSTER_NOT_FOUND,
         ),
         (
             "a cluster of another Region",
@@ -328,7 +327,7 @@ async fn the_cluster_node_operations_relay_their_cluster_class_and_validate_thei
                 "VolumeId": volume,
             }),
             "ResourceNotFound",
-            RELAYED_CLUSTER_NOT_FOUND,
+            BARE_CLUSTER_NOT_FOUND,
         ),
         (
             "a short node id the cluster does not own",
@@ -513,10 +512,10 @@ async fn an_unmodelled_search_resource_is_told_the_services_whole_value_set() {
 /// RULE: which lookup resolves a HyperPod cluster is decided by the FORM its identifier
 /// arrived in, so the refusal of an identifier this account holds no cluster under is
 /// decided by it too: a NAME is resolved in the control plane's directory, which names the
-/// identifier the request carried, while an ARN — which carries the id the cluster's
-/// orchestration component knows it by — is resolved there and answers that component's
-/// relayed refusal, naming no identifier at all. Either way the code is the modelled
-/// not-found, and nothing the account holds is touched.
+/// identifier the request carried, while an ARN — which carries the id the cluster was
+/// minted with rather than a name anyone chose — is answered the condition's fixed sentence
+/// alone, naming no identifier and carrying no error class in front of it. Either way the
+/// code is the modelled not-found, and nothing the account holds is touched.
 #[tokio::test]
 async fn an_unresolved_cluster_is_stated_by_the_lookup_its_identifier_form_selects() {
     let emulator = Emulator::new();
@@ -546,7 +545,7 @@ async fn an_unresolved_cluster_is_stated_by_the_lookup_its_identifier_form_selec
 
     for (case, identifier) in rows {
         let expected = if identifier.starts_with("arn:") {
-            RELAYED_CLUSTER_NOT_FOUND.to_string()
+            BARE_CLUSTER_NOT_FOUND.to_string()
         } else {
             format!("Cluster with name {identifier} not found")
         };

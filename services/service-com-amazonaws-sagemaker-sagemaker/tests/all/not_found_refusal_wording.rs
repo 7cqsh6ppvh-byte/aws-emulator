@@ -738,8 +738,8 @@ fn cluster_readers(cluster: &str) -> Vec<(&'static str, Value)> {
 /// refuses it with the modelled `ResourceNotFound`, worded by the lookup the identifier's
 /// FORM selects: a NAME is answered `Cluster with name <ClusterName> not found` — the
 /// identifier the request carried, unquoted and with no trailing period — and an ARN is
-/// answered the refusal the cluster's orchestration component raised, its class in front of
-/// its own fixed sentence.
+/// answered the condition's fixed sentence alone, which names no identifier and carries no
+/// error class in front of it.
 #[tokio::test]
 async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
     let region = "us-east-1";
@@ -762,10 +762,9 @@ async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
             "stored-clusters".to_string(),
         ),
         (
-            // The ARN form is resolved by the cluster's orchestration component — an ARN
-            // carries the minted cluster id that component knows the cluster by — so the
-            // refusal is that component's own, relayed with the class it raised and
-            // naming no identifier.
+            // The ARN form echoes no identifier back — a cluster's ARN carries the minted
+            // cluster id rather than a name anyone chose — so the refusal is the
+            // condition's fixed sentence alone.
             "an ARN whose id nothing holds",
             sagemaker_arn(region, "cluster", "0123456789ab"),
         ),
@@ -776,7 +775,7 @@ async fn an_unknown_cluster_is_refused_naming_the_requested_identifier() {
             let case = format!("{case}/{operation}");
             let (status, refused) = emulator.call_in(region, operation, &body).await;
             let expected = if identifier.starts_with("arn:") {
-                "ClusterNotExistsException: Specified cluster not found".to_string()
+                "Specified cluster not found".to_string()
             } else {
                 format!("Cluster with name {identifier} not found")
             };

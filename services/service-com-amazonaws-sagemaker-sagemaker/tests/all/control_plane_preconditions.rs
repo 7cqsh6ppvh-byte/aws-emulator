@@ -1369,24 +1369,18 @@ async fn batch_add_cluster_nodes_adds_what_it_can_and_reports_what_it_cannot() {
 /// DIFFERENT one for a node reference that resolves to no node — under the modelled
 /// not-found CODE either way, and neither sentence carries anything from the request, so a
 /// caller tells the two conditions apart by the text alone and no refusal reports an
-/// identifier it was never sent. An operation handed the cluster's own ARN relays its
-/// orchestration component's refusal instead, which carries the class that component raised
-/// in front of the same cluster sentence.
+/// identifier it was never sent. An operation handed the cluster's own ARN answers that same
+/// cluster sentence, with no error class in front of it: the class travels in the code.
 #[tokio::test]
 async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals() {
     // The two sentences are the whole point of the rule, so the fixture starts by pinning
-    // them: each is the condition and nothing else — no identifier from the request — and
-    // they differ, because a caller that cannot tell them apart learns nothing from
-    // either. The relayed form is the same sentence behind the raising class.
+    // them: each is the condition and nothing else — no identifier from the request and no
+    // exception class — and they differ, because a caller that cannot tell them apart learns
+    // nothing from either.
     assert_eq!(
         (sm::CLUSTER_NOT_FOUND, sm::CLUSTER_NODE_NOT_FOUND),
         ("Specified cluster not found", "Specified cluster node not found"),
         "each refusal is AWS's fixed sentence alone"
-    );
-    assert_eq!(
-        sm::orchestrated_cluster_not_found(),
-        "ClusterNotExistsException: Specified cluster not found",
-        "a relayed cluster lookup carries the raising class in front of the sentence"
     );
     assert_ne!(
         sm::CLUSTER_NOT_FOUND, sm::CLUSTER_NODE_NOT_FOUND,
@@ -1408,7 +1402,7 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
     // The node READER resolves the whole node reference, so a reference that resolves to no
     // node carries the node sentence whichever half of it is wrong, under the modelled
     // not-found either way. The ATTACH is handed the cluster's ARN, so an unknown cluster
-    // there is that lookup's relayed refusal, under that same code.
+    // there is the cluster sentence, under that same code.
     let rows: Vec<(&str, &str, Value, &str, String)> = vec![
         (
             "attach: a short node id the cluster does not own",
@@ -1433,7 +1427,7 @@ async fn an_unknown_cluster_and_an_unknown_node_carry_their_own_fixed_refusals()
             "AttachClusterNodeVolume",
             json!({"ClusterArn": absent_arn, "NodeId": node, "VolumeId": volume}),
             "ResourceNotFound",
-            sm::orchestrated_cluster_not_found(),
+            sm::CLUSTER_NOT_FOUND.to_string(),
         ),
         (
             "describe: an unknown node of a cluster addressed by name",

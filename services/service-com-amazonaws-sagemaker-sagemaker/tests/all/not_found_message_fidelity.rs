@@ -16,8 +16,8 @@
 //!    identifier the REQUEST carried; a CREATE resolving a reference of that family adds
 //!    ` for this account`, and a DELETE relays the inner service's rendering of it;
 //! 3. the cluster reader and delete say `Cluster with name <identifier> not found` for a
-//!    NAME — no quoting, no closing period — and relay the orchestration component's own
-//!    `<class>: <sentence>` for an ARN;
+//!    NAME — no quoting, no closing period — and the condition's bare fixed sentence
+//!    `Specified cluster not found` for an ARN, which is echoed nowhere;
 //! 4. the model-group policy read and delete say
 //!    `Cannot find resource policy for: <group arn>` — a bare ARN, no closing period.
 //!
@@ -603,9 +603,9 @@ async fn a_missing_ai_resource_is_relayed_with_the_inner_service_tail() {
 /// account holds no cluster under with the modelled `ResourceNotFound` (HTTP 400), worded
 /// by the lookup the identifier's FORM selects: a `ClusterName` that is a name is resolved
 /// in the control plane's directory, which names that identifier as the request carried it
-/// — unquoted, and with no closing period — while one that is an ARN is resolved in the
-/// cluster's orchestration component, whose refusal is relayed verbatim: its class, then
-/// its own fixed sentence, naming no identifier at all.
+/// — unquoted, and with no closing period — while one that is an ARN is answered the
+/// condition's own fixed sentence, naming no identifier at all and carrying no error class
+/// in front of it.
 #[tokio::test]
 async fn a_missing_cluster_is_reported_by_the_identifier_the_request_carried() {
     // Rows differ along the operation (read, delete), the identifier's form (a bare name,
@@ -659,10 +659,10 @@ async fn a_missing_cluster_is_reported_by_the_identifier_the_request_carried() {
             (400, "ResourceNotFound"),
             "case {case:?}: expected 400 ResourceNotFound, got {status} with {refused:?}"
         );
-        // The ARN form is the orchestration component's lookup, so its refusal is that
-        // component's relayed sentence rather than the identifier echoed.
+        // The ARN form echoes no identifier back, so its refusal is the condition's fixed
+        // sentence alone.
         let expected = if identifier.starts_with("arn:") {
-            "ClusterNotExistsException: Specified cluster not found".to_string()
+            "Specified cluster not found".to_string()
         } else {
             format!("Cluster with name {identifier} not found")
         };
