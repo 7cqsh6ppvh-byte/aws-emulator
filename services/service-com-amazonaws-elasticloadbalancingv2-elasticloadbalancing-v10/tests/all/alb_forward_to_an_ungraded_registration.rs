@@ -780,18 +780,8 @@ async fn checked_lambda_target_group(
         return tg_arn;
     }
 
-    let mut form = action("RegisterTargets");
-    form.push(p("TargetGroupArn", &tg_arn));
-    form.push(p("Targets.member.1.Id", function_arn));
-    let reply = call(router, &form).await;
-    assert_eq!(
-        reply.status, 200,
-        "setup RegisterTargets {name}: expected 200, got {} body {}",
-        reply.status, reply.body
-    );
-
     // The grant that admits the invocation is the function's own, narrowed to the target group the
-    // request was forwarded to.
+    // request was forwarded to — and it is what admits the REGISTRATION below too.
     let (status, granted) = lambda(
         router,
         "POST",
@@ -808,5 +798,16 @@ async fn checked_lambda_target_group(
         status, 201,
         "setup AddPermission {name}: expected 201, got {status} {granted}"
     );
+
+    let mut form = action("RegisterTargets");
+    form.push(p("TargetGroupArn", &tg_arn));
+    form.push(p("Targets.member.1.Id", function_arn));
+    let reply = call(router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "setup RegisterTargets {name}: expected 200, got {} body {}",
+        reply.status, reply.body
+    );
+
     tg_arn
 }

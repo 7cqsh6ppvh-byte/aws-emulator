@@ -326,6 +326,17 @@ pub enum Scaffolded<E> {
     /// the service would serve for a caller the IAM policies in force permit. The payload is
     /// the same single `message` member as the refusals above.
     AccessDenied(ValidationException),
+    /// The TARGET the request named is one this service is not permitted to use on the
+    /// caller's behalf, with HTTP 400 and the error code `AccessDenied`.
+    ///
+    /// A different fact from [`Scaffolded::AccessDenied`] above, which is about the CALLER's own
+    /// identity policies: here the caller is permitted and what withholds the grant is the
+    /// policy of the resource the request named as a target, which this service would have to
+    /// reach as its own service principal. So it is a verdict on a value of the request — the
+    /// class every other refusal of a target this service answers with HTTP 400 — carried under
+    /// the code Elastic Load Balancing reports it with. The payload is the same single
+    /// `message` member as the refusals above.
+    TargetAccessDenied(ValidationException),
 }
 
 impl<E> Scaffolded<E> {
@@ -376,6 +387,18 @@ impl<E> Scaffolded<E> {
         Self::AccessDenied(ValidationException::new(message))
     }
 
+    /// Refuse the request with HTTP 400 `AccessDenied`, for a TARGET this service may not
+    /// reach on the caller's behalf.
+    ///
+    /// For a request whose caller is permitted and whose named target carries no policy
+    /// admitting this service's own service principal to use it: say which principal was
+    /// refused, what it would have done and to which resource, because that is the grant the
+    /// caller has to write on the target. The decision itself and the sentence belong to
+    /// [`crate::service::lambda_target`].
+    pub fn target_access_denied(message: impl Into<String>) -> Self {
+        Self::TargetAccessDenied(ValidationException::new(message))
+    }
+
     /// Refuse the request with HTTP 400 `UnsupportedCertificate`.
     ///
     /// For a certificate the service that holds it cannot hand a listener key material for,
@@ -396,6 +419,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::ValidationError(e) => write!(f, "{e}"),
             Self::UnsupportedCertificate(e) => write!(f, "{e}"),
             Self::AccessDenied(e) => write!(f, "{e}"),
+            Self::TargetAccessDenied(e) => write!(f, "{e}"),
         }
     }
 }
@@ -411,6 +435,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::ValidationError(e) => e.source(),
             Self::UnsupportedCertificate(e) => e.source(),
             Self::AccessDenied(e) => e.source(),
+            Self::TargetAccessDenied(e) => e.source(),
         }
     }
 }
@@ -428,6 +453,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationError(e) => e,
             Self::UnsupportedCertificate(e) => e,
             Self::AccessDenied(e) => e,
+            Self::TargetAccessDenied(e) => e,
         }
     }
 
@@ -438,7 +464,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(_) => &VALIDATION_EXCEPTION_SCHEMA,
             Self::ValidationError(_) => &VALIDATION_ERROR_SCHEMA,
             Self::UnsupportedCertificate(_) => &UNSUPPORTED_CERTIFICATE_SCHEMA,
-            Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
+            Self::AccessDenied(_) | Self::TargetAccessDenied(_) => &ACCESS_DENIED_SCHEMA,
         }
     }
 
@@ -453,7 +479,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationException(_) => "ValidationException",
             Self::ValidationError(_) => VALIDATION_ERROR,
             Self::UnsupportedCertificate(_) => crate::state::UNSUPPORTED_CERTIFICATE,
-            Self::AccessDenied(_) => crate::service::target_group_authorization::ACCESS_DENIED,
+            Self::AccessDenied(_) | Self::TargetAccessDenied(_) => {
+                crate::service::target_group_authorization::ACCESS_DENIED
+            }
         }
     }
 
@@ -471,6 +499,9 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             // Not a bad request: the request is one this service would serve for a caller the
             // policies in force permit.
             Self::AccessDenied(_) => 403,
+            // A verdict on a VALUE of the request — the target it named — which is the class
+            // this service answers with 400.
+            Self::TargetAccessDenied(_) => 400,
         }
     }
 
@@ -493,7 +524,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::UnsupportedCertificate(_) => None,
             // Same reason again: the `<Code>AccessDenied</Code>` the envelope renders comes
             // from [`OperationError::shape_name`] above.
-            Self::AccessDenied(_) => None,
+            Self::AccessDenied(_) | Self::TargetAccessDenied(_) => None,
         }
     }
 }

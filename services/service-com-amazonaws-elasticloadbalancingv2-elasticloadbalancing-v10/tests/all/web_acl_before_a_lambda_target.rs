@@ -678,19 +678,10 @@ async fn a_web_acl_decides_a_request_before_the_listener_forwards_it_to_its_lamb
         .text("TargetGroupArn")
         .unwrap_or_else(|| panic!("setup CreateTargetGroup: no TargetGroupArn in {}", reply.body));
 
-    let mut form = action("RegisterTargets");
-    form.push(p("TargetGroupArn", &tg_arn));
-    form.push(p("Targets.member.1.Id", &function_arn));
-    let reply = call(&router, &form).await;
-    assert_eq!(
-        reply.status, 200,
-        "setup RegisterTargets: expected 200, got {} body {}",
-        reply.status, reply.body
-    );
-
     // The grant that admits the load balancer's invocation: the function's own
     // resource-based policy, narrowed to this target group, written through Lambda's own
-    // `AddPermission` as a client grants it.
+    // `AddPermission` as a client grants it — and written BEFORE the registration, which that
+    // same grant is what admits.
     let (status, granted) = lambda(
         &router,
         "POST",
@@ -706,6 +697,16 @@ async fn a_web_acl_decides_a_request_before_the_listener_forwards_it_to_its_lamb
     assert_eq!(
         status, 201,
         "setup AddPermission: expected 201, got {status} {granted}"
+    );
+
+    let mut form = action("RegisterTargets");
+    form.push(p("TargetGroupArn", &tg_arn));
+    form.push(p("Targets.member.1.Id", &function_arn));
+    let reply = call(&router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "setup RegisterTargets: expected 200, got {} body {}",
+        reply.status, reply.body
     );
 
     let mut form = action("CreateListener");

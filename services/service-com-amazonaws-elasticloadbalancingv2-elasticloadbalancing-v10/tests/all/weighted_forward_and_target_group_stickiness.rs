@@ -382,16 +382,8 @@ async fn a_forward_distributes_its_requests_by_weight_and_pins_a_client_when_it_
             panic!("setup CreateTargetGroup {name}: no TargetGroupArn in {}", reply.body)
         });
 
-        let mut form = action("RegisterTargets");
-        form.push(p("TargetGroupArn", &tg_arn));
-        form.push(p("Targets.member.1.Id", &function_arn));
-        let reply = call(&router, &form).await;
-        assert_eq!(
-            reply.status, 200,
-            "setup RegisterTargets {name}: expected 200, got {} body {}",
-            reply.status, reply.body
-        );
-
+        // The grant that admits the load balancer's invocation of the function, which is also
+        // what admits the REGISTRATION of it below.
         let (status, granted) = lambda(
             &router,
             "POST",
@@ -408,6 +400,17 @@ async fn a_forward_distributes_its_requests_by_weight_and_pins_a_client_when_it_
             status, 201,
             "setup AddPermission {name}: expected 201, got {status} {granted}"
         );
+
+        let mut form = action("RegisterTargets");
+        form.push(p("TargetGroupArn", &tg_arn));
+        form.push(p("Targets.member.1.Id", &function_arn));
+        let reply = call(&router, &form).await;
+        assert_eq!(
+            reply.status, 200,
+            "setup RegisterTargets {name}: expected 200, got {} body {}",
+            reply.status, reply.body
+        );
+
         groups.push(tg_arn);
     }
 

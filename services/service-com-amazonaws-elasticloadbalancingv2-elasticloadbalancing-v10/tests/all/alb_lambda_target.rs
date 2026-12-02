@@ -532,19 +532,10 @@ async fn a_forward_to_a_lambda_target_group_is_served_by_the_function_it_registe
         .text("TargetGroupArn")
         .unwrap_or_else(|| panic!("setup CreateTargetGroup: no TargetGroupArn in {}", reply.body));
 
-    let mut form = action("RegisterTargets");
-    form.push(p("TargetGroupArn", &tg_arn));
-    form.push(p("Targets.member.1.Id", &function_arn));
-    let reply = call(&router, &form).await;
-    assert_eq!(
-        reply.status, 200,
-        "setup RegisterTargets: expected 200, got {} body {}",
-        reply.status, reply.body
-    );
-
     // The grant that admits the load balancer's invocation: the function's own
-    // resource-based policy, narrowed by `aws:SourceArn` to the target group created below.
-    // Written through Lambda's own `AddPermission`, as a client grants it.
+    // resource-based policy, narrowed by `aws:SourceArn` to the target group above. Written
+    // through Lambda's own `AddPermission`, as a client grants it — and written BEFORE the
+    // registration, which that same grant is what admits.
     let statement = "elbv2-invoke";
     let (status, granted) = lambda(
         &router,
@@ -561,6 +552,16 @@ async fn a_forward_to_a_lambda_target_group_is_served_by_the_function_it_registe
     assert_eq!(
         status, 201,
         "setup AddPermission: expected 201, got {status} {granted}"
+    );
+
+    let mut form = action("RegisterTargets");
+    form.push(p("TargetGroupArn", &tg_arn));
+    form.push(p("Targets.member.1.Id", &function_arn));
+    let reply = call(&router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "setup RegisterTargets: expected 200, got {} body {}",
+        reply.status, reply.body
     );
 
     let mut form = action("CreateListener");

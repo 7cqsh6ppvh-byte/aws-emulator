@@ -509,6 +509,10 @@ async fn an_access_log_records_what_answered_and_the_grant_is_read_on_every_requ
         .text("TargetGroupArn")
         .unwrap_or_else(|| panic!("setup CreateTargetGroup: no TargetGroupArn in {}", reply.body));
 
+    // The grant that admits the load balancer's invocation of the function, which is also what
+    // admits the REGISTRATION of it below.
+    grant(&router, "setup", &tg_arn).await;
+
     let mut form = action("RegisterTargets");
     form.push(p("TargetGroupArn", &tg_arn));
     form.push(p("Targets.member.1.Id", &function_arn));
@@ -518,8 +522,6 @@ async fn an_access_log_records_what_answered_and_the_grant_is_read_on_every_requ
         "setup RegisterTargets: expected 200, got {} body {}",
         reply.status, reply.body
     );
-
-    grant(&router, "setup", &tg_arn).await;
 
     let mut form = action("CreateListener");
     form.push(p("LoadBalancerArn", &lb_arn));

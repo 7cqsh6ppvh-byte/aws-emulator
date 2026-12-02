@@ -18,9 +18,10 @@
 //! target group it was forwarded to, the method, the path, the query string, the headers and
 //! the body — and takes the object the function returned as the response: its status code,
 //! its headers and its body. Every value in the event is read off THIS request and this
-//! service's own records: the body travels as text where its bytes are text and
-//! base64-encoded with `isBase64Encoded` set where they are not, and the single-valued
-//! members become the multi-valued ones for a group whose
+//! service's own records: the body travels as the text it is where the request states it is
+//! text content and base64-encoded with `isBase64Encoded` set where it does not
+//! ([`body_travels_as_text`]), and the single-valued members become the multi-valued ones for a
+//! group whose
 //! `lambda.multi_value_headers.enabled` is on ([`multi_value_headers`]) — "indicates whether
 //! the request and response headers that are exchanged between the load balancer and the
 //! Lambda function include arrays of values or strings"
@@ -41,6 +42,11 @@
 //! Lambda does not answer about at all, and an emulator with no Lambda mounted, leave the
 //! call to be made. A function whose policy Lambda REPORTS as absent is an answer rather than
 //! a silence: it grants nothing, so the call is not made.
+//!
+//! That same grant is what admits the REGISTRATION of such a target in the first place
+//! ([`registration_grant_refusal`], the decision `RegisterTargets` takes): a function the
+//! principal may not invoke from the group is one no request forwarded to that group could ever
+//! be served through, so the registration is refused rather than stored.
 //!
 //! # What the load balancer answers instead
 //!
@@ -131,6 +137,24 @@ const HEADERS_MEMBER: &str = "headers";
 const MULTI_VALUE_HEADERS_MEMBER: &str = "multiValueHeaders";
 const BODY_MEMBER: &str = "body";
 const BASE64_MEMBER: &str = "isBase64Encoded";
+
+/// The two request header fields that decide HOW the body travels in the event: what the body
+/// is (`Content-Type`) and whether it has already been encoded for transfer
+/// (`Content-Encoding`). Lower-cased, which is how every header reaches a Lambda target.
+const CONTENT_TYPE_HEADER: &str = "content-type";
+const CONTENT_ENCODING_HEADER: &str = "content-encoding";
+
+/// The content a load balancer passes to a Lambda target AS TEXT: the documented Lambda-target
+/// event format carries the body unencoded, with [`BASE64_MEMBER`] false, only for a body that
+/// is text — every `text/*` type and the structured text types below — and base64-encodes every
+/// other body, so a function reading `body` learns the encoding from the flag rather than from
+/// the content type.
+const TEXT_MEDIA_TYPE_PREFIX: &str = "text/";
+const TEXT_MEDIA_TYPES: &[&str] = &[
+    "application/json",
+    "application/javascript",
+    "application/xml",
+];
 
 /// The headers the load balancer itself reports to the target about the hop it took: the
 /// protocol and the port of the LISTENER the request arrived on, which is what this service
@@ -418,14 +442,16 @@ fn event(forwarded: &Forwarded, request: &DataPlaneRequest, body: &[u8]) -> Valu
         event.insert("queryStringParameters".to_string(), single_valued(&query));
         event.insert(HEADERS_MEMBER.to_string(), single_valued(&headers));
     }
-    // The body travels as the text it is where its bytes are text, and base64-encoded with
-    // the flag set where they are not — the one encoding a JSON document carries bytes in.
-    match ::std::str::from_utf8(body) {
-        Ok(text) => {
+    // How the body travels is decided by what the request says the body IS: text content with
+    // nothing applied to it for transfer travels as the text it is, and every other body —
+    // including bytes no text carries at all, which no JSON document could hold otherwise —
+    // travels base64-encoded with the flag set ([`body_travels_as_text`]).
+    match ::std::str::from_utf8(body).ok().filter(|_| body_travels_as_text(request)) {
+        Some(text) => {
             event.insert(BODY_MEMBER.to_string(), Value::from(text));
             event.insert(BASE64_MEMBER.to_string(), Value::from(false));
         }
-        Err(_) => {
+        None => {
             event.insert(
                 BODY_MEMBER.to_string(),
                 Value::from(::aws_smithy_types::base64::encode(body)),
@@ -434,6 +460,39 @@ fn event(forwarded: &Forwarded, request: &DataPlaneRequest, body: &[u8]) -> Valu
         }
     }
     Value::Object(event)
+}
+
+/// Whether the body of `request` travels to the function as TEXT, which is what
+/// [`BASE64_MEMBER`] reports as false.
+///
+/// It does when the request states no transfer encoding for it — a body a `Content-Encoding`
+/// has been applied to is bytes, whatever those bytes decode to — and the content type it
+/// states is text content ([`TEXT_MEDIA_TYPES`]). A request that states no content type at all
+/// states nothing that is not text, which is the position a request carrying no body is in: it
+/// travels as the empty text it is.
+///
+/// The media type is read the way a media type is written (RFC 9110 §8.3): the type and subtype
+/// up to the first parameter, compared without regard to case, so a charset or a boundary
+/// parameter decides nothing.
+fn body_travels_as_text(request: &DataPlaneRequest) -> bool {
+    if request
+        .header(CONTENT_ENCODING_HEADER)
+        .is_some_and(|applied| !applied.trim().is_empty())
+    {
+        return false;
+    }
+    let Some(stated) = request.header(CONTENT_TYPE_HEADER) else {
+        return true;
+    };
+    let media = stated
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    media.is_empty()
+        || media.starts_with(TEXT_MEDIA_TYPE_PREFIX)
+        || TEXT_MEDIA_TYPES.contains(&media.as_str())
 }
 
 /// The event ONE HEALTH CHECK of a `lambda` target group becomes.
@@ -716,6 +775,46 @@ fn body_of(returned: &Map<String, Value>) -> Result<Vec<u8>, String> {
     })
 }
 
+/// Whether the grant that admits a load balancer's invocation of `function` from the target
+/// group `target_group_arn` is in place, and the sentence stating it is not where it is absent.
+///
+/// The REGISTRATION of a Lambda target is decided by the same grant the invocation is: a target
+/// group holds one function so that requests forwarded to it are invoked on it, so a
+/// registration whose function admits this service's own service principal no
+/// `lambda:InvokeFunction` from that group is one the load balancer could never serve a request
+/// through, and it is refused at registration time rather than accepted and discovered per
+/// request. `None` for a registration the grant admits — and for one nothing about the function
+/// could be shown, exactly as the data plane withholds judgement there
+/// ([`invocation_admitted`]), because an emulator with no Lambda mounted and a function Lambda
+/// does not answer about are not evidence of a missing grant.
+pub(crate) async fn registration_grant_refusal(
+    ctx: &OperationContext<'_>,
+    function: &str,
+    target_group_arn: &str,
+) -> Option<String> {
+    // The Region the invocation would be made in is the function's own, which its ARN names —
+    // the ARN a target of a `lambda` target group is written as. A value naming none is judged
+    // elsewhere ([`crate::state::check_target_id`]), so nothing is refused for it here.
+    let region = ::service_common::arn::region_of(function, LAMBDA_ARN_NAMESPACE)?;
+    let client = lambda_client(ctx, region);
+    if invocation_admitted(&client, function, target_group_arn).await {
+        return None;
+    }
+    Some(invoke_not_permitted_message(function, target_group_arn))
+}
+
+/// The sentence a call refused because the target's own policy admits this service's service
+/// principal no invocation of it states: which principal was refused, the function it would
+/// have invoked and the target group it would have invoked it from — the two resources the
+/// caller writes the grant over, taken from the request.
+pub(crate) fn invoke_not_permitted_message(function: &str, target_group_arn: &str) -> String {
+    format!(
+        "{} principal does not have permission to invoke {function} from target group \
+         {target_group_arn}",
+        crate::state::SERVICE_NAMESPACE
+    )
+}
+
 /// Whether the resource policy of `function` admits the invocation a load balancer makes for
 /// `source_arn` — the ARN of the TARGET GROUP the request was forwarded to, which is the
 /// resource a grant's `aws:SourceArn` narrows such a permission to.
@@ -943,6 +1042,109 @@ mod tests {
                 flag,
                 Some(*encoded),
                 "case {case:?}: expected {BASE64_MEMBER} {encoded}, got {flag:?}"
+            );
+        }
+    }
+
+    /// One row of the body-encoding table: the case, the headers the request carried, and
+    /// whether the body must travel base64-encoded.
+    type EncodingRow<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+
+    /// How a body travels follows the content the request states it is: text content travels as
+    /// the text it is, and everything else base64-encoded.
+    #[test]
+    fn a_bodys_encoding_follows_the_content_it_is_stated_to_be() {
+        // Rows span the classification: each text class of the catalogue above, a type outside
+        // it, a parameterised type, a type stated in another case, a transfer encoding over
+        // text, and a request stating nothing at all. The body is the same text in every row,
+        // so only the headers decide.
+        let text = "name=ada&lang=en";
+        let encoded = ::aws_smithy_types::base64::encode(text.as_bytes());
+        let rows: &[EncodingRow<'_>] = &[
+            ("nothing stated", &[], false),
+            ("text/plain", &[(CONTENT_TYPE_HEADER, "text/plain")], false),
+            ("text/html", &[(CONTENT_TYPE_HEADER, "text/html")], false),
+            ("text/xml", &[(CONTENT_TYPE_HEADER, "text/xml")], false),
+            (
+                "application/json",
+                &[(CONTENT_TYPE_HEADER, "application/json")],
+                false,
+            ),
+            (
+                "application/javascript",
+                &[(CONTENT_TYPE_HEADER, "application/javascript")],
+                false,
+            ),
+            (
+                "application/xml",
+                &[(CONTENT_TYPE_HEADER, "application/xml")],
+                false,
+            ),
+            (
+                "a charset parameter decides nothing",
+                &[(CONTENT_TYPE_HEADER, "application/json; charset=utf-8")],
+                false,
+            ),
+            (
+                "a type stated in another case",
+                &[(CONTENT_TYPE_HEADER, "TEXT/Plain")],
+                false,
+            ),
+            (
+                "an empty content type states nothing",
+                &[(CONTENT_TYPE_HEADER, "")],
+                false,
+            ),
+            (
+                "application/x-www-form-urlencoded",
+                &[(CONTENT_TYPE_HEADER, "application/x-www-form-urlencoded")],
+                true,
+            ),
+            (
+                "application/octet-stream",
+                &[(CONTENT_TYPE_HEADER, "application/octet-stream")],
+                true,
+            ),
+            ("image/png", &[(CONTENT_TYPE_HEADER, "image/png")], true),
+            (
+                "text with a transfer encoding applied",
+                &[
+                    (CONTENT_TYPE_HEADER, "text/plain"),
+                    (CONTENT_ENCODING_HEADER, "gzip"),
+                ],
+                true,
+            ),
+            (
+                "an empty content encoding is none",
+                &[
+                    (CONTENT_TYPE_HEADER, "text/plain"),
+                    (CONTENT_ENCODING_HEADER, "  "),
+                ],
+                false,
+            ),
+        ];
+        for (case, headers, expected) in rows {
+            let mut request = request("");
+            for (name, value) in *headers {
+                request
+                    .headers
+                    .push((name.to_string(), (*value).to_string()));
+            }
+            let event = event(&forwarded(false), &request, text.as_bytes());
+            let flag = event.get(BASE64_MEMBER).and_then(Value::as_bool);
+            let seen = event
+                .get(BODY_MEMBER)
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            assert_eq!(
+                flag,
+                Some(*expected),
+                "case {case:?}: expected {BASE64_MEMBER} {expected}, got {flag:?}"
+            );
+            let wanted = if *expected { encoded.as_str() } else { text };
+            assert_eq!(
+                seen, wanted,
+                "case {case:?}: expected body {wanted:?}, got {seen:?}"
             );
         }
     }

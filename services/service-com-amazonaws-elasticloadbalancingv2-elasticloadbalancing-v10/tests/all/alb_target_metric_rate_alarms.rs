@@ -478,16 +478,8 @@ pub(crate) async fn lambda_target_group(
         )
     });
 
-    let mut form = action("RegisterTargets");
-    form.push(p("TargetGroupArn", &tg_arn));
-    form.push(p("Targets.member.1.Id", function_arn));
-    let reply = call(router, &form).await;
-    assert_eq!(
-        reply.status, 200,
-        "setup RegisterTargets {name}: expected 200, got {} body {}",
-        reply.status, reply.body
-    );
-
+    // The grant comes first: it is what admits the REGISTRATION below as well as the
+    // invocation the traffic makes.
     let (status, granted) = lambda(
         router,
         "POST",
@@ -504,6 +496,17 @@ pub(crate) async fn lambda_target_group(
         status, 201,
         "setup AddPermission {name}: expected 201, got {status} {granted}"
     );
+
+    let mut form = action("RegisterTargets");
+    form.push(p("TargetGroupArn", &tg_arn));
+    form.push(p("Targets.member.1.Id", function_arn));
+    let reply = call(router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "setup RegisterTargets {name}: expected 200, got {} body {}",
+        reply.status, reply.body
+    );
+
     tg_arn
 }
 

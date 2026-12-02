@@ -317,18 +317,9 @@ async fn a_load_balancer_drops_invalid_header_fields_only_while_the_attribute_is
         .text("TargetGroupArn")
         .unwrap_or_else(|| panic!("setup CreateTargetGroup: no TargetGroupArn in {}", reply.body));
 
-    let mut form = action("RegisterTargets");
-    form.push(p("TargetGroupArn", &tg_arn));
-    form.push(p("Targets.member.1.Id", &function_arn));
-    let reply = call(&router, &form).await;
-    assert_eq!(
-        reply.status, 200,
-        "setup RegisterTargets: expected 200, got {} body {}",
-        reply.status, reply.body
-    );
-
     // The grant that admits the load balancer's invocation, written through Lambda's own
-    // `AddPermission` as a client grants it.
+    // `AddPermission` as a client grants it — and written BEFORE the registration, which that
+    // same grant is what admits.
     let (status, granted) = lambda(
         &router,
         "POST",
@@ -344,6 +335,16 @@ async fn a_load_balancer_drops_invalid_header_fields_only_while_the_attribute_is
     assert_eq!(
         status, 201,
         "setup AddPermission: expected 201, got {status} {granted}"
+    );
+
+    let mut form = action("RegisterTargets");
+    form.push(p("TargetGroupArn", &tg_arn));
+    form.push(p("Targets.member.1.Id", &function_arn));
+    let reply = call(&router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "setup RegisterTargets: expected 200, got {} body {}",
+        reply.status, reply.body
     );
 
     let mut form = action("CreateListener");

@@ -586,16 +586,8 @@ async fn the_published_address_answers_a_lambda_target_and_generates_its_own_502
         .text("TargetGroupArn")
         .unwrap_or_else(|| panic!("setup CreateTargetGroup: no TargetGroupArn in {}", reply.body));
 
-    let mut form = action("RegisterTargets");
-    form.push(p("TargetGroupArn", &tg_arn));
-    form.push(p("Targets.member.1.Id", &function_arn));
-    let reply = call(&router, &form).await;
-    assert_eq!(
-        reply.status, 200,
-        "setup RegisterTargets: expected 200, got {} body {}",
-        reply.status, reply.body
-    );
-
+    // The grant that admits the load balancer's invocation of the function, which is also what
+    // admits the REGISTRATION of it below.
     let (status, granted) = lambda(
         &router,
         "POST",
@@ -611,6 +603,16 @@ async fn the_published_address_answers_a_lambda_target_and_generates_its_own_502
     assert_eq!(
         status, 201,
         "setup AddPermission: expected 201, got {status} {granted}"
+    );
+
+    let mut form = action("RegisterTargets");
+    form.push(p("TargetGroupArn", &tg_arn));
+    form.push(p("Targets.member.1.Id", &function_arn));
+    let reply = call(&router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "setup RegisterTargets: expected 200, got {} body {}",
+        reply.status, reply.body
     );
 
     let mut form = action("CreateListener");

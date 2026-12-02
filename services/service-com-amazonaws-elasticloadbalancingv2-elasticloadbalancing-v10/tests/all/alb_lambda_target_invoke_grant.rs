@@ -288,6 +288,28 @@ async fn only_the_functions_own_grant_admits_a_load_balancers_invocation() {
     let other =
         create_target_group(&router, OTHER_TARGET_GROUP, &[("TargetType", "lambda")]).await;
 
+    // The grant the REGISTRATION needs: a `lambda` registration is admitted by the same policy
+    // the invocation is, so the function carries the documented statement while it is
+    // registered. It is withdrawn immediately afterwards, so the rows below start from the
+    // function carrying no policy at all — which is the first row's case.
+    let setup_statement = "setup-registration";
+    let (status, granted) = lambda(
+        &router,
+        "POST",
+        &format!("/2015-03-31/functions/{FUNCTION}/policy"),
+        json!({
+            "StatementId": setup_statement,
+            "Action": INVOKE_ACTION,
+            "Principal": SERVICE_PRINCIPAL,
+            "SourceArn": group,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 201,
+        "setup AddPermission: expected 201, got {status} {granted}"
+    );
+
     let mut form = action("RegisterTargets");
     form.push(p("TargetGroupArn", &group));
     form.push(p("Targets.member.1.Id", &function_arn));
@@ -296,6 +318,18 @@ async fn only_the_functions_own_grant_admits_a_load_balancers_invocation() {
         reply.status, 200,
         "setup RegisterTargets: expected 200, got {} body {}",
         reply.status, reply.body
+    );
+
+    let (status, removed) = lambda(
+        &router,
+        "DELETE",
+        &format!("/2015-03-31/functions/{FUNCTION}/policy/{setup_statement}"),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        status, 204,
+        "setup RemovePermission: expected 204, got {status} {removed}"
     );
 
     let mut form = action("CreateListener");

@@ -348,16 +348,8 @@ async fn a_passthrough_listener_hands_its_target_the_certificate_the_client_pres
         .text("TargetGroupArn")
         .unwrap_or_else(|| panic!("setup CreateTargetGroup: no TargetGroupArn in {}", reply.body));
 
-    let mut form = action("RegisterTargets");
-    form.push(p("TargetGroupArn", &tg_arn));
-    form.push(p("Targets.member.1.Id", &function_arn));
-    let reply = call(&router, &form).await;
-    assert_eq!(
-        reply.status, 200,
-        "setup RegisterTargets: expected 200, got {} body {}",
-        reply.status, reply.body
-    );
-
+    // The grant that admits the load balancer's invocation of the function, which is also what
+    // admits the REGISTRATION of it below.
     let (status, granted) = lambda(
         &router,
         "POST",
@@ -373,6 +365,16 @@ async fn a_passthrough_listener_hands_its_target_the_certificate_the_client_pres
     assert_eq!(
         status, 201,
         "setup AddPermission: expected 201, got {status} {granted}"
+    );
+
+    let mut form = action("RegisterTargets");
+    form.push(p("TargetGroupArn", &tg_arn));
+    form.push(p("Targets.member.1.Id", &function_arn));
+    let reply = call(&router, &form).await;
+    assert_eq!(
+        reply.status, 200,
+        "setup RegisterTargets: expected 200, got {} body {}",
+        reply.status, reply.body
     );
 
     let mut form = action("CreateListener");

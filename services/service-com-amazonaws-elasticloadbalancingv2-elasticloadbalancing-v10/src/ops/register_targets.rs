@@ -24,6 +24,12 @@
 //! subnet of the group's VPC takes that subnet's Availability Zone, which is what
 //! `DescribeTargetHealth` then reports for it.
 //!
+//! A `lambda` group's target is a function the load balancer would INVOKE rather than connect
+//! to, so what is resolved for it is the grant that admits that invocation — the function's own
+//! resource policy, read from Lambda ([`crate::service::lambda_target`]) — and a registration
+//! the policy does not admit from THIS target group is refused under the `AccessDenied` code
+//! rather than stored.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -248,6 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let zones = resolve_targets(
             ctx,
             &region,
+            &input.target_group_arn,
             &target_type,
             vpc_id.as_deref(),
             ip_address_type.as_deref(),
@@ -401,12 +408,20 @@ fn invalid_target(detail: String) -> RegisterTargetsError {
 /// ([`crate::state::network`]), and a target EC2 does not hold, or holds somewhere other
 /// than the target group's own VPC, is refused rather than registered.
 ///
-/// A target type whose targets belong to no VPC (`lambda`, `alb`) resolves nothing here:
-/// what such an id names is a resource of another service again, and its own quota — one
-/// per target group — is what bounds it.
+/// A `lambda` target belongs to no VPC, so nothing of the network is resolved for it — what
+/// is resolved instead is the GRANT that admits the invocation such a registration exists to
+/// make: the function's own resource policy, read from Lambda
+/// ([`crate::service::lambda_target::registration_grant_refusal`]). A target whose function
+/// admits this service's service principal no invocation from the target group named is refused
+/// rather than stored, because no request forwarded to that group could ever be served through
+/// it.
+///
+/// An `alb` target resolves nothing here: what such an id names is a resource of another
+/// service again, and its own quota — one per target group — is what bounds it.
 async fn resolve_targets(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
+    target_group_arn: &str,
     target_type: &str,
     vpc_id: Option<&str>,
     ip_address_type: Option<&str>,
@@ -517,6 +532,33 @@ async fn resolve_targets(
                 }
                 crate::state::network::InstanceTargets::Unknown => unresolved(),
             }
+        }
+        crate::state::LAMBDA_TARGET_TYPE => {
+            // The whole list is judged before anything is stored, so a refusal registers none
+            // of it — and the refusal names the FIRST target the grant does not admit, in the
+            // order the request named them, which is the one the caller acts on. The ARNs it
+            // names are the request's own: the function as the caller wrote it and the target
+            // group the registration was asked of.
+            //
+            // Each DISTINCT function is asked about once, so one id the request repeats costs
+            // one read of Lambda rather than one per copy, and the reads this request can ask
+            // for are bounded by the group's quota, answered before anything is resolved.
+            let mut judged: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+            for target in targets {
+                if !judged.insert(target.id.as_str()) {
+                    continue;
+                }
+                if let Some(refusal) = crate::service::lambda_target::registration_grant_refusal(
+                    ctx,
+                    &target.id,
+                    target_group_arn,
+                )
+                .await
+                {
+                    return Err(crate::scaffolded::Scaffolded::target_access_denied(refusal));
+                }
+            }
+            unresolved()
         }
         _ => unresolved(),
     }

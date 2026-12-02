@@ -544,18 +544,9 @@ async fn a_target_status_counts_against_the_target_group_that_answered() {
             panic!("setup CreateTargetGroup {name}: no TargetGroupArn in {}", reply.body)
         });
 
-        let mut form = action("RegisterTargets");
-        form.push(p("TargetGroupArn", &tg_arn));
-        form.push(p("Targets.member.1.Id", &function_arn));
-        let reply = call(&router, &form).await;
-        assert_eq!(
-            reply.status, 200,
-            "setup RegisterTargets {name}: expected 200, got {} body {}",
-            reply.status, reply.body
-        );
-
         // The grant that admits the invocation is the function's own, narrowed to the target
-        // group the request was forwarded to, so each group carries its own statement.
+        // group the request was forwarded to, so each group carries its own statement — and it
+        // is written before the registration, which that same grant is what admits.
         let (status, granted) = lambda(
             &router,
             "POST",
@@ -572,6 +563,17 @@ async fn a_target_status_counts_against_the_target_group_that_answered() {
             status, 201,
             "setup AddPermission {name}: expected 201, got {status} {granted}"
         );
+
+        let mut form = action("RegisterTargets");
+        form.push(p("TargetGroupArn", &tg_arn));
+        form.push(p("Targets.member.1.Id", &function_arn));
+        let reply = call(&router, &form).await;
+        assert_eq!(
+            reply.status, 200,
+            "setup RegisterTargets {name}: expected 200, got {} body {}",
+            reply.status, reply.body
+        );
+
         groups.push(tg_arn);
     }
 
