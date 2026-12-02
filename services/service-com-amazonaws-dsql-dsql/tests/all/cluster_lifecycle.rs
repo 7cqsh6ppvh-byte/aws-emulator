@@ -1175,6 +1175,7 @@ pub fn retiring_cluster(identifier: &str, due_at: SystemTime) -> Cluster {
         tags: Default::default(),
         metric_groups: Default::default(),
         policy: None,
+        policy_versions_issued: 0,
         streams: Default::default(),
         pending: Some(PendingTransition {
             due_at,

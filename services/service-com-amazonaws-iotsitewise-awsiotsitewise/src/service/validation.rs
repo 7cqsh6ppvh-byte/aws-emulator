@@ -54,7 +54,7 @@ use ::service_common::validation_message::{
     aws_validation_refusal_over_elements_stating_withholding, in_hashed_enum_order,
     in_pattern_first_order,
 };
-use ::smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
+use ::smithy_server_runtime::{Refusal, Refused, Violation};
 
 /// The sentence a refusal that names no member at all is stated with: this
 /// service's own description of its client-input error
@@ -166,29 +166,28 @@ pub(super) fn refused(refusal: &Refusal) -> Option<Refused> {
 /// The report a value above a maximum the service DOCUMENTS for an input member —
 /// one the model's own `@range` does not carry — is refused with.
 ///
-/// It is the SAME request-validation report [`refused`] states a MODELLED bound
-/// in, over the one violation such a value is: a bound the model records and a
-/// bound only the operation's documentation records are the same KIND of mistake
-/// about the same member, so a client parsing the `N validation error(s)
-/// detected: Value … failed to satisfy constraint: …` family recognises both. The
-/// envelope, the member path, the requirement sentence and whether the value is
-/// quoted are therefore none of this function's own: they are the shared home's
-/// and the answering endpoint's, exactly as for a modelled bound.
+/// A ceiling the model does not declare is no part of the request-validation report
+/// the framework's constraint walk produces: nothing refused the value at the
+/// boundary, so what answers is the SERVICE's own statement about a parameter it
+/// accepted and then found over the limit it applies to it. AWS words that as the
+/// one sentence below — the parameter it is about and the limit it may not exceed,
+/// and nothing of the value that broke it, since the sentence states the
+/// requirement rather than reporting the request back.
+///
+/// The limit is written as the DECIMAL such a constraint carries rather than as the
+/// integer the member is modelled with: the recorded refusal of a
+/// `BatchGetAssetPropertyValueHistory` whose `maxResults` was one past its documented
+/// ceiling of twenty thousand states that limit as `20000.0`. Neither the model nor the
+/// operation's documentation records the sentence or that rendering, so both are
+/// recorded behaviour; what a client can rely on is the parameter it names and the
+/// limit it states.
 ///
 /// Called by each paginated data-plane read for the `maxResults` ceiling its own
 /// documentation states, so the four cannot word that refusal four ways.
 #[must_use]
-pub fn above_documented_maximum(member: &str, maximum: i32, submitted: i32) -> String {
-    let broken = Violation {
-        path: member.to_string(),
-        kind: ViolationKind::MaxValue(maximum.to_string()),
-        value: Some(submitted.to_string()),
-        sensitive: false,
-    };
-    refused(&Refusal::Invalid(vec![broken])).map_or_else(
-        || THE_REQUEST_IS_NOT_VALID.to_string(),
-        |stated| stated.message,
-    )
+pub fn above_documented_maximum(member: &str, maximum: i32) -> String {
+    let limit = f64::from(maximum);
+    format!("Input parameter {member} failed to satisfy constraint: Must be at most {limit:.1}.")
 }
 
 #[cfg(test)]
@@ -416,40 +415,40 @@ mod tests {
         );
     }
 
-    /// RULE: a value above a ceiling the SERVICE documents for a member is reported
-    /// in the same request-validation report a MODELLED bound is reported in, in the
-    /// dialect of the endpoint that answered — so the data endpoint quotes the value
-    /// it rejected. Driven over the `maxResults` of `GetAssetPropertyAggregates`,
-    /// whose modelled `@range` carries only a minimum
+    /// RULE: a value above a ceiling the SERVICE documents for a parameter is
+    /// refused in AWS's own parameter-constraint sentence — the parameter and the
+    /// limit it may not exceed, written as the decimal the constraint carries, and
+    /// nothing of the value that broke it. Driven over the `maxResults` of the
+    /// paginated data-plane reads, whose modelled `@range` carries only a minimum
     /// (`smithy_query(query="operation", operation="GetAssetPropertyAggregates")`).
     #[test]
-    fn a_documented_ceiling_is_reported_as_a_modelled_bound_is() {
+    fn a_documented_ceiling_is_reported_in_the_services_parameter_sentence() {
         super::super::input_shape::reading_input(
             crate::ops::types::GET_ASSET_PROPERTY_AGGREGATES_INPUT_SCHEMA,
         );
-        // (case, the ceiling, the value sent, the report)
-        let rows: [(&str, i32, i32, &str); 2] = [
+        // (case, the ceiling, the report)
+        let rows: [(&str, i32, &str); 3] = [
             (
-                "one past the ceiling",
+                "one reader's ceiling",
                 2_500,
-                2_501,
-                "1 validation error detected: Value '2501' at 'maxResults' failed to satisfy \
-                 constraint: Member must have value less than or equal to 2500",
+                "Input parameter maxResults failed to satisfy constraint: Must be at most \
+                 2500.0.",
             ),
             (
-                "another reader's ceiling, far past it",
+                "another reader's ceiling",
                 20_000,
-                60_000,
-                "1 validation error detected: Value '60000' at 'maxResults' failed to satisfy \
-                 constraint: Member must have value less than or equal to 20000",
+                "Input parameter maxResults failed to satisfy constraint: Must be at most \
+                 20000.0.",
+            ),
+            (
+                "a ceiling of one",
+                1,
+                "Input parameter maxResults failed to satisfy constraint: Must be at most \
+                 1.0.",
             ),
         ];
-        for (case, maximum, submitted, expected) in rows {
-            let actual = above_documented_maximum(
-                crate::state::MAX_RESULTS_PARAMETER,
-                maximum,
-                submitted,
-            );
+        for (case, maximum, expected) in rows {
+            let actual = above_documented_maximum(crate::state::MAX_RESULTS_PARAMETER, maximum);
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"

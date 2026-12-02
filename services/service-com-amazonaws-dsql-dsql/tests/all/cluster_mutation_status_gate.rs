@@ -41,10 +41,11 @@ use crate::stream_lifecycle::kinesis_target;
 /// The region every case in this suite signs for.
 const REGION: &str = "us-east-1";
 
-/// The `PolicyVersion` the seeded cluster's attached policy carries: a token of the
-/// form the service mints one in (`state::new_policy_version`), which a refused write
-/// must leave attached as it is.
-const SEEDED_POLICY_VERSION: &str = "4f6b8c2e-0a1d-4e7f-9b35-2c6d8e1f4a70";
+/// The `PolicyVersion` the seeded cluster's attached policy carries: the decimal
+/// count of the writes the cluster has taken, the form the service draws one in
+/// (`state::Cluster::attach_policy`), which a refused write must leave attached as it
+/// is.
+const SEEDED_POLICY_VERSION: &str = "3";
 
 /// Far enough ahead that no case in this suite reaches it: a seeded cluster in a
 /// transient status carries the transition the clock owes it, and the gate has to
@@ -133,6 +134,9 @@ fn stored_cluster(identifier: &str, status: &str) -> Cluster {
             document: allow("dsql:DbConnect"),
             version: SEEDED_POLICY_VERSION.to_string(),
         }),
+        // The versions the seeded policy's own write and the writes before it took,
+        // so a write this cluster DOES take carries the next one.
+        policy_versions_issued: 3,
         streams: Default::default(),
         pending: settles_to.map(|next_status| PendingTransition {
             due_at: SystemTime::now() + NOT_DUE_YET,

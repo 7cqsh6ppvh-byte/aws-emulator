@@ -9,10 +9,11 @@
 //! > a configuration change this service accepts is applied over the span the clock owes it
 //! > rather than within the call that accepted it, so while that span is open every read the
 //! > service answers out of the in-progress projection says so — the domain is `Processing`
-//! > under the `Creating` status with no address published, the change is reported in a
-//! > pre-terminal `ConfigChangeStatus` (`Initializing` on the answer to the call that started
-//! > it, which has begun initializing the cluster, and `Pending` to a later read, which finds
-//! > the change waiting for that cluster) with its properties PENDING and nothing completed,
+//! > under the `Creating` status with no address published, the change is reported in the
+//! > pre-terminal `ConfigChangeStatus` of a change waiting for the cluster it will be applied
+//! > to (`Pending`, to the call that started it and to every later read alike, a change's
+//! > status being a property of the change rather than of the call reporting it) with its
+//! > properties PENDING and nothing completed,
 //! > the properties being modified are enumerated, the per-option status of each option being
 //! > applied is `Processing`, a cluster that is not up yet has no health or node census to
 //! > report, and a second change is refused — and each of those reads reports the settled
@@ -40,7 +41,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::service::domain_configuration::{
-    CHANGE_STATUS_PENDING, CONFIG_CHANGE_INITIALIZING, CONFIG_CHANGE_PENDING,
+    CHANGE_STATUS_PENDING, CONFIG_CHANGE_PENDING,
 };
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
     change_already_in_progress, CHANGE_STATUS_COMPLETED, CONFIG_CHANGE_COMPLETED,
@@ -178,7 +179,8 @@ fn reported(status: &Value) -> Reported {
     }
 }
 
-/// What a domain whose provisioning is in flight reports to a READ: work in flight under the
+/// What a domain whose provisioning is in flight reports — to the call that started it and to
+/// every read taken while the span is open alike: work in flight under the
 /// `Creating` status, its change accepted and waiting for the cluster, no address published
 /// for a cluster that is not up, and the properties it is establishing enumerated.
 fn being_created() -> Reported {
@@ -188,16 +190,6 @@ fn being_created() -> Reported {
         config_change_status: Some(CONFIG_CHANGE_PENDING.to_string()),
         endpoint_published: false,
         modifying_properties: true,
-    }
-}
-
-/// What the call that STARTED that provisioning answers: the same state, save that the
-/// service has begun initializing the cluster the change will be applied to by the time it
-/// answers.
-fn accepted() -> Reported {
-    Reported {
-        config_change_status: Some(CONFIG_CHANGE_INITIALIZING.to_string()),
-        ..being_created()
     }
 }
 
@@ -256,7 +248,10 @@ async fn measured(emulator: &Emulator, domain: &str, case: &str) -> Value {
 
 /// RULE (the span): the look a client's first poll takes — one round trip after the create —
 /// still reports the domain being created, because the change the create started is applied
-/// over the span the clock owes it rather than inside the call that accepted it.
+/// over the span the clock owes it rather than inside the call that accepted it. The create's
+/// own answer reports that same state, the change included: its status is the change's, not
+/// the reporting call's, so a client's first poll continues from it rather than stepping
+/// backwards.
 ///
 /// ONE row and ONE look, deliberately: this is the only case whose look is not held in place,
 /// so it is kept to the fewest round trips that can state the rule — the create's own answer
@@ -272,7 +267,7 @@ async fn the_look_after_a_create_reports_the_domain_still_being_created() {
     let answered = reported(&created(&emulator, row).await);
     assert_eq!(
         answered,
-        accepted(),
+        being_created(),
         "case {case}: the create answers the state its provisioning rests in, got {answered:?}"
     );
 

@@ -511,6 +511,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.metric_groups.as_deref(),
             ),
             policy: None,
+            // No policy written yet, so no version issued: a document supplied inline
+            // below takes the cluster's first one.
+            policy_versions_issued: 0,
             streams: std::collections::BTreeMap::new(),
             pending: None,
             identifier: identifier.clone(),
@@ -526,12 +529,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             due_at: now + crate::state::SETTLE_AFTER,
             next_status: settles_to,
         });
-        // A policy supplied at creation is attached with a version of its own, so
-        // `GetClusterPolicy` reports it exactly as it reports one `PutClusterPolicy`
-        // attached.
+        // A policy supplied at creation is attached through the cluster's own one
+        // attach ([`crate::state::Cluster::attach_policy`]), so it takes the first
+        // version of this cluster's policy and `GetClusterPolicy` reports it exactly
+        // as it reports one `PutClusterPolicy` attached.
         if let Some(document) = input.policy.clone() {
-            let version = state.mint_policy_version();
-            cluster.policy = Some(crate::state::ClusterPolicy { document, version });
+            cluster.attach_policy(document);
         }
 
         let created = created_cluster_output(&cluster, &endpoint_host);

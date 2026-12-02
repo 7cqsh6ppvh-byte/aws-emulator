@@ -683,7 +683,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .settled_mut(&name, now)
                 .ok_or_else(crate::state::state_unavailable)?;
             return Ok(CreateDomainOutput {
-                domain_status: Some(crate::service::domain_configuration::accepted_status(held)),
+                domain_status: Some(crate::service::domain_configuration::reported_status(held)),
             });
         }
 
@@ -1036,7 +1036,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .domains
             .get(&name)
             .ok_or_else(crate::state::state_unavailable)?;
-        let domain_status = crate::service::domain_configuration::accepted_status(stored);
+        let domain_status = crate::service::domain_configuration::reported_status(stored);
         // A domain encrypted at rest uses its key through the create's whole life and long
         // after it: its storage is encrypted under a data key the service asks the key for,
         // so the service takes the permission it needs on that key — the grant KMS reports

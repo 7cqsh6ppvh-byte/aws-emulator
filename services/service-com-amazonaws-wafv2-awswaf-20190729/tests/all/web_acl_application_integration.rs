@@ -38,7 +38,7 @@ use service_com_amazonaws_wafv2_awswaf_20190729::state::{
 
 use crate::captcha_integration_endpoint::{asserted_published_form, authority_of};
 use crate::managed_rule_groups::managed_statement;
-use crate::web_acl_lifecycle::{visibility, Waf, CLOUDFRONT_ENDPOINT_REGION, TEST_REGION};
+use crate::web_acl_lifecycle::{visibility, Waf};
 
 /// How many lowercase hex characters the account's integration id carries — the width the
 /// recorded `ApplicationIntegrationURL` publishes it at, spelled out here independently of
@@ -171,16 +171,10 @@ async fn get_web_acl(waf: &Waf, scope: &str, name: &str, id: &str) -> Value {
 }
 
 /// The integration id the URL `url` publishes, asserting the published form through the
-/// sibling suite's own reading of it for an emulator served at `base`: the id as the leading
-/// host label, the Region the call was signed for, the integration label, and the id again as
-/// the single path segment with its trailing slash, over the zone and port that base names.
-fn asserted_integration_id(url: &str, base: &str, scope: &str, case: &str) -> String {
-    let region = if scope == "CLOUDFRONT" {
-        CLOUDFRONT_ENDPOINT_REGION
-    } else {
-        TEST_REGION
-    };
-    let id = asserted_published_form(url, "https", authority_of(base), region, case);
+/// sibling suite's own reading of it for an emulator served at `base`: the authority that base
+/// names, then the id as the single path segment with its trailing slash.
+fn asserted_integration_id(url: &str, base: &str, case: &str) -> String {
+    let id = asserted_published_form(url, "https", authority_of(base), case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -271,7 +265,6 @@ async fn an_association_config_reads_back_as_it_was_saved() {
             asserted_integration_id(
                 url,
                 ::smithy_server_runtime::UNSERVED_URL_BASE,
-                row.scope,
                 case,
             );
         }
@@ -406,7 +399,7 @@ async fn a_web_acl_integration_url_is_published_at_this_emulators_address() {
     let url = read["ApplicationIntegrationURL"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the read must report an URL, got {read}"));
-    let id_in_url = asserted_integration_id(url, SERVED_BASE, scope, case);
+    let id_in_url = asserted_integration_id(url, SERVED_BASE, case);
 
     // The same account, so the same id: what the address changes is where the integration
     // is published, not which integration it is.
@@ -421,7 +414,7 @@ async fn a_web_acl_integration_url_is_published_at_this_emulators_address() {
         "case {case:?}: both operations report the account's one integration URL, got \
          {listed_url:?} against {url:?}"
     );
-    asserted_integration_id(listed_url, SERVED_BASE, scope, case);
+    asserted_integration_id(listed_url, SERVED_BASE, case);
     assert_eq!(
         id_in_url.chars().count(),
         INTEGRATION_ID_LENGTH,

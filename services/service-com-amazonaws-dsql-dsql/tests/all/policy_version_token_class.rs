@@ -1,23 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The CLASS of value a cluster policy's `policyVersion` is, over every write that
-//! mints one.
+//! What KIND of value a cluster policy's `policyVersion` is, over every write that
+//! draws one.
 //!
-//! `PolicyVersion` constrains nothing (`smithy_query(query="shape",
-//! shape="PolicyVersion")`: a plain string with no length, pattern or enum), and the
-//! only thing a caller ever does with the value is hand it straight back in
-//! `expectedPolicyVersion` (`PutClusterPolicy`) or `expected-policy-version`
-//! (`DeleteClusterPolicy`) — the members documented as the guard against concurrent
-//! modification. So what the member IS is a per-write opaque token:
+//! `GetClusterPolicyOutput$policyVersion` is "the version of the policy document. This
+//! version number is incremented each time the policy is updated", and
+//! `PutClusterPolicyOutput$policyVersion` "the version of the policy after it has been
+//! updated or created"
+//! (`smithy_query(query="doc",shape="GetClusterPolicyOutput",member="policyVersion")`).
+//! So the member is a per-cluster VERSION NUMBER:
 //!
-//! * every policy write is stored under a token of its own, drawn fresh: unique
-//!   across the writes of a cluster and across the clusters of the store, whichever
-//!   entry point attached the document and whether or not two writes carry the same
-//!   document;
-//! * the token carries nothing a caller could have computed instead of reading it —
-//!   it is not a position in a sequence, not derived from the cluster or the
-//!   document, and two independent stores do not answer the same one for the same
-//!   call; so a version a caller has not read cannot be claimed;
+//! * it is a decimal number, so a client can parse it and compare two of them to tell
+//!   which document is newer;
+//! * the first document a cluster takes reads back under the first version, and every
+//!   write after it answers the version before it incremented by one — whichever entry
+//!   point attached the document and whether or not two writes carry the same document;
+//! * a version is one CLUSTER's: the counter a cluster's writes walk is its own, so two
+//!   clusters count their own writes and a version of one names nothing on the other;
 //! * it is the exact string `GetClusterPolicy` reports and the conditional write and
 //!   delete are compared against.
 //!
@@ -28,7 +27,6 @@
 //! Every case drives the real request path through the `Dsql` harness in
 //! `tests/all/harness.rs`, this crate's one test client.
 
-use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
@@ -42,6 +40,10 @@ const SETTLE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How often [`settled`] looks again while it waits for that transition.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The version the FIRST policy document a cluster takes is stored under: a version
+/// number counts from one.
+const FIRST_VERSION: u64 = 1;
 
 /// Wait for a cluster's `CREATING -> ACTIVE` transition by asking for the cluster's
 /// status until it has moved — the CONDITION, never a fixed duration — bounded by
@@ -63,33 +65,21 @@ async fn settled(dsql: &Dsql, case: &str, identifier: &str) {
     }
 }
 
-/// Whether `token` belongs to the class a `PolicyVersion` this service issues
-/// belongs to: an opaque high-entropy identifier, written in the canonical
-/// hyphenated UUID text — five lowercase-hexadecimal groups of 8-4-4-4-12.
-///
-/// The shape is not a modelled constraint (`PolicyVersion` declares none), so what
-/// this pins is the class rather than one spelling: a value of this form carries no
-/// position, no ordering and no count, which a decimal sequence number would.
-fn is_opaque_version_token(token: &str) -> bool {
-    let groups: Vec<&str> = token.split('-').collect();
-    groups.len() == 5
-        && groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
-        && groups.iter().all(|group| {
-            group
-                .chars()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        })
+/// The version number `version` denotes, or a panic naming the write it came from: a
+/// `policyVersion` is a decimal version number, so a client parses it.
+fn version_number(case: &str, write: &str, version: &str) -> u64 {
+    version.parse::<u64>().unwrap_or_else(|_| {
+        panic!("case {case:?}: {write} must answer a decimal version number, got {version:?}")
+    })
 }
 
-/// Assert `token` is a token of that class, naming the write it came from.
-fn assert_opaque(case: &str, write: &str, token: &str) {
-    assert!(
-        is_opaque_version_token(token),
-        "case {case:?}: {write} must answer an opaque version token, got {token:?}"
-    );
-    assert!(
-        token.parse::<u128>().is_err(),
-        "case {case:?}: {write} must not answer a decimal sequence number, got {token:?}"
+/// Assert `version` is the `expected` version of a cluster's policy, naming the write it
+/// came from.
+fn assert_version(case: &str, write: &str, version: &str, expected: u64) {
+    let number = version_number(case, write, version);
+    assert_eq!(
+        number, expected,
+        "case {case:?}: {write} must answer version {expected}, got {version:?}"
     );
 }
 
@@ -110,7 +100,7 @@ async fn create(dsql: &Dsql, case: &str, inline_document: Option<String>) -> Str
 }
 
 /// One policy write, as a client makes it: `PutClusterPolicy` on a cluster that
-/// exists, answering the version it minted.
+/// exists, answering the version it drew.
 async fn put(dsql: &Dsql, case: &str, identifier: &str, document: &str) -> String {
     let answer = dsql
         .put_policy(identifier, json!({"policy": document}))
@@ -136,7 +126,7 @@ struct WriteCase {
     put_rounds: &'static [usize],
 }
 
-/// The rows span what the rule generalises over: the entry point that mints the
+/// The rows span what the rule generalises over: the entry point that draws the
 /// version, how many writes land on one cluster, whether two writes of a cluster
 /// carry the same document, and whether two clusters carry the same document.
 fn write_cases() -> Vec<WriteCase> {
@@ -174,11 +164,12 @@ fn write_cases() -> Vec<WriteCase> {
     ]
 }
 
-/// RULE: every policy write is stored under a version token drawn for that write —
-/// an opaque per-write identifier, unique across every write this store has served,
-/// and the exact string `GetClusterPolicy` reports back.
+/// RULE: a cluster's policy writes walk that cluster's own version numbers — the first
+/// document reads back under version one and every write after it answers the version
+/// before it incremented by one — and the version a write answers is the exact string
+/// `GetClusterPolicy` reports back beside the document it stored.
 #[tokio::test]
-async fn every_policy_write_is_stored_under_a_fresh_opaque_version_token() {
+async fn every_policy_write_takes_the_next_version_of_its_clusters_policy() {
     let dsql = Dsql::new();
     let cases = write_cases();
 
@@ -193,41 +184,35 @@ async fn every_policy_write_is_stored_under_a_fresh_opaque_version_token() {
         settled(&dsql, case.name, identifier).await;
     }
 
-    // Every token this store minted, so uniqueness is asserted across the whole
-    // store and not merely within one cluster.
-    let mut issued: BTreeSet<String> = BTreeSet::new();
-
     for (case, identifier) in cases.iter().zip(&clusters) {
+        // The writes of this cluster, counted from the first one: the count IS the
+        // version, whichever entry point made the write.
+        let mut written = 0_u64;
+
         if case.inline_first {
+            written += 1;
             let read = dsql.get_policy(identifier).await;
             assert_eq!(
                 read.status, 200,
                 "case {:?}: the inline policy must be readable, got {} {:?}",
                 case.name, read.status, read.body
             );
-            let version = read.str("policyVersion");
-            assert_opaque(case.name, "the inline attach", &version);
-            assert!(
-                issued.insert(version.clone()),
-                "case {:?}: the inline attach re-issued {version:?}, which this store \
-                 had already issued",
-                case.name
+            assert_version(
+                case.name,
+                "the inline attach",
+                &read.str("policyVersion"),
+                FIRST_VERSION,
             );
         }
 
         for (round, document_round) in case.put_rounds.iter().enumerate() {
             let document = benign_document(*document_round);
             let write = format!("write #{round} (document {document_round})");
+            written += 1;
             let version = put(&dsql, case.name, identifier, &document).await;
-            assert_opaque(case.name, &write, &version);
-            assert!(
-                issued.insert(version.clone()),
-                "case {:?}: {write} re-issued {version:?}, which this store had already \
-                 issued",
-                case.name
-            );
+            assert_version(case.name, &write, &version, FIRST_VERSION + written - 1);
 
-            // The token is the string the READ reports, beside the document it was
+            // The version is the string the READ reports, beside the document it was
             // stored with.
             let read = dsql.get_policy(identifier).await;
             assert_eq!(
@@ -246,61 +231,54 @@ async fn every_policy_write_is_stored_under_a_fresh_opaque_version_token() {
                 read.str("policy")
             );
         }
-    }
 
-    let writes: usize = cases
-        .iter()
-        .map(|case| usize::from(case.inline_first) + case.put_rounds.len())
-        .sum();
+        assert!(
+            written > 0,
+            "case {:?}: the row must make at least one policy write",
+            case.name
+        );
+    }
+}
+
+/// RULE, the per-cluster half: the counter a cluster's policy writes walk is that
+/// cluster's own, so two clusters driven through the same calls count their own writes —
+/// and a version drawn for one cluster is no claim about the other's policy.
+#[tokio::test]
+async fn a_version_counts_the_writes_of_one_cluster() {
+    let dsql = Dsql::new();
+    let case = "two clusters driven through the same calls";
+
+    let first = create(&dsql, case, Some(benign_document(0))).await;
+    let second = create(&dsql, case, None).await;
+    settled(&dsql, case, &first).await;
+    settled(&dsql, case, &second).await;
+
+    // The inline attach of the first cluster and the put onto the second are each that
+    // cluster's FIRST policy write, so each answers the first version: the counter is
+    // the cluster's, not the store's.
+    let inline = dsql.get_policy(&first).await.str("policyVersion");
+    assert_version(case, "the inline attach", &inline, FIRST_VERSION);
+    let attached = put(&dsql, case, &second, &benign_document(0)).await;
+    assert_version(case, "the put onto the second cluster", &attached, FIRST_VERSION);
+
+    // ... and a write of one cluster does not move the other's counter: the next write
+    // of the first cluster takes its own second version.
+    let replaced = put(&dsql, case, &first, &benign_document(1)).await;
+    assert_version(case, "the replacement on the first cluster", &replaced, FIRST_VERSION + 1);
+    let read = dsql.get_policy(&second).await;
     assert_eq!(
-        issued.len(),
-        writes,
-        "every one of the {writes} writes must carry a token of its own, got {:?}",
-        issued
+        (read.status, read.str("policyVersion")),
+        (200, attached.clone()),
+        "case {case:?}: the other cluster's policy must be untouched, got {} {:?}",
+        read.status,
+        read.body
     );
 }
 
-/// RULE, the unpredictability half: the token is drawn for the write rather than
-/// derived from it, so nothing a caller supplies or counts determines it — two
-/// clusters handed the identical document in the identical order carry different
-/// tokens, and so do the identical first writes of two independent stores.
-#[tokio::test]
-async fn a_version_token_is_not_computed_from_the_request_or_the_writes_position() {
-    // Two stores, each driven through exactly the same calls: a cluster with an
-    // inline policy and a cluster the same document is put onto.
-    let mut answered: Vec<(String, String)> = Vec::new();
-    for store in ["the first store", "the second store"] {
-        let dsql = Dsql::new();
-        let inline_cluster = create(&dsql, store, Some(benign_document(0))).await;
-        let put_cluster = create(&dsql, store, None).await;
-        settled(&dsql, store, &inline_cluster).await;
-        settled(&dsql, store, &put_cluster).await;
-
-        answered.push((
-            format!("{store}: the inline attach"),
-            dsql.get_policy(&inline_cluster).await.str("policyVersion"),
-        ));
-        answered.push((
-            format!("{store}: the put of the same document"),
-            put(&dsql, store, &put_cluster, &benign_document(0)).await,
-        ));
-    }
-
-    for (index, (case, token)) in answered.iter().enumerate() {
-        assert_opaque(case, "the write", token);
-        for (other_case, other) in answered.iter().skip(index + 1) {
-            assert_ne!(
-                token, other,
-                "case {case:?}: must not answer the token {other_case:?} answered, got {token:?}"
-            );
-        }
-    }
-}
-
-/// One claim a caller makes WITHOUT having read the attached version, and how it is
-/// named. The values are the ones a caller could produce on its own: the ordinals of
-/// a dense sequence, what the request itself carries, and near-misses of a token it
-/// has seen.
+/// One claim a caller makes about a version the cluster does NOT hold, and how it is
+/// named. The values span what a client can get wrong: a version the cluster has not
+/// reached, one it has already left, zero, a value that is not a number at all, and the
+/// attached version spelled with a leading zero.
 struct GuessCase {
     name: &'static str,
     /// The claim, given the cluster's identifier and the attached version.
@@ -310,19 +288,21 @@ struct GuessCase {
 fn guess_cases() -> Vec<GuessCase> {
     vec![
         GuessCase {
-            name: "the first ordinal of a dense sequence",
-            claimed: |_, _| "1".to_string(),
+            name: "the version after the attached one",
+            claimed: |_, attached| {
+                let number = attached.parse::<u64>().unwrap_or_default();
+                (number + 1).to_string()
+            },
         },
         GuessCase {
-            name: "the ordinal after it",
-            claimed: |_, _| "2".to_string(),
+            name: "a version several writes ahead",
+            claimed: |_, attached| {
+                let number = attached.parse::<u64>().unwrap_or_default();
+                (number + 7).to_string()
+            },
         },
         GuessCase {
-            name: "an ordinal several writes along",
-            claimed: |_, _| "7".to_string(),
-        },
-        GuessCase {
-            name: "zero",
+            name: "zero, which no write takes",
             claimed: |_, _| "0".to_string(),
         },
         GuessCase {
@@ -330,31 +310,18 @@ fn guess_cases() -> Vec<GuessCase> {
             claimed: |identifier, _| identifier.to_string(),
         },
         GuessCase {
-            name: "the attached token with its last character changed",
-            claimed: |_, attached| {
-                let mut near = attached[..attached.len() - 1].to_string();
-                // Any hexadecimal character the token does not end on.
-                near.push(if attached.ends_with('0') { '1' } else { '0' });
-                near
-            },
-        },
-        GuessCase {
-            name: "the attached token spelled in uppercase",
-            claimed: |_, attached| attached.to_uppercase(),
-        },
-        GuessCase {
-            name: "the attached token's first group alone",
-            claimed: |_, attached| attached.split('-').next().unwrap_or_default().to_string(),
+            name: "the attached version with a leading zero",
+            claimed: |_, attached| format!("0{attached}"),
         },
     ]
 }
 
-/// RULE, the consequence: because the token is not a value a caller can produce, a
-/// conditional write or delete naming anything but the attached token is refused and
-/// changes nothing — while the token the caller DID read is accepted, which is what
-/// makes `expectedPolicyVersion` the concurrency check it is documented as.
+/// RULE, the consequence: a conditional write or delete naming any version but the one
+/// attached is refused and changes nothing, while the version the caller DID read is
+/// accepted — which is what makes `expectedPolicyVersion` the concurrency check it is
+/// documented as.
 #[tokio::test]
-async fn a_version_token_a_caller_has_not_read_cannot_be_claimed() {
+async fn a_conditional_write_naming_an_unattached_version_is_refused() {
     let dsql = Dsql::new();
     let cases = guess_cases();
     // One cluster per case and per entry point, so a refused claim is asserted
@@ -375,12 +342,12 @@ async fn a_version_token_a_caller_has_not_read_cannot_be_claimed() {
         ] {
             let document = benign_document(0);
             let attached = put(&dsql, case.name, identifier, &document).await;
-            assert_opaque(case.name, "the attach", &attached);
+            assert_version(case.name, "the attach", &attached, FIRST_VERSION);
             let claimed = (case.claimed)(identifier, &attached);
             assert_ne!(
                 claimed, attached,
                 "case {:?} on {entry}: the row must claim something other than the \
-                 attached token",
+                 attached version",
                 case.name
             );
 
@@ -425,7 +392,7 @@ async fn a_version_token_a_caller_has_not_read_cannot_be_claimed() {
             );
 
             // The refused claim changed nothing: the attached document is still
-            // there, under the token the caller read.
+            // there, under the version the caller read.
             let read = dsql.get_policy(identifier).await;
             assert_eq!(
                 (read.status, read.str("policyVersion")),
@@ -444,12 +411,13 @@ async fn a_version_token_a_caller_has_not_read_cannot_be_claimed() {
                 read.str("policy")
             );
 
-            // The control row: the token the caller DID read is accepted on the very
+            // The control row: the version the caller DID read is accepted on the very
             // same call, so the refusals above are about the claim and not about the
-            // member.
-            let served: Value = match entry {
-                "PutClusterPolicy" => dsql
-                    .put_policy(
+            // member. A write takes the next version; a delete answers the version it
+            // removed.
+            let (served, expected_version): (Value, u64) = match entry {
+                "PutClusterPolicy" => (
+                    dsql.put_policy(
                         identifier,
                         json!({
                             "policy": benign_document(1),
@@ -458,22 +426,25 @@ async fn a_version_token_a_caller_has_not_read_cannot_be_claimed() {
                     )
                     .await
                     .body,
-                _ => dsql
-                    .delete_policy(identifier, &format!("?expected-policy-version={attached}"))
-                    .await
-                    .body,
+                    FIRST_VERSION + 1,
+                ),
+                _ => (
+                    dsql.delete_policy(identifier, &format!("?expected-policy-version={attached}"))
+                        .await
+                        .body,
+                    FIRST_VERSION,
+                ),
             };
             let served_version = served
                 .get("policyVersion")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            assert!(
-                !served_version.is_empty(),
-                "case {:?} on {entry}: a claim naming the attached token must be served, \
-                 got {served:?}",
-                case.name
+            assert_version(
+                case.name,
+                "the conditional call",
+                served_version,
+                expected_version,
             );
-            assert_opaque(case.name, "the conditional call", served_version);
         }
     }
 }

@@ -249,12 +249,13 @@ pub struct PendingTransition {
 }
 
 /// The resource-based policy attached to a cluster: the document the caller
-/// supplied and the version token `PutClusterPolicy` answered with.
+/// supplied and the version it was stored under.
 #[derive(Debug, Clone)]
 pub struct ClusterPolicy {
     /// The `PolicyDocument` verbatim.
     pub document: String,
-    /// The `PolicyVersion` token this document was stored under.
+    /// The `PolicyVersion` this document was stored under: the decimal count of the
+    /// policy writes the cluster has taken, as [`Cluster::attach_policy`] draws it.
     pub version: String,
 }
 
@@ -412,6 +413,12 @@ pub struct Cluster {
     pub metric_groups: std::collections::BTreeSet<String>,
     /// The resource-based policy currently attached, if any.
     pub policy: Option<ClusterPolicy>,
+    /// How many policy documents this cluster has taken, which is the version the
+    /// last of them was stored under ([`Cluster::attach_policy`]). Kept on the
+    /// cluster rather than read off [`Self::policy`], so a version this cluster has
+    /// already issued is never issued again for another document — a policy removed
+    /// and a policy attached in its place are two writes and carry two versions.
+    pub policy_versions_issued: u64,
     /// The cluster's CDC streams, keyed by `StreamId`. Bounded by
     /// [`MAX_STREAMS_PER_CLUSTER`], which `CreateStream` checks before it
     /// inserts.
@@ -431,6 +438,38 @@ pub struct Cluster {
 }
 
 impl Cluster {
+    /// Attach `document` to this cluster under the NEXT version of its policy, and
+    /// answer that version.
+    ///
+    /// "The version of the policy document. This version number is incremented each
+    /// time the policy is updated" (`GetClusterPolicyOutput$policyVersion`), and
+    /// "the version of the policy after it has been updated or created"
+    /// (`PutClusterPolicyOutput$policyVersion`): a version is a decimal COUNTER of
+    /// this cluster's policy writes, so the first document a cluster takes reads back
+    /// under `1` and every write after it answers the previous number incremented by
+    /// one. A client can therefore compare two versions to tell which document is
+    /// newer, and name the version it is replacing in `expectedPolicyVersion` or
+    /// `expected-policy-version`.
+    ///
+    /// The counter counts WRITES rather than the document in place
+    /// ([`Self::policy_versions_issued`]), so a version names at most one document
+    /// this cluster ever held.
+    ///
+    /// The one place a cluster's policy is written, so no entry point can store a
+    /// document under a version of its own: `CreateCluster` attaches a document
+    /// supplied inline through here before the cluster is put in the store, and
+    /// every later attach goes through
+    /// [`ComAmazonawsDsqlDsqlState::attach_cluster_policy`], which calls this.
+    pub fn attach_policy(&mut self, document: String) -> String {
+        self.policy_versions_issued = self.policy_versions_issued.saturating_add(1);
+        let version = self.policy_versions_issued.to_string();
+        self.policy = Some(ClusterPolicy {
+            document,
+            version: version.clone(),
+        });
+        version
+    }
+
     /// Whether the cluster is in a status that accepts a mutation. A cluster the
     /// clock still owes a transition (`CREATING`, `UPDATING`) or one already on
     /// its way out (`DELETING`) is not.
@@ -1018,73 +1057,18 @@ impl ComAmazonawsDsqlDsqlState {
         &self.tokens[scope.index()]
     }
 
-    /// Mint the `PolicyVersion` token the policy document being attached is stored
-    /// under: a freshly drawn opaque token ([`new_policy_version`]).
-    ///
-    /// A version names ONE stored policy document of this account: a version a
-    /// policy is stored under is a version no other policy of this store is stored
-    /// under at the same time — neither on the cluster that holds it nor on any
-    /// other — so an `expectedPolicyVersion` selects at most one stored document
-    /// anywhere. The loop carries that: it re-draws rather than ever handing back a
-    /// token a policy this store holds — live or retired — is already stored under.
-    /// That a version SUPERSEDED by a later write is not handed out again rests on
-    /// the draw itself, which is why the draw is 128 bits wide rather than a
-    /// bookkeeping set of every token ever issued.
-    ///
-    /// The token is also the only thing a caller ever puts back into
-    /// `expectedPolicyVersion`, so it carries NOTHING a caller could have computed
-    /// instead of reading it: it is neither ordered nor dense, and it discloses
-    /// nothing about how many policy writes this store has served. A caller that
-    /// has not read a cluster's policy cannot name its version, which is what makes
-    /// the conditional write the concurrency check the member is documented as.
-    ///
-    /// `CreateCluster` mints the version of a policy supplied INLINE through here,
-    /// because the cluster it attaches to is not in this store yet; every other
-    /// attach goes through [`Self::attach_cluster_policy`].
-    pub fn mint_policy_version(&self) -> String {
-        loop {
-            let candidate = new_policy_version();
-            if !self.holds_policy_version(&candidate) {
-                return candidate;
-            }
-        }
-    }
-
-    /// Whether any policy this store holds — on a live cluster or on a retired
-    /// cluster's tombstone — is stored under `version`. A version a later write
-    /// superseded is held by no record, so it is not excluded here; what keeps it
-    /// from being drawn again is the width of the draw itself.
-    fn holds_policy_version(&self, version: &str) -> bool {
-        let carries = |cluster: &Cluster| {
-            cluster
-                .policy
-                .as_ref()
-                .is_some_and(|policy| policy.version == version)
-        };
-        self.clusters.values().any(carries) || self.retired_clusters.values().any(carries)
-    }
-
-    /// Attach `document` to the cluster `identifier` names, under a freshly minted
-    /// version ([`Self::mint_policy_version`]), and answer that version — or `None`
-    /// when this store holds no such cluster, which is that surface's own
+    /// Attach `document` to the cluster `identifier` names, under the next version of
+    /// that cluster's policy ([`Cluster::attach_policy`]), and answer that version —
+    /// or `None` when this store holds no such cluster, which is that surface's own
     /// not-found.
     ///
-    /// The one place a cluster's policy is REPLACED, so the version a document is
-    /// stored under is minted in the same step that stores it: a call that never
+    /// The one place a STORED cluster's policy is replaced, so the version a document
+    /// is stored under is drawn in the same step that stores it: a call that never
     /// reaches here — one refused on the cluster's status, on its
-    /// `expectedPolicyVersion` claim or on the document itself — consumes no
-    /// version at all.
+    /// `expectedPolicyVersion` claim or on the document itself — consumes no version
+    /// at all.
     pub fn attach_cluster_policy(&mut self, identifier: &str, document: String) -> Option<String> {
-        if !self.clusters.contains_key(identifier) {
-            return None;
-        }
-        let version = self.mint_policy_version();
-        let cluster = self.clusters.get_mut(identifier)?;
-        cluster.policy = Some(ClusterPolicy {
-            document,
-            version: version.clone(),
-        });
-        Some(version)
+        Some(self.clusters.get_mut(identifier)?.attach_policy(document))
     }
 
     /// Materialise every status change the clock already owes at `now`.
@@ -2282,32 +2266,6 @@ pub fn new_resource_identifier() -> String {
         .fold(0u128, |acc, byte| (acc << 8) | u128::from(*byte));
 
     crockford_base32((millis << 80) | entropy)
-}
-
-/// A fresh `PolicyVersion` token: an opaque, unguessable per-write identifier,
-/// written in the canonical hyphenated form this project renders 16 opaque minted
-/// bytes in ([`::service_common::uuid_from_random_bytes`]).
-///
-/// `PolicyVersion` carries no modelled length, pattern or enum
-/// (`smithy_query(query="shape", shape="PolicyVersion")`: a plain string), and a
-/// caller never does anything with the value but hand it back in
-/// `expectedPolicyVersion` or `expected-policy-version`. So the token is DRAWN for
-/// the write rather than derived from it: it carries no count of the writes this
-/// store has served, nothing of the document, nothing of the cluster and nothing
-/// else a caller could reconstruct — which is what makes a claim about a version
-/// impossible for a caller that has not read it — and no part of it is a clock
-/// reading or an ordinal, so the tokens of two writes carry no order.
-///
-/// The 128 bits are the maintained `uuid` crate's own random draw, and the text
-/// form is this project's one rendering of such bytes, so neither the random
-/// source nor the group boundaries are spelled out here. The whole value is
-/// letters, digits and hyphens, so it travels unchanged wherever a caller puts it
-/// back — the `expected-policy-version` query parameter included.
-///
-/// Prefer [`ComAmazonawsDsqlDsqlState::mint_policy_version`], which re-draws
-/// rather than ever handing back a token a stored policy already carries.
-pub fn new_policy_version() -> String {
-    ::service_common::uuid_from_random_bytes(::uuid::Uuid::new_v4().into_bytes())
 }
 
 /// The 32 symbols Crockford base32 (and therefore ULID) uses, lowercased: the

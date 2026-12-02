@@ -429,6 +429,7 @@ fn seeded_cluster(region: &str, identifier: &str, status: &str, stream: Stream) 
         tags: Default::default(),
         metric_groups: Default::default(),
         policy: None,
+        policy_versions_issued: 0,
         streams: [(stream.stream_identifier.clone(), stream)]
             .into_iter()
             .collect(),

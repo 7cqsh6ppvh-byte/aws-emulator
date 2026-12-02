@@ -247,17 +247,15 @@ async fn both_policy_writers_answer_a_retry_from_the_one_recorded_version() {
 fn the_recorded_policy_write_codec_round_trips_the_answered_version() {
     // The cluster a record is keyed by: `ClusterId`'s `^[a-z0-9]{26}$`.
     let cluster = "aaaaaaaaaaaaaaaaaaaaaaaaaa";
-    // Versions spanning what a policy write answers: a token of the form a version is
-    // minted in (`state::new_policy_version`), one written as a bare number, and a long
-    // one — the codec keeps the token whatever its form, because `PolicyVersion` is
-    // opaque (`smithy_query(query="shape", shape="PolicyVersion")`).
+    // Versions spanning what a policy write answers: the first version a cluster's
+    // policy takes, a version several writes along (the form a version is drawn in,
+    // `state::Cluster::attach_policy`), and a value of neither form — the codec keeps
+    // the value whatever its form, because `PolicyVersion` is an unconstrained string
+    // (`smithy_query(query="shape", shape="PolicyVersion")`).
     let versions = [
-        (
-            "a token of the form a version is minted in",
-            "4f6b8c2e-0a1d-4e7f-9b35-2c6d8e1f4a70",
-        ),
-        ("a token written as a bare number", "42"),
-        ("a long token", "4294967296-4294967296-4294967296"),
+        ("the first version of a cluster's policy", "1"),
+        ("a version several writes along", "42"),
+        ("a value of neither form", "4294967296-4294967296-4294967296"),
     ];
 
     for (what, version) in versions {

@@ -43,9 +43,9 @@ const REGION: &str = "us-east-1";
 /// The token the ledger is seeded with, so the retry is recognised.
 const TOKEN: &str = "a-token-the-ledger-already-holds";
 
-/// The `policyVersion` a seeded policy record answers: a token the live cluster has
+/// The `policyVersion` a seeded policy record answers: a version the live cluster has
 /// not issued, since a version is drawn per attach
-/// (`state::Cluster::next_policy_version`).
+/// (`state::Cluster::attach_policy`).
 const SEEDED_POLICY_VERSION: &str = "7";
 
 /// The `StreamOrdering` and `StreamFormat` every `CreateStream` case sends.

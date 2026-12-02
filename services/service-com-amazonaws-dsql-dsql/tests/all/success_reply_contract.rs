@@ -549,11 +549,10 @@ async fn a_policy_read_renders_the_stored_document_in_the_services_own_form() {
     }
 }
 
-/// RULE: a `policyVersion` names ONE stored policy document — every read of that
-/// policy reports it unchanged, a write issues a version no earlier write of any
-/// cluster issued, and a version issued for one cluster selects nothing on another,
-/// so a caller holding one cannot condition a write on another cluster's policy with
-/// it.
+/// RULE: a `policyVersion` names ONE stored policy document of ONE cluster — every read
+/// of that policy reports it unchanged, each write of a cluster takes the next of that
+/// cluster's own version numbers, and a version is read against the cluster the call
+/// addressed, so a version another cluster's policy holds is no claim about this one.
 #[tokio::test]
 async fn a_policy_version_names_one_stored_policy_document() {
     let region = "us-west-2";
@@ -567,8 +566,9 @@ async fn a_policy_version_names_one_stored_policy_document() {
         )
     };
 
-    // Two clusters, so "a version of one cluster is not a version of the other" is
-    // asserted rather than assumed, and several writes on each.
+    // Two clusters, so "a version is read against the cluster addressed" is asserted
+    // rather than assumed, and a different NUMBER of writes on each, so the version one
+    // holds is one the other has not reached.
     let clusters = [
         dsql.create(json!({"deletionProtectionEnabled": false})).await,
         dsql.create(json!({"deletionProtectionEnabled": false})).await,
@@ -586,83 +586,91 @@ async fn a_policy_version_names_one_stored_policy_document() {
         settled(&dsql, identifier).await;
     }
 
-    let mut issued: BTreeSet<String> = BTreeSet::new();
+    // The first cluster takes one document, the second three: the version each write
+    // answers is that cluster's own write count.
     let mut current: Vec<String> = Vec::new();
-    for identifier in &identifiers {
-        for round in 0..3 {
+    for (cluster, writes) in identifiers.iter().zip([1_usize, 3]) {
+        let mut issued: BTreeSet<String> = BTreeSet::new();
+        let mut attached = String::new();
+        for round in 0..writes {
             let action = match round % 2 {
                 0 => "dsql:DbConnect",
                 _ => "dsql:DbConnectAdmin",
             };
             let put = dsql
-                .put_policy(identifier, json!({"policy": document(action)}))
+                .put_policy(cluster, json!({"policy": document(action)}))
                 .await;
             assert_eq!(
                 put.status, 200,
-                "case cluster {identifier:?} round {round}: PutClusterPolicy must answer 200, \
+                "case cluster {cluster:?} round {round}: PutClusterPolicy must answer 200, \
                  got {} {:?}",
                 put.status, put.body
             );
             let version = put.str("policyVersion");
-            assert!(
-                !version.is_empty(),
-                "case cluster {identifier:?} round {round}: policyVersion is @required, got {:?}",
+            assert_eq!(
+                version,
+                (round + 1).to_string(),
+                "case cluster {cluster:?} round {round}: a write takes the next of this \
+                 cluster's version numbers, got {:?}",
                 put.body
             );
             assert!(
                 issued.insert(version.clone()),
-                "case cluster {identifier:?} round {round}: version {version:?} was already \
-                 issued, seen {issued:?}"
+                "case cluster {cluster:?} round {round}: version {version:?} was already \
+                 issued for this cluster, seen {issued:?}"
             );
 
             // The read reports the version the write answered, and keeps reporting it.
             for read_round in 1..=2 {
-                let read = dsql.get_policy(identifier).await;
+                let read = dsql.get_policy(cluster).await;
                 assert_eq!(
                     read.str("policyVersion"),
                     version,
-                    "case cluster {identifier:?} round {round} (read {read_round}): the read must \
+                    "case cluster {cluster:?} round {round} (read {read_round}): the read must \
                      report {version:?}, got {:?}",
                     read.str("policyVersion")
                 );
             }
-            if round == 2 {
-                current.push(version);
-            }
+            attached = version;
         }
+        current.push(attached);
     }
 
-    // A version is the version of ONE cluster's policy: the other cluster's current
-    // version is no claim about this one, so a write conditioned on it is refused and
-    // changes nothing.
-    for (index, identifier) in identifiers.iter().enumerate() {
-        let foreign = current[(index + 1) % current.len()].clone();
-        let before = dsql.get_policy(identifier).await;
-        let refused = dsql
-            .put_policy(
-                identifier,
-                json!({
-                    "policy": document("dsql:DbConnect"),
-                    "expectedPolicyVersion": foreign.clone(),
-                }),
-            )
-            .await;
-        assert_eq!(
-            (refused.status, refused.error.as_deref()),
-            (409, Some("ConflictException")),
-            "case cluster {identifier:?}: a write conditioned on {foreign:?} must be refused, \
-             got {} {:?}",
-            refused.status,
-            refused.body
-        );
-        let after = dsql.get_policy(identifier).await;
-        assert_eq!(
-            (after.str("policy"), after.str("policyVersion")),
-            (before.str("policy"), before.str("policyVersion")),
-            "case cluster {identifier:?}: the refused write must change nothing, got {:?}",
-            after.body
-        );
-    }
+    // A version is read against the CLUSTER the call addressed: the version the second
+    // cluster's policy holds is one the first has never issued, so a write of the first
+    // conditioned on it is refused and changes nothing.
+    let first = identifiers[0].clone();
+    let foreign = current[1].clone();
+    assert_ne!(
+        foreign, current[0],
+        "the two clusters must hold different versions for the claim to be about the \
+         cluster rather than the number, got {current:?}"
+    );
+    let before = dsql.get_policy(&first).await;
+    let refused = dsql
+        .put_policy(
+            &first,
+            json!({
+                "policy": document("dsql:DbConnect"),
+                "expectedPolicyVersion": foreign.clone(),
+            }),
+        )
+        .await;
+    assert_eq!(
+        (refused.status, refused.error.as_deref()),
+        (409, Some("ConflictException")),
+        "case cluster {first:?}: a write conditioned on {foreign:?} must be refused, \
+         got {} {:?}",
+        refused.status,
+        refused.body
+    );
+    let after = dsql.get_policy(&first).await;
+    assert_eq!(
+        (after.str("policy"), after.str("policyVersion")),
+        (before.str("policy"), before.str("policyVersion")),
+        "case cluster {first:?}: the refused write must change nothing, got {:?}",
+        after.body
+    );
 
     // The ARNs the two clusters were minted with are distinct, so the rows above are
     // about two stored policies rather than one read twice.

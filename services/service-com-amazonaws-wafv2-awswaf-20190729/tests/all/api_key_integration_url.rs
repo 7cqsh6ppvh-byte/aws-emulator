@@ -80,16 +80,9 @@ fn integration_url(page: &Value, case: &str) -> String {
 
 /// The integration id a URL of the published form carries, asserting that form through
 /// the sibling suite's reading of it: a call of this suite is answered by an emulator
-/// served on no port, so the labels sit over the zone that unserved base names, and the
-/// Region label is the one the call was signed for.
-fn asserted_integration_id(url: &str, region: &str, case: &str) -> String {
-    let id = asserted_published_form(
-        url,
-        "https",
-        authority_of(UNSERVED_URL_BASE),
-        region,
-        case,
-    );
+/// served on no port, so the authority the URL names is the one that unserved base names.
+fn asserted_integration_id(url: &str, case: &str) -> String {
+    let id = asserted_published_form(url, "https", authority_of(UNSERVED_URL_BASE), case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -129,7 +122,7 @@ async fn every_listing_reports_the_integration_url() {
                 "case {case:?}: the listing must report the scope's keys, got {page}"
             );
             let url = integration_url(&page, &case);
-            let id = asserted_integration_id(&url, region, &case);
+            let id = asserted_integration_id(&url, &case);
 
             // The URL is the account's, not the listing's: the same value on every
             // call to the same endpoint, and the same integration id on the listing of
@@ -146,7 +139,7 @@ async fn every_listing_reports_the_integration_url() {
                 SCOPE_REGIONAL
             };
             let other_url = integration_url(&list(&waf, other, None, None).await, &case);
-            let other_id = asserted_integration_id(&other_url, endpoint_region(other), &case);
+            let other_id = asserted_integration_id(&other_url, &case);
             assert_eq!(
                 other_id, id,
                 "case {case:?}: the integration id is the account's, so both scopes \
@@ -179,7 +172,7 @@ async fn every_page_of_a_listing_reports_the_integration_url() {
                 expected,
                 "case {case:?}: every page must carry the account's integration URL"
             );
-            asserted_integration_id(&expected, TEST_REGION, &case);
+            asserted_integration_id(&expected, &case);
             pages += 1;
             assert!(
                 pages <= 5,

@@ -188,17 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ceiling ("The maximum value of maxResults is 20000") is enforced here. It is
         // a bound on an input member, so a request past it is `InvalidRequestException`
         // (400) — the same status the runtime's own constraint check answers with — and
-        // the report is the one this service states a bound on an input member in,
-        // modelled or documented-only
-        // (`crate::service::validation::above_documented_maximum`): the member, the
-        // requirement it broke and the value the request sent.
+        // the report is the one this service states a ceiling it DOCUMENTS for a
+        // parameter in (`crate::service::validation::above_documented_maximum`): the
+        // parameter and the limit it may not exceed.
         let page_size = match input.max_results {
             Some(requested) if requested > MAX_RESULTS => {
                 return Err(invalid_request(
                     crate::service::validation::above_documented_maximum(
                         crate::state::MAX_RESULTS_PARAMETER,
                         MAX_RESULTS,
-                        requested,
                     ),
                 ))
             }

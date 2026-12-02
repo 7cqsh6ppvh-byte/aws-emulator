@@ -40,12 +40,10 @@
 //! the VPC's own DHCP option set association ([`WrittenMembers::dhcp_options_id`]), the
 //! transit-gateway attachments a Verified Access instance of this store holds, of which
 //! there are none, no operation of this service attaching one, the association an internet
-//! gateway of this store is under, of which there is likewise none, the Availability Zone a
-//! reported volume's attachment sits in, which is the zone of the VOLUME the attachment was
-//! written under ([`EnclosingRecord`]) — a volume and the instance it is attached to are always
-//! in one zone, which is what "the volume must be in the same Availability Zone as the
-//! instance" (`AttachVolume`) means — and, for an instance type, the burstable performance
-//! and the network adapter the type itself reports.
+//! gateway of this store is under, of which there is likewise none — and, for an instance
+//! type, the burstable performance and the network adapter the type itself reports
+//! ([`EnclosingRecord`] carries down what the structure a nested one was written under
+//! reported).
 //!
 //! # What it does NOT derive here
 //!
@@ -286,18 +284,6 @@ const METADATA_PROTOCOL_IPV4_ENABLED: &str = "enabled";
 /// says the structure being walked IS a reported metadata option set.
 const HTTP_TOKENS_MEMBER: &str = "HttpTokens";
 
-/// The Smithy member name a volume's own id is written under, which is what says the
-/// structure being walked carries one — the identity check the volume attachment's elements
-/// below are gated on.
-const VOLUME_ID_MEMBER: &str = "VolumeId";
-
-/// The Smithy member name an Availability Zone's NAME is written under, on every shape that
-/// reports one.
-const AVAILABILITY_ZONE_MEMBER: &str = "AvailabilityZone";
-
-/// The Smithy member name an Availability Zone's ID is written under.
-const AVAILABILITY_ZONE_ID_MEMBER: &str = "AvailabilityZoneId";
-
 /// The Smithy member name an instance type's own name is written under, on the reported
 /// instance type and on every other shape that names one.
 const INSTANCE_TYPE_MEMBER: &str = "InstanceType";
@@ -498,33 +484,6 @@ static INSTANCE_NETWORK_INTERFACE_PUBLIC_IP_DNS_NAME_OPTIONS: Schema = Schema::n
     ),
     ShapeType::Structure,
     "publicIpDnsNameOptions",
-    0,
-);
-
-/// `<availabilityZone>` on a reported volume attachment — a member schema for the same
-/// reason as [`VPC_DHCP_OPTIONS_SOURCE`]: `com.amazonaws.ec2#VolumeAttachment` declares no
-/// Availability Zone member.
-static VOLUME_ATTACHMENT_AVAILABILITY_ZONE: Schema = Schema::new_member(
-    ShapeId::from_static(
-        "com.amazonaws.ec2#VolumeAttachment$availabilityZone",
-        EC2_NAMESPACE,
-        "availabilityZone",
-    ),
-    ShapeType::String,
-    "availabilityZone",
-    0,
-);
-
-/// `<availabilityZoneId>` on a reported volume attachment — the zone's id beside the name
-/// above.
-static VOLUME_ATTACHMENT_AVAILABILITY_ZONE_ID: Schema = Schema::new_member(
-    ShapeId::from_static(
-        "com.amazonaws.ec2#VolumeAttachment$availabilityZoneId",
-        EC2_NAMESPACE,
-        "availabilityZoneId",
-    ),
-    ShapeType::String,
-    "availabilityZoneId",
     0,
 );
 
@@ -778,21 +737,14 @@ impl SerializableStruct for RecordedMembersUnder<'_> {
 /// The CONTEXT the structure a nested one is written UNDER reported, as that nested
 /// structure's own recorded elements need it.
 ///
-/// What this walk carries DOWN: a volume attachment renders the zone it
-/// is in and the `VolumeAttachment` structure has no member for it, so the zone is taken
-/// from the volume the attachment was reported under, whose own `AvailabilityZone` and
-/// `AvailabilityZoneId` members are written before its `attachmentSet`; an instance type's
+/// What this walk carries DOWN: an instance type's
 /// network settings render whether the type supports Traffic Mirroring and the `NetworkInfo`
 /// structure has no member saying which type it belongs to or whether that type is bare
-/// metal, so those too are taken from the instance type the settings were reported under.
+/// metal, so those are taken from the instance type the settings were reported under.
 /// Empty for a
 /// structure written under one that reported neither, in which case nothing is rendered.
 #[derive(Debug, Default, Clone)]
 struct EnclosingRecord {
-    /// `Volume$AvailabilityZone` as the enclosing structure wrote it.
-    availability_zone: Option<String>,
-    /// `Volume$AvailabilityZoneId` as the enclosing structure wrote it.
-    availability_zone_id: Option<String>,
     /// `InstanceTypeInfo$BareMetal` as the enclosing structure wrote it.
     bare_metal: Option<bool>,
     /// `InstanceTypeInfo$InstanceType` as the enclosing structure wrote it, which is what
@@ -806,14 +758,6 @@ impl EnclosingRecord {
     /// the context it was given rather than hiding it.
     fn inherited_from(&self, outer: &Self) -> Self {
         Self {
-            availability_zone: self
-                .availability_zone
-                .clone()
-                .or_else(|| outer.availability_zone.clone()),
-            availability_zone_id: self
-                .availability_zone_id
-                .clone()
-                .or_else(|| outer.availability_zone_id.clone()),
             bare_metal: self.bare_metal.or(outer.bare_metal),
             instance_type: self
                 .instance_type
@@ -845,9 +789,6 @@ struct WrittenMembers {
     /// Whether the structure wrote an internet gateway id of its own, which is what makes a
     /// structure named after an internet gateway one.
     internet_gateway_id: bool,
-    /// Whether the structure wrote a volume id of its own, which is what makes a structure
-    /// named after a volume attachment one.
-    volume_id: bool,
     /// Whether the structure wrote an IMDSv2 requirement of its own, which is what makes a
     /// structure named after a reported metadata option set one.
     http_tokens: bool,
@@ -912,7 +853,6 @@ fn recorded_writer_for(schema: &Schema) -> Option<RecordedWriter> {
         "IpamPoolAllocation" => Some(write_ipam_pool_allocation_recorded_members),
         "VerifiedAccessInstance" => Some(write_verified_access_instance_recorded_members),
         "InternetGateway" => Some(write_internet_gateway_recorded_members),
-        "VolumeAttachment" => Some(write_volume_attachment_recorded_members),
         "Instance" => Some(write_instance_recorded_members),
         "InstanceNetworkInterface" => Some(write_instance_network_interface_recorded_members),
         "InstanceTypeInfo" => Some(write_instance_type_recorded_members),
@@ -940,10 +880,6 @@ fn recorded_writer_for(schema: &Schema) -> Option<RecordedWriter> {
         {
             Some(write_network_interface_association_recorded_members)
         }
-        // A reported volume renders every element the model declares for it, and is walked
-        // for its own shape all the same: the zone it reports is the zone the attachments
-        // nested under it are in ([`EnclosingRecord`]).
-        "Volume" => Some(write_no_recorded_members),
         _ => None,
     }
 }
@@ -960,16 +896,6 @@ fn declaring_shape(schema: &Schema) -> Option<String> {
     let (_, qualified) = id.split_once('#')?;
     let (shape, _) = qualified.split_once('$')?;
     Some(shape.to_string())
-}
-
-/// A shape that renders no element of its own, walked only so the structures NESTED under
-/// it are handed what it reported ([`EnclosingRecord`]).
-fn write_no_recorded_members(
-    _s: &mut dyn ShapeSerializer,
-    _written: &WrittenMembers,
-    _zone: &EnclosingRecord,
-) -> Result<(), SerdeError> {
-    Ok(())
 }
 
 /// A reported metadata option set's recorded elements: the state of the IPv4 metadata
@@ -990,34 +916,6 @@ fn write_metadata_options_recorded_members(
         &METADATA_OPTIONS_HTTP_PROTOCOL_IPV4,
         METADATA_PROTOCOL_IPV4_ENABLED,
     )
-}
-
-/// A reported volume attachment's recorded elements: the Availability Zone it is in, by
-/// name and by id.
-///
-/// "The volume must be in the same Availability Zone as the instance" (`AttachVolume`), so
-/// the zone of an attachment IS the zone of the volume it belongs to — taken from the volume
-/// this attachment was reported under rather than looked up, which is the only reading a
-/// protocol has and the one that cannot disagree with the volume's own report.
-///
-/// Written only for a structure that reported a volume id of its own, and only under a
-/// record that reported a zone: an attachment reported outside a volume has no zone to name,
-/// so the elements are left out rather than claiming one.
-fn write_volume_attachment_recorded_members(
-    s: &mut dyn ShapeSerializer,
-    written: &WrittenMembers,
-    zone: &EnclosingRecord,
-) -> Result<(), SerdeError> {
-    if !written.volume_id {
-        return Ok(());
-    }
-    if let Some(availability_zone) = zone.availability_zone.as_deref() {
-        s.write_string(&VOLUME_ATTACHMENT_AVAILABILITY_ZONE, availability_zone)?;
-    }
-    if let Some(availability_zone_id) = zone.availability_zone_id.as_deref() {
-        s.write_string(&VOLUME_ATTACHMENT_AVAILABILITY_ZONE_ID, availability_zone_id)?;
-    }
-    Ok(())
 }
 
 /// A reported INSTANCE's recorded elements: the public-hostname options naming the public
@@ -1494,10 +1392,7 @@ impl ShapeSerializer for RecordedMemberSerializer<'_> {
     /// The leaves this notes as it forwards: the DHCP option set id a VPC reports, which is
     /// what [`write_vpc_recorded_members`] names the scope of, the id a Verified Access
     /// instance reports, which is what identifies it as one, the id an internet gateway
-    /// reports, which identifies it the same way, the volume id that identifies a
-    /// volume attachment, the zone a record reports for itself, which is the zone the
-    /// records nested under it are in
-    /// ([`write_volume_attachment_recorded_members`]), the instance type name and
+    /// reports, which identifies it the same way, the instance type name and
     /// adapter support a reported instance type and its network settings carry, the
     /// allocation id that makes a reported association an Elastic IP address's
     /// ([`write_network_interface_association_recorded_members`]), and the id and range of a
@@ -1514,14 +1409,7 @@ impl ShapeSerializer for RecordedMemberSerializer<'_> {
                     }
                     CUSTOMER_GATEWAY_ID_MEMBER => written.customer_gateway_id = true,
                     INTERNET_GATEWAY_ID_MEMBER => written.internet_gateway_id = true,
-                    VOLUME_ID_MEMBER => written.volume_id = true,
                     HTTP_TOKENS_MEMBER => written.http_tokens = true,
-                    AVAILABILITY_ZONE_MEMBER => {
-                        written.zone.availability_zone = Some(value.to_string());
-                    }
-                    AVAILABILITY_ZONE_ID_MEMBER => {
-                        written.zone.availability_zone_id = Some(value.to_string());
-                    }
                     INSTANCE_TYPE_MEMBER => {
                         written.instance_type = true;
                         written.zone.instance_type = Some(value.to_string());

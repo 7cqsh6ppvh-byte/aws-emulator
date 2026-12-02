@@ -1598,16 +1598,15 @@ async fn the_control_plane_keeps_its_own_sentence_for_the_same_alias() {
 const ASSET_MODEL_ID_REQUIRED_REFUSAL: &str = "AssetModelID is required when listing ALL assets.";
 
 /// The report a request parameter over a ceiling the SERVICE documents is refused
-/// with, written out by hand as the oracle: the same request-validation report a
-/// MODELLED bound is reported in — the member, the requirement it broke and the
-/// value the request sent, which the DATA endpoint every one of these readers is
-/// hosted on quotes (the `data_endpoint_refusals` suite next door pins that
-/// dialect over modelled constraints).
-fn parameter_at_most(parameter: &str, maximum: i32, submitted: i32) -> String {
-    format!(
-        "1 validation error detected: Value '{submitted}' at '{parameter}' failed to satisfy \
-         constraint: Member must have value less than or equal to {maximum}"
-    )
+/// with, written out by hand as the oracle: AWS's own parameter-constraint sentence,
+/// which names the parameter and the limit it may not exceed — written as the decimal
+/// such a constraint carries — and nothing of the value the request sent. A ceiling
+/// the model does not declare is no part of the framework's request-validation report
+/// (the `data_endpoint_refusals` suite next door pins that dialect over the
+/// constraints the model DOES declare).
+fn parameter_at_most(parameter: &str, maximum: i32) -> String {
+    let limit = f64::from(maximum);
+    format!("Input parameter {parameter} failed to satisfy constraint: Must be at most {limit:.1}.")
 }
 
 #[tokio::test]
@@ -1664,13 +1663,13 @@ async fn a_max_results_over_a_documented_ceiling_states_the_services_report() {
 
     for (operation, method, path, body, ceiling) in readers {
         // The published bound, and one past it: at the ceiling the read is
-        // answered, past it the report names the ceiling and the value sent.
+        // answered, past it the report names the parameter and the ceiling.
         for (case, asked, refused) in [
             ("at the ceiling", ceiling, false),
             ("one past the ceiling", ceiling + 1, true),
             ("far past the ceiling", ceiling * 3, true),
         ] {
-            let expected = parameter_at_most("maxResults", ceiling, asked);
+            let expected = parameter_at_most("maxResults", ceiling);
             let case = format!("{operation}, {case}");
             // The single reads bind `maxResults` as a query member beside the alias
             // and the window; the batch reads carry it in the body beside their
