@@ -102,6 +102,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rds-amazonrdsv19.json")
 #[smithy_macros::operation_error("com.amazonaws.rds#ApplyPendingMaintenanceAction")]
 #[derive(Debug)]
 pub enum ApplyPendingMaintenanceActionErrorModeled {
+    InvalidDBClusterGroupStateFault(InvalidDBClusterGroupStateFault),
     InvalidDBClusterStateFault(InvalidDBClusterStateFault),
     InvalidDBInstanceStateFault(InvalidDBInstanceStateFault),
     ResourceNotFoundFault(ResourceNotFoundFault),

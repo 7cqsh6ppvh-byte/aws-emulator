@@ -74,7 +74,9 @@ const INVALID_EVENT_SOURCE_TYPE: &str = "Invalid event source type. Valid types 
                                          'db-parameter-group', 'db-snapshot', 'db-cluster', \
                                          'db-cluster-snapshot', 'custom-engine-version', \
                                          'db-proxy', 'blue-green-deployment', \
-                                         'db-shard-group', 'zero-etl'";
+                                         'db-shard-group', 'zero-etl', 'db-cluster-group', \
+                                         'integration-s3tables', \
+                                         'db-cluster-group-snapshot', 'data-group'";
 
 /// The identifier-rule refusal, which names the request member at fault and states the
 /// whole rule; nothing else in it varies and the rejected value never appears.

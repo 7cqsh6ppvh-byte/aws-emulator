@@ -247,10 +247,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             additional_encryption_context: projected.additional_encryption_context,
             status: projected.status,
             tags: projected.tags,
+            error_message: projected.error_message,
+            integration_create_time: projected.integration_create_time,
             data_filter: projected.data_filter,
             description: projected.description,
+            data_rules: projected.data_rules,
             create_time: projected.create_time,
             errors: projected.errors,
+            statistics: projected.statistics,
         })
     }
 }

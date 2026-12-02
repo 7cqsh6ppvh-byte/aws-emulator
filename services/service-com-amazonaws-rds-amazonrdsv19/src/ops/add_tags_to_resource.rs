@@ -145,8 +145,12 @@ impl ::aws_smithy_schema::serde::SerializableStruct for AddTagsToResourceOutput 
 #[derive(Debug)]
 pub enum AddTagsToResourceErrorModeled {
     BlueGreenDeploymentNotFoundFault(BlueGreenDeploymentNotFoundFault),
+    BranchNotFoundFault(BranchNotFoundFault),
     CustomDBEngineVersionNotFoundFault(CustomDBEngineVersionNotFoundFault),
     DBCapacityReservationNotFoundFault(DBCapacityReservationNotFoundFault),
+    DBClusterGroupAutomatedBackupNotFoundFault(DBClusterGroupAutomatedBackupNotFoundFault),
+    DBClusterGroupNotFoundFault(DBClusterGroupNotFoundFault),
+    DBClusterGroupSnapshotNotFoundFault(DBClusterGroupSnapshotNotFoundFault),
     DBClusterNotFoundFault(DBClusterNotFoundFault),
     DBClusterParameterGroupNotFoundFault(DBClusterParameterGroupNotFoundFault),
     DBClusterSnapshotNotFoundFault(DBClusterSnapshotNotFoundFault),
@@ -160,6 +164,7 @@ pub enum AddTagsToResourceErrorModeled {
     DBSnapshotNotFoundFault(DBSnapshotNotFoundFault),
     DBSnapshotTenantDatabaseNotFoundFault(DBSnapshotTenantDatabaseNotFoundFault),
     DBSubnetGroupNotFoundFault(DBSubnetGroupNotFoundFault),
+    DataGroupNotFoundFault(DataGroupNotFoundFault),
     GlobalClusterNotFoundFault(GlobalClusterNotFoundFault),
     IntegrationNotFoundFault(IntegrationNotFoundFault),
     InvalidDBClusterEndpointStateFault(InvalidDBClusterEndpointStateFault),

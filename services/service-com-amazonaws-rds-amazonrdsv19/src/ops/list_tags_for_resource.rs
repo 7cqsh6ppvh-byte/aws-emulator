@@ -118,8 +118,12 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-rds-amazonrdsv19.json")
 #[derive(Debug)]
 pub enum ListTagsForResourceErrorModeled {
     BlueGreenDeploymentNotFoundFault(BlueGreenDeploymentNotFoundFault),
+    BranchNotFoundFault(BranchNotFoundFault),
     CustomDBEngineVersionNotFoundFault(CustomDBEngineVersionNotFoundFault),
     DBCapacityReservationNotFoundFault(DBCapacityReservationNotFoundFault),
+    DBClusterGroupAutomatedBackupNotFoundFault(DBClusterGroupAutomatedBackupNotFoundFault),
+    DBClusterGroupNotFoundFault(DBClusterGroupNotFoundFault),
+    DBClusterGroupSnapshotNotFoundFault(DBClusterGroupSnapshotNotFoundFault),
     DBClusterNotFoundFault(DBClusterNotFoundFault),
     DBClusterParameterGroupNotFoundFault(DBClusterParameterGroupNotFoundFault),
     DBClusterSnapshotNotFoundFault(DBClusterSnapshotNotFoundFault),
@@ -133,6 +137,7 @@ pub enum ListTagsForResourceErrorModeled {
     DBSnapshotNotFoundFault(DBSnapshotNotFoundFault),
     DBSnapshotTenantDatabaseNotFoundFault(DBSnapshotTenantDatabaseNotFoundFault),
     DBSubnetGroupNotFoundFault(DBSubnetGroupNotFoundFault),
+    DataGroupNotFoundFault(DataGroupNotFoundFault),
     GlobalClusterNotFoundFault(GlobalClusterNotFoundFault),
     IntegrationNotFoundFault(IntegrationNotFoundFault),
     OptionGroupNotFoundFault(OptionGroupNotFoundFault),

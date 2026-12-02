@@ -649,6 +649,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
                 check_members_of_source_type(&input, &record.engine, networking)?;
 
+                // `DataGroupRestoreConfigurations` lists "the data groups to restore" — each
+                // entry naming "the data group in the source DB cluster snapshot or automated
+                // backup", and "if you specify it, Amazon RDS restores only the data groups in
+                // the list". A source cluster this service holds contains no data group at
+                // all (its `CustomDataGroupPresent` says so), so an entry names a data group
+                // the source does not hold, and the restore is refused for that value rather
+                // than performed as if the list had not been sent.
+                if let Some(entry) = input
+                    .data_group_restore_configurations
+                    .as_ref()
+                    .and_then(|configurations| configurations.first())
+                {
+                    return Err(
+                        RestoreDBClusterToPointInTimeError::invalid_parameter_value(format!(
+                            "invalid value {} for DataGroupRestoreConfigurations: DB cluster \
+                             {} contains no such data group",
+                            entry.data_group_identifier, record.identifier
+                        )),
+                    );
+                }
+
                 // WHICH data the restored cluster starts from. "Users can restore to any
                 // point in time before LatestRestorableTime for up to BackupRetentionPeriod
                 // days": the window is the one the source's automated backup covers

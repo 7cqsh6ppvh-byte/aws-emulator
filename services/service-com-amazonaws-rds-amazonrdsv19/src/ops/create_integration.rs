@@ -355,6 +355,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             additional_encryption_context: encryption_context,
             data_filter: input.data_filter,
             description: input.description,
+            data_rules: input.data_rules,
             status: crate::state::INTEGRATION_STATUS_CREATING.to_string(),
             pending_status: Some(crate::state::PendingStatus::in_a_moment(
                 crate::state::INTEGRATION_STATUS_ACTIVE,

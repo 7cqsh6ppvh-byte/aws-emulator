@@ -22,6 +22,7 @@ pub struct CreateIntegrationInput {
     pub tags: Option<Vec<Tag>>,
     pub data_filter: Option<String>,
     pub description: Option<String>,
+    pub data_rules: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#IntegrationAlreadyExistsFault")]

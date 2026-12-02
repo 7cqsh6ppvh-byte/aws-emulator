@@ -52,7 +52,7 @@ pub const MAX_EVENTS_PER_REGION: usize = 512;
 /// WIDER than the source types [`super::EVENT_CATEGORIES`] publishes a category map for
 /// and than the ones a subscription may name ([`super::EVENT_SUBSCRIPTION_SOURCE_TYPES`]):
 /// this is the set a READ may narrow by, and a value outside it names no source at all.
-pub const DESCRIBE_EVENTS_SOURCE_TYPES: [&str; 11] = [
+pub const DESCRIBE_EVENTS_SOURCE_TYPES: [&str; 15] = [
     "db-instance",
     "db-parameter-group",
     "db-security-group",
@@ -64,6 +64,10 @@ pub const DESCRIBE_EVENTS_SOURCE_TYPES: [&str; 11] = [
     "blue-green-deployment",
     "db-shard-group",
     "zero-etl",
+    "db-cluster-group",
+    "integration-s3tables",
+    "db-cluster-group-snapshot",
+    "data-group",
 ];
 
 /// Refuse a `SourceType` that is not one of the modelled event source types, naming the

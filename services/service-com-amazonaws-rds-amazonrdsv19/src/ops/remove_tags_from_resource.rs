@@ -138,8 +138,12 @@ impl ::aws_smithy_schema::serde::SerializableStruct for RemoveTagsFromResourceOu
 #[derive(Debug)]
 pub enum RemoveTagsFromResourceErrorModeled {
     BlueGreenDeploymentNotFoundFault(BlueGreenDeploymentNotFoundFault),
+    BranchNotFoundFault(BranchNotFoundFault),
     CustomDBEngineVersionNotFoundFault(CustomDBEngineVersionNotFoundFault),
     DBCapacityReservationNotFoundFault(DBCapacityReservationNotFoundFault),
+    DBClusterGroupAutomatedBackupNotFoundFault(DBClusterGroupAutomatedBackupNotFoundFault),
+    DBClusterGroupNotFoundFault(DBClusterGroupNotFoundFault),
+    DBClusterGroupSnapshotNotFoundFault(DBClusterGroupSnapshotNotFoundFault),
     DBClusterNotFoundFault(DBClusterNotFoundFault),
     DBClusterParameterGroupNotFoundFault(DBClusterParameterGroupNotFoundFault),
     DBClusterSnapshotNotFoundFault(DBClusterSnapshotNotFoundFault),
@@ -153,6 +157,7 @@ pub enum RemoveTagsFromResourceErrorModeled {
     DBSnapshotNotFoundFault(DBSnapshotNotFoundFault),
     DBSnapshotTenantDatabaseNotFoundFault(DBSnapshotTenantDatabaseNotFoundFault),
     DBSubnetGroupNotFoundFault(DBSubnetGroupNotFoundFault),
+    DataGroupNotFoundFault(DataGroupNotFoundFault),
     GlobalClusterNotFoundFault(GlobalClusterNotFoundFault),
     IntegrationNotFoundFault(IntegrationNotFoundFault),
     InvalidDBClusterEndpointStateFault(InvalidDBClusterEndpointStateFault),

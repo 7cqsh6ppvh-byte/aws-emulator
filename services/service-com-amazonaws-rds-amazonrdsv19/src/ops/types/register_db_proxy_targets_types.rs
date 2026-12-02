@@ -32,9 +32,3 @@ pub struct DBProxyTargetAlreadyRegisteredFault {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.rds#InsufficientAvailableIPsInSubnetFault")]
-#[derive(Debug, Clone, Default)]
-pub struct InsufficientAvailableIPsInSubnetFault {
-    pub message: Option<String>,
-}
-

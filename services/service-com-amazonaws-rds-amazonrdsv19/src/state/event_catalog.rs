@@ -39,18 +39,20 @@ pub fn event_categories_to_wire(source_type: &str, categories: &[&str]) -> Event
 /// The source types an event notification SUBSCRIPTION may name.
 ///
 /// The set is the one the model's `SourceType` enum carries
-/// (`crate::ops::types::SOURCE_TYPE_VALUES`), which is `db-shard-group` wider than the
-/// list `CreateEventSubscriptionMessage$SourceType`'s prose spells out; the ORDER is the
-/// one Amazon RDS lists the valid types in when it refuses a value outside the set
+/// (`crate::ops::types::SOURCE_TYPE_VALUES`), which is wider than the list
+/// `CreateEventSubscriptionMessage$SourceType`'s prose spells out — by `db-shard-group` and
+/// by the DB cluster group, DB cluster group snapshot, data group and Amazon S3 Tables
+/// integration types the enum declares after it; the ORDER is the one Amazon RDS lists the
+/// valid types in when it refuses a value outside the set
 /// ([`invalid_event_subscription_source_type_message`]), so the refusal names them exactly
-/// as the service does.
+/// as the service does, with the types the prose does not spell out last.
 ///
 /// Wider than the source types [`EVENT_CATEGORIES`] carries a category map for, which is
 /// the narrower list `DescribeEventCategories`'s own member documents: a subscription may
 /// be created for a source type whose published categories this emulator does not have,
 /// and [`check_event_categories`] says what that means for the categories such a
 /// subscription may name.
-pub const EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 11] = [
+pub const EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 15] = [
     "db-instance",
     "db-security-group",
     "db-parameter-group",
@@ -62,6 +64,10 @@ pub const EVENT_SUBSCRIPTION_SOURCE_TYPES: [&str; 11] = [
     "blue-green-deployment",
     "db-shard-group",
     "zero-etl",
+    "db-cluster-group",
+    "integration-s3tables",
+    "db-cluster-group-snapshot",
+    "data-group",
 ];
 
 /// The message Amazon RDS refuses a `SourceType` no subscription can be created for with.

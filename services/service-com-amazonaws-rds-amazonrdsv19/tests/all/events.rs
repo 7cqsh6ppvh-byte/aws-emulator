@@ -669,8 +669,8 @@ async fn a_request_outside_the_documented_parameters_is_refused() {
     // Every source type the model declares is accepted, and nothing else is.
     assert_eq!(
         DESCRIBE_EVENTS_SOURCE_TYPES.len(),
-        11,
-        "the modelled SourceType enum has eleven values"
+        15,
+        "the modelled SourceType enum has fifteen values"
     );
     for source_type in DESCRIBE_EVENTS_SOURCE_TYPES {
         expect_ok(

@@ -1003,6 +1003,9 @@ impl DbClusterRecord {
             storage_throughput: None,
             aws_backup_recovery_point_arn: None,
             tag_list: Some(self.tags.clone()),
+            // "Specifies whether the automated backup contains data groups that you
+            // created": this cluster holds no data group, so its backup contains none.
+            custom_data_group_present: Some(false),
         }
     }
 
@@ -1228,6 +1231,9 @@ impl DbClusterRecord {
                 master_user_password: Some(MASKED_PENDING_MASTER_USER_PASSWORD.to_string()),
                 ..ClusterPendingModifiedValues::default()
             }),
+            // "Specifies whether the DB cluster contains data groups that you created": a
+            // cluster of this service holds none, so it reports that it contains none.
+            custom_data_group_present: Some(false),
             ..DBCluster::default()
         }
     }

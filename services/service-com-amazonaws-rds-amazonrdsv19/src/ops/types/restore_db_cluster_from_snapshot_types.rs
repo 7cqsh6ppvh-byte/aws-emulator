@@ -55,6 +55,7 @@ pub struct RestoreDBClusterFromSnapshotInput {
     pub enable_vpc_networking: Option<bool>,
     pub enable_internet_access_gateway: Option<bool>,
     pub associated_roles: Option<Vec<DBClusterAssociatedRole>>,
+    pub data_group_restore_configurations: Option<Vec<DataGroupRestoreConfiguration>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#RestoreDBClusterFromSnapshotResult")]

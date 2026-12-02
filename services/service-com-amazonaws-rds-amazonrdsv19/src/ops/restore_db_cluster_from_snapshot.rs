@@ -677,6 +677,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // is that snapshot type's modelled 404, not a conflict or a quota refusal the
             // caller cannot act on.
             let source = resolve_source(&store, &region, &input.snapshot_identifier)?;
+            // `DataGroupRestoreConfigurations` lists "the data groups to restore" — each
+            // entry naming "the data group in the source DB cluster snapshot or automated
+            // backup", and "if you specify it, Amazon RDS restores only the data groups in
+            // the list". A source this service holds contains no data group at all (its
+            // `CustomDataGroupPresent` says so), so an entry names a data group the source
+            // does not hold, and the restore is refused for that value rather than performed
+            // as if the list had not been sent.
+            if let Some(entry) = input
+                .data_group_restore_configurations
+                .as_ref()
+                .and_then(|configurations| configurations.first())
+            {
+                return Err(
+                    RestoreDBClusterFromSnapshotError::invalid_parameter_value(format!(
+                        "invalid value {} for DataGroupRestoreConfigurations: snapshot {} \
+                         contains no such data group",
+                        entry.data_group_identifier, input.snapshot_identifier
+                    )),
+                );
+            }
             // `Engine`: "Constraint: Must be compatible with the engine of the source"
             // ([`engines_are_compatible`]).
             if !engines_are_compatible(&input.engine, &source.engine) {

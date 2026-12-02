@@ -430,6 +430,8 @@ fn as_output(version: CreateCustomDBEngineVersionOutput) -> ModifyCustomDBEngine
         supported_ca_certificate_identifiers: version.supported_ca_certificate_identifiers,
         supports_local_write_forwarding: version.supports_local_write_forwarding,
         supports_integrations: version.supports_integrations,
+        supports_data_groups: version.supports_data_groups,
+        supports_db_cluster_group: version.supports_db_cluster_group,
         serverless_v2_features_support: version.serverless_v2_features_support,
     }
 }

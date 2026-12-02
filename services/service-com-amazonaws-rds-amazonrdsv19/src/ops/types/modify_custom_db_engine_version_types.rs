@@ -59,6 +59,8 @@ pub struct ModifyCustomDBEngineVersionOutput {
     pub supported_ca_certificate_identifiers: Option<Vec<String>>,
     pub supports_local_write_forwarding: Option<bool>,
     pub supports_integrations: Option<bool>,
+    pub supports_data_groups: Option<bool>,
     pub serverless_v2_features_support: Option<ServerlessV2FeaturesSupport>,
+    pub supports_db_cluster_group: Option<bool>,
 }
 

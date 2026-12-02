@@ -183,16 +183,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region =
             crate::state::request_region(ctx).map_err(ModifyIntegrationError::validation)?;
 
-        // A modification has to ask for something: with no new name, no data filter and no
-        // description the request names no member to change, and a 200 would report a
-        // modification that never happened. The request itself is what cannot be served, so
-        // this is decided before the integration it names is resolved, and answered with the
-        // Query API's `InvalidParameterCombination` — the class a request whose members
-        // cannot stand as given belongs to.
+        // A modification has to ask for something: with no new name, no data filter, no
+        // description and no data rules the request names no member to change, and a 200
+        // would report a modification that never happened. The request itself is what cannot
+        // be served, so this is decided before the integration it names is resolved, and
+        // answered with the Query API's `InvalidParameterCombination` — the class a request
+        // whose members cannot stand as given belongs to.
         let new_name = input.integration_name;
         let data_filter = input.data_filter;
         let description = input.description;
-        if new_name.is_none() && data_filter.is_none() && description.is_none() {
+        let data_rules = input.data_rules;
+        if new_name.is_none()
+            && data_filter.is_none()
+            && description.is_none()
+            && data_rules.is_none()
+        {
             return Err(ModifyIntegrationError::invalid_parameter_combination(
                 crate::state::NO_MODIFICATIONS_REQUESTED_MESSAGE,
             ));
@@ -296,6 +301,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(description) = description {
             record.description = Some(description);
         }
+        // `DataRules` is "new data rules for the integration": a member the request carried
+        // replaces what the record held, and one it left out leaves it as it was.
+        if let Some(data_rules) = data_rules {
+            record.data_rules = Some(data_rules);
+        }
         // The integration reports `modifying` from now on and the clock owes it `active`:
         // nothing sleeps, so a caller that reads it straight after this call sees the change
         // being applied and one that waits sees it up again.
@@ -317,10 +327,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             additional_encryption_context: projected.additional_encryption_context,
             status: projected.status,
             tags: projected.tags,
+            error_message: projected.error_message,
+            integration_create_time: projected.integration_create_time,
             data_filter: projected.data_filter,
             description: projected.description,
+            data_rules: projected.data_rules,
             create_time: projected.create_time,
             errors: projected.errors,
+            statistics: projected.statistics,
         })
     }
 }

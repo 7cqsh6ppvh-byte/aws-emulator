@@ -597,6 +597,26 @@ const CATALOG_CASES: &[CatalogCase] = &[
         source_type: "zero-etl",
         resolved: true,
     },
+    // The source types of the resources this service keeps no records of at all: a data
+    // group, a DB cluster group and its snapshot, and an integration with an Amazon S3
+    // Tables target. There is nothing to resolve an identifier of one against, so an
+    // identifier of such a type is accepted exactly as one of the other unstored types is.
+    CatalogCase {
+        source_type: "db-cluster-group",
+        resolved: false,
+    },
+    CatalogCase {
+        source_type: "integration-s3tables",
+        resolved: false,
+    },
+    CatalogCase {
+        source_type: "db-cluster-group-snapshot",
+        resolved: false,
+    },
+    CatalogCase {
+        source_type: "data-group",
+        resolved: false,
+    },
 ];
 
 #[tokio::test]

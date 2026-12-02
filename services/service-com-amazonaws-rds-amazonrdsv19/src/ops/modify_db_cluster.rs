@@ -324,6 +324,12 @@ impl From<ModifyDBClusterErrorModeled> for ModifyDBClusterError {
     }
 }
 
+/// The values `ModifyDBClusterMessage$DBClusterGroupUpgradeWave` publishes
+/// ("Constraints: Must be a value from 1 to 10"). The member is a plain `IntegerOptional`
+/// in the model, so the boundary validator cannot refuse a value outside the range and this
+/// operation does.
+const DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE: ::std::ops::RangeInclusive<i32> = 1..=10;
+
 /// The `ModifyDBCluster` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -552,6 +558,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // `DBClusterGroupUpgradeWave` is "the upgrade wave of the DB cluster in its DB
+        // cluster group", and "you can set this only for a DB cluster that belongs to a DB
+        // cluster group". The published range is refused first, because it is a constraint on
+        // the value alone. A cluster that belongs to no DB cluster group has no upgrade wave
+        // to set — which is what its envelope reports by carrying no `DBClusterGroupIdentifier`
+        // — so a request that asks for one is refused rather than answered with a 200 that
+        // changed nothing.
+        if let Some(wave) = input.db_cluster_group_upgrade_wave {
+            if !DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.contains(&wave) {
+                return Err(ModifyDBClusterError::invalid_parameter_value(format!(
+                    "invalid value {wave} for DBClusterGroupUpgradeWave: must be a value from \
+                     {} to {}",
+                    DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.start(),
+                    DB_CLUSTER_GROUP_UPGRADE_WAVE_RANGE.end()
+                )));
+            }
+            return Err(ModifyDBClusterError::invalid_parameter_combination(format!(
+                "DBClusterGroupUpgradeWave can be set only for a DB cluster that belongs to a \
+                 DB cluster group: DB cluster {identifier} belongs to none"
+            )));
         }
 
         if let Some(renamed) = &renamed_to {

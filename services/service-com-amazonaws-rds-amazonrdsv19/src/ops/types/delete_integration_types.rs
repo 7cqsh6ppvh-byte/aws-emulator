@@ -28,9 +28,13 @@ pub struct DeleteIntegrationOutput {
     pub additional_encryption_context: Option<std::collections::HashMap<String, String>>,
     pub status: Option<String>,
     pub tags: Option<Vec<Tag>>,
+    pub error_message: Option<String>,
+    pub integration_create_time: Option<::aws_smithy_types::DateTime>,
     pub data_filter: Option<String>,
     pub description: Option<String>,
+    pub data_rules: Option<String>,
     pub create_time: Option<::aws_smithy_types::DateTime>,
     pub errors: Option<Vec<IntegrationError>>,
+    pub statistics: Option<IntegrationStatistics>,
 }
 

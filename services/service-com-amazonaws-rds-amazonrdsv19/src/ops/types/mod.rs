@@ -14,6 +14,7 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+pub mod add_db_cluster_to_db_cluster_group_types;
 pub mod add_role_to_db_cluster_types;
 pub mod add_role_to_db_instance_types;
 pub mod add_source_identifier_to_subscription_types;
@@ -29,9 +30,13 @@ pub mod copy_db_parameter_group_types;
 pub mod copy_db_snapshot_types;
 pub mod copy_option_group_types;
 pub mod create_blue_green_deployment_types;
+pub mod create_branch_types;
 pub mod create_custom_db_engine_version_types;
+pub mod create_data_group_types;
 pub mod create_db_capacity_reservation_types;
 pub mod create_db_cluster_endpoint_types;
+pub mod create_db_cluster_group_snapshot_types;
+pub mod create_db_cluster_group_types;
 pub mod create_db_cluster_parameter_group_types;
 pub mod create_db_cluster_snapshot_types;
 pub mod create_db_cluster_types;
@@ -50,9 +55,14 @@ pub mod create_integration_types;
 pub mod create_option_group_types;
 pub mod create_tenant_database_types;
 pub mod delete_blue_green_deployment_types;
+pub mod delete_branch_types;
 pub mod delete_custom_db_engine_version_types;
+pub mod delete_data_group_types;
 pub mod delete_db_cluster_automated_backup_types;
 pub mod delete_db_cluster_endpoint_types;
+pub mod delete_db_cluster_group_automated_backup_types;
+pub mod delete_db_cluster_group_snapshot_types;
+pub mod delete_db_cluster_group_types;
 pub mod delete_db_cluster_parameter_group_types;
 pub mod delete_db_cluster_snapshot_types;
 pub mod delete_db_cluster_types;
@@ -73,14 +83,22 @@ pub mod delete_tenant_database_types;
 pub mod deregister_db_proxy_targets_types;
 pub mod describe_account_attributes_types;
 pub mod describe_blue_green_deployments_types;
+pub mod describe_branches_types;
 pub mod describe_certificates_types;
+pub mod describe_data_group_restore_windows_types;
+pub mod describe_data_groups_types;
 pub mod describe_db_capacity_reservations_types;
 pub mod describe_db_cluster_automated_backups_types;
 pub mod describe_db_cluster_backtracks_types;
 pub mod describe_db_cluster_endpoints_types;
+pub mod describe_db_cluster_group_automated_backup_members_types;
+pub mod describe_db_cluster_group_automated_backups_types;
+pub mod describe_db_cluster_group_snapshots_types;
+pub mod describe_db_cluster_groups_types;
 pub mod describe_db_cluster_parameter_groups_types;
 pub mod describe_db_cluster_parameters_types;
 pub mod describe_db_cluster_snapshot_attributes_types;
+pub mod describe_db_cluster_snapshot_data_groups_types;
 pub mod describe_db_cluster_snapshots_types;
 pub mod describe_db_clusters_types;
 pub mod describe_db_engine_versions_types;
@@ -129,8 +147,10 @@ pub mod modify_activity_stream_types;
 pub mod modify_certificates_types;
 pub mod modify_current_db_cluster_capacity_types;
 pub mod modify_custom_db_engine_version_types;
+pub mod modify_data_group_types;
 pub mod modify_db_capacity_reservation_types;
 pub mod modify_db_cluster_endpoint_types;
+pub mod modify_db_cluster_group_types;
 pub mod modify_db_cluster_parameter_group_types;
 pub mod modify_db_cluster_snapshot_attribute_types;
 pub mod modify_db_cluster_types;
@@ -149,6 +169,7 @@ pub mod modify_global_cluster_types;
 pub mod modify_integration_types;
 pub mod modify_option_group_types;
 pub mod modify_tenant_database_types;
+pub mod move_data_group_types;
 pub mod promote_read_replica_db_cluster_types;
 pub mod promote_read_replica_types;
 pub mod purchase_reserved_db_instances_offering_types;
@@ -156,6 +177,7 @@ pub mod reboot_db_cluster_types;
 pub mod reboot_db_instance_types;
 pub mod reboot_db_shard_group_types;
 pub mod register_db_proxy_targets_types;
+pub mod remove_db_cluster_from_db_cluster_group_types;
 pub mod remove_from_global_cluster_types;
 pub mod remove_role_from_db_cluster_types;
 pub mod remove_role_from_db_instance_types;
@@ -165,10 +187,13 @@ pub mod reset_db_cluster_parameter_group_types;
 pub mod reset_db_parameter_group_types;
 pub mod restore_db_cluster_from_s3_types;
 pub mod restore_db_cluster_from_snapshot_types;
+pub mod restore_db_cluster_group_from_snapshot_types;
+pub mod restore_db_cluster_group_to_point_in_time_types;
 pub mod restore_db_cluster_to_point_in_time_types;
 pub mod restore_db_instance_from_db_snapshot_types;
 pub mod restore_db_instance_from_s3_types;
 pub mod restore_db_instance_to_point_in_time_types;
+pub mod resync_integration_types;
 pub mod revoke_db_security_group_ingress_types;
 pub mod shared_types;
 pub mod start_activity_stream_types;
@@ -184,6 +209,8 @@ pub mod switchover_blue_green_deployment_types;
 pub mod switchover_global_cluster_types;
 pub mod switchover_read_replica_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use add_db_cluster_to_db_cluster_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_role_to_db_cluster_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -215,11 +242,19 @@ pub use copy_option_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_blue_green_deployment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_branch_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_custom_db_engine_version_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_data_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_db_capacity_reservation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_db_cluster_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_db_cluster_group_snapshot_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_db_cluster_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_db_cluster_parameter_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -257,11 +292,21 @@ pub use create_tenant_database_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_blue_green_deployment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_branch_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_custom_db_engine_version_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_data_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_db_cluster_automated_backup_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_db_cluster_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_db_cluster_group_automated_backup_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_db_cluster_group_snapshot_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_db_cluster_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_db_cluster_parameter_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -303,7 +348,13 @@ pub use describe_account_attributes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_blue_green_deployments_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_branches_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_certificates_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_data_group_restore_windows_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_data_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_db_capacity_reservations_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -313,11 +364,21 @@ pub use describe_db_cluster_backtracks_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_db_cluster_endpoints_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_db_cluster_group_automated_backup_members_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_db_cluster_group_automated_backups_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_db_cluster_group_snapshots_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_db_cluster_groups_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_db_cluster_parameter_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_db_cluster_parameters_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_db_cluster_snapshot_attributes_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_db_cluster_snapshot_data_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_db_cluster_snapshots_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -415,9 +476,13 @@ pub use modify_current_db_cluster_capacity_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_custom_db_engine_version_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_data_group_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_db_capacity_reservation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_db_cluster_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use modify_db_cluster_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_db_cluster_parameter_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -455,6 +520,8 @@ pub use modify_option_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_tenant_database_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use move_data_group_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use promote_read_replica_db_cluster_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use promote_read_replica_types::*;
@@ -468,6 +535,8 @@ pub use reboot_db_instance_types::*;
 pub use reboot_db_shard_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use register_db_proxy_targets_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use remove_db_cluster_from_db_cluster_group_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_from_global_cluster_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -487,6 +556,10 @@ pub use restore_db_cluster_from_s3_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use restore_db_cluster_from_snapshot_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use restore_db_cluster_group_from_snapshot_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use restore_db_cluster_group_to_point_in_time_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use restore_db_cluster_to_point_in_time_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use restore_db_instance_from_db_snapshot_types::*;
@@ -494,6 +567,8 @@ pub use restore_db_instance_from_db_snapshot_types::*;
 pub use restore_db_instance_from_s3_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use restore_db_instance_to_point_in_time_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use resync_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use revoke_db_security_group_ingress_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

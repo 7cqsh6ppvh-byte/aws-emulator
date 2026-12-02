@@ -189,6 +189,13 @@ pub struct IntegrationRecord {
     pub data_filter: Option<String>,
     /// `Description`.
     pub description: Option<String>,
+    /// `DataRules`, the JSON string the create or the last modification carried.
+    ///
+    /// Caller-sized but bounded: the member publishes its own length bound (1 to 2,097,152
+    /// characters), which the request validator holds every value to before it reaches this
+    /// record, so what one integration can hold here is bounded like every other stored
+    /// request value of this service.
+    pub data_rules: Option<String>,
     /// `Status`.
     pub status: String,
     /// The status change the clock owes this record, if any.
@@ -256,6 +263,11 @@ impl IntegrationRecord {
     ///
     /// `Errors` is reported EMPTY rather than left out: the member carries "any errors
     /// associated with the integration", and an integration this service holds has none.
+    /// `ErrorMessage` is left out for the same reason — it "describ[es] any error that
+    /// occurred for the integration", and none has. `Statistics` is reported only "for
+    /// integrations with an Amazon S3 Tables target", which no target this service accepts
+    /// ([`TARGET_ARN_SERVICES`]) is. `IntegrationCreateTime` and `CreateTime` are both "the
+    /// time when the integration was created", so both report the one stored instant.
     pub fn to_wire(&self) -> CreateIntegrationOutput {
         CreateIntegrationOutput {
             source_arn: Some(self.source_arn.clone()),
@@ -266,10 +278,14 @@ impl IntegrationRecord {
             additional_encryption_context: Some(self.additional_encryption_context.clone()),
             status: Some(self.status.clone()),
             tags: Some(self.tags.clone()),
+            error_message: None,
+            integration_create_time: Some(self.create_time),
             data_filter: self.data_filter.clone(),
             description: self.description.clone(),
+            data_rules: self.data_rules.clone(),
             create_time: Some(self.create_time),
             errors: Some(Vec::new()),
+            statistics: None,
         }
     }
 }

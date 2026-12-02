@@ -1865,6 +1865,16 @@ fn to_wire(
             },
             |capabilities| capabilities.http_endpoint,
         )),
+        // "Whether you can use this DB instance class with this DB engine version in a DB
+        // cluster that belongs to a DB cluster group": a DB cluster group takes member
+        // clusters of ONE engine, out of the ones its own create admits, so the answer is
+        // the engine's — read through the predicate `DescribeDBEngineVersions` answers
+        // `SupportsDBClusterGroup` with
+        // ([`crate::ops::describe_db_engine_versions::holds_data_groups`]), so the two
+        // reports cannot disagree about an engine's DB cluster groups.
+        supports_db_cluster_group: Some(
+            crate::ops::describe_db_engine_versions::holds_data_groups(engine),
+        ),
         ..Default::default()
     }
 }

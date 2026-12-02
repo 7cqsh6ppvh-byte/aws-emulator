@@ -74,6 +74,7 @@ pub struct OrderableDBInstanceOption {
     pub supports_additional_storage_volumes: Option<bool>,
     pub supports_http_endpoint: Option<bool>,
     pub available_additional_storage_volumes_options: Option<Vec<AvailableAdditionalStorageVolumesOption>>,
+    pub supports_db_cluster_group: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#AvailableAdditionalStorageVolumesOption")]

@@ -315,6 +315,10 @@ impl DbClusterSnapshotRecord {
             backup_retention_period: self.backup_retention_period,
             preferred_backup_window: self.preferred_backup_window.clone(),
             iam_database_authentication_enabled: Some(self.iam_database_authentication_enabled),
+            // "Specifies whether the DB cluster snapshot contains data groups that you
+            // created": the cluster this snapshot was taken from holds no data group, so
+            // the snapshot contains none.
+            custom_data_group_present: Some(false),
             ..DBClusterSnapshot::default()
         }
     }

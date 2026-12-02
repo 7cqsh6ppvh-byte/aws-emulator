@@ -55,12 +55,13 @@ const ENGINE_VERSION: MemberSet = MemberSet {
         "SupportsGlobalDatabases",
         "SupportsIntegrations",
         "SupportsCertificateRotationWithoutRestart",
+        "SupportsDataGroups",
+        "SupportsDBClusterGroup",
     ],
     undeclared: &[
         "MinorEngineVersion",
         "SupportsRDSProxy",
         "SupportsCluster",
-        "SupportsDataGroups",
         "SupportsEnhancedBinlog",
         "SupportsChangeDataCaptureStreams",
     ],
@@ -80,12 +81,12 @@ const UPGRADE_TARGET: MemberSet = MemberSet {
         "IsMajorVersionUpgrade",
         "SupportsGlobalDatabases",
         "SupportsParallelQuery",
+        "SupportsDataGroups",
     ],
     undeclared: &[
         "MajorEngineVersion",
         "MinorEngineVersion",
         "SupportsSnapshotUpgrade",
-        "SupportsDataGroups",
     ],
 };
 
@@ -103,6 +104,7 @@ const ORDERABLE_OPTION: MemberSet = MemberSet {
         "SupportsDedicatedLogVolume",
         "SupportsAdditionalStorageVolumes",
         "SupportsHttpEndpoint",
+        "SupportsDBClusterGroup",
     ],
     undeclared: &[
         "SupportsOptimizedReads",
@@ -126,10 +128,10 @@ const DB_CLUSTER: MemberSet = MemberSet {
         "VPCNetworkingEnabled",
         "InternetAccessGatewayEnabled",
         "StorageEncryptionType",
+        "CustomDataGroupPresent",
     ],
     undeclared: &[
         "DocdbAnalyticsEnabled",
-        "CustomDataGroupPresent",
         "DBActivityStreamStatus",
         "GlobalClusterResourceId",
     ],
@@ -165,8 +167,9 @@ const CLUSTER_SNAPSHOT: MemberSet = MemberSet {
         "Status",
         "SnapshotType",
         "StorageEncryptionType",
+        "CustomDataGroupPresent",
     ],
-    undeclared: &["CustomDataGroupPresent", "FullSnapshotSizeInBytes"],
+    undeclared: &["FullSnapshotSizeInBytes"],
 };
 
 /// Assert one envelope carries every declared member of its shape and no undeclared name.

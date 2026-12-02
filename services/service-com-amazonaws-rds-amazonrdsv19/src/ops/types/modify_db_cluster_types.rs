@@ -65,6 +65,7 @@ pub struct ModifyDBClusterInput {
     pub enable_internet_access_gateway: Option<bool>,
     pub enable_vpc_networking: Option<bool>,
     pub db_subnet_group_name: Option<String>,
+    pub db_cluster_group_upgrade_wave: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#ModifyDBClusterResult")]

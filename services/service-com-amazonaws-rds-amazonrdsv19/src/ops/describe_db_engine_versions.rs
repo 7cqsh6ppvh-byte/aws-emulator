@@ -594,6 +594,24 @@ impl VersionProfile {
     }
 }
 
+/// Whether a DB cluster running `engine` can hold a data group and be a member of a DB
+/// cluster group — what `DBEngineVersion$SupportsDataGroups`,
+/// `DBEngineVersion$SupportsDBClusterGroup`, `UpgradeTarget$SupportsDataGroups` and
+/// `OrderableDBInstanceOption$SupportsDBClusterGroup` each report.
+///
+/// All of them are facts about the ENGINE rather than about one of its versions or classes,
+/// and the model states them there: a data group is "a container for one or more databases in
+/// an Aurora DB cluster" (`DataGroup`), and a DB cluster group takes one engine for every
+/// member cluster, out of the two `CreateDBClusterGroup$Engine` admits — "`aurora-mysql` -
+/// Aurora MySQL-Compatible Edition" and "`aurora-postgresql` - Aurora PostgreSQL-Compatible
+/// Edition". So the Aurora engines report both supported and every other engine of this
+/// front door reports neither, read through the one predicate this service decides
+/// Aurora-only behaviour with ([`crate::state::is_aurora`]) — and the engine-version report
+/// and the orderable-option report cannot disagree, because both read this.
+pub(crate) fn holds_data_groups(engine: &str) -> bool {
+    crate::state::is_aurora(engine)
+}
+
 /// The `SupportedFeatureNames` of an RDS for MySQL or MariaDB version: NONE.
 ///
 /// `SupportedFeatureNames` is the list a caller reads to find the `FeatureName` values
@@ -3660,6 +3678,7 @@ fn valid_upgrade_targets(
                     target.profile.supports_local_write_forwarding,
                 ),
                 supports_integrations: Some(target.profile.supports_integrations),
+                supports_data_groups: Some(holds_data_groups(target.engine)),
             }
         })
         .collect()
@@ -3983,6 +4002,8 @@ fn to_wire(
         supports_limitless_database: Some(profile.supports_limitless_database),
         supports_local_write_forwarding: Some(profile.supports_local_write_forwarding),
         supports_integrations: Some(profile.supports_integrations),
+        supports_data_groups: Some(holds_data_groups(entry.engine)),
+        supports_db_cluster_group: Some(holds_data_groups(entry.engine)),
         supports_certificate_rotation_without_restart: Some(
             profile.supports_certificate_rotation_without_restart,
         ),
@@ -4197,6 +4218,8 @@ pub(crate) fn custom_version_to_wire(
         supports_limitless_database: Some(profile.supports_limitless_database),
         supports_local_write_forwarding: Some(profile.supports_local_write_forwarding),
         supports_integrations: Some(profile.supports_integrations),
+        supports_data_groups: Some(holds_data_groups(&record.engine)),
+        supports_db_cluster_group: Some(holds_data_groups(&record.engine)),
         supports_certificate_rotation_without_restart: Some(
             profile.supports_certificate_rotation_without_restart,
         ),

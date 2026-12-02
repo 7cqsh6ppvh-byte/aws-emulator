@@ -11,21 +11,33 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-rds-amazonrdsv19.json");
 
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupNotFoundFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupNotFoundFault {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterNotFoundFault")]
 #[derive(Debug, Clone, Default)]
 pub struct DBClusterNotFoundFault {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterRoleQuotaExceededFault")]
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#InvalidDBClusterGroupStateFault")]
 #[derive(Debug, Clone, Default)]
-pub struct DBClusterRoleQuotaExceededFault {
+pub struct InvalidDBClusterGroupStateFault {
     pub message: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#InvalidDBClusterStateFault")]
 #[derive(Debug, Clone, Default)]
 pub struct InvalidDBClusterStateFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterRoleQuotaExceededFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterRoleQuotaExceededFault {
     pub message: Option<String>,
 }
 
@@ -81,9 +93,33 @@ pub struct BlueGreenDeploymentNotFoundFault {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#BranchNotFoundFault")]
+#[derive(Debug, Clone, Default)]
+pub struct BranchNotFoundFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DataGroupNotFoundFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DataGroupNotFoundFault {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBCapacityReservationNotFoundFault")]
 #[derive(Debug, Clone, Default)]
 pub struct DBCapacityReservationNotFoundFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupAutomatedBackupNotFoundFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupAutomatedBackupNotFoundFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupSnapshotNotFoundFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupSnapshotNotFoundFault {
     pub message: Option<String>,
 }
 
@@ -341,6 +377,7 @@ pub struct DBClusterSnapshot {
     pub storage_throughput: Option<i32>,
     pub db_cluster_resource_id: Option<String>,
     pub db_system_id: Option<String>,
+    pub custom_data_group_present: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterSnapshotAlreadyExistsFault")]
@@ -598,6 +635,51 @@ pub struct StorageQuotaExceededFault {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#BranchScalingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct BranchScalingConfiguration {
+    pub max_capacity: Option<f64>,
+    pub seconds_until_auto_pause: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#Branch")]
+#[derive(Debug, Clone, Default)]
+pub struct Branch {
+    pub branch_arn: Option<String>,
+    pub branch_create_time: Option<::aws_smithy_types::DateTime>,
+    pub branch_expiry_time: Option<::aws_smithy_types::DateTime>,
+    pub branch_name: Option<String>,
+    pub branch_resource_id: Option<String>,
+    pub db_cluster_parameter_group: Option<String>,
+    pub db_subnet_group: Option<String>,
+    pub endpoint: Option<String>,
+    pub engine: Option<String>,
+    pub engine_version: Option<String>,
+    pub http_endpoint_enabled: Option<bool>,
+    pub iam_database_authentication_enabled: Option<bool>,
+    pub internet_access_gateway_enabled: Option<bool>,
+    pub port: Option<i32>,
+    pub root_arn: Option<String>,
+    pub scaling_configuration: Option<BranchScalingConfiguration>,
+    pub source_arn: Option<String>,
+    pub status: Option<String>,
+    pub tag_list: Option<Vec<Tag>>,
+    pub ttl_seconds: Option<i64>,
+    pub vpc_security_groups: Option<Vec<VpcSecurityGroupMembership>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#InvalidBranchStateFault")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidBranchStateFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#InvalidVPCNetworkStateFault")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidVPCNetworkStateFault {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBEngineVersion")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateCustomDBEngineVersionOutput {
@@ -637,7 +719,9 @@ pub struct CreateCustomDBEngineVersionOutput {
     pub supported_ca_certificate_identifiers: Option<Vec<String>>,
     pub supports_local_write_forwarding: Option<bool>,
     pub supports_integrations: Option<bool>,
+    pub supports_data_groups: Option<bool>,
     pub serverless_v2_features_support: Option<ServerlessV2FeaturesSupport>,
+    pub supports_db_cluster_group: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#CharacterSet")]
@@ -669,6 +753,7 @@ pub struct UpgradeTarget {
     pub supports_limitless_database: Option<bool>,
     pub supports_local_write_forwarding: Option<bool>,
     pub supports_integrations: Option<bool>,
+    pub supports_data_groups: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#Timezone")]
@@ -693,6 +778,55 @@ pub struct CustomDBEngineVersionNotFoundFault {
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#InvalidCustomDBEngineVersionStateFault")]
 #[derive(Debug, Clone, Default)]
 pub struct InvalidCustomDBEngineVersionStateFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DataGroup")]
+#[derive(Debug, Clone, Default)]
+pub struct DataGroup {
+    pub db_cluster_identifier: Option<String>,
+    pub target_db_cluster_identifier: Option<String>,
+    pub data_group_name: Option<String>,
+    pub data_group_identifier: Option<String>,
+    pub data_group_arn: Option<String>,
+    pub kms_key_id: Option<String>,
+    pub additional_encryption_context: Option<std::collections::HashMap<String, String>>,
+    pub status: Option<String>,
+    pub endpoint: Option<String>,
+    pub reader_endpoint: Option<String>,
+    pub hosted_zone_id: Option<String>,
+    pub tag_list: Option<Vec<Tag>>,
+    pub data_group_create_time: Option<::aws_smithy_types::DateTime>,
+    pub storage_encryption_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DataGroupEndpointAlreadyExistsFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DataGroupEndpointAlreadyExistsFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DataGroupEndpointNameRequiredFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DataGroupEndpointNameRequiredFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DataGroupEndpointQuotaExceededFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DataGroupEndpointQuotaExceededFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DataGroupNameInUseFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DataGroupNameInUseFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DataGroupQuotaExceededFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DataGroupQuotaExceededFault {
     pub message: Option<String>,
 }
 
@@ -827,6 +961,10 @@ pub struct DBCluster {
     pub engine_lifecycle_support: Option<String>,
     pub vpc_networking_enabled: Option<bool>,
     pub internet_access_gateway_enabled: Option<bool>,
+    pub db_cluster_group_identifier: Option<String>,
+    pub db_cluster_group_upgrade_wave: Option<i32>,
+    pub custom_data_group_present: Option<bool>,
+    pub data_group_domain_identifier: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterOptionGroupStatus")]
@@ -1000,12 +1138,6 @@ pub struct InvalidSubnet {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.rds#InvalidVPCNetworkStateFault")]
-#[derive(Debug, Clone, Default)]
-pub struct InvalidVPCNetworkStateFault {
-    pub message: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#NetworkTypeNotSupported")]
 #[derive(Debug, Clone, Default)]
 pub struct NetworkTypeNotSupported {
@@ -1037,6 +1169,114 @@ pub struct CreateDBClusterEndpointOutput {
     pub static_members: Option<Vec<String>>,
     pub excluded_members: Option<Vec<String>>,
     pub db_cluster_endpoint_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#RoutingEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct RoutingEndpointConfiguration {
+    pub vpc_subnet_ids: Option<Vec<String>>,
+    pub vpc_security_group_ids: Option<Vec<String>>,
+    pub network_type: Option<String>,
+    pub parameters: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroup")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroup {
+    pub db_cluster_group_identifier: Option<String>,
+    pub db_cluster_group_resource_id: Option<String>,
+    pub db_cluster_group_arn: Option<String>,
+    pub status: Option<String>,
+    pub engine: Option<String>,
+    pub min_engine_version: Option<String>,
+    pub max_engine_version: Option<String>,
+    pub pending_modified_values: Option<DBClusterGroupPendingModifiedValues>,
+    pub preferred_maintenance_window: Option<String>,
+    pub copy_tags_to_snapshot: Option<bool>,
+    pub preferred_backup_window: Option<String>,
+    pub backup_retention_period: Option<i32>,
+    pub earliest_restorable_time: Option<::aws_smithy_types::DateTime>,
+    pub latest_restorable_time: Option<::aws_smithy_types::DateTime>,
+    pub db_cluster_group_create_time: Option<::aws_smithy_types::DateTime>,
+    pub deletion_protection: Option<bool>,
+    pub routing_enabled: Option<bool>,
+    pub routing_endpoint_configuration_info: Option<RoutingEndpointConfigurationInfo>,
+    pub tag_list: Option<Vec<Tag>>,
+    pub db_cluster_group_members: Option<Vec<DBClusterGroupMember>>,
+    pub admin_username: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupPendingModifiedValues")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupPendingModifiedValues {
+    pub engine_version: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#RoutingEndpointConfigurationInfo")]
+#[derive(Debug, Clone, Default)]
+pub struct RoutingEndpointConfigurationInfo {
+    pub vpc_subnet_ids: Option<Vec<String>>,
+    pub vpc_security_group_ids: Option<Vec<String>>,
+    pub network_type: Option<String>,
+    pub status: Option<String>,
+    pub endpoint: Option<String>,
+    pub reader_endpoint: Option<String>,
+    pub port: Option<i32>,
+    pub vpc_id: Option<String>,
+    pub parameters: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupMember")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupMember {
+    pub db_cluster_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupAlreadyExistsFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupAlreadyExistsFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupQuotaExceededFault")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupQuotaExceededFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#InsufficientAvailableIPsInSubnetFault")]
+#[derive(Debug, Clone, Default)]
+pub struct InsufficientAvailableIPsInSubnetFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupSnapshot")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupSnapshot {
+    pub db_cluster_group_snapshot_identifier: Option<String>,
+    pub db_cluster_group_identifier: Option<String>,
+    pub db_cluster_group_resource_id: Option<String>,
+    pub db_cluster_group_snapshot_arn: Option<String>,
+    pub snapshot_type: Option<String>,
+    pub snapshot_create_time: Option<::aws_smithy_types::DateTime>,
+    pub engine: Option<String>,
+    pub status: Option<String>,
+    pub snapshot_database_time: Option<::aws_smithy_types::DateTime>,
+    pub db_cluster_group_member_snapshots: Option<Vec<DBClusterGroupMemberSnapshot>>,
+    pub backup_retention_period: Option<i32>,
+    pub preferred_backup_window: Option<String>,
+    pub admin_username: Option<String>,
+    pub tag_list: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupMemberSnapshot")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupMemberSnapshot {
+    pub db_cluster_identifier: Option<String>,
+    pub db_cluster_resource_id: Option<String>,
+    pub kms_key_id: Option<String>,
+    pub engine_version: Option<String>,
+    pub storage_encryption_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBInstance")]
@@ -1504,10 +1744,14 @@ pub struct CreateIntegrationOutput {
     pub additional_encryption_context: Option<std::collections::HashMap<String, String>>,
     pub status: Option<String>,
     pub tags: Option<Vec<Tag>>,
+    pub error_message: Option<String>,
+    pub integration_create_time: Option<::aws_smithy_types::DateTime>,
     pub data_filter: Option<String>,
     pub description: Option<String>,
+    pub data_rules: Option<String>,
     pub create_time: Option<::aws_smithy_types::DateTime>,
     pub errors: Option<Vec<IntegrationError>>,
+    pub statistics: Option<IntegrationStatistics>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#IntegrationError")]
@@ -1515,6 +1759,15 @@ pub struct CreateIntegrationOutput {
 pub struct IntegrationError {
     pub error_code: String,
     pub error_message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#IntegrationStatistics")]
+#[derive(Debug, Clone, Default)]
+pub struct IntegrationStatistics {
+    pub replication_lag_milliseconds: Option<i64>,
+    pub tables_replicating: Option<i64>,
+    pub tables_errored: Option<i64>,
+    pub tables_dropped: Option<i64>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#IntegrationConflictOperationFault")]
@@ -1561,6 +1814,12 @@ pub struct InvalidBlueGreenDeploymentStateFault {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#InvalidDataGroupStateFault")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidDataGroupStateFault {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterAutomatedBackup")]
 #[derive(Debug, Clone, Default)]
 pub struct DBClusterAutomatedBackup {
@@ -1592,6 +1851,7 @@ pub struct DBClusterAutomatedBackup {
     pub storage_throughput: Option<i32>,
     pub aws_backup_recovery_point_arn: Option<String>,
     pub tag_list: Option<Vec<Tag>>,
+    pub custom_data_group_present: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#RestoreWindow")]
@@ -1610,6 +1870,29 @@ pub struct DBClusterAutomatedBackupNotFoundFault {
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterEndpointNotFoundFault")]
 #[derive(Debug, Clone, Default)]
 pub struct DBClusterEndpointNotFoundFault {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DBClusterGroupAutomatedBackup")]
+#[derive(Debug, Clone, Default)]
+pub struct DBClusterGroupAutomatedBackup {
+    pub engine: Option<String>,
+    pub db_cluster_group_automated_backup_arn: Option<String>,
+    pub db_cluster_group_arn: Option<String>,
+    pub db_cluster_group_identifier: Option<String>,
+    pub db_cluster_group_resource_id: Option<String>,
+    pub restore_window: Option<RestoreWindow>,
+    pub region: Option<String>,
+    pub status: Option<String>,
+    pub backup_retention_period: Option<i32>,
+    pub preferred_backup_window: Option<String>,
+    pub db_cluster_group_create_time: Option<::aws_smithy_types::DateTime>,
+    pub tag_list: Option<Vec<Tag>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#InvalidDBClusterGroupSnapshotStateFault")]
+#[derive(Debug, Clone, Default)]
+pub struct InvalidDBClusterGroupSnapshotStateFault {
     pub message: Option<String>,
 }
 
@@ -2026,6 +2309,14 @@ pub struct InvalidS3BucketFault {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#DataGroupRestoreConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct DataGroupRestoreConfiguration {
+    pub data_group_identifier: String,
+    pub additional_encryption_context: Option<std::collections::HashMap<String, String>>,
+    pub kms_key_id: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#InsufficientDBClusterCapacityFault")]
 #[derive(Debug, Clone, Default)]
 pub struct InsufficientDBClusterCapacityFault {
@@ -2036,6 +2327,26 @@ pub struct InsufficientDBClusterCapacityFault {
 #[derive(Debug, Clone, Default)]
 pub struct InvalidRestoreFault {
     pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#MemberClusterProvisioningConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct MemberClusterProvisioningConfiguration {
+    pub copy_tags_to_snapshot: Option<bool>,
+    pub db_subnet_group_name: Option<String>,
+    pub deletion_protection: Option<bool>,
+    pub engine_lifecycle_support: Option<String>,
+    pub kms_key_id: Option<String>,
+    pub tags: Option<Vec<Tag>>,
+    pub tag_specifications: Option<Vec<TagSpecification>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.rds#MemberClusterOverride")]
+#[derive(Debug, Clone, Default)]
+pub struct MemberClusterOverride {
+    pub source_db_cluster_resource_id: String,
+    pub db_cluster_identifier: Option<String>,
+    pub provisioning_configuration: Option<MemberClusterProvisioningConfiguration>,
 }
 
 /// The values `ActivityStreamMode` accepts on the wire.
@@ -2066,6 +2377,10 @@ pub const AUTH_SCHEME_VALUES: &[&str] = &["SECRETS"];
 pub const AUTOMATION_MODE_VALUES: &[&str] = &["all-paused", "full"];
 
 
+/// The values `BranchStatus` accepts on the wire.
+pub const BRANCH_STATUS_VALUES: &[&str] = &["available", "creating", "deleting", "failed", "incompatible-network", "insufficient-capacity"];
+
+
 /// The values `ClientPasswordAuthType` accepts on the wire.
 pub const CLIENT_PASSWORD_AUTH_TYPE_VALUES: &[&str] = &["MYSQL_CACHING_SHA2_PASSWORD", "MYSQL_NATIVE_PASSWORD", "POSTGRES_MD5", "POSTGRES_SCRAM_SHA_256", "SQL_SERVER_AUTHENTICATION"];
 
@@ -2082,6 +2397,26 @@ pub const CUSTOM_ENGINE_VERSION_STATUS_VALUES: &[&str] = &["available", "inactiv
 pub const D_B_CAPACITY_RESERVATION_STATE_VALUES: &[&str] = &["active", "assessing", "cancelled", "delayed", "expired", "failed", "pending", "scheduled", "unsupported"];
 
 
+/// The values `DBClusterGroupAutomatedBackupStatus` accepts on the wire.
+pub const D_B_CLUSTER_GROUP_AUTOMATED_BACKUP_STATUS_VALUES: &[&str] = &["active", "creating", "deleting", "retained"];
+
+
+/// The values `DBClusterGroupEngine` accepts on the wire.
+pub const D_B_CLUSTER_GROUP_ENGINE_VALUES: &[&str] = &["aurora-mysql", "aurora-postgresql"];
+
+
+/// The values `DBClusterGroupSnapshotStatus` accepts on the wire.
+pub const D_B_CLUSTER_GROUP_SNAPSHOT_STATUS_VALUES: &[&str] = &["available", "creating", "deleting", "failed"];
+
+
+/// The values `DBClusterGroupSnapshotType` accepts on the wire.
+pub const D_B_CLUSTER_GROUP_SNAPSHOT_TYPE_VALUES: &[&str] = &["automated", "awsbackup", "manual"];
+
+
+/// The values `DBClusterGroupStatus` accepts on the wire.
+pub const D_B_CLUSTER_GROUP_STATUS_VALUES: &[&str] = &["available", "creating", "deleting", "incompatible-restore", "modifying"];
+
+
 /// The values `DBProxyEndpointStatus` accepts on the wire.
 pub const D_B_PROXY_ENDPOINT_STATUS_VALUES: &[&str] = &["available", "creating", "deleting", "incompatible-network", "insufficient-resource-limits", "modifying"];
 
@@ -2092,6 +2427,10 @@ pub const D_B_PROXY_ENDPOINT_TARGET_ROLE_VALUES: &[&str] = &["READ_ONLY", "READ_
 
 /// The values `DBProxyStatus` accepts on the wire.
 pub const D_B_PROXY_STATUS_VALUES: &[&str] = &["available", "creating", "deleting", "incompatible-network", "insufficient-resource-limits", "modifying", "reactivating", "suspended", "suspending"];
+
+
+/// The values `DataGroupStatus` accepts on the wire.
+pub const DATA_GROUP_STATUS_VALUES: &[&str] = &["active", "cancelling-move", "create-failed", "creating", "deleting", "inaccessible-encryption-credentials", "modifying", "move-in-progress", "preparing-for-move", "ready-to-move", "restoring"];
 
 
 /// The values `DatabaseInsightsMode` accepts on the wire.
@@ -2150,12 +2489,20 @@ pub const LOCAL_WRITE_FORWARDING_STATUS_VALUES: &[&str] = &["disabled", "disabli
 pub const MASTER_USER_AUTHENTICATION_TYPE_VALUES: &[&str] = &["iam-db-auth", "password"];
 
 
+/// The values `MoveDataGroupOperation` accepts on the wire.
+pub const MOVE_DATA_GROUP_OPERATION_VALUES: &[&str] = &["cancel-move", "execute-move", "prepare-move"];
+
+
 /// The values `ReplicaMode` accepts on the wire.
 pub const REPLICA_MODE_VALUES: &[&str] = &["mounted", "open-read-only"];
 
 
+/// The values `RoutingEndpointStatus` accepts on the wire.
+pub const ROUTING_ENDPOINT_STATUS_VALUES: &[&str] = &["available", "creating", "deleting", "incompatible-network", "insufficient-resource-limits", "modifying"];
+
+
 /// The values `SourceType` accepts on the wire.
-pub const SOURCE_TYPE_VALUES: &[&str] = &["blue-green-deployment", "custom-engine-version", "db-cluster", "db-cluster-snapshot", "db-instance", "db-parameter-group", "db-proxy", "db-security-group", "db-shard-group", "db-snapshot", "zero-etl"];
+pub const SOURCE_TYPE_VALUES: &[&str] = &["blue-green-deployment", "custom-engine-version", "data-group", "db-cluster", "db-cluster-group", "db-cluster-group-snapshot", "db-cluster-snapshot", "db-instance", "db-parameter-group", "db-proxy", "db-security-group", "db-shard-group", "db-snapshot", "integration-s3tables", "zero-etl"];
 
 
 /// The values `StorageEncryptionType` accepts on the wire.
