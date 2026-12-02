@@ -43,6 +43,15 @@
 //! layer produces. The codes differ by protocol family and by service, so they are the
 //! service's to name and only the rule lives here.
 //!
+//! A service whose model declares SEVERAL protocols side by side names them per ROUTE rather
+//! than per service, because the vocabulary is the protocol family's: the binary wires name a
+//! class by the shape id their error body carries, the query wire by its legacy `<Code>`. Such
+//! a service hands the wrapper a function of the request instead of one set of codes
+//! ([`AuthenticationRefusalDefinition::per_route`], the same shape
+//! [`crate::query_error_envelope::RequestIdEnvelopeDefinition::reporting`] takes for the
+//! report an answer makes), so WHICH vocabulary a refusal is stated in stays the service's
+//! while the rule above stays here, stated once.
+//!
 //! A service whose answer depends on the REQUEST rather than on the layer's verdict — the
 //! signing diagnostics S3 reports, or a credential a service's own store refuses — words it
 //! through [`smithy_server_runtime::Service::override_refusal`] instead, and this wrapper
@@ -235,6 +244,34 @@ pub fn presented_credential(
     )
 }
 
+/// The vocabulary ONE request's refusal is stated in, for a service that names these classes
+/// per ROUTE: the codes of the protocol family the request travels on (see the module docs).
+///
+/// A function of the request alone — nothing of a credential, a secret or any state is read
+/// through it — so a service answers it from the markers its own protocols are named by.
+pub type StatedForTheRoute = fn(&RtRequest) -> StatedAuthenticationRefusal;
+
+/// WHICH vocabulary a refusal is stated in: the one set of codes a single-protocol service
+/// names, or the set the route the request travels on states.
+///
+/// One or the other, chosen by the constructor the service used, so a refusal is stated in
+/// exactly one vocabulary and no service holds two answers to that question.
+#[derive(Clone, Copy)]
+enum TheVocabulary {
+    OfTheWholeService(StatedAuthenticationRefusal),
+    OfTheRequestsRoute(StatedForTheRoute),
+}
+
+impl TheVocabulary {
+    /// The codes `req`'s refusal is stated in.
+    fn of(self, req: &RtRequest) -> StatedAuthenticationRefusal {
+        match self {
+            Self::OfTheWholeService(stated) => stated,
+            Self::OfTheRequestsRoute(stated) => stated(req),
+        }
+    }
+}
+
 /// A service's model-derived half with the authentication refusal stated in that service's
 /// own vocabulary (see the module docs).
 ///
@@ -243,13 +280,29 @@ pub fn presented_credential(
 /// definition rather than over an engine, so this crate names no service's generated type.
 pub struct AuthenticationRefusalDefinition<D> {
     inner: D,
-    stated: StatedAuthenticationRefusal,
+    stated: TheVocabulary,
 }
 
 impl<D: ErasedServiceDefinition> AuthenticationRefusalDefinition<D> {
     /// Wrap a service's definition, stating an authentication refusal with `stated`'s codes.
     pub fn new(inner: D, stated: StatedAuthenticationRefusal) -> Self {
-        Self { inner, stated }
+        Self {
+            inner,
+            stated: TheVocabulary::OfTheWholeService(stated),
+        }
+    }
+
+    /// The same, for a service that names these classes per ROUTE: `stated` answers which
+    /// vocabulary one request's refusal is stated in ([`StatedForTheRoute`]).
+    ///
+    /// The rule that turns the layer's verdict into a class and a sentence is the same one —
+    /// this constructor changes only WHICH codes it is stated in, so a service declaring
+    /// three protocols cannot word the same failure by a rule of its own.
+    pub fn per_route(inner: D, stated: StatedForTheRoute) -> Self {
+        Self {
+            inner,
+            stated: TheVocabulary::OfTheRequestsRoute(stated),
+        }
     }
 }
 
@@ -285,11 +338,12 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for AuthenticationRefus
         // stated only where the service worded nothing.
         let stated = match &error {
             ProtocolError::Unauthenticated { code, .. } => {
+                let vocabulary = self.stated.of(req);
                 let presented = presented_credential(req);
-                let named = self.stated.restated(code, presented);
+                let named = vocabulary.restated(code, presented);
                 match (named, &chosen) {
                     (named @ Some(_), _) => named,
-                    (None, None) => self.stated.stated(code, presented),
+                    (None, None) => vocabulary.stated(code, presented),
                     (None, Some(_)) => None,
                 }
             }
@@ -306,10 +360,12 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for AuthenticationRefus
 #[cfg(test)]
 mod tests {
     use super::{
-        StatedAuthenticationRefusal, INVALID_SECURITY_TOKEN_MESSAGE, SIGNATURE_MISMATCH_MESSAGE,
-        UNRESOLVED_CREDENTIAL_MESSAGE,
+        StatedAuthenticationRefusal, TheVocabulary, INVALID_SECURITY_TOKEN_MESSAGE,
+        SIGNATURE_MISMATCH_MESSAGE, UNRESOLVED_CREDENTIAL_MESSAGE,
     };
     use crate::sigv4_presentation::{MISSING_CREDENTIAL_MESSAGE, PresentedCredential};
+    use aws_smithy_runtime_api::http::Request as RtRequest;
+    use aws_smithy_types::body::SdkBody;
 
     /// The vocabulary of an awsQuery identity service, and of an awsJson one: two services
     /// whose codes for the same failures disagree. The awsJson one words the
@@ -557,6 +613,81 @@ mod tests {
                 actual, expected,
                 "case {case:?}: expected {expected:?} for the reported code {reported:?}, got \
                  {actual:?}"
+            );
+        }
+    }
+
+    /// The content type one row's request carries, standing for the route it travels on.
+    const QUERY_WIRE: &str = "application/x-www-form-urlencoded";
+
+    /// A service naming its classes per ROUTE: the query wire's codes for a form-encoded
+    /// call, the binary wires' for everything else.
+    fn of_the_requests_route(req: &RtRequest) -> StatedAuthenticationRefusal {
+        match req.headers().get("content-type") {
+            Some(QUERY_WIRE) => QUERY,
+            _ => JSON,
+        }
+    }
+
+    /// A request carrying `content_type`, where it carries one.
+    fn asked(content_type: Option<&str>) -> RtRequest {
+        let mut req = RtRequest::new(SdkBody::empty());
+        if let Some(value) = content_type {
+            req.headers_mut().insert("content-type", value.to_string());
+        }
+        req
+    }
+
+    /// Which vocabulary a refusal is stated in is the one the service chose: one set of codes
+    /// for the whole service whatever the request, or the set the request's own route states.
+    ///
+    /// The rows differ along what that choice generalises over: which constructor the service
+    /// used, and which route the refused request travelled on.
+    #[test]
+    fn the_vocabulary_is_the_one_the_service_chose_for_the_request() {
+        // (case, the vocabulary the service holds, the request's content type, the codes it
+        //  states)
+        let rows: &[(&str, TheVocabulary, Option<&str>, StatedAuthenticationRefusal)] = &[
+            (
+                "a single-protocol service, whatever the request carries",
+                TheVocabulary::OfTheWholeService(QUERY),
+                Some(QUERY_WIRE),
+                QUERY,
+            ),
+            (
+                "the same service, a request naming no route at all",
+                TheVocabulary::OfTheWholeService(QUERY),
+                None,
+                QUERY,
+            ),
+            (
+                "a per-route service, a call on its query wire",
+                TheVocabulary::OfTheRequestsRoute(of_the_requests_route),
+                Some(QUERY_WIRE),
+                QUERY,
+            ),
+            (
+                "a per-route service, a call on one of its binary routes",
+                TheVocabulary::OfTheRequestsRoute(of_the_requests_route),
+                Some("application/x-amz-json-1.0"),
+                JSON,
+            ),
+        ];
+
+        for (case, vocabulary, content_type, expected) in rows {
+            let stated = vocabulary.of(&asked(*content_type));
+            assert_eq!(
+                (
+                    stated.unresolved_credential,
+                    stated.signature_mismatch,
+                    stated.missing_credential,
+                ),
+                (
+                    expected.unresolved_credential,
+                    expected.signature_mismatch,
+                    expected.missing_credential,
+                ),
+                "case {case:?}: expected {expected:?}, got {stated:?}"
             );
         }
     }

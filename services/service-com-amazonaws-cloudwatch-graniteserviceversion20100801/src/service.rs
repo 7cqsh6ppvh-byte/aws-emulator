@@ -68,9 +68,11 @@
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model. What this
-//! file DOES own there is a pair of wrappers round it ([`ServedDefinition`]): the protocol
-//! each request is served in, which follows from the request's content type, and the
-//! `<RequestId>` an `awsQuery` error envelope carries ([`request_protocol`]).
+//! file DOES own there is a chain of wrappers round it ([`ServedDefinition`]): the protocol
+//! each request is served in, which follows from the request's content type, the
+//! `<RequestId>` an `awsQuery` error envelope carries ([`request_protocol`]), and the shared
+//! statement of a refusal the AUTHENTICATION layer in front of the service made, in the
+//! vocabulary the refused request's own route names a class in ([`authentication_refusal`]).
 
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
@@ -79,6 +81,7 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub mod authentication_refusal;
 pub mod authorization;
 pub mod cbor_error_envelope;
 pub mod cbor_request_types;
@@ -99,12 +102,19 @@ use submitted_collection_refusal::StatingTheSubmittedCollection;
 
 /// This service's model-derived half as it is SERVED: the generated entry, serving each
 /// request in the protocol that request itself names, under the error envelope an `awsQuery`
-/// failure carries ([`request_protocol`]).
+/// failure carries ([`request_protocol`]), with a refusal the AUTHENTICATION layer in front of
+/// the service made stated in the shared rule's own words, in the vocabulary the refused
+/// request's route names a class in ([`authentication_refusal`]).
 ///
-/// Nothing model-derived is restated by either wrapper — identity, the routing table and the
-/// declared protocols are the generated entry's, reached through them.
-type ServedDefinition<Eng> = service_common::query_error_envelope::RequestIdEnvelopeDefinition<
-    TheProtocolOfTheRequest<crate::ServiceDefinition<Eng>>,
+/// Nothing model-derived is restated by any of the wrappers — identity, the routing table and
+/// the declared protocols are the generated entry's, reached through them. The authentication
+/// wording sits OUTSIDE the other two, because it only decides the class and the sentence of
+/// such a refusal: the envelope it travels in is still the protocol's, and the answer still
+/// names the request it answered.
+type ServedDefinition<Eng> = service_common::authentication_refusal::AuthenticationRefusalDefinition<
+    service_common::query_error_envelope::RequestIdEnvelopeDefinition<
+        TheProtocolOfTheRequest<crate::ServiceDefinition<Eng>>,
+    >,
 >;
 
 /// Run `work` without occupying an async worker.
@@ -461,9 +471,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         );
         Self {
             metered: the_way_every_operation_is_served(Arc::clone(&engine), TheModelledOperation),
-            entry: service_common::query_error_envelope::RequestIdEnvelopeDefinition::reporting(
-                TheProtocolOfTheRequest::new(crate::ServiceDefinition::new(engine)),
-                request_protocol::naming_the_request,
+            entry: service_common::authentication_refusal::AuthenticationRefusalDefinition::per_route(
+                service_common::query_error_envelope::RequestIdEnvelopeDefinition::reporting(
+                    TheProtocolOfTheRequest::new(crate::ServiceDefinition::new(engine)),
+                    request_protocol::naming_the_request,
+                ),
+                authentication_refusal::the_vocabulary_of_the_route,
             ),
             overridden,
             unrouted: TheUnroutedRequest,

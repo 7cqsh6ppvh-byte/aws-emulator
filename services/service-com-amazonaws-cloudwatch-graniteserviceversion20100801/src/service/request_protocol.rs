@@ -90,6 +90,21 @@ fn is_form_encoded(req: &RtRequest) -> bool {
         .is_some_and(names_the_form_encoding)
 }
 
+/// Whether the route `req` travels on names an error class by its SHAPE ID.
+///
+/// The two BINARY protocols this service declares answer a failure with a body whose `__type`
+/// is the fully qualified id of the class (`super::query_compatible_errors` on the `awsJson`
+/// one, `super::cbor_error_envelope` on the CBOR one), where the `awsQuery` envelope names a
+/// class by its legacy `<Code>` instead — so a refusal that has to NAME a class asks this
+/// which form the request's own route states one in.
+///
+/// Read off the same markers as [`names_a_protocol`], which is what makes a request name a
+/// protocol of this service at all: `false` for a form-encoded call, and `false` for a request
+/// that names no protocol of this service, whose answer is in no envelope of this service.
+pub(super) fn names_a_class_by_shape_id(req: &RtRequest) -> bool {
+    names_a_protocol(req) && !is_form_encoded(req)
+}
+
 /// Whether the request these `parts` belong to is a query-protocol call — the same question
 /// [`is_form_encoded`] answers, asked where a handler holds the request's metadata rather than
 /// the request ([`smithy_server_runtime::OperationContext::parts`]).

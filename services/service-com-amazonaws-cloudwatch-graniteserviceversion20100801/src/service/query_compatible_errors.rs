@@ -140,7 +140,12 @@ const ERROR_CLASSES: &[&ErrorClass] = &[&VALIDATION, &PARAMETER_VALUE, &MISSING_
 /// `com.amazonaws.cloudwatch#ResourceNotFoundException`. The local name is the model's and is
 /// taken from the response rather than restated here, so this file holds no second copy of
 /// the model's error list.
-const CORAL_SERVICE_PACKAGE: &str = "com.amazon.coral.service";
+///
+/// `pub(super)` because the refusal the layer in FRONT of the service makes about a request's
+/// credentials belongs to no shape of this service's model either, and is named in this same
+/// package on the routes whose body names a class by shape id
+/// (`super::authentication_refusal`): one statement of the package, so the two cannot drift.
+pub(super) const CORAL_SERVICE_PACKAGE: &str = "com.amazon.coral.service";
 
 /// The names that are NOT classes of this service's API, and so are stated under no package.
 ///
