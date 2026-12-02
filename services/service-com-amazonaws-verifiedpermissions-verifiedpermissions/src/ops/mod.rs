@@ -1131,6 +1131,32 @@ pub const DIFFERENT_PRINCIPALS: &str =
 /// not reported back.
 pub const AUDIENCE_NOT_ACCEPTED: &str = "Token audience claim contains no valid audience";
 
+/// The refusal a token presented in the member the OTHER kind of token belongs in is
+/// answered with: the member the service EXPECTED a token of, named twice — the kind
+/// that member takes and the member itself — and the kind the presented token says it
+/// actually is.
+///
+/// The sentence is fixed apart from those two names, both of which come from the
+/// REQUEST: which member carried the token, and what its `token_use` claim says it is.
+/// Nothing read off the token itself appears in it — no claim value, no client, no
+/// issuer — because what the caller has to repair is the member it used, not the token.
+///
+/// It is a class of its own, and not the `Failed to verify …` sentence, because the two
+/// send a client to different repairs while sharing status 400 and
+/// `ValidationException`: a token in the wrong member is a caller mistake that re-sending
+/// it in the other member fixes, where a token that did not verify is a trust, identity
+/// source or expiry problem that re-sending cannot fix.
+pub fn wrong_token_member(
+    expected: crate::state::token::TokenKind,
+    received: crate::state::token::TokenKind,
+) -> String {
+    let expected = expected.reported_name();
+    format!(
+        "Expected {expected} in the {expected} parameter but received {}",
+        received.reported_name()
+    )
+}
+
 /// What a presented token this service could not use is refused with, DESCRIBED for
 /// the operation that presented it: the shape of the answer, with the modelled error
 /// enum left to the caller to name.
@@ -1249,7 +1275,11 @@ pub fn token_identity<Eng: Send + Sync + 'static>(
 /// member for a client that reads it. An audience the identity source does not
 /// accept is the exception the service words as fixed text instead
 /// ([`AUDIENCE_NOT_ACCEPTED`]), reporting neither the claim the audience was read
-/// from nor the value it held.
+/// from nor the value it held. A token that arrived in the member the OTHER kind of
+/// token belongs in is the second such class ([`wrong_token_member`]): the call, not
+/// the token, is what is wrong, so the sentence names the member the service expected
+/// a token of and the kind this one claims to be rather than reporting a verification
+/// that failed.
 ///
 /// A token whose BODY did not DECODE into a claim set is the same bad request worded
 /// for the stage it failed at — `Failed to decode IdentityToken: <what the
@@ -1278,6 +1308,16 @@ fn refused_token(
         crate::state::token::TokenRefusal::NotVerified { kind, reason } => {
             RefusedToken::InvalidInput(vec![InvalidInput::new(kind.path(), reason.clone())
                 .worded(format!("Failed to verify {}: {reason}", kind.reported_name()))])
+        }
+        // A token in the member the other kind belongs in has its own sentence
+        // ([`wrong_token_member`]), naming the member the service expected a token of and
+        // the kind this one claims to be, so a client told to move the token is never
+        // told the token did not verify.
+        crate::state::token::TokenRefusal::WrongMember { kind, received } => {
+            let sentence = wrong_token_member(kind, received);
+            RefusedToken::InvalidInput(vec![
+                InvalidInput::new(kind.path(), sentence.clone()).worded(sentence),
+            ])
         }
         // The audience rule has its own fixed sentence, so this refusal is NOT
         // composed from a reason about the token: the message is that sentence alone,

@@ -557,7 +557,7 @@ async fn a_decision_follows_the_claims_of_a_token_an_external_oidc_issuer_minted
                     )),
                 }),
             ),
-            Expected::Refused("the token is expired"),
+            Expected::Refused("Jwt decode internal error: ExpiredSignature"),
         ),
         (
             "an access token that names no expiry",
@@ -909,5 +909,182 @@ async fn a_batch_decides_each_request_for_the_principal_an_oidc_token_names() {
             reported, determining,
             "case {case:?}: expected the determining policies {determining:?}, got {answered}"
         );
+    }
+}
+
+/// The reason clause a token the clock has run out on is refused with.
+///
+/// A token's own expiry is checked while its claim set is being decoded, so the service
+/// reports the class that decode reports for a token past its `exp` — an expired
+/// signature — rather than prose of its own: that clause is the one signal telling a
+/// client to REFRESH the token and retry, as opposed to repairing the token or the
+/// identity source it came from.
+const EXPIRED_REASON: &str = "Jwt decode internal error: ExpiredSignature";
+
+/// One case of the expiry table: the member the token arrives in, the `exp` it claims and
+/// whether the clock has run out on it by the time the call is made.
+struct Expiry {
+    case: &'static str,
+    member: &'static str,
+    expiry: i64,
+    expired: bool,
+}
+
+/// A token past its `exp` is refused with the decode stage's expiry reason, in either
+/// member and through either token operation, while a token inside its window still
+/// decides.
+///
+/// The rows differ along what the rule generalises over: which member carried the token,
+/// how far past its expiry it is (including exactly AT it, which RFC 7519 §4.1.4 already
+/// puts outside the window: "the expiration time on or after which the JWT MUST NOT be
+/// accepted for processing"), which operation read it, and a token still inside its window
+/// as the control.
+#[tokio::test]
+async fn a_token_past_its_expiry_is_refused_with_the_decode_stages_expiry_reason() {
+    let router = harness::router();
+
+    // ONE store holding both an access-token source and an identity-token source, so the
+    // same policy decides for a token presented in either member.
+    let store = harness::store_with_validation_off(&router).await;
+    oidc_source(
+        &router,
+        &store,
+        &json!({
+            "issuer": ACCESS_ISSUER,
+            "tokenSelection": { "accessTokenOnly": { "principalIdClaim": "sub" } },
+        }),
+    )
+    .await;
+    oidc_source(
+        &router,
+        &store,
+        &json!({
+            "issuer": IDENTITY_ISSUER,
+            "tokenSelection": { "identityTokenOnly": { "principalIdClaim": "sub" } },
+        }),
+    )
+    .await;
+    let permit = policy(
+        &router,
+        &store,
+        format!(
+            "permit(principal == {PRINCIPAL_TYPE}::\"carlos\", \
+             action == {}::\"{}\", resource == MyCorp::Doc::\"{DOCUMENT}\");",
+            ACTION.0, ACTION.1
+        ),
+    )
+    .await;
+
+    let rows = [
+        Expiry {
+            case: "an access token an hour past its expiry",
+            member: "accessToken",
+            expiry: epoch_seconds(Duration::from_secs(3600), false),
+            expired: true,
+        },
+        Expiry {
+            case: "an access token exactly at its expiry",
+            member: "accessToken",
+            expiry: epoch_seconds(Duration::from_secs(0), false),
+            expired: true,
+        },
+        Expiry {
+            case: "an identity token a second past its expiry",
+            member: "identityToken",
+            expiry: epoch_seconds(Duration::from_secs(1), false),
+            expired: true,
+        },
+        Expiry {
+            case: "an identity token a day past its expiry",
+            member: "identityToken",
+            expiry: epoch_seconds(Duration::from_secs(86_400), false),
+            expired: true,
+        },
+        Expiry {
+            case: "an access token inside its window",
+            member: "accessToken",
+            expiry: live(),
+            expired: false,
+        },
+        Expiry {
+            case: "an identity token inside its window",
+            member: "identityToken",
+            expiry: live(),
+            expired: false,
+        },
+    ];
+
+    for Expiry {
+        case,
+        member,
+        expiry,
+        expired,
+    } in rows
+    {
+        let (issuer, reported) = if member == "accessToken" {
+            (ACCESS_ISSUER, "AccessToken")
+        } else {
+            (IDENTITY_ISSUER, "IdentityToken")
+        };
+        let presented = token(&json!({ "iss": issuer, "sub": "carlos", "exp": expiry }));
+        let mut tokens = serde_json::Map::new();
+        tokens.insert(member.to_string(), json!(presented));
+        let single = request(&store, Value::Object(tokens.clone()));
+        let mut batched = json!({
+            "policyStoreId": store,
+            "requests": [{
+                "action": { "actionType": ACTION.0, "actionId": ACTION.1 },
+                "resource": { "entityType": "MyCorp::Doc", "entityId": DOCUMENT },
+            }],
+        });
+        for (name, value) in &tokens {
+            batched[name.clone()] = value.clone();
+        }
+
+        for (operation, body) in [
+            ("IsAuthorizedWithToken", &single),
+            ("BatchIsAuthorizedWithToken", &batched),
+        ] {
+            let (status, answered) = harness::call(&router, operation, body).await;
+            if !expired {
+                let decided = if operation == "IsAuthorizedWithToken" {
+                    answered.clone()
+                } else {
+                    answered["results"][0].clone()
+                };
+                assert_eq!(
+                    (status, decided["decision"].as_str()),
+                    (200, Some("ALLOW")),
+                    "case {case:?} through {operation}: a token inside its window decides, got \
+                     {status} with {answered}"
+                );
+                assert_eq!(
+                    decided["determiningPolicies"][0]["policyId"].as_str(),
+                    Some(permit.as_str()),
+                    "case {case:?} through {operation}: expected the stored permit to decide, \
+                     got {answered}"
+                );
+                continue;
+            }
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
+                "case {case:?} through {operation}: expected a 400 ValidationException, got \
+                 {status} with {answered}"
+            );
+            let expected = format!("Failed to verify {reported}: {EXPIRED_REASON}");
+            let message = fault_message(&answered);
+            assert_eq!(
+                message, expected,
+                "case {case:?} through {operation}: expected exactly {expected:?}, got \
+                 {message:?}"
+            );
+            assert_eq!(
+                harness::field_list(&answered),
+                vec![(format!("/{member}"), EXPIRED_REASON.to_string())],
+                "case {case:?} through {operation}: expected fieldList to name the member the \
+                 token arrived in and the reason, got {answered}"
+            );
+        }
     }
 }

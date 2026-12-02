@@ -472,12 +472,16 @@ async fn a_decision_follows_the_claims_of_a_token_the_issuer_signed() {
         (
             "an access token presented as the identity token",
             request(&store, json!({ "identityToken": member.access_token })),
-            Expected::Refused("its token_use claim is \"access\", not \"id\"".to_string()),
+            Expected::RefusedExactly(
+                "Expected IdentityToken in the IdentityToken parameter but received AccessToken",
+            ),
         ),
         (
             "an identity token presented as the access token",
             request(&store, json!({ "accessToken": member.id_token })),
-            Expected::Refused("its token_use claim is \"id\", not \"access\"".to_string()),
+            Expected::RefusedExactly(
+                "Expected AccessToken in the AccessToken parameter but received IdentityToken",
+            ),
         ),
         (
             "three segments that are not a token",
@@ -1679,5 +1683,159 @@ async fn an_audience_the_source_does_not_list_is_refused_with_one_fixed_sentence
             "case {case:?}: expected fieldList to name the member the token arrived in, got \
              {answered}"
         );
+    }
+}
+
+/// The two request members a token may arrive in, each with the name the API spells it
+/// with in a refusal — `IsAuthorizedWithToken$accessToken` ("Must be an access token")
+/// and `$identityToken` ("Must be an ID token"), the only two members either token
+/// operation reads a token from.
+const TOKEN_MEMBERS: [(&str, &str); 2] = [
+    ("accessToken", "AccessToken"),
+    ("identityToken", "IdentityToken"),
+];
+
+/// The sentence a token presented in the member the OTHER kind belongs in is refused
+/// with: fixed text whose only variable parts are the member the token arrived in (named
+/// as the kind that member takes) and the kind the token's own `token_use` claim says it
+/// is. Nothing read off the token — no claim value, no client, no pool — appears in it.
+fn wrong_member_sentence(member: &str, received: &str) -> String {
+    format!("Expected {member} in the {member} parameter but received {received}")
+}
+
+/// One case: the member a token arrives in, the token itself — of the OTHER kind — and
+/// the kind that token claims to be.
+struct WrongMember<'a> {
+    case: &'a str,
+    /// The request member the token is presented in.
+    member: &'a str,
+    /// The token, as the pool really issued it.
+    token: &'a str,
+    /// The kind its `token_use` claim names, as a refusal spells it.
+    received: &'a str,
+}
+
+/// A token presented in the member the OTHER kind of token belongs in is refused as the
+/// wrong MEMBER — not as a token that failed to verify.
+///
+/// The two classes share status 400 and `ValidationException`, so the message is the only
+/// thing a client can tell them apart by: "move the token to the other member" is a caller
+/// mistake that re-sending fixes, where a signature, issuer or expiry failure is not. The
+/// rows differ along what the rule generalises over: which member carried the token (both
+/// directions), the operation that read it (the single-request call and the batch) and the
+/// identity it names (a principal the store's policy would have ALLOWed and one it would
+/// have DENIED — both are refused, because the member decides before any policy does).
+#[tokio::test]
+async fn a_token_in_the_member_of_the_other_kind_is_refused_as_the_wrong_member() {
+    let (router, _engine) = harness::router_with_engine();
+    let pool = harness::user_pool(&router, "avp-wrong-member-pool").await;
+    let client = app_client(&router, &pool, "avp-wrong-member-client").await;
+    let member = sign_in(
+        &router,
+        &pool,
+        &client,
+        "member",
+        &[PERMITTED_GROUP],
+        &json!([]),
+    )
+    .await;
+    let outsider = sign_in(&router, &pool, &client, "outsider", &[], &json!([])).await;
+
+    let store = harness::store_with_validation_off(&router).await;
+    identity_source(&router, &store, &pool, &[&client], Some(GROUP_TYPE)).await;
+    policy(&router, &store, group_permit(GROUP_TYPE, &pool)).await;
+
+    let rows = [
+        WrongMember {
+            case: "a group member's ID token in the access-token member",
+            member: "accessToken",
+            token: &member.id_token,
+            received: "IdentityToken",
+        },
+        WrongMember {
+            case: "a group member's access token in the identity-token member",
+            member: "identityToken",
+            token: &member.access_token,
+            received: "AccessToken",
+        },
+        WrongMember {
+            case: "an ID token of a principal in no group, in the access-token member",
+            member: "accessToken",
+            token: &outsider.id_token,
+            received: "IdentityToken",
+        },
+        WrongMember {
+            case: "an access token of a principal in no group, in the identity-token member",
+            member: "identityToken",
+            token: &outsider.access_token,
+            received: "AccessToken",
+        },
+    ];
+
+    for WrongMember {
+        case,
+        member: token_member,
+        token,
+        received,
+    } in rows
+    {
+        let expected_member = TOKEN_MEMBERS
+            .iter()
+            .find(|(wire, _)| *wire == token_member)
+            .map(|(_, reported)| *reported)
+            .unwrap_or_else(|| panic!("case {case:?}: {token_member} is a token member"));
+        let expected = wrong_member_sentence(expected_member, received);
+
+        let mut tokens = serde_json::Map::new();
+        tokens.insert(token_member.to_string(), json!(token));
+        let single = request(&store, Value::Object(tokens.clone()));
+        let mut batched = json!({
+            "policyStoreId": store,
+            "requests": [{
+                "action": { "actionType": "App::Action", "actionId": "read" },
+                "resource": { "entityType": "App::Doc", "entityId": DOCUMENT },
+            }],
+        });
+        for (name, value) in &tokens {
+            batched[name.clone()] = value.clone();
+        }
+
+        for (operation, body) in [
+            ("IsAuthorizedWithToken", &single),
+            ("BatchIsAuthorizedWithToken", &batched),
+        ] {
+            let (status, answered) = harness::call(&router, operation, body).await;
+            assert_eq!(
+                (status, error_code(&answered).as_str()),
+                (400, "ValidationException"),
+                "case {case:?} through {operation}: expected a 400 ValidationException, got \
+                 {status} with {answered}"
+            );
+            let message = fault_message(&answered);
+            assert_eq!(
+                message, expected,
+                "case {case:?} through {operation}: expected exactly {expected:?}, got \
+                 {message:?}"
+            );
+            assert!(
+                !message.starts_with("Failed to verify "),
+                "case {case:?} through {operation}: a token in the wrong member is not a token \
+                 that failed to verify, got {message:?}"
+            );
+            assert_eq!(
+                harness::field_list(&answered),
+                vec![(format!("/{token_member}"), expected.clone())],
+                "case {case:?} through {operation}: expected fieldList to name the member the \
+                 token arrived in, got {answered}"
+            );
+            let whole = answered.to_string();
+            for secret in [token, pool.as_str(), client.as_str()] {
+                assert!(
+                    !whole.contains(secret),
+                    "case {case:?} through {operation}: the refusal reports nothing read off \
+                     the request, got {answered}"
+                );
+            }
+        }
     }
 }

@@ -27,6 +27,11 @@
 //! `ValidationException` worded as the one fixed sentence AWS answers for it
 //! ([`crate::ops::AUDIENCE_NOT_ACCEPTED`]), which reports neither the claim the audience was read from
 //! nor the value it held.
+//! A token that arrived in the member the OTHER kind of token belongs in — its `token_use`
+//! claim names the kind the other member takes — is the same `ValidationException` worded
+//! as the sentence AWS answers for that class ([`crate::ops::wrong_token_member`]), naming
+//! the member the service expected a token of and the kind this one claims to be, so a
+//! caller that has only to move the token to the other member is told so.
 //! A token whose ISSUER is no identity source of the store is the modelled
 //! `ResourceNotFoundException` instead: the call references an identity source the store
 //! does not hold. A signature of an issuer this emulator HOSTS that it cannot CHECK — a

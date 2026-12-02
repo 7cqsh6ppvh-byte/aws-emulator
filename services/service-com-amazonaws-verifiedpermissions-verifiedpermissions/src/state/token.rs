@@ -53,6 +53,13 @@ use crate::ops::paths;
 /// service looked for.
 const SIGNATURE_INVALID: &str = "signature is invalid";
 
+/// The clause an authorization call refuses a token the clock has run out on with: a
+/// token's expiry is checked while its claim set is being DECODED, so the refusal reports
+/// the class that decode reports for a token past its `exp` — an expired signature — and
+/// not prose of this service's own, which is what lets a client tell the one refusal it
+/// repairs by REFRESHING the token apart from every other reason a token does not verify.
+const EXPIRED_SIGNATURE: &str = "Jwt decode internal error: ExpiredSignature";
+
 /// The clause a token whose BODY is not a claim set is refused with, in front of what the
 /// claim-set deserialization itself reported: which half of the token failed to decode —
 /// its body, where the claims are, rather than its header — and that what failed was
@@ -158,6 +165,18 @@ impl TokenKind {
             Self::Access => "access",
             Self::Identity => "id",
         }
+    }
+
+    /// The kind a `token_use` claim says a token actually IS, when that claim names one of
+    /// the two kinds this API has a member for.
+    ///
+    /// `None` for a claim naming anything else: such a token is not an access token or an
+    /// ID token that arrived in the other one's member, it is a token this service cannot
+    /// use at all, so there is no member to tell its presenter to move it to.
+    pub fn of_token_use(claimed: &str) -> Option<Self> {
+        [Self::Access, Self::Identity]
+            .into_iter()
+            .find(|kind| kind.token_use() == claimed)
     }
 }
 
@@ -269,6 +288,18 @@ pub enum TokenRefusal {
     /// clause saying what about it failed; the operation words the sentence those two make
     /// and answers the modelled `ValidationException`.
     NotVerified { kind: TokenKind, reason: String },
+    /// The token arrived in the member the OTHER kind of token belongs in: its `token_use`
+    /// claim says it is an access token and it was presented as the identity token, or the
+    /// other way round. Nothing is wrong with the token itself and nothing about the policy
+    /// store's trust configuration is at fault — the CALL put it in the wrong member, which
+    /// its presenter repairs by re-sending it in the other one — so this is a refusal class
+    /// of its own rather than a token that failed to verify, and the service answers it with
+    /// its own fixed sentence ([`crate::ops::is_authorized_with_token`]). `kind` is the
+    /// member the token arrived in and `received` the kind it claims to be.
+    WrongMember {
+        kind: TokenKind,
+        received: TokenKind,
+    },
     /// The token was issued to a client the identity source does not accept, so its
     /// audience is none of the ones the policy store takes. The service answers ONE fixed
     /// sentence for this ([`crate::ops::is_authorized_with_token`]), so the refusal
@@ -442,9 +473,15 @@ pub fn verify<Eng: Send + Sync + 'static>(
     if let Some(expected) = expected_token_use(source, kind) {
         let claimed = read.claim_str(TOKEN_USE_CLAIM).unwrap_or_default();
         if claimed != expected {
-            return Err(refuse(format!(
-                "its {TOKEN_USE_CLAIM} claim is {claimed:?}, not {expected:?}"
-            )));
+            // A token whose claim names the OTHER member's kind is one the call put in the
+            // wrong member, which its own refusal class says; a claim naming no kind this
+            // API takes is a token that does not verify, because no member would take it.
+            return Err(match TokenKind::of_token_use(claimed) {
+                Some(received) => TokenRefusal::WrongMember { kind, received },
+                None => refuse(format!(
+                    "its {TOKEN_USE_CLAIM} claim is {claimed:?}, not {expected:?}"
+                )),
+            });
         }
     }
     if !audience_accepted(source, &read) {
@@ -602,7 +639,7 @@ fn check_window(read: &::service_common::jwt::CompactJws, now: SystemTime) -> Re
         .map(|since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or_default();
     match seconds(EXPIRY_CLAIM) {
-        Some(expiry) if expiry <= now => return Err("the token is expired".to_string()),
+        Some(expiry) if expiry <= now => return Err(EXPIRED_SIGNATURE.to_string()),
         Some(_) => {}
         None => return Err(format!("the token names no {EXPIRY_CLAIM} claim")),
     }

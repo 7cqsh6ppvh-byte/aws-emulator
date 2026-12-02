@@ -39,7 +39,9 @@
 //! <reason>`, carrying what the claim-set deserialization reported. An audience none of the
 //! source's clients match is that same exception
 //! worded as the one fixed sentence AWS answers for it
-//! ([`crate::ops::AUDIENCE_NOT_ACCEPTED`]). A
+//! ([`crate::ops::AUDIENCE_NOT_ACCEPTED`]), and a token that arrived in the member the
+//! OTHER kind of token belongs in is worded as the sentence AWS answers for that class
+//! ([`crate::ops::wrong_token_member`]). A
 //! token whose ISSUER is no identity source of the store is the modelled
 //! `ResourceNotFoundException`, and a signature of an issuer this emulator HOSTS that it
 //! cannot check is the modelled `InternalServerException`, because nothing was decided

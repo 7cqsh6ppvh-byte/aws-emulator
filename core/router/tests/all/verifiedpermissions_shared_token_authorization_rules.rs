@@ -775,11 +775,27 @@ async fn both_token_operations_refuse_a_token_the_same_way() {
                 "Failed to verify IdentityToken: signature is invalid".to_string(),
             ),
         },
+        // A token in the member the OTHER kind belongs in is refused as the wrong MEMBER and
+        // not as a token that failed to verify: the sentence names the member the service
+        // expected a token of and the kind this one's `token_use` claim says it is, which is
+        // what tells a caller to re-send it in the other member.
         Row {
             case: "an access token presented as the identity token",
             tokens: json!({ "identityToken": fixture.access_token }),
             entities: None,
-            expect: Expect::RefusedStartingWith("Failed to verify IdentityToken: ".to_string()),
+            expect: Expect::RefusedExactly(
+                "Expected IdentityToken in the IdentityToken parameter but received AccessToken"
+                    .to_string(),
+            ),
+        },
+        Row {
+            case: "an identity token presented as the access token",
+            tokens: json!({ "accessToken": fixture.id_token }),
+            entities: None,
+            expect: Expect::RefusedExactly(
+                "Expected AccessToken in the AccessToken parameter but received IdentityToken"
+                    .to_string(),
+            ),
         },
         Row {
             case: "a token issued to an app client the identity source does not list",
