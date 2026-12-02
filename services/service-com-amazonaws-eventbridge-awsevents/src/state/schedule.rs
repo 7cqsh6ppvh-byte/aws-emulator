@@ -27,7 +27,8 @@
 //!
 //! The `ScheduleExpression` decides it: a `rate(<value> <unit>)` fires every `value` units,
 //! and a `cron(<six fields>)` fires at the instants that expression names, read through the
-//! maintained `cron` crate rather than a hand-written parser. The CADENCE is the caller's
+//! maintained `cron` crate and the service's own cron dialect around it ([`cron_dialect`])
+//! rather than a hand-written parser. The CADENCE is the caller's
 //! own figure and keeps its value — and so does every INSTANT a `cron` expression names,
 //! the first one included: an expression that names its own instants is fired at those and
 //! at no others, so the first firing of a new cron rule is the first instant it names, however
@@ -49,6 +50,11 @@ use std::time::{Duration, SystemTime};
 use super::{
     event_envelope, rule_arn, service_state, BusKey, RuleRecord,
 };
+
+/// The CALENDAR a `cron(...)` expression names, read in EventBridge's own cron dialect: the
+/// six documented fields, the `L`, `W` and `#` wildcards its schedule-expression reference
+/// publishes beside the ordinary cron ones, and a range whose ends are the wrong way round.
+mod cron_dialect;
 
 /// The `source` every scheduled event carries: EventBridge is what published it.
 const SCHEDULED_EVENT_SOURCE: &str = "aws.events";
@@ -230,8 +236,8 @@ enum Schedule {
     /// `rate(<value> <unit>)`: one firing every `0` of these.
     Rate(Duration),
     /// `cron(<minutes> <hours> <day-of-month> <month> <day-of-week> <year>)`: a firing at
-    /// each instant the expression names.
-    Cron(Box<::cron::Schedule>),
+    /// each instant the expression names ([`cron_dialect`] reads which those are).
+    Cron(Box<cron_dialect::Calendar>),
 }
 
 impl Schedule {
@@ -277,10 +283,7 @@ impl Schedule {
             }
             // A cron schedule names its own instants, so the next one is simply the first it
             // names after now.
-            Self::Cron(schedule) => {
-                let from: ::chrono::DateTime<::chrono::Utc> = now.into();
-                schedule.after(&from).next().map(SystemTime::from)
-            }
+            Self::Cron(calendar) => calendar.next_after(now),
         }
     }
 
@@ -345,48 +348,18 @@ fn rate(body: &str) -> Option<Duration> {
     Some(Duration::from_secs(value.checked_mul(seconds)?))
 }
 
-/// The cron schedule a `cron(...)` body states, or `None` when it states none.
+/// The calendar a `cron(...)` body states, or `None` when it states none.
 ///
 /// "cron(fields) […] Minutes Hours Day-of-month Month Day-of-week Year" — a six-field,
-/// minute-resolution expression, which the `cron` crate reads in its seven-field form
-/// (seconds first), so a literal `0` seconds field is prepended. A `?` ("no specific value")
-/// in the day-of-month or day-of-week field is the same statement as `*` in the grammar that
-/// crate parses, and ONE of those two fields has to carry it: the two name the same days from
-/// different sides, so an expression specifying both states no single cadence.
-fn cron(body: &str) -> Option<::cron::Schedule> {
-    /// The fields the service documents, and so the count a body must carry.
-    const CRON_FIELDS: usize = 6;
-    /// The indexes of the day-of-month and day-of-week fields, the two `?` is a statement in.
-    const NO_SPECIFIC_VALUE_FIELDS: [usize; 2] = [2, 4];
-    /// The field value stating "no specific value", which one of those two must carry.
-    const NO_SPECIFIC_VALUE: &str = "?";
-
-    let fields: Vec<&str> = body.split_whitespace().collect();
-    if fields.len() != CRON_FIELDS {
-        return None;
-    }
-    // "You can't specify the Day-of-month and Day-of-week fields in the same cron
-    // expression. If you specify a value (or a *) in one of the fields, you must use a ? in
-    // the other" (the schedule-expression reference of this service): an expression that
-    // specifies both names two cadences, so it states none.
-    if NO_SPECIFIC_VALUE_FIELDS
-        .iter()
-        .all(|index| fields.get(*index) != Some(&NO_SPECIFIC_VALUE))
-    {
-        return None;
-    }
-    let normalised: Vec<&str> = ::std::iter::once("0")
-        .chain(fields.iter().enumerate().map(|(index, field)| {
-            if *field == NO_SPECIFIC_VALUE && NO_SPECIFIC_VALUE_FIELDS.contains(&index) {
-                "*"
-            } else {
-                *field
-            }
-        }))
-        .collect();
-    normalised.join(" ").parse().ok()
+/// minute-resolution expression, read in the service's OWN cron dialect
+/// ([`cron_dialect::occurrences`]): the wildcards its schedule-expression reference publishes
+/// beside the ordinary cron ones (`L`, `W` and `#`) and a range whose ends are the wrong way
+/// round are part of that grammar, so a body carrying one names the instants it names like
+/// any other body. One of the two day fields has to state "no specific value": the two name
+/// the same days from different sides, so a body specifying both states no single cadence.
+fn cron(body: &str) -> Option<cron_dialect::Calendar> {
+    cron_dialect::occurrences(body)
 }
-
 /// Every rule of this store that fires on a schedule: one carrying a `ScheduleExpression`
 /// this module can read, which is `ENABLED`.
 ///

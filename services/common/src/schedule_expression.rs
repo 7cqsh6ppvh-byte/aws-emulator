@@ -32,6 +32,15 @@
 //! modelled member whose own `@length` bound the validating walk enforces before a handler
 //! reads it, so nothing here grows with anything but that bounded string.
 
+/// The CALENDAR a six-field `cron(…)` expression names, including the wildcards AWS's cron
+/// dialect states on top of the ordinary cron grammar — `L` (last), `W` (nearest weekday) and
+/// `#` (nth weekday of the month) — which the evaluated grammar does not read.
+///
+/// The reading above answers whether an expression PARSES and how a refused one is worded;
+/// this one answers which INSTANTS an expression names, for the services that fire work at
+/// them.
+pub mod cron_dialect;
+
 /// How many whitespace-separated fields a `cron(…)` schedule carries: "The cron format
 /// consists of six fields separated by white spaces: [Minutes] [Hours] [Day_of_Month]
 /// [Month] [Day_of_Week] [Year]."
