@@ -185,18 +185,23 @@ fn not_authorized(
 }
 
 /// The principal a request speaks for, and everything the decision is made from.
+///
+/// `pub(super)` for the sibling gate that judges a request against the action of ANOTHER
+/// service this one performs on the caller's behalf
+/// ([`super::log_delivery_authorization`]): one request must not be read as speaking for two
+/// principals, so there is one reading of who it is and what it may do.
 #[derive(Debug, Clone)]
-struct Caller {
+pub(super) struct Caller {
     /// The principal's ARN, as `sts:GetCallerIdentity` reports it — what a refusal names.
-    arn: String,
+    pub(super) arn: String,
     /// Every spelling of the principal: the session ARN STS reports, and the ARN of the IAM
     /// role behind an assumed-role session.
-    principals: Vec<String>,
+    pub(super) principals: Vec<String>,
     /// The identity-based policy documents in force on the principal.
-    documents: Vec<String>,
+    pub(super) documents: Vec<String>,
     /// The permissions boundary in force on the principal, when it carries one whose
     /// document this emulator holds.
-    boundary: Option<String>,
+    pub(super) boundary: Option<String>,
     /// Set when this request presents the account's own published credential, which holds no
     /// IAM policies (see the module docs).
     account_credential: bool,
@@ -209,7 +214,7 @@ impl Caller {
     /// Whether nothing the identity-based decision found can refuse this caller once no
     /// readable document DENIES the action: the account's own credential, which holds no IAM
     /// policies, or a principal carrying a grant this emulator cannot read.
-    fn identity_is_unbounded(&self) -> bool {
+    pub(super) fn identity_is_unbounded(&self) -> bool {
         self.account_credential || self.unreadable_attachment
     }
 
@@ -232,7 +237,7 @@ impl Caller {
 }
 
 /// The principal this request speaks for, with the identity-based policies in force on it.
-fn caller<Eng: Send + Sync + 'static>(
+pub(super) fn caller<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Caller {

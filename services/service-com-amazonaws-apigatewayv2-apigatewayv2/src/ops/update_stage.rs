@@ -196,6 +196,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(settings) = input.access_log_settings.as_ref() {
             crate::state::validate_access_log_settings(settings).map_err(bad_request)?;
+            // Naming a log destination has API Gateway set a CloudWatch Logs DELIVERY to it
+            // up with the CALLER's permissions, so the request needs that service's
+            // delivery-creating action beside the stage it patches. Asked before the store is
+            // reached, so a request IAM withholds it from leaves the stage exactly as it was,
+            // and answered with the IAM denial relayed
+            // (`crate::service::log_delivery_authorization`, which states the whole rule).
+            if let Some(denial) = crate::service::log_delivery_authorization::log_delivery_denial(
+                settings,
+                &*self.engine,
+                ctx,
+            ) {
+                return Err(bad_request(denial));
+            }
         }
 
         // Does this request configure anything the stage record keeps? A patch naming no

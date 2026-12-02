@@ -170,6 +170,11 @@ mod unlisted_enum_value;
 // `AccessDeniedException` asks `authorization::authorize` before it reads this service's
 // store.
 pub mod authorization;
+// `pub` for the stage operations that configure access logging: a request that names a log
+// destination has API Gateway create a CloudWatch Logs delivery with the CALLER's
+// permissions, so `log_delivery_authorization::log_delivery_denial` is asked before such a
+// request is persisted.
+pub mod log_delivery_authorization;
 // `pub` for the data plane's own half: `websocket::transport::open_for_api` is called by the
 // operation that mints a WebSocket api, which is what opens that api's socket and gives its
 // `ApiEndpoint` the address to announce.

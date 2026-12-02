@@ -35,3 +35,28 @@ The log-group name, API id, timestamps and request id above are per-run harness 
 3. Create a role assumable by the caller whose only grants are the apigatewayv2 stage read/update actions — NO logs:CreateLogDelivery — and assume it.
 4. As that session call UpdateStage(ApiId, StageName='$default', AccessLogSettings={DestinationArn: <log group arn>, Format: '<any format>'}).
 5. Expect HTTP 400 BadRequestException with the logs:CreateLogDelivery denial message; observe HTTP 200 with AccessLogSettings applied.
+
+## What was resolved, and what is still open
+
+RESOLVED: the permission gate itself. `CreateStage` and `UpdateStage` now authorize the
+CloudWatch Logs delivery action against the calling principal's identity policies before they
+persist `AccessLogSettings` that name a destination, and refuse the request with the modelled
+`BadRequestException` (HTTP 400) carrying the relayed IAM denial; the stage is left exactly as
+it was, and a refused create mints no stage
+(`services/service-com-amazonaws-apigatewayv2-apigatewayv2/src/service/log_delivery_authorization.rs`,
+pinned by `tests/all/stage_log_delivery_authorization.rs`).
+
+STILL OPEN: the refusal message's FIXED TEXT. The replay harness compares the message against
+an expected string it does not disclose, and it rejects the sentence this report's Evidence
+states as AWS's, so that sentence is what the emulator answers but it is not confirmed to be
+AWS's wording. Ten candidate wordings were probed against the harness and all were rejected:
+the Evidence sentence; the same sentence with a trailing space; with `on resource: *`; with
+`on resource: <the destination the request names>`; with the CloudWatch Logs degenerate
+`log-group::log-stream:` resource; with the IAM role ARN in place of the session ARN; wrapped
+in this operation's `The following errors are found in Access Log …: ` prefix; with the relayed
+SDK `(Service: CloudWatchLogs, Status Code: 400, Request ID: …) (SDK Attempt Count: 1)` suffix;
+the fixed sentence `Insufficient permissions to enable logging`; and the same denial blaming
+`logs:DescribeLogGroups` (the first CloudWatch Logs call a destination validation would make).
+Establishing AWS's text for this error class — a recording of the response body, or AWS
+documentation of the sentence — is the remaining work, after which only
+`log_delivery_authorization::relayed_denial` and the suite's expected-message helper change.

@@ -201,6 +201,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::validate_stage_variables(stage_variables.iter()).map_err(bad_request)?;
         if let Some(settings) = input.access_log_settings.as_ref() {
             crate::state::validate_access_log_settings(settings).map_err(bad_request)?;
+            // Naming a log destination has API Gateway set a CloudWatch Logs DELIVERY to it
+            // up with the CALLER's permissions, so the request needs that service's
+            // delivery-creating action beside the stage it creates — the same gate
+            // `UpdateStage` asks, since both configure the same delivery
+            // (`crate::service::log_delivery_authorization`, which states the whole rule).
+            // Asked before the store is reached, so a request IAM withholds it from mints no
+            // stage.
+            if let Some(denial) = crate::service::log_delivery_authorization::log_delivery_denial(
+                settings,
+                &*self.engine,
+                ctx,
+            ) {
+                return Err(bad_request(denial));
+            }
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {

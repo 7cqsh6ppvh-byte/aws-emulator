@@ -328,8 +328,8 @@ async fn a_name_outside_its_published_arn_names_no_interface_grant() {
     let router = router();
 
     for (ordinal, grant) in published_grants().into_iter().enumerate() {
-        // One role per grant, so the attachments the rows below earn stay inside the
-        // quota a role's managed policies are bounded by.
+        // One role per grant, so what each row's refusal leaves behind is read on a role of
+        // its own.
         let role_name = format!("interface-operator-unresolved-{ordinal}");
         create_role(&router, &role_name, ROLE_PATH).await;
 
