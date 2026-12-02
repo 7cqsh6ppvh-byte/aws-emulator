@@ -40,7 +40,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
 use crate::http_api_backend_dispatch::{
     control, given_api, given_function, lambda_integration, ECHO_EVENT,
@@ -94,6 +94,25 @@ pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
             Arc::clone(&engine),
         ),
     );
+    (router, engine)
+}
+
+/// The endpoint an emulator of [`served_emulator`] is taken to be served at — a well-formed
+/// authority nothing dials: the socket an api's data plane is published on binds a loopback port
+/// of its OWN, and that is the address the api announces.
+const SERVED_AT: &str = "https://127.0.0.1:9297";
+
+/// [`emulator`] with this emulator taken to be SERVED on a port, which is what makes an api
+/// publish a socket of its own rather than announcing the endpoint a request arrived at.
+///
+/// `pub(crate)` beside [`emulator`] and the readers below: every suite that drives traffic AT the
+/// address an api PUBLISHED stands its emulator up this way
+/// (`http_api_published_endpoint_traffic_metrics`,
+/// `published_endpoint_request_authorizer_metrics`), so none of them can differ in what being
+/// served on a port means.
+pub(crate) fn served_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+    let (mut router, engine) = emulator();
+    router.set_url_base(EndpointUrl::parse(SERVED_AT).expect("a well-formed endpoint"));
     (router, engine)
 }
 

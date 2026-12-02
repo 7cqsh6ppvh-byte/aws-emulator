@@ -40,22 +40,14 @@
 //! root, reached with no stage segment at all), and whether the serving stage asks for the
 //! route's own series.
 
-use std::sync::Arc;
-
 use serde_json::{json, Value};
-use smithy_server_runtime::{EndpointUrl, MultiServiceRouter};
 
 use crate::http_api_backend_dispatch::given_ungranted_function;
 use crate::http_api_request_metrics::{
-    emulator, series, total, API_ID, CLIENT_ERRORS, COUNT, METHOD, RESOURCE, SERVER_ERRORS, STAGE,
+    served_emulator, series, total, API_ID, CLIENT_ERRORS, COUNT, METHOD, RESOURCE, SERVER_ERRORS,
+    STAGE,
 };
 use crate::published_invoke_socket_front_door::{given_api, request, Published};
-
-/// The endpoint this emulator is taken to be served at, which is what makes it publish a
-/// dialable address for an api's data plane at all: a well-formed authority nothing here dials,
-/// because the socket the api is published on binds a loopback port of its OWN and that is the
-/// address the api announces.
-const SERVED_AT: &str = "https://127.0.0.1:9297";
 
 /// The verb every route below is deployed under and every request below is made with.
 const VERB: &str = "GET";
@@ -84,15 +76,6 @@ const HANDLER_SOURCE: &str = "import json\n\
                               \x20   return {'statusCode': status,\n\
                               \x20           'headers': {'content-type': 'application/json'},\n\
                               \x20           'body': json.dumps({'path': path})}\n";
-
-/// This service, AWS Lambda and CloudWatch on ONE engine, with this emulator taken to be SERVED
-/// on a port — which is what makes an api publish a socket of its own rather than announcing the
-/// endpoint a request arrived at.
-fn served_emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
-    let (mut router, engine) = emulator();
-    router.set_url_base(EndpointUrl::parse(SERVED_AT).expect("a well-formed endpoint"));
-    (router, engine)
-}
 
 /// One row: the stage that serves the traffic, whether it asks for the route's own series, and
 /// the run of requests the row drives at the published address.
