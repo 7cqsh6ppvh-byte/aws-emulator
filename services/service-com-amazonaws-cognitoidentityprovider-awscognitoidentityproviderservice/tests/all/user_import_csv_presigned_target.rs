@@ -442,7 +442,11 @@ fn published_keys() -> (String, String) {
 }
 
 /// One emulator that VERIFIES every request signature, publishing [`SIGNED_BASE`].
-fn authenticating_router() -> MultiServiceRouter {
+///
+/// `pub(crate)`: the suite that pins the ENVELOPE a refusal of this plane is answered in
+/// (`crate::user_import_csv_refusal_envelope`) drives the same authenticating emulator, so
+/// both read one setup rather than two that could drift.
+pub(crate) fn authenticating_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(true);
@@ -455,7 +459,7 @@ fn authenticating_router() -> MultiServiceRouter {
 
 /// One control-plane call, SigV4-signed with the emulator's published keys by the
 /// workspace's own signer, so the authenticating router serves it.
-async fn signed_call(
+pub(crate) async fn signed_call(
     router: &MultiServiceRouter,
     operation: &str,
     body: &Value,
@@ -518,7 +522,11 @@ async fn follow(router: &MultiServiceRouter, url: &str, file: &str) -> (u16, Str
 
 /// Whether the job `job_id` of `user_pool_id` holds a file to import, read through the
 /// operation that reads one: a start succeeds only for a job whose file arrived.
-async fn can_start(router: &MultiServiceRouter, user_pool_id: &str, job_id: &str) -> bool {
+pub(crate) async fn can_start(
+    router: &MultiServiceRouter,
+    user_pool_id: &str,
+    job_id: &str,
+) -> bool {
     let (status, _) = signed_call(
         router,
         "StartUserImportJob",
@@ -529,15 +537,15 @@ async fn can_start(router: &MultiServiceRouter, user_pool_id: &str, job_id: &str
 }
 
 /// One import job of the suite below, with the upload target its create published.
-struct Target {
-    job_id: String,
-    url: String,
+pub(crate) struct Target {
+    pub(crate) job_id: String,
+    pub(crate) url: String,
 }
 
 impl Target {
     /// The locator split where a client splits it: the address a write is sent to, and the
     /// presigned query that is its credential.
-    fn parts(&self, case: &str) -> (String, String) {
+    pub(crate) fn parts(&self, case: &str) -> (String, String) {
         let (path, query) = self.url.split_once('?').unwrap_or_else(|| {
             panic!(
                 "case {case:?}: the published target carries a presigned query, got {}",
@@ -552,7 +560,7 @@ impl Target {
 ///
 /// Each row of the suite below gets its OWN job through this, so what one write earns rests
 /// on a job and a locator nothing else in the test has touched.
-async fn signed_job(router: &MultiServiceRouter, user_pool_id: &str, name: &str) -> Target {
+pub(crate) async fn signed_job(router: &MultiServiceRouter, user_pool_id: &str, name: &str) -> Target {
     let (status, created) = signed_call(
         router,
         "CreateUserImportJob",
@@ -614,7 +622,7 @@ impl Presented {
 /// write presents is a signature of nothing rather than the one that was handed out:
 /// writing `0` over a digit that is already `0` would leave the address exactly as it was
 /// minted, and the emulator would be right to honour it.
-fn altered_signature(query: &str) -> String {
+pub(crate) fn altered_signature(query: &str) -> String {
     query
         .split('&')
         .map(|field| match field.strip_prefix("X-Amz-Signature=") {

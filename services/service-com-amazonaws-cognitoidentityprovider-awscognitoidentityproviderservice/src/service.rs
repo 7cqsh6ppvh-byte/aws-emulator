@@ -118,6 +118,11 @@
 //!
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! the body stay as the renderer wrote them.
+//!
+//! The one response that does not pass through it is a refusal of the pre-signed CSV upload
+//! target a user import job publishes: that plane answers in the envelope of the object
+//! store it belongs to rather than in this service's, and names its request the way such a
+//! store does ([`user_import_csv::UploadPlaneRefusals`], the outermost definition wrapper).
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{Violation, ViolationKind};
@@ -303,9 +308,13 @@ const RESOURCE_ARN_MEMBER_PATH: &str = "resourceArn";
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, with its three framework-level error renderers wrapped so a
     /// response no operation produced still names the request it answers (see the module
-    /// docs). Identity, the protocol and the operations are the generated entry's
-    /// untouched.
-    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    /// docs), and, outside that, so a refusal of the pre-signed CSV upload target is
+    /// answered in that plane's own envelope rather than in this service's
+    /// ([`user_import_csv::UploadPlaneRefusals`]). Identity, the protocol and the operations
+    /// are the generated entry's untouched.
+    entry: user_import_csv::UploadPlaneRefusals<
+        RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    >,
     /// The shared engine, so the non-API routes a user-pool endpoint serves
     /// (the pool's JSON Web Key Set and a level's hosted logo image, see
     /// [`EmulatedService::override_routing_error`]) can be answered from this
@@ -341,9 +350,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         // read/write kind of each call are stated once, in [`management_events`].
         let audited = management_events::audited_table(&engine);
         Self {
-            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
-                Arc::clone(&engine),
-            )),
+            entry: user_import_csv::UploadPlaneRefusals::new(
+                RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
+                    Arc::clone(&engine),
+                )),
+            ),
             csv_upload: user_import_csv::UserImportCsvUpload::new(Arc::clone(&engine)),
             engine,
             audited,
@@ -1012,7 +1023,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // The router reads it through this one accessor. Do not edit the entry: what is
         // handed back is the shared `RequestIdEnvelopeDefinition`, which reads identity,
         // protocol and the routing table straight off that entry and adds the request-id
-        // header to the three error renderers (see the module docs).
+        // header to the three error renderers (see the module docs), under
+        // `user_import_csv::UploadPlaneRefusals`, which answers a refusal of the pre-signed
+        // CSV upload target in that plane's own envelope and leaves every other request to
+        // the renderers below it.
         &self.entry
     }
 
