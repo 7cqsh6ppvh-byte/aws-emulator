@@ -40,7 +40,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::state::{
-    aws_managed_permission_arn, AWS_MANAGED_PERMISSIONS,
+    aws_managed_permission_arn, resource_type_entry_of, AWS_MANAGED_PERMISSIONS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -745,7 +745,8 @@ async fn external_is_a_property_of_the_entity_and_the_owner_alone() {
 
 /// The members `ResourceSharePermissionSummary` declares, from
 /// `smithy_query(query="shape",shape="ResourceSharePermissionSummary")`. A summary may
-/// leave a member out, but may carry no member outside this list.
+/// leave a member out, but may carry no member outside this list beside the one member the
+/// WIRE carries that the model does not declare ([`WIRE_ONLY_SUMMARY_MEMBER`]).
 const SUMMARY_MEMBERS: [&str; 14] = [
     "arn",
     "version",
@@ -762,6 +763,13 @@ const SUMMARY_MEMBERS: [&str; 14] = [
     "tags",
     "resourceOwner",
 ];
+
+/// The member every permission summary carries on the wire that this service's model does
+/// not declare — the same member, for the same reason, as the one each entry of the
+/// shareable-resource-type catalog carries beside its modelled members. A summary reports
+/// it as an explicit boolean rather than by omission, so a client that branches on it is
+/// never handed an absent member.
+const WIRE_ONLY_SUMMARY_MEMBER: &str = "restrictToServiceLinkedShares";
 
 /// The resource type the share below shares, and the type whose default managed
 /// permission the second test writes the restriction onto.
@@ -820,22 +828,42 @@ fn resource_type_default_of(case: &str, summary: &Value) -> bool {
 }
 
 /// Every reported summary's `(arn, isResourceTypeDefault)` pair, asserting each one
-/// carries only members the shape declares.
+/// carries only members the shape declares beside the wire-only one, and that it does
+/// carry that one as a boolean.
 fn summary_flags_of(case: &str, body: &Value) -> Vec<(String, bool)> {
     let summaries = summaries_of(case, body);
     assert!(
         !summaries.is_empty(),
         "case {case:?}: expected at least one reported permission, got {body:?}"
     );
-    let declared: BTreeSet<String> = SUMMARY_MEMBERS.iter().map(|m| (*m).to_string()).collect();
+    let declared: BTreeSet<String> = SUMMARY_MEMBERS
+        .iter()
+        .chain(std::iter::once(&WIRE_ONLY_SUMMARY_MEMBER))
+        .map(|m| (*m).to_string())
+        .collect();
     summaries
         .iter()
         .map(|summary| {
             let members = members_of(case, summary);
             assert!(
                 members.is_subset(&declared),
-                "case {case:?}: a summary carries a member the shape does not declare: \
-                 {summary:?}"
+                "case {case:?}: a summary carries a member neither the shape nor the wire \
+                 declares: {summary:?}"
+            );
+            // The restriction a summary reports is the one published for the resource
+            // type the permission governs, which is what `ListResourceTypes` reports
+            // beside that type.
+            let resource_type = summary
+                .get("resourceType")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let restricted = resource_type_entry_of(resource_type)
+                .is_some_and(|entry| entry.restrict_to_service_linked_shares);
+            assert_eq!(
+                summary.get(WIRE_ONLY_SUMMARY_MEMBER).and_then(Value::as_bool),
+                Some(restricted),
+                "case {case:?}: a summary reports the service-linked-share restriction \
+                 published for {resource_type} as an explicit boolean, got {summary:?}"
             );
             (
                 arn_of_summary(case, summary),

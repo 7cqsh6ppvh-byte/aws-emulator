@@ -151,24 +151,10 @@ pub struct Tag {
     pub value: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ram#ResourceSharePermissionSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceSharePermissionSummary {
-    pub arn: Option<String>,
-    pub version: Option<String>,
-    pub default_version: Option<bool>,
-    pub name: Option<String>,
-    pub resource_type: Option<String>,
-    pub status: Option<String>,
-    pub creation_time: Option<::aws_smithy_types::DateTime>,
-    pub last_updated_time: Option<::aws_smithy_types::DateTime>,
-    pub is_resource_type_default: Option<bool>,
-    pub permission_type: Option<String>,
-    pub feature_set: Option<String>,
-    pub permission_template_parameters: Option<Vec<PermissionTemplateParameter>>,
-    pub tags: Option<Vec<Tag>>,
-    pub resource_owner: Option<String>,
-}
+// `ResourceSharePermissionSummary` is NOT derived here: the wire carries a member on
+// every permission summary that this service's model does not declare, which the derive
+// refuses, so the shape's schema and codecs are written out by hand in
+// `super::permission_summary_wire`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ram#PermissionTemplateParameter")]
 #[derive(Debug, Clone, Default)]

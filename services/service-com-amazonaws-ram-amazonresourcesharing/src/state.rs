@@ -29,6 +29,7 @@ mod permission_attachments;
 mod permission_deletion;
 mod permission_deprecation;
 mod permission_replacement;
+mod permission_version_attachability;
 mod permission_version_deletion;
 mod policy_actions;
 
@@ -38,6 +39,7 @@ pub use permission_attachments::*;
 pub use permission_deletion::*;
 pub use permission_deprecation::*;
 pub use permission_replacement::*;
+pub use permission_version_attachability::*;
 pub use permission_version_deletion::*;
 pub use policy_actions::*;
 
@@ -902,6 +904,20 @@ impl PermissionRecord {
             .get(&version.unwrap_or(self.default_version))
     }
 
+    /// Whether RAM shares resources of the type this permission governs ONLY through the
+    /// resource shares an Amazon Web Services service creates on an account's behalf,
+    /// which is what `restrictToServiceLinkedShares` reports beside the permission.
+    ///
+    /// A published property of the RESOURCE TYPE rather than of the permission: the type's
+    /// catalog entry carries it ([`ResourceTypeEntry::restrict_to_service_linked_shares`])
+    /// and `ListResourceTypes` reports it beside the type, so a permission governing that
+    /// type reports the same flag and the two reads agree. A permission whose resource type
+    /// this service publishes no entry for carries no such restriction.
+    pub fn restricted_to_service_linked_shares(&self) -> bool {
+        resource_type_entry_of(&self.resource_type)
+            .is_some_and(|entry| entry.restrict_to_service_linked_shares)
+    }
+
     /// One version of this permission as the modelled `ResourceSharePermissionSummary`
     /// wire shape.
     pub fn summary(&self, version: &PermissionVersionRecord) -> ResourceSharePermissionSummary {
@@ -929,6 +945,9 @@ impl PermissionRecord {
             // permission this account can read is reported by the reads that know it.
             permission_template_parameters: None,
             resource_owner: None,
+            // The member the wire carries beside the modelled ones: every read reports
+            // the restriction as an explicit boolean rather than by omission.
+            restrict_to_service_linked_shares: Some(self.restricted_to_service_linked_shares()),
         }
     }
 

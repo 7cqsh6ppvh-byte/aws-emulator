@@ -81,16 +81,20 @@ impl PermissionRecord {
     /// The `PermissionStatus` a read of `version` of this permission reports: the
     /// status the delete put the whole permission in, then the status the delete of
     /// that one version put it in, then — for a permission `UpdatePermission`
-    /// deprecated — [`super::PERMISSION_STATUS_DEPRECATED`], or else the version's own
-    /// status.
+    /// deprecated — [`super::PERMISSION_STATUS_DEPRECATED`], or else what the
+    /// permission's default version says about it
+    /// ([`PermissionRecord::version_attachability`]).
     ///
     /// A delete outranks a deprecation: a permission being deleted is no longer one a
-    /// status of its own describes.
+    /// status of its own describes. A deprecation outranks the default-version rule in
+    /// turn: a deprecated permission "can't be associated with new resource shares"
+    /// whichever of its versions a caller names, so every version of one reports the
+    /// deprecation rather than only the superseded ones.
     pub fn version_status(&self, version: &PermissionVersionRecord) -> String {
         match self.deletion.as_ref().or(version.deletion.as_ref()) {
             Some(deletion) => deletion.status.clone(),
             None if self.is_deprecated() => super::PERMISSION_STATUS_DEPRECATED.to_string(),
-            None => version.status.clone(),
+            None => self.version_attachability(version),
         }
     }
 }

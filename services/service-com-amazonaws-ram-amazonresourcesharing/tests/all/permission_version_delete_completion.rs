@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::state::{
     FIRST_PERMISSION_VERSION, MAX_PERMISSION_VERSIONS, PERMISSION_STATUS_ATTACHABLE,
-    PERMISSION_STATUS_DELETED, PERMISSION_STATUS_DELETING,
+    PERMISSION_STATUS_DELETED, PERMISSION_STATUS_DELETING, PERMISSION_STATUS_UNATTACHABLE,
     REPLACE_PERMISSION_ASSOCIATIONS_COMPLETED_AFTER_MILLIS, REPLACE_WORK_STATUS_COMPLETED,
     REPLACE_WORK_STATUS_IN_PROGRESS,
 };
@@ -526,9 +526,9 @@ async fn an_accepted_version_delete_is_reported_complete_by_the_next_request() {
              stored, got {detail:?}"
         );
 
-        // Every OTHER version is exactly as it was, and the default version still
-        // reports itself attachable: the delete took away one version, not the
-        // permission.
+        // Every OTHER version is exactly as it was — the default version still reports
+        // itself attachable and the versions it supersedes still report themselves
+        // unattachable: the delete took away one version, not the permission.
         let listed = version_statuses(&router, case, &arn).await;
         assert_eq!(
             listed
@@ -544,8 +544,13 @@ async fn an_accepted_version_delete_is_reported_complete_by_the_next_request() {
             if *version == row.delete.to_string() {
                 continue;
             }
+            let expected = if *version == latest.to_string() {
+                PERMISSION_STATUS_ATTACHABLE
+            } else {
+                PERMISSION_STATUS_UNATTACHABLE
+            };
             assert_eq!(
-                status, PERMISSION_STATUS_ATTACHABLE,
+                status, expected,
                 "case {case:?}: version {version} is untouched by the delete of version {}, got \
                  {listed:?}",
                 row.delete
@@ -629,13 +634,15 @@ async fn deleting_several_versions_in_turn_reports_each_one_complete_at_once() {
             let deleted = deleted_so_far
                 .iter()
                 .any(|version| number == &version.to_string());
+            let expected = if deleted {
+                PERMISSION_STATUS_DELETED
+            } else if *number == latest.to_string() {
+                PERMISSION_STATUS_ATTACHABLE
+            } else {
+                PERMISSION_STATUS_UNATTACHABLE
+            };
             assert_eq!(
-                status,
-                if deleted {
-                    PERMISSION_STATUS_DELETED
-                } else {
-                    PERMISSION_STATUS_ATTACHABLE
-                },
+                status, expected,
                 "case {case:?}: after deleting {deleted_so_far:?} version {number} reports the \
                  wrong status, got {listed:?}"
             );

@@ -31,8 +31,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ram_amazonresourcesharing::state::{
     aws_managed_permission_arn, encode_arn_cursor, encode_permission_version_cursor,
     permission_arn, resource_type_matches, AWS_MANAGED_PERMISSIONS, FIRST_PERMISSION_VERSION,
-    PERMISSION_FEATURE_SET_STANDARD, PERMISSION_STATUS_ATTACHABLE, PERMISSION_TYPE_AWS_MANAGED,
-    PERMISSION_TYPE_CUSTOMER_MANAGED, RESOURCE_TYPES,
+    PERMISSION_FEATURE_SET_STANDARD, PERMISSION_STATUS_ATTACHABLE, PERMISSION_STATUS_UNATTACHABLE,
+    PERMISSION_TYPE_AWS_MANAGED, PERMISSION_TYPE_CUSTOMER_MANAGED, RESOURCE_TYPES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -690,6 +690,9 @@ async fn every_version_a_permission_carries_is_listed_in_version_order() {
         );
         for permission in permissions_of(&case, &reported) {
             let version = field(&case, &permission, "version");
+            // Only the default version of a permission can be associated with a resource
+            // share, so every version a later one superseded reports UNATTACHABLE.
+            let is_default = version == *expected.last().expect("a permission carries a version");
             assert_eq!(
                 (
                     field(&case, &permission, "arn"),
@@ -705,13 +708,17 @@ async fn every_version_a_permission_carries_is_listed_in_version_order() {
                     "codebuild:Project".to_string(),
                     PERMISSION_TYPE_CUSTOMER_MANAGED.to_string(),
                     PERMISSION_FEATURE_SET_STANDARD.to_string(),
-                    PERMISSION_STATUS_ATTACHABLE.to_string(),
+                    if is_default {
+                        PERMISSION_STATUS_ATTACHABLE.to_string()
+                    } else {
+                        PERMISSION_STATUS_UNATTACHABLE.to_string()
+                    },
                 ),
                 "case {case:?}: version {version} reported another permission, got {permission:?}"
             );
             assert_eq!(
                 flag(&case, &permission, "defaultVersion"),
-                version == *expected.last().expect("a permission carries a version"),
+                is_default,
                 "case {case:?}: only the latest version is the default one, got {permission:?}"
             );
         }

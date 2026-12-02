@@ -41,6 +41,10 @@ use super::harness::*;
 const DEPRECATED: &str = "DEPRECATED";
 const ATTACHABLE: &str = "ATTACHABLE";
 
+/// The status a version of a live permission carries once a later version has become the
+/// permission's default: only the default version can be associated with a share.
+const UNATTACHABLE: &str = "UNATTACHABLE";
+
 /// A resource type a customer managed permission can be created for, and the actions
 /// its templates allow (`CreatePermission$resourceType`, `RESOURCE_TYPES`).
 const RESOURCE_TYPE: &str = "codebuild:Project";
@@ -153,6 +157,17 @@ fn field(case: &str, permission: &Value, member: &str) -> String {
         .to_string()
 }
 
+/// Whether the version a read reported is the permission's default version, read off the
+/// `defaultVersion` member the read projects.
+fn is_default_version(case: &str, permission: &Value) -> bool {
+    permission
+        .get("defaultVersion")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected a defaultVersion member, got {permission:?}")
+        })
+}
+
 /// The permissions a read reported.
 fn permissions_of(case: &str, body: &Value) -> Vec<Value> {
     body.get("permissions")
@@ -164,13 +179,14 @@ fn permissions_of(case: &str, body: &Value) -> Vec<Value> {
 /// The `status` every read of `permission_arn` reports, one entry per read: the
 /// permission's own read at its default version and at each version it carries, the
 /// summary the whole-store listing projects, and the summaries the per-version listing
-/// projects.
+/// projects. Each entry carries the `defaultVersion` flag of the version it read, so a
+/// row can expect a superseded version's status apart from the default one's.
 async fn reported_statuses(
     router: &MultiServiceRouter,
     case: &str,
     permission_arn: &str,
     versions: usize,
-) -> Vec<(String, String)> {
+) -> Vec<(String, String, bool)> {
     let mut statuses = Vec::new();
 
     let (status, read) = get_permission(router, &json!({"permissionArn": permission_arn})).await;
@@ -185,6 +201,7 @@ async fn reported_statuses(
     statuses.push((
         "GetPermission, the default version".to_string(),
         field(case, &detail, "status"),
+        true,
     ));
 
     for version in 1..=versions {
@@ -204,6 +221,7 @@ async fn reported_statuses(
         statuses.push((
             format!("GetPermission, version {version}"),
             field(case, &detail, "status"),
+            is_default_version(case, &detail),
         ));
     }
 
@@ -220,6 +238,7 @@ async fn reported_statuses(
         statuses.push((
             format!("ListPermissions, version {}", field(case, summary, "version")),
             field(case, summary, "status"),
+            is_default_version(case, summary),
         ));
     }
 
@@ -242,6 +261,7 @@ async fn reported_statuses(
                 field(case, summary, "version")
             ),
             field(case, summary, "status"),
+            is_default_version(case, summary),
         ));
     }
 
@@ -314,12 +334,21 @@ async fn the_status_a_call_writes_is_what_every_later_read_reports() {
         let arn = mint(&router, case, name, extra_versions).await;
         let versions = extra_versions + 1;
 
-        // Before any call, the permission is attachable: that is the status a create
-        // leaves behind, and it is what the steps below are read against.
-        for (read, reported) in reported_statuses(&router, case, &arn, versions).await {
+        // Before any call, the permission's default version is attachable — that is the
+        // status a create leaves behind — and every version a later one superseded is
+        // unattachable, because only the default version may be associated with a share.
+        // That is what the steps below are read against.
+        for (read, reported, default_version) in
+            reported_statuses(&router, case, &arn, versions).await
+        {
+            let expected = if default_version {
+                ATTACHABLE
+            } else {
+                UNATTACHABLE
+            };
             assert_eq!(
-                reported, ATTACHABLE,
-                "case {case:?}: before the update, {read} expected {ATTACHABLE}, got {reported}"
+                reported, expected,
+                "case {case:?}: before the update, {read} expected {expected}, got {reported}"
             );
         }
 
@@ -345,12 +374,22 @@ async fn the_status_a_call_writes_is_what_every_later_read_reports() {
             );
 
             // Every read of the permission, at every version it carries, reports the
-            // status the call wrote — and reading it twice does not move it.
+            // status the call wrote — a deprecation covers every version of the
+            // permission, while a restore leaves each version reporting whether it is
+            // the one a share may be associated with — and reading it twice does not
+            // move it.
             for round in 0..2 {
-                for (read, reported) in reported_statuses(&router, case, &arn, versions).await {
+                for (read, reported, default_version) in
+                    reported_statuses(&router, case, &arn, versions).await
+                {
+                    let expected = if *step == DEPRECATED || default_version {
+                        *step
+                    } else {
+                        UNATTACHABLE
+                    };
                     assert_eq!(
-                        reported, *step,
-                        "case {label:?}: read {round}, {read} expected {step}, got {reported}"
+                        reported, expected,
+                        "case {label:?}: read {round}, {read} expected {expected}, got {reported}"
                     );
                 }
             }
@@ -638,7 +677,7 @@ async fn an_update_the_service_cannot_apply_is_refused_as_ram_words_it() {
         ("the permission the refusals named", &permission, DEPRECATED),
         ("the permission Amazon Web Services manages", &aws_managed, ATTACHABLE),
     ] {
-        for (read, reported) in reported_statuses(&router, row, arn, 1).await {
+        for (read, reported, _) in reported_statuses(&router, row, arn, 1).await {
             assert_eq!(
                 reported, expected,
                 "case {row:?}: {read} expected {expected}, got {reported}"
