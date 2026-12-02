@@ -48,3 +48,48 @@ used by DeliveryBudget::new() -> Self::for_events(MODELLED_MAX_ENTRIES) to size 
    Emulator: the request is not refused on its entry count (no ValidationException exists in the PutEvents handler).
 4. events:PutEvents with exactly 10 such entries: must be fully accepted (FailedEntryCount 0, 10 distinct EventIds) and all 10 markers must arrive on the queue.
 5. Hold the queue open afterwards: no marker from the refused 11-entry request may arrive late.
+
+## Resolution
+
+The one cause is DECLINED: the refusal the issue asks for is already what this emulator
+answers, and the grounding it rests on ("`put_events.rs` contains no `ValidationException`
+path at all") reads one file of the two the refusal is made in.
+
+Where the bound is enforced. `Entries` targets `PutEventsRequestEntryList`, modelled
+`@length(min: 1, max: 10)` (`smithy_query(query="operation", operation="PutEvents")`), so the
+request-boundary constraint walk refuses a longer list BEFORE the handler runs — which is why
+no entry is published and why the handler holds no such path. This service serves `PutEvents`
+through `crate::service`'s `QuotingSubmittedValues`, which runs that walk over the request it
+re-reads and words the clause through the one envelope builder every refusal of this service
+uses: HTTP 400, code `ValidationException`, message `1 validation error detected: Value
+'[<every entry rendered>]' at 'entries' failed to satisfy constraint: Member must have length
+less than or equal to 10`. The entry rendering is the shared echo walk's, over the member list
+and order `crate::ops::put_events::PRINTED_ENTRY_MEMBERS` states (`time`, `source`,
+`resources`, `detailType`, `eventGroupId`, `detail`, `eventBusName`, `traceHeader`,
+`kmsKeyIdentifier`, `internalMetadata`), each member taken from the request and `null` where
+the request omitted it. `MODELLED_MAX_ENTRIES` sizes the delivery budget and is not the check,
+which is exactly right: the bound is the model's, checked at the boundary.
+
+What was verified, on this commit. `tests/all/put_events_entry_count_limit.rs` (both halves:
+one, half the bound and the bound itself accepted and every entry delivered to the rule's SQS
+target; one, two and twice past the bound refused whole with that clause and nothing on the
+queue), `tests/all/client_error_wording.rs` (the clause byte for byte, including an entry with
+every modelled member set), `tests/all/put_events_entry_count.rs`,
+`tests/all/put_events_entry_boundary_delivers_each_entry_once.rs` and — against the emulator a
+customer STARTS, over a socket, with a long-polling consumer —
+`core/router/tests/all/events_custom_bus_delivery_for_a_long_polling_consumer.rs`: all green.
+Added here: `tests/all/put_events_entry_bound_is_request_scoped.rs`, which pins the part none
+of them covered — the bound is decided on the REQUEST's list alone, so the same entries that
+fail on their own rows inside the bound are quoted in one whole-request refusal an entry past
+it, and entries addressed to two buses and to a bus the account does not hold are refused, or
+published and routed per bus, together.
+
+Why the replay key cannot move. The key is a whole-check 60 s timeout inside the check's own
+`_drain` long poll, not a status, code or message divergence; the two halves the check grades
+both behave as recorded. The same key was investigated step for step against the started
+binary and declined for the same reason in
+`issues/things-that-now-work/20261126T052918Z-events-2-net-new-causes-a-custom-bus.md`, whose
+Resolution records the measurements (each `PutEvents` 9-14 ms, the refusal 7 ms, a delivery
+handed to the first look 4 ms after the publication). The only emulator behaviour that would
+end the check's own waiting windows early is publishing entries of a request AWS refuses whole
+— the opposite of this contract — so there is nothing to implement here.
