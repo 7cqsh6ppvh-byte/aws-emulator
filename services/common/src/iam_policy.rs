@@ -251,6 +251,37 @@ pub fn action_values(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// [`action_values`] keeping each statement's values APART, in the order the document states
+/// its statements: one entry per statement, carrying the `Sid` that statement declares (where it
+/// declares one) and the actions it names.
+///
+/// A service whose refusal names WHICH statement it rejected asks this rather than the flat
+/// reading above: what identifies one statement of a document is its own `Sid`, and failing that
+/// its place in the document, which only a per-statement answer carries. The values themselves
+/// are read exactly as [`action_values`] reads them, so the two cannot come to differ about what
+/// an `Action` names.
+///
+/// Takes the PARSED document, for a caller that parsed it to read something else out of it and
+/// must not parse it twice.
+pub fn statement_actions(document: &::serde_json::Value) -> Vec<(Option<String>, Vec<String>)> {
+    statements(document)
+        .into_iter()
+        .map(|statement| {
+            let sid = statement
+                .get("Sid")
+                .and_then(::serde_json::Value::as_str)
+                .filter(|sid| !sid.is_empty())
+                .map(ToString::to_string);
+            let actions = ACTION_ELEMENTS
+                .into_iter()
+                .filter_map(|key| statement.get(key))
+                .flat_map(element_values)
+                .collect();
+            (sid, actions)
+        })
+        .collect()
+}
+
 /// Whether any statement of `text` carries the member `element` — one of
 /// [`STATEMENT_ELEMENTS`] — whatever that member says.
 ///

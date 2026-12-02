@@ -41,6 +41,26 @@ use ::serde_json::Value;
 
 use super::{member_path, PropertyFailure, StoredResource};
 
+/// The bounds the `AWS::Kinesis::Stream` schema admits its `RetentionPeriodHours` in, and the
+/// floor it admits its `ShardCount` in.
+///
+/// Source: the `Minimum`/`Maximum` that type's entry in the "AWS resource and property types
+/// reference" publishes for each property, which the type's registry schema carries as their
+/// `minimum`/`maximum`. Amazon Kinesis Data Streams types both members the properties are passed
+/// to as plain integers with no range at all (`RetentionPeriodHours` and `PositiveIntegerObject`
+/// in `smithy_query(query="shape", shape="RetentionPeriodHours")` of the
+/// `com-amazonaws-kinesis-kinesis-20131202` model), so these bounds are CloudFormation's to
+/// enforce: a declaration outside one never reaches that service, and nothing there would refuse
+/// it. The retention window's own floor is the default window a created stream carries —
+/// "The default value is 24" (`CreateStream`) — and its ceiling the longest window that service
+/// publishes for a stream.
+pub const KINESIS_STREAM_MIN_RETENTION_HOURS: i64 = 24;
+/// See [`KINESIS_STREAM_MIN_RETENTION_HOURS`].
+pub const KINESIS_STREAM_MAX_RETENTION_HOURS: i64 = 8_760;
+/// See [`KINESIS_STREAM_MIN_RETENTION_HOURS`]: a stream is provisioned with at least one shard,
+/// so no smaller count describes a stream that service could open.
+pub const KINESIS_STREAM_MIN_SHARD_COUNT: i64 = 1;
+
 /// One property whose admitted numbers its type's schema states as a closed range.
 #[derive(Debug, Clone, Copy)]
 pub struct RangedProperty {
@@ -223,6 +243,20 @@ pub const RANGED_PROPERTIES: &[RangedProperty] = &[
         property: &["Video", "Width"],
         minimum: Some(IVS_MIN_VIDEO_RESOLUTION),
         maximum: Some(IVS_MAX_VIDEO_RESOLUTION),
+    },
+    // The two bounded properties of an `AWS::Kinesis::Stream`: the window its records stay
+    // readable for, and how many shards the stream is opened with.
+    RangedProperty {
+        resource_type: crate::state::template::KINESIS_STREAM,
+        property: &["RetentionPeriodHours"],
+        minimum: Some(KINESIS_STREAM_MIN_RETENTION_HOURS),
+        maximum: Some(KINESIS_STREAM_MAX_RETENTION_HOURS),
+    },
+    RangedProperty {
+        resource_type: crate::state::template::KINESIS_STREAM,
+        property: &["ShardCount"],
+        minimum: Some(KINESIS_STREAM_MIN_SHARD_COUNT),
+        maximum: None,
     },
 ];
 

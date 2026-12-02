@@ -139,6 +139,7 @@ use super::template::{
     IOTSITEWISE_ASSET_MODEL,
     IVS_ENCODER_CONFIGURATION, IVS_INGEST_CONFIGURATION, IVS_PUBLIC_KEY, IVS_STAGE,
     IVS_STORAGE_CONFIGURATION,
+    KINESIS_CHANNEL, KINESIS_RESOURCE_POLICY, KINESIS_STREAM_CONSUMER,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
     LOCATION_API_KEY, LOCATION_GEOFENCE_COLLECTION, LOCATION_MAP, LOCATION_PLACE_INDEX,
     LOCATION_ROUTE_CALCULATOR, LOCATION_TRACKER, LOCATION_TRACKER_CONSUMER,
@@ -883,9 +884,14 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::Kendra::DataSource",
     "AWS::Kendra::Faq",
     "AWS::Kendra::Index",
-    // Amazon Kinesis Data Streams and Managed Service for Apache Flink
+    // Amazon Kinesis Data Streams and Managed Service for Apache Flink. The data stream, the
+    // delivery channel, the enhanced-fan-out consumer and the resource-based policy are each
+    // created in the owning service (`super::provisioner`), which publishes resource types
+    // under this namespace.
     "AWS::Kinesis::Stream",
-    "AWS::Kinesis::StreamConsumer",
+    KINESIS_CHANNEL,
+    KINESIS_RESOURCE_POLICY,
+    KINESIS_STREAM_CONSUMER,
     "AWS::KinesisAnalyticsV2::Application",
     // Amazon Kinesis Video Streams. The video stream and the WebRTC signaling channel are both
     // created in the owning service (`super::provisioner`), which is what that namespace

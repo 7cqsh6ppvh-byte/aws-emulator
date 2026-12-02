@@ -42,6 +42,21 @@ impl Provisioner {
             Self::KinesisStream => {
                 create_kinesis_stream(ctx, region, resource, propagated).await
             }
+            // `AWS::Kinesis::Channel` and `AWS::Kinesis::StreamConsumer` each publish `Tags`,
+            // and `CreateChannel`/`RegisterStreamConsumer` each take a tag MAP of their own, so
+            // the tags CloudFormation propagates travel on the create beside the declaration's.
+            Self::KinesisChannel => {
+                create_kinesis_channel(ctx, region, resource, propagated).await
+            }
+            Self::KinesisStreamConsumer => {
+                register_kinesis_stream_consumer(ctx, region, resource, propagated).await
+            }
+            // `AWS::Kinesis::ResourcePolicy` publishes no `Tags` property and
+            // `PutResourcePolicy` takes none: the resource is an attachment, so no tags are
+            // propagated to one. The create is the put of the document the declaration states.
+            Self::KinesisResourcePolicy => {
+                put_kinesis_resource_policy(ctx, region, resource, &resource.properties).await
+            }
             Self::CloudWatchMetricStream => {
                 put_metric_stream(ctx, region, resource, propagated).await
             }
@@ -1628,6 +1643,11 @@ impl Provisioner {
                 // `AddTagsToStream` alike — so a stream carries the stack's own tags
                 // without the three.
                 | Self::KinesisStream
+                // ...and on `CreateChannel`'s `Tags` and `RegisterStreamConsumer`'s alike, in
+                // that same check, so a channel and a registered consumer each carry the
+                // stack's own tags without the three.
+                | Self::KinesisChannel
+                | Self::KinesisStreamConsumer
                 | Self::SchedulerScheduleGroup
                 | Self::AcmAcmeEndpoint
                 // ACM refuses a tag key in the reserved namespace on every call that takes

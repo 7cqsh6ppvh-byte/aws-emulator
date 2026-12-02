@@ -171,6 +171,14 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // investigation-group API takes; its own `Name` is only what the group is called, and
         // no ARN a template states could be it.
         AIOPS_INVESTIGATION_GROUP => "Arn",
+        // An Amazon Kinesis Data Streams delivery channel and a registered consumer, each
+        // identified by the ARN that service minted for it ("Ref returns the channel ARN" /
+        // "the consumer ARN") — the `ChannelARN`/`ConsumerARN` every later call on one takes.
+        // Each resource's own name is only what it is called: a channel name is unique within
+        // the account and Region and a consumer name within its stream, and neither is what
+        // `DescribeChannel` or `DeleteChannel` addresses one by.
+        KINESIS_CHANNEL => "ChannelARN",
+        KINESIS_STREAM_CONSUMER => "ConsumerARN",
         // An Amazon GameLift Servers build and a Realtime script, each identified by the id
         // that service minted for it ("Ref returns the build ID" / "the script ID") — the
         // `BuildId`/`ScriptId` every call on one takes; each type's own `Name` is only what

@@ -417,6 +417,23 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // emulator provisions over this signing name is that service's (the two cluster types and
     // the configuration).
     ("kafka", "Kafka", SdkDiagnostic::Attempts),
+    // Amazon Kinesis Data Streams' SDK names it `Kinesis` — that model's own `sdkId`
+    // (`smithy_query(query="service_info")` on that service's model), which is also the
+    // `cloudFormationName` its resource types are spelled with. The shape is the
+    // ATTEMPT-counting one, as the recorded `ResourceStatusReason` of an
+    // `AWS::Kinesis::ResourcePolicy` whose declared document grants another service's actions
+    // carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__kinesis.deploy-cfn-kinesis-resourcepolicy-foreign-service-action-\
+    // rejected`, whose reason quotes `<the service's sentence> (Service: Kinesis, Status Code:
+    // 400, Request ID: …, Extended Request ID: …)`), and its answers carry an EXTENDED request
+    // id beside the request id ([`SDK_EXTENDED_REQUEST_ID_SERVICES`]). Every type this emulator
+    // provisions over this signing name is that service's (the data stream, the delivery
+    // channel, the registered consumer and the resource policy).
+    (
+        crate::state::provisioner::KINESIS_SIGNING_NAME,
+        "Kinesis",
+        SdkDiagnostic::Attempts,
+    ),
     // Lake Formation's SDK names it `LakeFormation` — that model's own `sdkId`
     // (`smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` its resource types are spelled with. The shape is the
@@ -1530,16 +1547,23 @@ pub(super) enum SdkDiagnostic {
 /// The services whose answers carry an EXTENDED request id beside the request id, which
 /// their SDK states in the diagnostic too.
 ///
-/// Amazon S3 is the service that answers one: every S3 response carries `x-amz-id-2` beside
-/// `x-amz-request-id`, and the exception an S3 SDK raises states both ("Request ID: ...,
-/// Extended Request ID: ..."). A service with no entry answers one id, and its diagnostic
+/// Amazon S3 is one: every S3 response carries `x-amz-id-2` beside `x-amz-request-id`, and the
+/// exception an S3 SDK raises states both ("Request ID: ..., Extended Request ID: ...").
+/// Amazon Kinesis Data Streams is another, as the recorded reason cited in its entry of
+/// [`SDK_SERVICE_NAMES`] carries. A service with no entry answers one id, and its diagnostic
 /// states that one.
-pub(super) const SDK_EXTENDED_REQUEST_ID_SERVICES: &[&str] = &["s3"];
+pub(super) const SDK_EXTENDED_REQUEST_ID_SERVICES: &[&str] =
+    &["s3", crate::state::provisioner::KINESIS_SIGNING_NAME];
 
-/// How many characters the request id of a service that answers an extended one carries, and
-/// the case it is written in: Amazon S3's `x-amz-request-id` is a short opaque token in
-/// upper case, where the request id of the services above is a uuid
-/// ([`crate::state::new_request_id`]).
+/// Those of them whose REQUEST id is a short opaque token in upper case rather than a uuid.
+///
+/// Amazon S3's `x-amz-request-id` is such a token, where the request id of every other service
+/// here — Kinesis among them — is a uuid ([`crate::state::new_request_id`]). Which of the two a
+/// service answers is that service's, so it is recorded rather than derived from whether it
+/// answers an extended id at all.
+pub(super) const SDK_SHORT_REQUEST_ID_SERVICES: &[&str] = &["s3"];
+
+/// How many characters such a short request id carries.
 pub(super) const SDK_SHORT_REQUEST_ID_CHARACTERS: usize = 16;
 
 /// How many characters the EXTENDED request id carries: a long opaque token, which is what
@@ -1556,10 +1580,14 @@ pub(super) fn sdk_request_ids(signing_name: &str) -> String {
     if !SDK_EXTENDED_REQUEST_ID_SERVICES.contains(&signing_name) {
         return format!("Request ID: {}", crate::state::new_request_id());
     }
-    format!(
-        "Request ID: {}, Extended Request ID: {}",
+    let request_id = if SDK_SHORT_REQUEST_ID_SERVICES.contains(&signing_name) {
         crate::state::new_identifier_digits("sdk-request", SDK_SHORT_REQUEST_ID_CHARACTERS)
-            .to_uppercase(),
+            .to_uppercase()
+    } else {
+        crate::state::new_request_id()
+    };
+    format!(
+        "Request ID: {request_id}, Extended Request ID: {}",
         crate::state::new_identifier_digits(
             "sdk-extended-request",
             SDK_EXTENDED_REQUEST_ID_CHARACTERS

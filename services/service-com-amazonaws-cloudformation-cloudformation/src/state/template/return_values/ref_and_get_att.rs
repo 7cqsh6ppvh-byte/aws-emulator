@@ -14,6 +14,10 @@ mod agentcore_estate;
 /// stays inside the line bound this project holds a file to.
 mod attribute_helpers;
 use attribute_helpers::*;
+/// The values the two Amazon Kinesis Data Streams rows of this table publish, carried in a file
+/// of their own for the same reason.
+mod value_helpers;
+use value_helpers::*;
 
 use crate::state::provisioner::agentcore_estate_resource_of;
 // The Amazon Bedrock AgentCore GATEWAY TARGET's property and attribute names, which live
@@ -4937,6 +4941,36 @@ pub(crate) fn return_values(
             let identity = lake_formation_permissions::legacy_identity(&declared, region)
                 .unwrap_or_else(|| name.to_string());
             (identity, attributes)
+        }
+        // Amazon Kinesis Data Streams' delivery CHANNEL and registered CONSUMER. "Ref returns
+        // the channel ARN" / "the consumer ARN", which is the handle every later call of that
+        // service on the resource takes, so the ARN is the physical id — and it is the owning
+        // service's own, which `super::provisioning` re-points both at once the create has
+        // answered ([`crate::state::provisioner::kinesis_resources`]).
+        KINESIS_CHANNEL => {
+            let channel_arn = kinesis_channel_arn(region, name);
+            attributes.insert(KINESIS_CHANNEL_ARN_ATTRIBUTE.to_string(), channel_arn.clone());
+            (channel_arn, attributes)
+        }
+        // A consumer's ARN is built around the stream its own `StreamARN` names, evaluated like
+        // any other declared value; a declaration naming no stream has no ARN to build and keeps
+        // the name the naming rules computed.
+        KINESIS_STREAM_CONSUMER => {
+            let resolved =
+                resolved_members(properties, &[KINESIS_STREAM_ARN_PROPERTY], scope, budget);
+            let Some(stream_arn) = resolved
+                .get(KINESIS_STREAM_ARN_PROPERTY)
+                .and_then(Value::as_str)
+            else {
+                return (name.to_string(), attributes);
+            };
+            let consumer_arn = kinesis_consumer_arn(stream_arn, name);
+            attributes.insert(
+                KINESIS_CONSUMER_ARN_ATTRIBUTE.to_string(),
+                consumer_arn.clone(),
+            );
+            attributes.insert(KINESIS_CONSUMER_NAME_ATTRIBUTE.to_string(), name.to_string());
+            (consumer_arn, attributes)
         }
         _ => (name.to_string(), attributes),
     }

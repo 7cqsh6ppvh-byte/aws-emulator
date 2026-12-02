@@ -659,18 +659,17 @@ async fn a_stack_provisions_the_kinesis_stream_its_template_declares() {
 
 /// A declaration Amazon Kinesis Data Streams REFUSES does not report a resource nothing
 /// created: the stack fails with that service's own refusal, and nothing half-created is left
-/// behind. A name that is ALREADY held is refused one stage earlier, by CloudFormation's own
-/// pre-deployment validation, which the stack reports with that stage's summary
-/// ([`VALIDATION_SUMMARY`]).
+/// behind. A value CloudFormation's own pre-deployment validation can decide about — a name
+/// that is ALREADY held, a retention window outside the range the type's schema publishes — is
+/// refused one stage earlier, which the stack reports with that stage's summary
+/// ([`VALIDATION_SUMMARY`]) and never reaches Kinesis at all.
 ///
-/// The rows differ along WHAT is refused and by WHICH of the calls the type's arm makes: a
-/// stream name a client already holds (refused before the create), a capacity mode whose shard
-/// count the service manages itself (refused by the create), a retention window past the
-/// published ceiling and one SHORTER than the default — the two directions the second call
-/// carries a declared window in, both refused after the stream was created, so each also
-/// checks the stream that call was for is gone again — a property this emulator maps onto no
-/// call at all, and a whole-number property whose declared value is no whole number: the last
-/// two are refused rather than silently dropped.
+/// The rows differ along WHAT is refused and by WHICH stage or call: a stream name a client
+/// already holds and a retention window past the published ceiling or below its floor (refused
+/// before anything is provisioned), a capacity mode whose shard count the service manages itself
+/// (refused by the create), a property this emulator maps onto no call at all, and a
+/// whole-number property whose declared value is no whole number: the last two are refused
+/// rather than silently dropped.
 #[tokio::test]
 async fn a_stream_the_owning_service_refuses_fails_the_stack() {
     let router = build_router();
@@ -690,12 +689,14 @@ async fn a_stream_the_owning_service_refuses_fails_the_stack() {
     );
 
     // (case, the resource's declared properties, the stream name the declaration asks for —
-    // which must hold no stream once the stack has failed, except where a client created it).
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // which must hold no stream once the stack has failed, except where a client created it,
+    // whether the refusal came from CloudFormation's own pre-deployment validation).
+    let rows: Vec<(&str, Value, &str, bool)> = vec![
         (
             "a stream name a client already holds",
             json!({ "Name": "already-there", "ShardCount": 1 }),
             "already-there",
+            true,
         ),
         (
             "an on-demand stream whose shard count the service manages itself",
@@ -705,16 +706,19 @@ async fn a_stream_the_owning_service_refuses_fails_the_stack() {
                 "StreamModeDetails": { "StreamMode": "ON_DEMAND" },
             }),
             "on-demand-with-shards",
+            false,
         ),
         (
             "a retention window past the published ceiling",
             json!({ "Name": "retained-too-long", "ShardCount": 1, "RetentionPeriodHours": 9000 }),
             "retained-too-long",
+            true,
         ),
         (
-            "a retention window shorter than the one a created stream carries",
+            "a retention window shorter than the published floor",
             json!({ "Name": "retained-too-briefly", "ShardCount": 1, "RetentionPeriodHours": 12 }),
             "retained-too-briefly",
+            true,
         ),
         (
             "a property this emulator maps onto no call",
@@ -724,15 +728,19 @@ async fn a_stream_the_owning_service_refuses_fails_the_stack() {
                 "DesiredShardLevelMetrics": ["IncomingBytes"],
             }),
             "with-desired-metrics",
+            false,
         ),
         (
             "a shard count that is no whole number",
             json!({ "Name": "shards-not-a-number", "ShardCount": "two" }),
             "shards-not-a-number",
+            false,
         ),
     ];
 
-    for (index, (case, properties, stream)) in rows.into_iter().enumerate() {
+    for (index, (case, properties, stream, refused_before_provisioning)) in
+        rows.into_iter().enumerate()
+    {
         let stack_name = format!("kinesis-refusal-stack-{index}");
         let template = json!({
             "Resources": { "Stream": { "Type": "AWS::Kinesis::Stream", "Properties": properties } }
@@ -757,10 +765,10 @@ async fn a_stream_the_owning_service_refuses_fails_the_stack() {
             "case {case:?}: expected the failed create to be rolled back, got {described}"
         );
         let reason = opt_element(&described, "StackStatusReason").unwrap_or_default();
-        if stream == "already-there" {
-            // The name was taken before anything was provisioned, so CloudFormation refused the
-            // deployment at its pre-deployment validation: the stack carries the summary over
-            // that stage's errors, and which resource collided with what is the detail on the
+        if refused_before_provisioning {
+            // The value was decided before anything was provisioned, so CloudFormation refused
+            // the deployment at its pre-deployment validation: the stack carries the summary
+            // over that stage's errors, and which resource broke what is the detail on the
             // validation result `DescribeEvents` reports.
             assert_eq!(
                 reason, VALIDATION_SUMMARY,

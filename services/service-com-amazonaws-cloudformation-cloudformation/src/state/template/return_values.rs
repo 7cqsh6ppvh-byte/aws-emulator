@@ -254,6 +254,10 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         ECR_PUBLIC_REPOSITORY => &["Arn"],
         FIREHOSE_DELIVERY_STREAM => &["Arn"],
         KINESIS_STREAM => &["Arn"],
+        // The delivery channel and the registered consumer of that same service, each
+        // publishing the values its own ARN is built from.
+        KINESIS_CHANNEL => KINESIS_CHANNEL_ATTRIBUTES,
+        KINESIS_STREAM_CONSUMER => KINESIS_STREAM_CONSUMER_ATTRIBUTES,
         ECR_REPOSITORY => &["Arn", "RepositoryUri"],
         // The three Amazon EFS types, each publishing the values its own "Return values"
         // section names: the file system's ARN and id, the access point's id and ARN, and the
@@ -1503,6 +1507,15 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // That ARN is what the type's `Ref` returns and the `identifier` every later call on
         // the group takes, so the identity in force is the one it answered.
         || resource_type == AIOPS_INVESTIGATION_GROUP
+        // The Amazon Kinesis Data Streams CHANNEL and registered CONSUMER are two more:
+        // `CreateChannel` and `RegisterStreamConsumer` each take the name the declaration
+        // states and answer the ARN that service minted — a consumer's carrying the instant of
+        // the registration — which is what the type's `Ref` returns and the handle every later
+        // call on the resource takes. No name CloudFormation decides is either, so the identity
+        // in force is the one that service answered. (The data STREAM is not here: its `Ref`
+        // returns the stream name, which is what every Kinesis call addresses a stream by.)
+        || resource_type == KINESIS_CHANNEL
+        || resource_type == KINESIS_STREAM_CONSUMER
         // The two Amazon GameLift Servers types are two more: neither `CreateBuild` nor
         // `CreateScript` takes an identifier for the resource — a template declares the
         // name, the runtime and the Amazon S3 storage location the code is shipped from —

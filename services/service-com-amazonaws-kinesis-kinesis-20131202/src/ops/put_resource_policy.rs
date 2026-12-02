@@ -199,12 +199,65 @@ fn resource_in_use(message: String) -> PutResourcePolicyError {
     .into()
 }
 
+/// The service prefix every action a Kinesis resource policy may grant carries.
+///
+/// A resource-based policy of this service governs access to one of ITS resources, and the
+/// actions that can be exercised on a data stream, a consumer or a channel are Amazon Kinesis
+/// Data Streams' own — so a statement naming another service's action describes a grant this
+/// service could never enforce, whatever resource the document names. `*` is not such a
+/// statement: it names no service at all.
+const KINESIS_ACTION_PREFIX: &str = "kinesis:";
+
+/// How this service reports a statement whose `Action` names another service's actions: fixed
+/// text around the statement it rejected, named as that statement names itself.
+fn foreign_service_action_message(position: &str) -> String {
+    format!(
+        "Policy validation error: Resource policy contains invalid statement at {position}: \
+         Action field includes AWS services that are inconsistent with specified vendor"
+    )
+}
+
+/// `Some(position)` for the first statement of `document` naming an action outside
+/// [`KINESIS_ACTION_PREFIX`], and `None` for a document whose every statement names this
+/// service's actions alone.
+///
+/// A statement is named by its own `Sid` — "an optional identifier that you provide for the
+/// policy statement", which is what identifies one statement of a document to its author — and,
+/// where it declares none, by its place in the document counted from one.
+///
+/// The statements and the actions each one names are read through the ONE reading of a policy
+/// document this tree holds ([`::service_common::iam_policy::statement_actions`]), so which
+/// values an `Action` names is decided identically wherever a policy is judged; WHICH of them
+/// this service may grant is its own catalogue, which is the question answered here.
+///
+/// An action's service prefix is compared without regard to case, which is how the policy
+/// language reads the name of an action.
+fn foreign_service_statement(document: &::serde_json::Value) -> Option<String> {
+    ::service_common::iam_policy::statement_actions(document)
+        .into_iter()
+        .enumerate()
+        .find(|(_, (_, actions))| {
+            actions.iter().any(|action| {
+                action != ::service_common::iam_policy::ANY_ACTION
+                    && !action
+                        .to_ascii_lowercase()
+                        .starts_with(KINESIS_ACTION_PREFIX)
+            })
+        })
+        .map(|(index, (sid, _))| sid.unwrap_or_else(|| (index + 1).to_string()))
+}
+
 /// Check the request's `Policy` is a policy document this service can store and report
 /// back: bounded in size, and a document in the IAM JSON policy language whose every
 /// statement states an effect, "the identity of the principal and the actions allowed on this
 /// resource" (`PutResourcePolicyInput$Policy`) — which is exactly the grammar of a
 /// resource-based policy ([`::service_common::iam_policy::resource_policy_defect_of`]), read
 /// there so two services handed one document cannot disagree about whether it is a policy.
+///
+/// Beside the grammar, the actions each statement names have to be ones this service can
+/// enforce on one of its own resources ([`foreign_service_statement`]): a statement naming
+/// another service's action is refused with the position of that statement, and nothing is
+/// attached.
 ///
 /// The size is checked BEFORE the document is parsed, so an oversized one is refused without
 /// being walked.
@@ -228,14 +281,24 @@ fn check_policy_document(policy: &str) -> Result<(), PutResourcePolicyError> {
     // offset are details of that reading, not of this API, so a text that is no JSON and one
     // that is JSON the policy language cannot read are refused alike.
     match ::service_common::iam_policy::resource_policy_defect_of(&document) {
+        None => {}
+        Some(::service_common::iam_policy::PolicyDefect::MissingEffect) => {
+            return Err(
+                ::service_common::iam_policy::undefined_effect_of(&document).map_or_else(
+                    invalid_json,
+                    |effect| {
+                        invalid_argument(crate::state::policy_invalid_effect_message(&effect))
+                    },
+                ),
+            )
+        }
+        Some(_) => return Err(invalid_json()),
+    }
+    // The document IS a policy; what it SAYS is judged next, against the actions this service
+    // can enforce on one of its own resources.
+    match foreign_service_statement(&document) {
         None => Ok(()),
-        Some(::service_common::iam_policy::PolicyDefect::MissingEffect) => Err(
-            ::service_common::iam_policy::undefined_effect_of(&document).map_or_else(
-                invalid_json,
-                |effect| invalid_argument(crate::state::policy_invalid_effect_message(&effect)),
-            ),
-        ),
-        Some(_) => Err(invalid_json()),
+        Some(position) => Err(invalid_argument(foreign_service_action_message(&position))),
     }
 }
 

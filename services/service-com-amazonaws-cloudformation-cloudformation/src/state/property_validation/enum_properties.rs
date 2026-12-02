@@ -198,7 +198,9 @@ pub const BEDROCK_FLOW_NODE_TYPE_VALUES: &[&str] = &[
 /// resource itself. The last five are the AWS Elemental MediaPackage v2 group: a channel's
 /// `InputType` and `OutputLockingMode`, and an origin endpoint's `ContainerType`,
 /// `UriSeparator` and `StreamNameOutputMode` ([`MEDIAPACKAGEV2_INPUT_TYPE_VALUES`] and the
-/// sets beside it).
+/// sets beside it). The last two are an `AWS::Kinesis::Stream`'s `RecordDistributionStrategy`,
+/// a property of the resource itself, and the `StreamMode` of its `StreamModeDetails`, a member
+/// nested inside that structured property.
 pub const ENUM_PROPERTIES: &[EnumProperty] = &[
     EnumProperty {
         resource_type:
@@ -320,7 +322,36 @@ pub const ENUM_PROPERTIES: &[EnumProperty] = &[
         property: &["StreamNameOutputMode"],
         values: MEDIAPACKAGEV2_STREAM_NAME_OUTPUT_MODE_VALUES,
     },
+    // The two `enum` properties of an `AWS::Kinesis::Stream`: how the stream spreads a record
+    // over its shards, and the capacity mode the stream is opened in — the latter nested one
+    // level down inside the `StreamModeDetails` structure. A value outside either set is one no
+    // handler of the type could be given, so the schema validation refuses it before anything is
+    // asked of Amazon Kinesis Data Streams.
+    EnumProperty {
+        resource_type: crate::state::template::KINESIS_STREAM,
+        property: &["RecordDistributionStrategy"],
+        values: KINESIS_RECORD_DISTRIBUTION_STRATEGY_VALUES,
+    },
+    EnumProperty {
+        resource_type: crate::state::template::KINESIS_STREAM,
+        property: &["StreamModeDetails", "StreamMode"],
+        values: KINESIS_STREAM_MODE_VALUES,
+    },
 ];
+
+/// The `enum`s the registry schema of `AWS::Kinesis::Stream` states for its
+/// `RecordDistributionStrategy` and for the `StreamMode` of its `StreamModeDetails`, each in the
+/// order that schema states them — which is the order a refusal lists the set back in.
+///
+/// These are the values of Amazon Kinesis Data Streams' own `RecordDistributionStrategy` and
+/// `StreamMode` (`smithy_query(query="shape", shape="RecordDistributionStrategy,StreamMode",
+/// model_path="services/service-com-amazonaws-kinesis-kinesis-20131202/smithy-model/\
+/// com-amazonaws-kinesis-kinesis-20131202.json")`), in each enum's declaration order: the
+/// strategy is either the service's own placement or the caller's partition key, and the
+/// capacity mode either provisioned shards or on-demand.
+pub const KINESIS_RECORD_DISTRIBUTION_STRATEGY_VALUES: &[&str] = &["AUTO", "USER_PARTITION_KEY"];
+/// See [`KINESIS_RECORD_DISTRIBUTION_STRATEGY_VALUES`].
+pub const KINESIS_STREAM_MODE_VALUES: &[&str] = &["PROVISIONED", "ON_DEMAND"];
 
 /// The `enum`s the registry schemas of `AWS::MediaPackageV2::Channel` and
 /// `AWS::MediaPackageV2::OriginEndpoint` state for the properties above, each in the order that

@@ -339,6 +339,9 @@ enum Verdict {
     TooShort(usize),
     /// ...and longer than its published `maxLength`.
     TooLong(usize),
+    /// The value is shorter than that bound AND outside the spelling the property publishes:
+    /// two conditions of the type's schema, each reported as its own error.
+    TooShortAndOutsideThePattern(usize),
 }
 
 /// One value row: which property the declaration states, the value it states for it, and the
@@ -435,13 +438,13 @@ fn value_rows() -> Vec<ValueRow> {
             verdict: Verdict::TooLong(role_max),
         },
         ValueRow {
-            // The recorded class: a short value that is no ARN either. The LENGTH bound is what
-            // the stage reports, which is the order its conditions are judged in.
+            // The recorded class: a short value that is no ARN either. The LENGTH bound and the
+            // SPELLING are two conditions of the type's schema, so both are reported.
             case: "a bare role name, too short to be an ARN at all",
             stack_name: "aiops-role-bare-name",
             property: "RoleArn",
             value: "bad-role".to_string(),
-            verdict: Verdict::TooShort(role_min),
+            verdict: Verdict::TooShortAndOutsideThePattern(role_min),
         },
         ValueRow {
             case: "a long value that is no ARN",
@@ -493,7 +496,9 @@ fn value_rows() -> Vec<ValueRow> {
             stack_name: "aiops-name-empty",
             property: "Name",
             value: "a".repeat(name_min - 1),
-            verdict: Verdict::TooShort(name_min),
+            // The published alphabet requires at least one character, so a name under the lower
+            // bound is outside the spelling too: two conditions, two errors.
+            verdict: Verdict::TooShortAndOutsideThePattern(name_min),
         },
         ValueRow {
             case: "a name one character past the upper bound",
@@ -519,25 +524,22 @@ fn value_rows() -> Vec<ValueRow> {
     ]
 }
 
-/// The sentence the stage reports for one refused row, as the published contract words it.
-fn refusal_reason(row: &ValueRow) -> Option<String> {
+/// The sentences the stage reports for one refused row, as the published contract words them —
+/// one per condition of the type's schema the value breaks, in the order the stage reports them.
+fn refusal_reasons(row: &ValueRow) -> Vec<String> {
     let length = row.value.chars().count();
+    let too_short = |bound| length_failure_reason(&[row.property], Bound::Minimum(bound), length);
+    let misspelled = || pattern_failure_reason(&row.value, published_pattern(row.property));
     match row.verdict {
-        Verdict::Admitted => None,
-        Verdict::Pattern => Some(pattern_failure_reason(
-            &row.value,
-            published_pattern(row.property),
-        )),
-        Verdict::TooShort(bound) => Some(length_failure_reason(
-            &[row.property],
-            Bound::Minimum(bound),
-            length,
-        )),
-        Verdict::TooLong(bound) => Some(length_failure_reason(
+        Verdict::Admitted => Vec::new(),
+        Verdict::Pattern => vec![misspelled()],
+        Verdict::TooShort(bound) => vec![too_short(bound)],
+        Verdict::TooLong(bound) => vec![length_failure_reason(
             &[row.property],
             Bound::Maximum(bound),
             length,
-        )),
+        )],
+        Verdict::TooShortAndOutsideThePattern(bound) => vec![too_short(bound), misspelled()],
     }
 }
 
@@ -607,32 +609,38 @@ async fn a_value_outside_the_types_published_form_fails_property_validation() {
 
         let settled = settled_stack_status(case, &router, REGION, row.stack_name).await;
         let results = validation_results(&router, case, row.stack_name).await;
-        let Some(reason) = refusal_reason(&row) else {
+        let reasons = refusal_reasons(&row);
+        if reasons.is_empty() {
             assert!(
                 results.is_empty(),
                 "case {case:?}: expected a value the published form admits to pass the stage, \
                  got {results:?}"
             );
             continue;
-        };
+        }
         assert_eq!(
             settled,
             status::ROLLBACK_COMPLETE,
             "case {case:?}: expected a value outside the published form to roll the stack back, \
              got {settled:?}"
         );
+        let expected: Vec<(String, String, String, String, String, String)> = reasons
+            .into_iter()
+            .map(|reason| {
+                (
+                    GROUP.to_string(),
+                    PROPERTY_VALIDATION.to_string(),
+                    FAILED.to_string(),
+                    FAIL.to_string(),
+                    reason,
+                    format!("/Resources/{GROUP}/Properties/{}", row.property),
+                )
+            })
+            .collect();
         assert_eq!(
-            results,
-            vec![(
-                GROUP.to_string(),
-                PROPERTY_VALIDATION.to_string(),
-                FAILED.to_string(),
-                FAIL.to_string(),
-                reason,
-                format!("/Resources/{GROUP}/Properties/{}", row.property),
-            )],
-            "case {case:?}: expected the one validation result the refused value owes, got \
-             {results:?}"
+            results, expected,
+            "case {case:?}: expected one validation result per condition the refused value \
+             breaks, got {results:?}"
         );
     }
 }

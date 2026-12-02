@@ -25,6 +25,63 @@ pub const FIREHOSE_DELIVERY_STREAM: &str = "AWS::KinesisFirehose::DeliveryStream
 /// and the identity is not service-assigned.
 pub const KINESIS_STREAM: &str = "AWS::Kinesis::Stream";
 
+/// The other three `AWS::Kinesis::<Resource>` types a template may declare, under that same
+/// namespace: the delivery CHANNEL `CreateChannel` makes, the enhanced-fan-out CONSUMER
+/// `RegisterStreamConsumer` registers with a stream, and the resource-based POLICY
+/// `PutResourcePolicy` attaches to a stream or a consumer
+/// ([`crate::state::provisioner::kinesis_resources`] is where each is provisioned).
+///
+/// "Ref returns the channel ARN" and "Ref returns the consumer ARN": each is the handle every
+/// later call of that service takes for the resource and a value only that service can produce —
+/// a consumer's ARN carries the instant of its registration — so neither identity is one a
+/// naming rule computes ([`identity_is_service_assigned`] names both). A resource POLICY is the
+/// ATTACHMENT itself, so its identity is the ARN of the resource it is on, which its own
+/// declaration states ([`naming_rules::declared_name_property`] reads it there).
+pub const KINESIS_CHANNEL: &str = "AWS::Kinesis::Channel";
+pub const KINESIS_STREAM_CONSUMER: &str = "AWS::Kinesis::StreamConsumer";
+pub const KINESIS_RESOURCE_POLICY: &str = "AWS::Kinesis::ResourcePolicy";
+
+/// Amazon Kinesis Data Streams' ARN namespace (that model's `awsService.arnNamespace`) and the
+/// resource paths a channel's and a consumer's ARN carry (`ChannelARN`'s pattern,
+/// `…:kinesis:…:\d{12}:channel/\S+$`, and `ConsumerARN`'s, whose stream path is followed by
+/// `/consumer/<name>:<digits>`).
+pub(super) const KINESIS_ARN_NAMESPACE: &str = "kinesis";
+pub(super) const KINESIS_CHANNEL_PATH: &str = "channel";
+pub(super) const KINESIS_CONSUMER_PATH: &str = "consumer";
+
+/// The `Fn::GetAtt` attributes those two types publish whose value the naming rules can
+/// compute: each resource's own ARN, and a consumer's own name.
+///
+/// The members of either record that only the OWNING service can produce — a channel's id,
+/// either resource's status and the instant it was recorded at — are reported off that service's
+/// own answer instead ([`crate::state::provisioner::kinesis_resources`]), as a knowledge base's
+/// status is: a value no naming rule computes is no stand-in to publish here.
+pub(super) const KINESIS_CHANNEL_ATTRIBUTES: &[&str] = &[KINESIS_CHANNEL_ARN_ATTRIBUTE];
+pub(super) const KINESIS_STREAM_CONSUMER_ATTRIBUTES: &[&str] =
+    &[KINESIS_CONSUMER_ARN_ATTRIBUTE, KINESIS_CONSUMER_NAME_ATTRIBUTE];
+
+/// The attributes of [`KINESIS_CHANNEL_ATTRIBUTES`] and
+/// [`KINESIS_STREAM_CONSUMER_ATTRIBUTES`], each spelled as that service's own model spells the
+/// member it carries.
+pub(super) const KINESIS_CHANNEL_ARN_ATTRIBUTE: &str = "ChannelARN";
+pub(super) const KINESIS_CONSUMER_ARN_ATTRIBUTE: &str = "ConsumerARN";
+pub(super) const KINESIS_CONSUMER_NAME_ATTRIBUTE: &str = "ConsumerName";
+
+/// The property an `AWS::Kinesis::StreamConsumer` names the stream it is registered with in,
+/// which is the member `RegisterStreamConsumer` takes under that same name.
+pub(super) const KINESIS_STREAM_ARN_PROPERTY: &str = "StreamARN";
+
+/// How many DIGITS the last segment of a consumer's ARN carries, and the salt the stand-in for
+/// it is drawn under: that segment is the instant the owning service registered the consumer at,
+/// in seconds (`[0-9]+` in the pattern above), so it is a value only that service produces and
+/// what the stand-in computed before the consumer exists is of its FORM — ten digits, the width
+/// a second-precision instant of this era is written in.
+pub(super) const KINESIS_CONSUMER_ARN_INSTANT_DIGITS: usize = 10;
+pub(super) const KINESIS_CONSUMER_ARN_INSTANT_SALT: &str = "kinesis/consumer-registered-at";
+
+/// The alphabet that stand-in is drawn from: the DECIMAL digits, which is what that segment of
+/// the ARN admits.
+pub(super) const KINESIS_CONSUMER_ARN_INSTANT_ALPHABET: &[u8] = b"0123456789";
 /// The `AWS::<cloudFormationName>::<Resource>` types of the two Amazon Kinesis Video Streams
 /// resources a template may declare — a third service from the two above, whose middle segment
 /// is that model's own `awsService.cloudFormationName` (`KinesisVideo`): the video stream

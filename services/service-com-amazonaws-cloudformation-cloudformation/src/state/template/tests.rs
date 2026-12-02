@@ -80,6 +80,11 @@ fn computed_attributes(resource_type: &str) -> BTreeMap<String, String> {
             // The resource group an `AWS::ApplicationInsights::Application` monitors, which is
             // what that type's one published ARN is built from.
             "ResourceGroupName": "a-resource-group",
+            // The data stream an `AWS::Kinesis::StreamConsumer` registers its consumer with,
+            // whose ARN the consumer's own ARN nests inside.
+            "StreamARN": format!(
+                "arn:{PARTITION}:kinesis:us-east-1:000000000000:stream/a-stream"
+            ),
         }),
         condition: None,
         declaration: Value::Null,

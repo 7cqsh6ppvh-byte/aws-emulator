@@ -537,6 +537,7 @@ use super::template::{
     IOT_CORE_DEVICE_ADVISOR_SUITE_DEFINITION,
     IOTSITEWISE_ASSET_MODEL,
     KINESIS_STREAM,
+    KINESIS_CHANNEL, KINESIS_RESOURCE_POLICY, KINESIS_STREAM_CONSUMER,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
     KMS_ALIAS, KMS_KEY,
     LOCATION_API_KEY, LOCATION_GEOFENCE_COLLECTION, LOCATION_MAP, LOCATION_PLACE_INDEX,
@@ -718,6 +719,23 @@ pub(super) enum Provisioner {
     /// service from the Firehose one above — which `CreateStream` creates and
     /// `DeleteStream` deletes.
     KinesisStream,
+    /// `AWS::Kinesis::Channel`: a delivery channel of that same service, which `CreateChannel`
+    /// creates under the name the stack decided and `DeleteChannel` removes by the `ChannelARN`
+    /// that service minted — the ARN this type's `Ref` returns and this resource's physical id
+    /// ([`kinesis_resources`]). The create leaves the channel `CREATING`, so its creation is
+    /// held open until that service reports it `ACTIVE`.
+    KinesisChannel,
+    /// `AWS::Kinesis::StreamConsumer`: a consumer registered with a data stream for enhanced
+    /// fan-out, which `RegisterStreamConsumer` registers under the name the stack decided and
+    /// `DeregisterStreamConsumer` removes by the `ConsumerARN` that service generated — the ARN
+    /// this type's `Ref` returns. A consumer "can't read data while in the CREATING … state",
+    /// so its creation is held open until that service reports it `ACTIVE`.
+    KinesisStreamConsumer,
+    /// `AWS::Kinesis::ResourcePolicy`: the resource-based policy `PutResourcePolicy` attaches to
+    /// one of that service's streams or consumers and `DeleteResourcePolicy` removes. The one
+    /// call is the type's create and its update alike, and the resource IS the attachment, so
+    /// its physical id is the ARN of the resource the policy is on.
+    KinesisResourcePolicy,
     CloudWatchMetricStream,
     CloudWatchDashboard,
     /// `AWS::CloudWatch::Alarm`: the alarm Amazon CloudWatch's own `PutMetricAlarm` creates
@@ -2061,6 +2079,9 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
     match resource_type {
         FIREHOSE_DELIVERY_STREAM => Some(Provisioner::FirehoseDeliveryStream),
         KINESIS_STREAM => Some(Provisioner::KinesisStream),
+        KINESIS_CHANNEL => Some(Provisioner::KinesisChannel),
+        KINESIS_STREAM_CONSUMER => Some(Provisioner::KinesisStreamConsumer),
+        KINESIS_RESOURCE_POLICY => Some(Provisioner::KinesisResourcePolicy),
         CLOUDWATCH_METRIC_STREAM => Some(Provisioner::CloudWatchMetricStream),
         cloudwatch_alarms::CLOUDWATCH_ALARM => Some(Provisioner::CloudWatchAlarm),
         cloudwatch_composite_alarms::CLOUDWATCH_COMPOSITE_ALARM => {
@@ -2504,6 +2525,18 @@ impl Provisioner {
             }
             Self::KinesisStream => {
                 delete_kinesis_stream(ctx, region, physical_resource_id).await
+            }
+            // Each is addressed by the ARN that is this resource's physical id: the channel's,
+            // the consumer's, and — for a resource policy — the ARN of the stream or consumer
+            // the policy is attached to.
+            Self::KinesisChannel => {
+                delete_kinesis_channel(ctx, region, physical_resource_id).await
+            }
+            Self::KinesisStreamConsumer => {
+                deregister_kinesis_stream_consumer(ctx, region, physical_resource_id).await
+            }
+            Self::KinesisResourcePolicy => {
+                delete_kinesis_resource_policy(ctx, region, physical_resource_id).await
             }
             Self::CloudWatchMetricStream => {
                 delete_metric_stream(ctx, region, physical_resource_id).await
@@ -3860,6 +3893,14 @@ pub(in crate::state) mod rbin_rules;
 /// rest of this service's state because the type names and the dispatch they key live beside
 /// the arms that provision the resources.
 pub(in crate::state) mod kinesis_video;
+/// The other Amazon Kinesis Data Streams arms: the delivery channel an `AWS::Kinesis::Channel`
+/// declares, the consumer an `AWS::Kinesis::StreamConsumer` registers and the resource-based
+/// policy an `AWS::Kinesis::ResourcePolicy` attaches, each created in the service that owns it so
+/// a client's own `DescribeChannel`, `ListStreamConsumers` and `GetResourcePolicy` resolve the
+/// identifiers the stack publishes. Visible to the rest of this service's state because the
+/// attributes each type publishes, and the property one of them is identified by, live beside the
+/// arms that provision them.
+pub(in crate::state) mod kinesis_resources;
 /// The Amazon Data Lifecycle Manager LIFECYCLE POLICY arms: the policy an
 /// `AWS::DLM::LifecyclePolicy` declares, created in the service that owns it so a client's own
 /// `GetLifecyclePolicy` and `GetLifecyclePolicies` resolve the identity the stack publishes.
@@ -4288,6 +4329,7 @@ use kinesis_video::{
     kinesis_video_readiness, kinesis_video_removal, retag_kinesis_video_resource,
     update_kinesis_video_resource,
 };
+use kinesis_resources::*;
 use dlm_lifecycle_policies::*;
 use omics_run_groups::*;
 use network_security_manager::*;
@@ -4447,6 +4489,10 @@ mod resource_creation;
 /// the same service this catalogue's `AWS::CloudWatch::*` arms write to, so the signing name
 /// and the target prefix are read in ONE place and the two cannot drift apart.
 pub(in crate::state) use data_and_storage::{CLOUDWATCH_SIGNING_NAME, CLOUDWATCH_TARGET_PREFIX};
+/// Amazon Kinesis Data Streams' own signing name, visible to the rest of this service's state
+/// because the SDK diagnostic a provider of one of its types quotes is keyed by it
+/// ([`super::provisioning::sdk_diagnostics`]).
+pub(in crate::state) use data_and_storage::KINESIS_SIGNING_NAME;
 
 /// Amazon SageMaker AI's wire identity, for the STUDIO types provisioned beside this catalogue
 /// ([`super::provisioning::sagemaker_studio`]): that module calls the same control plane this

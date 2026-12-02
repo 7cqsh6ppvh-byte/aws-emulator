@@ -780,29 +780,43 @@ pub fn failure(declared: &[StoredResource]) -> Option<PropertyFailure> {
 /// ([`bounded_properties`]), the pattern it admits ([`patterned_properties`]) and the numeric
 /// range it admits ([`ranged_properties`]), since a value of another type is no value of a
 /// published set and a value outside such a set is not one of its values whatever it is spelled
-/// like — while the spelling a text is held to and the bound a number is held to are questions
-/// about values of two different types, so neither can stand in for the other, and a text
-/// outside its LENGTH bounds is reported as that rather than as a spelling, which is the verdict
-/// a schema validator reports for a value that is both too short and mis-spelled.
+/// like.
 ///
-/// Only the PRESENCE question answers every error it found; the questions about a VALUE answer
-/// the first value they refuse, as this emulator knows them one row at a time.
+/// The questions about a VALUE are INDEPENDENT of one another: each condition a declaration
+/// breaks is its own error, so a document that breaks two of them is refused with two
+/// ([`validation_failure_summary`] counts them, and each is recorded as its own validation
+/// result). A value shorter than the `minLength` its property states and outside the pattern it
+/// states is therefore reported as BOTH — the length and the spelling are two conditions and
+/// neither stands in for the other — and a declaration whose number is outside its range while
+/// another of its properties carries a value outside its `enum` is reported as the two errors it
+/// is. The STRUCTURAL questions above them stay first-wins: a member the type does not have, a
+/// value of the wrong structure or of the wrong scalar type states no value for any of the
+/// conditions below to judge.
+///
+/// Within ONE condition this emulator still answers the first value it refuses, as it knows each
+/// condition one row at a time.
 fn resource_failures(resource: &StoredResource) -> Vec<PropertyFailure> {
     let missing = required_members(resource);
     if !missing.is_empty() {
         return missing;
     }
-    declared_properties::undeclared_property(resource)
+    if let Some(structural) = declared_properties::undeclared_property(resource)
         .or_else(|| matched_several_subschemas(resource))
         .or_else(|| structured_properties::value_of_another_structure(resource))
         .or_else(|| typed_properties::value_of_another_type(resource))
         .or_else(|| inadmissible_value(resource))
-        .or_else(|| enum_properties::value_outside_its_enum(resource))
-        .or_else(|| bounded_properties::value_outside_its_length(resource))
-        .or_else(|| patterned_properties::value_outside_its_pattern(resource))
-        .or_else(|| ranged_properties::value_outside_its_range(resource))
-        .into_iter()
-        .collect()
+    {
+        return vec![structural];
+    }
+    [
+        enum_properties::value_outside_its_enum(resource),
+        bounded_properties::value_outside_its_length(resource),
+        patterned_properties::value_outside_its_pattern(resource),
+        ranged_properties::value_outside_its_range(resource),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// Every member a declaration is REQUIRED to carry and does not: the properties its type's

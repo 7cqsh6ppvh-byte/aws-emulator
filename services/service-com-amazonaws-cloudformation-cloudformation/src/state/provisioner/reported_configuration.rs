@@ -33,6 +33,28 @@ impl Provisioner {
             Self::KinesisStream => {
                 describe_kinesis_stream(ctx, region, physical_resource_id).await
             }
+            // That service's own reads of the other three resources a stack declares in it,
+            // each by the ARN that is the resource's physical id: the channel, the registered
+            // consumer, and the policy attached to the stream or consumer the id names.
+            Self::KinesisChannel => {
+                Box::pin(describe_kinesis_channel(ctx, region, physical_resource_id)).await
+            }
+            Self::KinesisStreamConsumer => {
+                Box::pin(describe_kinesis_stream_consumer(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::KinesisResourcePolicy => {
+                Box::pin(read_kinesis_resource_policy(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             Self::CloudWatchMetricStream => {
                 describe_metric_stream(ctx, region, physical_resource_id).await
             }

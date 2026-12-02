@@ -52,6 +52,11 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // 128)` with the pattern `^[a-zA-Z0-9_.-]+$` (that service's own model), which
         // admits every character a generated name is built from.
         KINESIS_STREAM => rules(128, Characters::AsGenerated),
+        // The same service's `CreateChannel.ChannelName` and
+        // `RegisterStreamConsumer.ConsumerName`: each `@length(min: 1, max: 128)` with the
+        // pattern `^[a-zA-Z0-9_.-]+$` (that service's own model), which admits every character
+        // a generated name is built from.
+        KINESIS_CHANNEL | KINESIS_STREAM_CONSUMER => rules(128, Characters::AsGenerated),
         // Amazon ECR `CreateRepository.repositoryName`: `RepositoryName`,
         // `@length(min: 2, max: 256)`, lowercase (Amazon ECR's own Smithy model).
         ECR_REPOSITORY => rules(256, Characters::LowercaseAlphanumeric),
@@ -1126,6 +1131,20 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         // `::OnlineEvaluationConfig`'s `OnlineEvaluationConfigName` ARE the convention, and
         // every other type of that family states a plain `Name`.)
         crate::state::provisioner::BEDROCK_AGENTCORE_CONFIGURATION_BUNDLE => Some("BundleName"),
+        // Amazon Kinesis Data Streams takes a registered consumer's own name as
+        // `RegisterStreamConsumer.ConsumerName` — the name that identifies one consumer inside
+        // its stream — so `AWS::Kinesis::StreamConsumer` publishes `ConsumerName`, where the
+        // type's last segment is `StreamConsumer`: neither `StreamConsumerName` nor `Name`
+        // finds it. (A CHANNEL's `ChannelName` IS the convention, its last segment being
+        // `Channel`.)
+        KINESIS_STREAM_CONSUMER => Some("ConsumerName"),
+        // An `AWS::Kinesis::ResourcePolicy` declares no name at all: the resource IS the
+        // attachment of one policy to one stream or consumer, and every call on it carries the
+        // ARN of that resource — so the `ResourceArn` its declaration states is what identifies
+        // it, and a generated `<stack>-<logical id>-<unique id>` would name no attachment.
+        KINESIS_RESOURCE_POLICY => {
+            Some(crate::state::provisioner::kinesis_resources::RESOURCE_POLICY_ARN)
+        }
         // Amazon Location Service spells each resource's name member with the resource's own
         // noun rather than with the CloudFormation type's last segment: `CreatePlaceIndex`
         // takes an `IndexName`, `CreateRouteCalculator` a `CalculatorName`,

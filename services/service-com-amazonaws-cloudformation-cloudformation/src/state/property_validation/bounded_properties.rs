@@ -9,10 +9,11 @@
 //! them is one no handler of that type could ever be given. The stage that runs before
 //! provisioning reports it and the operation deploys nothing.
 //!
-//! The bounds are judged BEFORE the pattern, and that order is observable: a value that is both
-//! too short and outside its property's pattern is reported as the LENGTH failure, which is the
-//! verdict a schema validator reports for it. A value that is not TEXT has no length to judge
-//! and is admitted, exactly as it is for the spelling question.
+//! The bounds are judged INDEPENDENTLY of the pattern, and that independence is observable: a
+//! value that is both too short and outside its property's pattern is reported as TWO errors —
+//! the length and the spelling are two conditions of the schema, and a schema validator reports
+//! each condition a value breaks. A value that is not TEXT has no length to judge and is
+//! admitted, exactly as it is for the spelling question.
 //!
 //! What the validator reports is the JSON POINTER of the judged value inside the property
 //! document, the bound it was held to and the length it had ([`length_failure_reason`]) — and
@@ -61,6 +62,17 @@ pub const BOUNDED_PROPERTIES: &[BoundedProperty] = &[
         property: &["RoleArn"],
         min_length: Some(20),
         max_length: Some(2048),
+    },
+    // Amazon Kinesis Data Streams publishes the length bounds of an `AWS::Kinesis::Stream`'s
+    // `Name` on the member it is passed to — `CreateStream$StreamName`, "a name to identify the
+    // stream", `@length 1..128` (`smithy_query(query="operation", operation="CreateStream")` of
+    // the `com-amazonaws-kinesis-kinesis-20131202` model) — which this type's schema states as
+    // that property's `minLength`/`maxLength`.
+    BoundedProperty {
+        resource_type: crate::state::template::KINESIS_STREAM,
+        property: &["Name"],
+        min_length: Some(1),
+        max_length: Some(128),
     },
 ];
 

@@ -1111,6 +1111,17 @@ impl Provisioner {
             Self::BatchSchedulingPolicy => {
                 update_batch_scheduling_policy(ctx, region, resource, declared).await
             }
+            // A Kinesis resource policy is stored by `PutResourcePolicy` whether or not the
+            // resource already carries one — an attach "replaces whatever policy the resource
+            // carried" — so that one call is this type's update as well as its create, and a
+            // changed document reaches the stream or consumer the policy is on rather than
+            // replacing the attachment. The `ResourceArn` is the resource's own identity, so a
+            // declaration restating it asks for a DIFFERENT attachment and is create-only.
+            Self::KinesisResourcePolicy => {
+                put_kinesis_resource_policy(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             _ => Ok(None),
         }
     }

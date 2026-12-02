@@ -268,7 +268,7 @@ pub(super) async fn describe_delivery_stream(
 
 /// Amazon Kinesis Data Streams' signing name and `X-Amz-Target` prefix, from its model
 /// (`sigv4Name: kinesis`, service shape `Kinesis_20131202`), which speaks `awsJson1_1`.
-pub(super) const KINESIS_SIGNING_NAME: &str = "kinesis";
+pub(in crate::state) const KINESIS_SIGNING_NAME: &str = "kinesis";
 pub(super) const KINESIS_TARGET_PREFIX: &str = "Kinesis_20131202";
 
 /// The error code Amazon Kinesis Data Streams answers for a stream it holds none of.
@@ -308,6 +308,7 @@ pub(super) const KINESIS_STREAM_PROPERTIES: &[&str] = &[
     "StreamModeDetails",
     "Tags",
     KINESIS_RETENTION_PROPERTY,
+    KINESIS_RECORD_DISTRIBUTION_PROPERTY,
     KINESIS_STREAM_ENCRYPTION_PROPERTY,
 ];
 
@@ -329,6 +330,14 @@ pub(super) const KINESIS_STREAM_ENCRYPTION_PROPERTY: &str = "StreamEncryption";
 
 /// The property that asks for a retention window other than the default one.
 pub(super) const KINESIS_RETENTION_PROPERTY: &str = "RetentionPeriodHours";
+
+/// The property that asks for a record-distribution strategy other than the one the stream is
+/// opened with: "A value of `AUTO` indicates that Amazon Kinesis Data Streams distributes records
+/// across shards using service-managed algorithms. A value of `USER_PARTITION_KEY` indicates that
+/// shard placement is determined by the partition key that producers supply"
+/// (`StreamDescriptionSummary$RecordDistributionStrategy`). `CreateStream` takes no member for
+/// it, so it is applied to the stream that create made, by the call that publishes it.
+pub(super) const KINESIS_RECORD_DISTRIBUTION_PROPERTY: &str = "RecordDistributionStrategy";
 
 /// One property of the type that carries a WHOLE NUMBER, in either spelling a template gives
 /// one ([`whole_number`]); `None` for a declaration that does not state it at all.
@@ -365,6 +374,10 @@ pub(super) fn kinesis_whole_number(
 pub(super) const KINESIS_STREAM_REPORTED_PROPERTIES: &[(&str, &str)] = &[
     ("Name", "StreamName"),
     ("RetentionPeriodHours", "RetentionPeriodHours"),
+    (
+        KINESIS_RECORD_DISTRIBUTION_PROPERTY,
+        KINESIS_RECORD_DISTRIBUTION_PROPERTY,
+    ),
     ("ShardCount", "OpenShardCount"),
     ("StreamModeDetails", "StreamModeDetails"),
 ];
@@ -478,16 +491,17 @@ pub(super) async fn create_kinesis_stream(
     Ok(Created::attributes(attributes))
 }
 
-/// Apply the two properties `CreateStream` takes no member for to the stream it just created:
-/// the retention window, which `IncreaseStreamRetentionPeriod` and
+/// Apply the properties `CreateStream` takes no member for to the stream it just created: the
+/// retention window, which `IncreaseStreamRetentionPeriod` and
 /// `DecreaseStreamRetentionPeriod` change in either direction from the default the create
-/// left ([`KINESIS_DEFAULT_RETENTION_HOURS`]), and the server-side encryption
+/// left ([`KINESIS_DEFAULT_RETENTION_HOURS`]), the record-distribution strategy
+/// `UpdateStreamRecordDistributionStrategy` puts in force, and the server-side encryption
 /// `StartStreamEncryption` turns on.
 ///
-/// Both calls publish the same precondition — "For successful operation, the resource must be
-/// in the ACTIVE state" — and the create leaves the stream `CREATING`, so this waits for that
+/// All three calls publish the same precondition — "For successful operation, the resource must
+/// be in the ACTIVE state" — and the create leaves the stream `CREATING`, so this waits for that
 /// service to report the stream out of that status ([`awaited_kinesis_stream_status`]) before
-/// either is made. A declaration asking for neither property waits for nothing: the create
+/// any is made. A declaration asking for none of them waits for nothing: the create
 /// already said everything there was to say about such a stream.
 pub(super) async fn configure_kinesis_stream(
     ctx: &smithy_server_runtime::OperationContext<'_>,
@@ -497,7 +511,8 @@ pub(super) async fn configure_kinesis_stream(
     retention: Option<i32>,
 ) -> Result<(), Refusal> {
     let encryption = properties.get(KINESIS_STREAM_ENCRYPTION_PROPERTY);
-    if retention.is_none() && encryption.is_none() {
+    let strategy = properties.get(KINESIS_RECORD_DISTRIBUTION_PROPERTY);
+    if retention.is_none() && encryption.is_none() && strategy.is_none() {
         return Ok(());
     }
     awaited_kinesis_stream_status(ctx, region, name).await?;
@@ -517,6 +532,42 @@ pub(super) async fn configure_kinesis_stream(
             region,
             operation,
             &serde_json::json!({ "StreamName": name, "RetentionPeriodHours": hours }),
+        )
+        .await?;
+    }
+
+    if let Some(strategy) = strategy {
+        // The member this call takes is `@required`, so a declaration whose value is no scalar
+        // describes no strategy that could be put in force.
+        let Some(strategy) = scalar_text(strategy) else {
+            return Err(Refusal {
+                code: MISSING_PROPERTY_CODE.to_string(),
+                message: format!(
+                    "{KINESIS_STREAM}'s {KINESIS_RECORD_DISTRIBUTION_PROPERTY} declares no \
+                     strategy"
+                ),
+            });
+        };
+        // That call addresses the stream by its ARN rather than by its name, so the ARN is read
+        // off that service's own summary of the stream it just created.
+        let arn = describe_kinesis_stream_summary(ctx, region, name)
+            .await?
+            .as_ref()
+            .and_then(|summary| summary.get("StreamARN"))
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| Refusal {
+                code: UNIDENTIFIED_FAILURE.to_string(),
+                message: "the created stream carries no StreamARN".to_string(),
+            })?;
+        call_kinesis(
+            ctx,
+            region,
+            "UpdateStreamRecordDistributionStrategy",
+            &serde_json::json!({
+                "StreamARN": arn,
+                KINESIS_RECORD_DISTRIBUTION_PROPERTY: strategy,
+            }),
         )
         .await?;
     }

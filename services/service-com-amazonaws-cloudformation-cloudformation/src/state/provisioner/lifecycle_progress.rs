@@ -86,6 +86,24 @@ impl Provisioner {
             Self::KinesisStream => {
                 kinesis_stream_readiness(ctx, region, physical_resource_id).await
             }
+            // "Upon receiving the request, Amazon Kinesis Data Streams returns immediately with
+            // the channel in the CREATING state" (`CreateChannel`), in which the channel
+            // delivers nothing, so the resource's creation is finished once that service
+            // reports it `ACTIVE`.
+            Self::KinesisChannel => {
+                Box::pin(kinesis_channel_readiness(ctx, region, physical_resource_id)).await
+            }
+            // A registered consumer "can't read data while in the CREATING or DELETING states"
+            // (`Consumer$ConsumerStatus`), so the resource's creation is finished once that
+            // service reports it `ACTIVE`.
+            Self::KinesisStreamConsumer => {
+                Box::pin(kinesis_stream_consumer_readiness(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // "If the status is UPDATING, you cannot update the domain name"
             // (`DomainName$domainNameStatus`), and an edge-optimized domain is served by a
             // CloudFront distribution that is not in place when the create answers, so the
@@ -552,6 +570,26 @@ impl Provisioner {
             // that service has prepared it, so the type's attributes are read off the flow
             // again when it reports it `Prepared`.
             Self::BedrockFlow => flow_ready_attributes(ctx, region, physical_resource_id).await,
+            // A channel's `ChannelStatus` and a consumer's `ConsumerStatus` are not the ones
+            // their creates answered once that service has brought the resource up, so each
+            // type's attributes are read off the resource again when it reports it `ACTIVE` —
+            // which is what a stack output reading one publishes.
+            Self::KinesisChannel => {
+                Box::pin(kinesis_channel_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
+            Self::KinesisStreamConsumer => {
+                Box::pin(kinesis_stream_consumer_ready_attributes(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // A project's `status` and the instants Amazon Bedrock Data Automation records for it
             // are not the ones its create answered once that service has built it, so the type's
             // attributes are read off the project again when it reports it `COMPLETED`.

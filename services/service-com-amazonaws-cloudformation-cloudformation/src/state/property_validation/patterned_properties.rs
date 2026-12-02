@@ -213,6 +213,17 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["Name"],
         pattern: r"^[a-zA-Z0-9-]*$",
     },
+    // `AWS::Kinesis::Stream`'s `Name` is `CreateStream$StreamName`, "a name to identify the
+    // stream", over the alphabet Amazon Kinesis Data Streams publishes for that member
+    // (`@pattern("^[a-zA-Z0-9_.-]+$")`, from
+    // `smithy_query(query="operation", operation="CreateStream")` of the
+    // `com-amazonaws-kinesis-kinesis-20131202` model), which this type's schema states verbatim,
+    // anchors and all.
+    PatternedProperty {
+        resource_type: crate::state::template::KINESIS_STREAM,
+        property: &["Name"],
+        pattern: r"^[a-zA-Z0-9_.-]+$",
+    },
     // The type's `Username` and `Password` publish a pattern too, and are deliberately NOT
     // rows: both are `@sensitive` members of the owning API, and what this stage reports for a
     // value outside its pattern names the property it judged — so a credential outside its own

@@ -3422,6 +3422,13 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     crate::state::provisioner::lake_formation_permissions::LAKEFORMATION_PRINCIPAL_PERMISSIONS,
     FIREHOSE_DELIVERY_STREAM,
     KINESIS_STREAM,
+    // The delivery channel and the registered consumer of that same service, each publishing
+    // the values only it can produce — the ARN it minted for the resource, the status it
+    // reports it in and the instant it recorded it at. An `AWS::Kinesis::ResourcePolicy`
+    // publishes no return value of its own: the resource IS the attachment, so its identity is
+    // the ARN its declaration names.
+    KINESIS_CHANNEL,
+    KINESIS_STREAM_CONSUMER,
     "AWS::Lambda::Function",
     LAMBDA_ALIAS,
     LAMBDA_VERSION,
