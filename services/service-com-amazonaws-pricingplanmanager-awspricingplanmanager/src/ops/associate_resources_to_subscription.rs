@@ -239,26 +239,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // A resource is on at most ONE pricing plan, so a subscription takes a resource on
-        // only while no other subscription covers it — the same rule `CreateSubscription`
-        // mints under. Weighed under a guard of its own, taken after the record's own state
-        // has admitted the change and released before the gate below asks another service.
-        {
-            let store = state.lock();
-            if let Some(taken) = crate::state::resource_in_another_subscription(
-                store.subscriptions.values(),
-                &resource_arns,
-                Some(&arn),
-            ) {
-                return Err(refused(
-                    crate::state::ResourceChangeRefusal::UsedByAnotherSubscription(
-                        taken.resource_arn,
-                    ),
-                    &arn,
-                ));
-            }
-        }
-
         // Whether a resource may join this subscription's PLAN is the other question, and
         // it is asked of the set the subscription WOULD cover: a distribution being added
         // is eligible when a web ACL the subscription already covers fronts it, exactly as
@@ -283,17 +263,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // Up to the clock first, exactly as the read above was: a change that fell due
-        // while the gate ran has happened, with or without this call.
-        store.apply_due_changes(crate::state::now());
+        // while the gate ran has happened, with or without this call. The instant is read
+        // HERE and is the one the write below is dated by, so the change this call starts
+        // is owed its span from the state it lands in rather than from an instant the gate
+        // has since left behind.
+        let applied_at = crate::state::now();
+        store.apply_due_changes(applied_at);
+        // The record's OWN preconditions first, in the order this operation states its
+        // refusals: the subscription the `arn` names, then the entity tag the caller holds.
         // The eTag moves on every write, so a record that still answers to the caller's
-        // `If-Match` is the one read above, unchanged while the gate ran.
+        // `If-Match` is the one read above, unchanged while the gate ran. The borrow this
+        // takes ends with the statement, so the scan below reads the other subscriptions
+        // under this same guard.
+        resolve(&mut store, &arn, &if_match)?;
+        // Then the rule about every OTHER subscription: a resource is on at most ONE
+        // pricing plan, so a subscription takes a resource on only while no other
+        // subscription covers it — "the specified resource might already be associated with
+        // another subscription". The scan is over the stored sets, so it holds for every
+        // resource kind and every plan family, and it is asked HERE, in the guard that
+        // performs the write, exactly as `CreateSubscription` asks it in the guard that
+        // inserts: a question answered under a guard that is then released says nothing
+        // about the store the write lands in, because the gate above suspends this call and
+        // another writer can take a named resource while it does.
+        if let Some(taken) = crate::state::resource_in_another_subscription(
+            store.subscriptions.values(),
+            &resource_arns,
+            Some(&arn),
+        ) {
+            return Err(refused(
+                crate::state::ResourceChangeRefusal::UsedByAnotherSubscription(taken.resource_arn),
+                &arn,
+            ));
+        }
+        // The record both halves of the rule have now admitted, taken for the write: the
+        // guard has not been released since, so it is the one they were weighed against.
         let record = resolve(&mut store, &arn, &if_match)?;
         // The answer carries "the details of the subscription with the newly added
         // resources", so the addition is applied before it is reported, and the
         // subscription reports the status of a change that is being applied until the
         // clock says the change has taken effect.
         record.resource_arns = covering;
-        record.begin_sync(now);
+        record.begin_sync(applied_at);
 
         Ok(AssociateResourcesToSubscriptionOutput {
             subscription: record.to_subscription(),

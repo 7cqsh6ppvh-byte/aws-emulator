@@ -612,6 +612,29 @@ fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
                 "case {case:?}: the accepted update must report an id, got {}",
                 accepted.text
             );
+            assert_eq!(
+                accepted.body["update"]["status"],
+                serde_json::json!("InProgress"),
+                "case {case:?}: the accepting call reports the update it started in flight, \
+                 got {}",
+                accepted.text
+            );
+            // The read that FOLLOWS the accepted update sees the cluster UNDER it — Amazon
+            // EKS states the status a cluster carries while an update runs as one its
+            // clients read ("During an update, the cluster status moves to UPDATING... When
+            // the update is complete... the cluster status moves to Active") — and the clock
+            // then hands the cluster back with what the update changed on it. The hand-back
+            // is polled for as the CONDITION it is, under the same generous deadline the
+            // create's move is polled under, so what is asserted is the two states the
+            // update passes through and not how quickly this host runs the span.
+            let under_update = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
+            assert_eq!(
+                under_update.body["cluster"]["status"],
+                serde_json::json!("UPDATING"),
+                "case {case:?}: the cluster is reported under the update it took, got {}",
+                under_update.text
+            );
+            // The update the accepting call reported is the cluster's OWN update.
             let described = eks(
                 &router,
                 &runtime,
