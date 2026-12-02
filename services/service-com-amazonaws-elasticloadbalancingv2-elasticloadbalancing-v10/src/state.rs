@@ -3591,16 +3591,35 @@ pub fn check_rule_actions(actions: &[Action]) -> Result<(), String> {
             ROUTING_ACTION_TYPES.join(", ")
         ));
     }
-    // "...and it must be the last action to be performed": an action AFTER the routing one
-    // would never run, so a list that puts one there asks for something the rule cannot do.
-    if !kinds
-        .last()
-        .is_some_and(|kind| ROUTING_ACTION_TYPES.contains(kind))
-    {
-        return Err(format!(
-            "The last action of a rule must be one of the following actions: {}",
-            ROUTING_ACTION_TYPES.join(", ")
-        ));
+    // "...and it must be the last action to be performed", where WHICH action a rule performs
+    // last is decided by `Action$Order` — "[t]he action with the lowest value for order is
+    // performed first", and that value "is required for rules with multiple actions" — and,
+    // for a list that carries no order to go by, by the position the request listed the
+    // actions at. An action performed AFTER the routing one would never run, so a rule that
+    // puts one there asks for something it cannot do.
+    let is_routing = |action: &&Action| ROUTING_ACTION_TYPES.contains(&action.r#type.as_str());
+    if let Some(routing_action) = actions.iter().find(is_routing) {
+        let highest_other_order = actions
+            .iter()
+            .filter(|action| !is_routing(action))
+            .filter_map(|action| action.order)
+            .max();
+        if let Some((order, other)) = routing_action.order.zip(highest_other_order) {
+            // The orders say which action runs last, so they are what the rule is judged on:
+            // the routing action's has to be above every other action's.
+            if other >= order {
+                return Err(routing_action_order_message(&routing_action.r#type));
+            }
+        } else if !kinds
+            .last()
+            .is_some_and(|kind| ROUTING_ACTION_TYPES.contains(kind))
+        {
+            // No pair of orders to go by, so the POSITION the request listed them at decides.
+            return Err(format!(
+                "The last action of a rule must be one of the following actions: {}",
+                ROUTING_ACTION_TYPES.join(", ")
+            ));
+        }
     }
     if kinds
         .iter()
@@ -3614,6 +3633,58 @@ pub fn check_rule_actions(actions: &[Action]) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// The refusal a rule whose ROUTING action does not run last earns, in Elastic Load
+/// Balancing's own wording: fixed text around the one variable part, the TYPE of the routing
+/// action the request carried — the action whose `Order` the caller has to raise.
+pub fn routing_action_order_message(action_type: &str) -> String {
+    format!("An action of type '{action_type}' must have a higher order than all other actions")
+}
+
+/// The listener protocol a user-authentication action is performed on, from the sentence
+/// [`AUTHENTICATION_ACTION_TYPES`] quotes: "Optionally, a rule for an HTTPS listener can
+/// also include one of the following user authentication actions". The clause brackets
+/// those actions to that ONE protocol, so a listener of any other protocol performs none of
+/// them — the TLS listener of a Network Load Balancer included, since what authenticates a
+/// user is an HTTP exchange the load balancer conducts with the provider.
+pub const AUTHENTICATION_LISTENER_PROTOCOL: &str = "HTTPS";
+
+/// The first user-authentication action of `actions` the listener on `listener_protocol`
+/// cannot perform, and `None` for an action list that listener can.
+///
+/// The judgement is a RELATIONSHIP between the action and the listener it is attached to,
+/// not a constraint on the request alone, exactly as the protocol a redirect sends the
+/// client to is ([`downgrades_to_http`]): the same action list is admitted on a listener
+/// [`AUTHENTICATION_LISTENER_PROTOCOL`] names and refused on every other one, so it is
+/// judged where the listener is known rather than beside the clauses a rule's actions hold
+/// on their own ([`check_rule_actions`]).
+///
+/// Asked wherever an action is attached to a listener — a rule's actions and a listener's
+/// default actions, on the create that first stores them and on the modification that
+/// replaces them — so a configuration one operation refuses cannot be reached through
+/// another.
+pub fn unsupported_authentication_action<'a>(
+    listener_protocol: Option<&str>,
+    actions: &'a [Action],
+) -> Option<&'a str> {
+    if listener_protocol == Some(AUTHENTICATION_LISTENER_PROTOCOL) {
+        return None;
+    }
+    actions
+        .iter()
+        .map(|action| action.r#type.as_str())
+        .find(|kind| AUTHENTICATION_ACTION_TYPES.contains(kind))
+}
+
+/// The refusal such an action earns, in Elastic Load Balancing's own wording: fixed text
+/// around the one variable part, the TYPE of the action the request carried — which is what
+/// the caller has to drop or move onto a listener that performs it.
+pub fn authentication_action_protocol_message(action_type: &str) -> String {
+    format!(
+        "Actions of type '{action_type}' are supported only on \
+         {AUTHENTICATION_LISTENER_PROTOCOL} listeners"
+    )
 }
 
 /// How many transforms one rule carries: the one host header rewrite and the one URL

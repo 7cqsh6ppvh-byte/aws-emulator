@@ -318,6 +318,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And an authentication action is performed only by a listener of the protocol the
+        // model brackets it to — here the one this listener is created on — so a listener of
+        // any other protocol cannot carry one among its default actions
+        // ([`crate::state::unsupported_authentication_action`]).
+        if let Some(kind) = crate::state::unsupported_authentication_action(
+            input.protocol.as_deref(),
+            &input.default_actions,
+        ) {
+            return Err(
+                CreateListenerErrorModeled::InvalidLoadBalancerActionException(
+                    InvalidLoadBalancerActionException {
+                        message: Some(crate::state::authentication_action_protocol_message(kind)),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Each component of a redirect's target URI holds its documented form, here for
         // the default actions this listener is created with.
         crate::state::check_redirect_actions(&input.default_actions).map_err(|message| {
@@ -355,7 +373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let candidate = ListenerRecord {
+        let mut candidate = ListenerRecord {
             arn: String::new(),
             load_balancer_arn: input.load_balancer_arn.clone(),
             port: input.port,
@@ -386,6 +404,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             default_rule_id: String::new(),
             rules: Vec::new(),
         };
+        // A listener that terminates TLS negotiates every handshake under a security
+        // policy, so one created without a `SslPolicy` is stored at the service's default
+        // predefined policy rather than at none
+        // ([`crate::state::ListenerRecord::settle_security_policy`]).
+        candidate.settle_security_policy();
 
         let mut guard = state.lock();
         guard.settle(now);

@@ -348,6 +348,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And an authentication action is performed only by a listener of the protocol the
+        // model brackets it to — here the protocol this call LEAVES the listener on — so a
+        // modification cannot move a listener carrying one onto a protocol that performs
+        // none ([`crate::state::unsupported_authentication_action`]).
+        if let Some(kind) = crate::state::unsupported_authentication_action(
+            updated.protocol.as_deref(),
+            &updated.default_actions,
+        ) {
+            return Err(
+                ModifyListenerErrorModeled::InvalidLoadBalancerActionException(
+                    InvalidLoadBalancerActionException {
+                        message: Some(crate::state::authentication_action_protocol_message(kind)),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // Each component of a redirect's target URI holds its documented form, judged on
         // the default actions this call LEAVES the listener with.
         crate::state::check_redirect_actions(&updated.default_actions).map_err(|message| {
@@ -596,5 +614,10 @@ fn apply_certificate_rules(
             "A certificate must be specified for {named}"
         )));
     }
+    // And the listener this call leaves terminating TLS negotiates under a security policy:
+    // one the request named, or — for a listener moved onto such a protocol with none named
+    // — the service's default predefined policy, exactly as a listener CREATED without one
+    // is stored ([`crate::state::ListenerRecord::settle_security_policy`]).
+    listener.settle_security_policy();
     Ok(())
 }

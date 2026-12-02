@@ -292,6 +292,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // "Optionally, a rule for an HTTPS listener can also include one of the following
+        // user authentication actions" — the authentication actions are bracketed to the one
+        // listener protocol that runs the sign-in exchange in front of the action they
+        // guard, so a rule carrying one on any other listener asks for something that
+        // listener cannot perform ([`crate::state::unsupported_authentication_action`]).
+        if let Some(kind) = crate::state::unsupported_authentication_action(
+            listener.protocol.as_deref(),
+            &input.actions,
+        ) {
+            return Err(CreateRuleErrorModeled::InvalidLoadBalancerActionException(
+                InvalidLoadBalancerActionException {
+                    message: Some(crate::state::authentication_action_protocol_message(kind)),
+                },
+            )
+            .into());
+        }
         // "A listener can't have multiple rules with the same priority." The priority
         // lives in its listener's own namespace: the same number on another listener is
         // free.

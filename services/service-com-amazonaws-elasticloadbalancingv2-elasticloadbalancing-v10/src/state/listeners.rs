@@ -131,6 +131,32 @@ impl ListenerRecord {
         terminates_tls(self.protocol.as_deref())
     }
 
+    /// Fill in the SECURITY POLICY the service carries this listener at when the request
+    /// that stored it named none.
+    ///
+    /// `SslPolicy` is "[HTTPS and TLS listeners] The security policy that defines which
+    /// protocols and ciphers are supported", and a listener that terminates TLS negotiates
+    /// every handshake under one — there is no such thing as an HTTPS listener with no
+    /// protocols and ciphers — so a request that names none leaves the listener at the
+    /// service's default predefined policy
+    /// ([`crate::ops::describe_ssl_policies::DEFAULT_SSL_POLICY`], "the default policy for a
+    /// new HTTPS or TLS listener") rather than at no policy at all. Applied where the
+    /// listener is STORED, so the policy a write answers with, the policy a read reports and
+    /// the policy the socket negotiates under
+    /// (`crate::service::listener_socket`) are the one value the record holds.
+    ///
+    /// A listener that terminates no TLS carries no security policy, which is the member's
+    /// own bracket: nothing is filled in for one.
+    pub fn settle_security_policy(&mut self) {
+        if !self.terminates_tls() {
+            return;
+        }
+        if self.ssl_policy.as_deref().is_none_or(str::is_empty) {
+            self.ssl_policy =
+                Some(crate::ops::describe_ssl_policies::DEFAULT_SSL_POLICY.to_string());
+        }
+    }
+
     /// What `DescribeListenerCertificates` reports: the default certificate, then the
     /// certificate list.
     ///

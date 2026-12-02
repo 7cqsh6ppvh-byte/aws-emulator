@@ -420,38 +420,12 @@ async fn deployment() -> Deployment {
     fields.push(p("Actions.member.1.TargetGroupArn", &empty));
     add_rule(&router, "forward to an empty group", &listener_arn, 110, &fields).await;
 
-    // An action this emulator cannot perform, in front of one it can: a `jwt-validation`
-    // action has to FETCH the key set it judges a token against, which is an outbound
-    // connection this emulator makes none of, so the request it guards must not be served by
-    // falling through to the action behind it. (What a rule's AUTHENTICATION action answers
-    // instead — the 401, the redirect to the provider's authorization endpoint, or the action
-    // behind it — is pinned in `alb_authenticate_users`.)
-    let mut fields = path_pattern("/auth");
-    fields.push(p("Actions.member.1.Type", "jwt-validation"));
-    fields.push(p("Actions.member.1.Order", "1"));
-    for (member, value) in [
-        (
-            "JwksEndpoint",
-            "https://idp.example.com/.well-known/jwks.json",
-        ),
-        ("Issuer", "https://idp.example.com"),
-    ] {
-        fields.push(p(
-            &format!("Actions.member.1.JwtValidationConfig.{member}"),
-            value,
-        ));
-    }
-    fields.push(p("Actions.member.2.Type", "fixed-response"));
-    fields.push(p("Actions.member.2.Order", "2"));
-    fields.push(p(
-        "Actions.member.2.FixedResponseConfig.StatusCode",
-        "200",
-    ));
-    fields.push(p(
-        "Actions.member.2.FixedResponseConfig.MessageBody",
-        "behind-the-idp",
-    ));
-    add_rule(&router, "jwt-validation", &listener_arn, 120, &fields).await;
+    // A rule guarding its routing action with a user-authentication action belongs to an
+    // HTTPS listener — "a rule for an HTTPS listener can also include one of the following
+    // user authentication actions" — so this HTTP listener carries none, and what such an
+    // action answers (the 401, the redirect to the provider's authorization endpoint, the
+    // action behind it, or the 500 of one this emulator cannot perform) is driven on the
+    // HTTPS listener of `alb_authenticate_users`.
 
     // One target in the forwarded group, which a load balancer now forwards to.
     let mut form = action("RegisterTargets");
@@ -570,8 +544,6 @@ async fn a_listener_answers_a_request_from_the_rule_its_conditions_match() {
         // A forward names targets with no server of this emulator's behind them.
         answers("a forward to a healthy target", "GET", "/tg", 502, ""),
         answers("a forward to a group with no target", "GET", "/empty", 503, ""),
-        // An action this emulator cannot perform is not bypassed.
-        answers("an action this emulator cannot perform", "GET", "/auth", 500, ""),
     ];
     // The conditions read off a header, the query string and the client address, each
     // with a matching and a non-matching value.
@@ -826,7 +798,6 @@ async fn a_load_balancer_that_is_still_provisioning_serves_no_traffic_and_reads_
         ("/old", 301, ""),
         ("/tg", 502, ""),
         ("/empty", 503, ""),
-        ("/auth", 500, ""),
     ];
     for (target, status, body) in burst {
         let answered = send(&deployed.router, "GET", &deployed.dns_name, target, &[]).await;

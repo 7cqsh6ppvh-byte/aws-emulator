@@ -270,6 +270,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And an authentication action is one only the listener protocol the model brackets
+        // it to performs, judged on the actions this call LEAVES the rule with — the ONE
+        // reading `CreateRule` applies to the actions a rule is created with
+        // ([`crate::state::unsupported_authentication_action`]).
+        if let Some(kind) = crate::state::unsupported_authentication_action(
+            listener.protocol.as_deref(),
+            &updated.actions,
+        ) {
+            return Err(ModifyRuleErrorModeled::InvalidLoadBalancerActionException(
+                InvalidLoadBalancerActionException {
+                    message: Some(crate::state::authentication_action_protocol_message(kind)),
+                },
+            )
+            .into());
+        }
+
         // Each component of a redirect's target URI holds its documented form, judged on
         // the actions this call LEAVES the rule with.
         crate::state::check_redirect_actions(&updated.actions).map_err(|message| {
