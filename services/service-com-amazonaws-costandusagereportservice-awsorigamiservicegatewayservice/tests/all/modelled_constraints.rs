@@ -554,7 +554,14 @@ async fn describe_refuses_a_page_request_outside_its_modelled_constraints() {
         ("MaxResults zero", json!({ "MaxResults": 0 }), false),
         ("MaxResults negative", json!({ "MaxResults": -1 }), false),
         ("MaxResults far above the range", json!({ "MaxResults": 1000 }), false),
-        ("NextToken empty, which the 0 length minimum allows", json!({ "NextToken": "" }), true),
+        (
+            // The 0 length minimum lets the member CARRY nothing, so the boundary check
+            // passes it through; it is still a value the store never minted, and only the
+            // member's absence names the first page.
+            "NextToken empty, which the 0 length minimum allows but no mint produces",
+            json!({ "NextToken": "" }),
+            false,
+        ),
         (
             "NextToken at the 256-character length bound, well formed but not one this service issued",
             json!({ "NextToken": in_pattern_token }),

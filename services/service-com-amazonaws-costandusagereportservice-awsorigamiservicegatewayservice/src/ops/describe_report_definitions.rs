@@ -147,12 +147,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// List the report definitions this account holds, one page at a time.
     ///
     /// A reporting operation: it only reads the store. The page starts at the position the
-    /// `NextToken` names (the beginning of the list when there is none), runs for at most
-    /// `MaxResults` reports, and carries a `NextToken` only when reports remain after it.
+    /// `NextToken` names (the beginning of the list when the member is absent), runs for at
+    /// most `MaxResults` reports, and carries a `NextToken` only when reports remain after
+    /// it.
     ///
     /// A `NextToken` is honoured only when THIS store minted it ([`encode_page_token`]):
     /// the position it names travels inside it behind an authenticator, so a value a
-    /// caller wrote itself names no position and is refused.
+    /// caller wrote itself names no position and is refused. Only the member's ABSENCE
+    /// names the beginning of the list — a value no mint can produce is refused even when
+    /// it carries nothing at all, because what starts a walk is asking for a page without a
+    /// token, not passing a token that happens to say nothing.
     ///
     /// Each report on the page is the stored record projected onto the wire shape by
     /// [`crate::state::StoredReport::wire_definition`] — the definition as supplied plus
@@ -183,8 +187,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         let key = store.page_token_key();
 
+        // The beginning of the list is named by the member being ABSENT, not by any value
+        // it could carry: every `NextToken` a request DOES carry names a position, so it
+        // goes through `resolve_page_token` and is refused unless this store minted it.
         let start = match input.next_token.as_deref() {
-            None | Some("") => 0,
+            None => 0,
             Some(token) => resolve_page_token(token, key, &store)?,
         };
 
@@ -242,12 +249,13 @@ fn encode_page_token(key: crate::state::PageTokenKey, resume_at: usize) -> Strin
 /// The index in `store` the token resumes at.
 ///
 /// Refused with [`invalid_page_token`] when the token is not one this operation issued —
-/// one that is not hex, one too short to carry an authenticator, one whose authenticator
-/// does not match the position it travels with (so one minted under another store's key as
-/// well), one whose position is no number, and one naming a position past the end of a
-/// store that has since shrunk: refusing is what keeps a 501 (which would claim the
-/// operation is unimplemented) and a silent restart from the first report (which would hand
-/// a paginating client the same reports twice) off the wire.
+/// one that is not hex, one too short to carry an authenticator (the empty string, which
+/// the modelled length of 0..256 admits, among them), one whose authenticator does not
+/// match the position it travels with (so one minted under another store's key as well),
+/// one whose position is no number, and one naming a position past the end of a store that
+/// has since shrunk: refusing is what keeps a 501 (which would claim the operation is
+/// unimplemented) and a silent restart from the first report (which would hand a
+/// paginating client the same reports twice) off the wire.
 ///
 /// A position the shrunken store exactly REACHES is still honoured, and answers the empty
 /// last page: the reports that page would have held were deleted, which is the walk ending
