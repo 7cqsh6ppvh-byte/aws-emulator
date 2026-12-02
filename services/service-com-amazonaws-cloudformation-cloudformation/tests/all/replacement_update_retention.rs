@@ -121,18 +121,27 @@ async fn still_held(router: &MultiServiceRouter, kind: Kind, name: &str) -> Opti
     }
 }
 
-/// One `StackEvent`, reduced to the three members this suite reads.
+/// One `StackEvent`, reduced to the three members a replacement is read through.
+///
+/// `pub(crate)` with [`replacement_events`] because more than one suite asserts this rule: the
+/// suite over a replaced `AWS::Lambda::Function` (`replaced_function_retention.rs`) reads the
+/// same three members of the same stream, so there is one reading of them here.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Event {
-    status: String,
-    reason: Option<String>,
-    physical_id: Option<String>,
+pub(crate) struct Event {
+    pub(crate) status: String,
+    pub(crate) reason: Option<String>,
+    pub(crate) physical_id: Option<String>,
 }
 
-/// Every event the stack recorded for `LOGICAL_ID` whose status belongs to the UPDATE or the
+/// Every event the stack recorded for `logical_id` whose status belongs to the UPDATE or the
 /// DELETE family, OLDEST FIRST: the events of the replacing update, with the create's own
 /// `CREATE_*` records — which the revision before it made — left out.
-async fn replacement_events(case: &str, router: &MultiServiceRouter, stack: &str) -> Vec<Event> {
+pub(crate) async fn replacement_events(
+    case: &str,
+    router: &MultiServiceRouter,
+    stack: &str,
+    logical_id: &str,
+) -> Vec<Event> {
     let (code, body) = call(router, "DescribeStackEvents", &[member("StackName", stack)]).await;
     assert_eq!(
         code, 200,
@@ -140,7 +149,7 @@ async fn replacement_events(case: &str, router: &MultiServiceRouter, stack: &str
     );
     let mut events: Vec<Event> = xml_blocks(&body, "member")
         .iter()
-        .filter(|event| xml_text(event, "LogicalResourceId").as_deref() == Some(LOGICAL_ID))
+        .filter(|event| xml_text(event, "LogicalResourceId").as_deref() == Some(logical_id))
         .map(|event| Event {
             status: xml_text(event, "ResourceStatus").unwrap_or_default(),
             reason: xml_text(event, "ResourceStatusReason"),
@@ -154,7 +163,10 @@ async fn replacement_events(case: &str, router: &MultiServiceRouter, stack: &str
 }
 
 /// The `(LogicalResourceId, PhysicalResourceId)` pairs the stack records right now.
-async fn recorded_resources(
+///
+/// `pub(crate)` for the reason [`replacement_events`] is: the suite over a replaced
+/// `AWS::Lambda::Function` asks the same question of the same reader.
+pub(crate) async fn recorded_resources(
     case: &str,
     router: &MultiServiceRouter,
     stack: &str,
@@ -330,7 +342,7 @@ async fn a_replacement_reports_an_update_and_honours_the_update_replace_policy()
         // The replacement is reported as the UPDATE's own: announced, initiated, then
         // complete under the NEW physical id — and no event of the resource's creating
         // half belongs to the CREATE family.
-        let events = replacement_events(case, &router, stack).await;
+        let events = replacement_events(case, &router, stack, LOGICAL_ID).await;
         let announced = vec![
             Event {
                 status: resource_status::UPDATE_IN_PROGRESS.to_string(),
