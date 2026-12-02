@@ -254,7 +254,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(SearchDiscoverableRegistryRecordsErrorModeled::AccessDeniedException)?;
         }
 
+        // How many records the ranking walk reads before it hands the runtime a turn: a
+        // search reads every discoverable record of each registry it was given, so the walk
+        // yields as it goes rather than holding the worker for the whole ranking, and a
+        // cancellation or a shutdown has somewhere to land while it runs. Nothing is locked
+        // across the yield: each registry was already resolved into an owned projection.
+        const RECORDS_PER_YIELD: usize = 64;
+
         let mut ranked: Vec<Ranked> = Vec::new();
+        let mut read: usize = 0;
         for registry_id in &input.registry_ids {
             let registry =
                 crate::state::owner::resolve::<_, Self::Error>(&*self.engine, registry_id)?;
@@ -265,6 +273,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             for record in crate::state::record_page::in_record_id_order(
                 registry.discoverable_records(),
             ) {
+                read = read.saturating_add(1);
+                if read.is_multiple_of(RECORDS_PER_YIELD) {
+                    ::tokio::task::yield_now().await;
+                }
                 if !matches_metadata_filter(input.filters.as_ref(), record)? {
                     continue;
                 }
@@ -480,8 +492,11 @@ const FILTERABLE_RECORD_FIELDS: &[&str] = &[
 ];
 
 /// The record fields a `searchQuery` is matched against, most specific first: `name`,
-/// `displayName`, `description` — the text members `RegistryRecordSummary` publishes.
-const SEARCHABLE_FIELDS: usize = 3;
+/// `displayName`, `description`, `descriptors` and the record's custom-metadata text
+/// values — every text source `SearchType$KEYWORD` names ("the record name, description,
+/// descriptors, and custom metadata text values"), with `displayName` beside the name it
+/// is the human-readable form of.
+const SEARCHABLE_FIELDS: usize = 5;
 
 /// The terms of a natural-language `searchQuery`: the words it is written in, folded
 /// to lower case so matching is case-insensitive.
@@ -497,31 +512,115 @@ fn query_terms(search_query: &str) -> Vec<String> {
         .collect()
 }
 
-/// The text of `record` a `searchQuery` is read against, most specific field first:
-/// `name`, `displayName`, `description` — the text members `RegistryRecordSummary`
-/// publishes — folded to lower case, so neither ranking is sensitive to casing.
-fn searchable_text(record: &RegistryRecord) -> [Option<String>; SEARCHABLE_FIELDS] {
+/// How much text of ONE record a ranking reads, in bytes.
+///
+/// A search ranks every discoverable record of the registry it was given, and the text a
+/// record carries is the other factor: a descriptor payload is a whole protocol document
+/// and a record's custom metadata is a document whose entry count nothing in the request
+/// bounds. The budget below caps the PRODUCT of the two — the work one request can ask for
+/// grows with the records a registry holds (itself capped by the quota the plane that owns
+/// them enforces on a create) and not with the size of the payloads they carry — so the
+/// matching and the similarity scoring of one record both stay small on a developer's
+/// machine. It is a resource bound this emulator chooses, generous beside the text a record
+/// is searched by in practice: a name, a display name, a description, a tool list and a
+/// handful of metadata values all fit inside it.
+const MAX_RANKED_TEXT_BYTES: usize = 4096;
+
+/// The text of `record` a `searchQuery` is read against, grouped by field and most
+/// specific field first: its `name`, its `displayName`, its `description`, the text its
+/// protocol `descriptors` carry and its custom-metadata text values — folded to lower
+/// case, so no ranking is sensitive to casing.
+///
+/// A field contributes every text value it holds rather than one string, so a descriptor's
+/// payload is read while each value is still matched and scored on its own. A field the
+/// record does not carry contributes nothing. The fields are read in that order under one
+/// budget ([`RankedText`]), so the most specific text is the text that is always read.
+fn searchable_text(record: &RegistryRecord) -> [Vec<String>; SEARCHABLE_FIELDS] {
+    let descriptor_text = record.descriptor_text();
+    let mut text = RankedText::new();
     [
-        Some(record.name.to_lowercase()),
-        record.display_name.as_deref().map(str::to_lowercase),
-        record.description.as_deref().map(str::to_lowercase),
+        text.field([record.name.as_str()]),
+        text.field(record.display_name.as_deref()),
+        text.field(record.description.as_deref()),
+        text.field(descriptor_text.iter().copied()),
+        text.field(metadata_text(record.custom_metadata.as_ref())),
     ]
+}
+
+/// What is left of the text budget one ranking reads of one record ([`MAX_RANKED_TEXT_BYTES`]).
+#[derive(Debug)]
+struct RankedText {
+    remaining: usize,
+}
+
+impl RankedText {
+    /// A budget for one record.
+    fn new() -> Self {
+        Self {
+            remaining: MAX_RANKED_TEXT_BYTES,
+        }
+    }
+
+    /// The text values of ONE field, folded to lower case and cut at what is left of the
+    /// budget: a value is read up to the last character boundary the budget reaches, and
+    /// the values past a spent budget are not read at all — so a field carrying however
+    /// many values costs no more than what the budget still allows.
+    fn field<'a>(&mut self, values: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+        let mut read = Vec::new();
+        for value in values {
+            if self.remaining == 0 {
+                break;
+            }
+            let mut end = value.len().min(self.remaining);
+            while end > 0 && !value.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.remaining -= end;
+            if let Some(text) = value.get(..end).filter(|text| !text.is_empty()) {
+                read.push(text.to_lowercase());
+            }
+        }
+        read
+    }
+}
+
+/// The custom-metadata TEXT values of a record, borrowed in the order the document holds
+/// them and read only as far as the ranking's budget reaches.
+///
+/// `SearchType$KEYWORD` ranks a query against "custom metadata text values", so a string
+/// value the metadata carries is read and a value that is no text — the native JSON
+/// boolean the `filters` member documents — is not, and neither are the keys, which name
+/// the fields the owning registry's schema declares rather than text of the record. The
+/// metadata read is the one the record STORES, the same document a `customMetadata.{key}`
+/// filter is evaluated against ([`field_value`]), whatever that registry declares about
+/// publishing it.
+fn metadata_text(custom_metadata: Option<&Document>) -> impl Iterator<Item = &str> + '_ {
+    let entries = match custom_metadata {
+        Some(Document::Object(entries)) => Some(entries),
+        _ => None,
+    };
+    entries
+        .into_iter()
+        .flat_map(|entries| entries.values())
+        .filter_map(|value| match value {
+            Document::String(text) => Some(text.as_str()),
+            _ => None,
+        })
 }
 
 /// Where the query's `terms` put a record in the KEYWORD ranking (lower is more relevant),
 /// or `None` when they do not match its `searchable` text at all.
 ///
-/// A record matches when EVERY term of the query occurs in its searchable text — its
-/// `name`, its `displayName` or its `description` — in any order and not necessarily
-/// adjacently, so a multi-word query matches the record it describes and not only one
-/// that quotes the whole phrase. The rank is the position of the most specific field
-/// a term occurs in, most specific first: `name`, then `displayName`, then
-/// `description`. A query with no terms matches every discoverable record, all at the
-/// same rank.
-fn keyword_rank(
-    searchable: &[Option<String>; SEARCHABLE_FIELDS],
-    terms: &[String],
-) -> Option<usize> {
+/// A record matches when EVERY term of the query occurs somewhere in its searchable text —
+/// `SearchType$KEYWORD` ranks "between the query terms and the record name, description,
+/// descriptors, and custom metadata text values" — in any order and not necessarily
+/// adjacently, so a multi-word query matches the record it describes and not only one that
+/// quotes the whole phrase, and a query built from a specific term a descriptor carries (a
+/// tool name, an API name) matches the record carrying it. The rank is the position of the
+/// most specific field a term occurs in, most specific first: `name`, then `displayName`,
+/// then `description`, then the descriptors, then the custom-metadata text. A query with
+/// no terms matches every discoverable record, all at the same rank.
+fn keyword_rank(searchable: &[Vec<String>; SEARCHABLE_FIELDS], terms: &[String]) -> Option<usize> {
     if terms.is_empty() {
         return Some(0);
     }
@@ -536,8 +635,8 @@ fn keyword_rank(
     }
     searchable.iter().position(|field| {
         field
-            .as_ref()
-            .is_some_and(|text| terms.iter().any(|term| text.contains(term.as_str())))
+            .iter()
+            .any(|text| terms.iter().any(|term| text.contains(term.as_str())))
     })
 }
 
@@ -545,13 +644,13 @@ fn keyword_rank(
 /// 1 — the score the SEMANTIC half of a ranking orders by, and the one that breaks a tie
 /// in the keyword ranking under `HYBRID`.
 ///
-/// The measure is the Sørensen–Dice coefficient over the query and each field, the closest
-/// field deciding: it scores how much of the query is carried by the text rather than
-/// whether the text quotes it, so a record is ranked against a query it matches no term of
-/// — which is what `SEMANTIC` returns "the most similar records ... even when none of them
-/// closely matches the query" from. The coefficient is the `strsim` crate's; nothing here
-/// re-implements a string metric.
-fn similarity(searchable: &[Option<String>; SEARCHABLE_FIELDS], search_query: &str) -> f64 {
+/// The measure is the Sørensen–Dice coefficient over the query and each text value the
+/// record's searchable fields carry, the closest value deciding: it scores how much of the
+/// query is carried by the text rather than whether the text quotes it, so a record is
+/// ranked against a query it matches no term of — which is what `SEMANTIC` returns "the
+/// most similar records ... even when none of them closely matches the query" from. The
+/// coefficient is the `strsim` crate's; nothing here re-implements a string metric.
+fn similarity(searchable: &[Vec<String>; SEARCHABLE_FIELDS], search_query: &str) -> f64 {
     let query = search_query.to_lowercase();
     searchable
         .iter()

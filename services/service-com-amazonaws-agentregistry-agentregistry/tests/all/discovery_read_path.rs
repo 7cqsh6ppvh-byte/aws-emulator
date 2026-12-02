@@ -31,9 +31,14 @@ use service_com_amazonaws_agentregistry_agentregistry::state::{
     record_page, service_state, RegistryRecord as DiscoveredRecord,
 };
 use service_com_amazonaws_agentregistry_agentregistry::EmulatedService;
+use service_com_amazonaws_agentregistry_agentregistry::ops::types as discovered;
+use service_com_amazonaws_agentregistry_agentregistry::state::descriptor_text;
 use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::ops::types::{
-    A2aAgentCardDescriptor, AgentSkillsDefinitionDescriptor, CustomMetadataSchemaConfiguration,
-    Descriptors, HttpDescriptor, McpServerDescriptor, RecordTypeSchemaOverride,
+    A2aAgentCardDescriptor, AgUiDescriptor, AgentSkillsAdditionalData,
+    AgentSkillsDefinitionDescriptor, AgentSkillsMdDescriptor, CustomDescriptor,
+    CustomMetadataSchemaConfiguration, DescriptorSource, DescriptorSourceFromUrl, Descriptors,
+    HttpDescriptor, McpServerAdditionalData, McpServerDescriptor, McpToolsDescriptor,
+    RecordTypeSchemaOverride,
 };
 use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::state as owner;
 use smithy_server_runtime::MultiServiceRouter;
@@ -3081,3 +3086,704 @@ async fn both_paginated_reads_walk_a_registry_in_record_id_order_exactly_once() 
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// The record text a search reads.
+//
+// RULE: a search ranks a query against every text source the model names — `SearchType`'s
+// own doc, "the record name, description, descriptors, and custom metadata text values",
+// `smithy_query(query="doc", shape="SearchType", member="KEYWORD")` — so a record whose
+// only match is a term inside a descriptor (a tool name, a payload, the URL it was taken
+// from) or inside a custom-metadata text value IS a result, ranked after the records that
+// match a more specific field; a metadata value that is no text and a metadata key are no
+// record text and match nothing.
+// ---------------------------------------------------------------------------
+
+/// A registry whose records' name, displayName and description share no word with the terms
+/// below, so a row's term occurs in exactly the source the row names. It declares a custom
+/// metadata schema, so its records' metadata is published as well as stored.
+const TEXT_REGISTRY: &str = "textsearch001";
+
+/// A registry declaring NO custom metadata schema, so its record's metadata reaches no
+/// response at all — a search still reads the metadata the record STORES, as a
+/// `customMetadata.{key}` filter does.
+const SCHEMALESS_TEXT_REGISTRY: &str = "textsearch002";
+
+/// The record carrying the term in no field but its stored custom metadata, in the registry
+/// that publishes none of it.
+const SCHEMALESS_TEXT_RECORD: &str = "txt000000010";
+
+/// A registry whose records carry a descriptor payload far longer than the text one ranking
+/// reads of one record.
+const BOUNDED_TEXT_REGISTRY: &str = "textsearch003";
+
+/// A descriptor source naming `path` on a host no request ever leaves this process for.
+fn descriptor_source(path: &str) -> DescriptorSource {
+    DescriptorSource {
+        from_url: Some(DescriptorSourceFromUrl {
+            url: format!("https://example.invalid/{path}"),
+            ..DescriptorSourceFromUrl::default()
+        }),
+    }
+}
+
+/// A router over a store holding one record per text source a search reads, each with a
+/// distinctive term in exactly one of them, plus the four records whose term sits in the
+/// name, the displayName, the description, a descriptor and the custom metadata, so a
+/// single query ranks all five against each other.
+fn text_sources_router() -> MultiServiceRouter {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let created_at = DateTime::from_secs(CREATED_AT_SECS);
+
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000001",
+            "alpha-one",
+            "MCP",
+            "1.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_description("First of the seeded records")
+        .with_descriptors(Descriptors {
+            mcp_server: Some(McpServerDescriptor {
+                data: Some("{\"tools\":[{\"name\":\"refundOrder\"}]}".to_string()),
+                data_schema_version: Some("2026-04-09".to_string()),
+                additional_data: Some(McpServerAdditionalData {
+                    tools: Some(McpToolsDescriptor {
+                        data: Some("{\"tools\":[\"listInvoices\"]}".to_string()),
+                        data_schema_version: None,
+                    }),
+                }),
+                source: Some(descriptor_source("mcp/zebrafish.json")),
+            }),
+            ..Descriptors::default()
+        }),
+    );
+
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000002",
+            "beta-two",
+            "AGENT",
+            "2.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_descriptors(Descriptors {
+            a2a_agent_card: Some(A2aAgentCardDescriptor {
+                data: Some("{\"skills\":[\"itineraryPlanner\"]}".to_string()),
+                ..A2aAgentCardDescriptor::default()
+            }),
+            ..Descriptors::default()
+        })
+        .with_custom_metadata(document_object(&[
+            ("ownerteam", Document::String("bluejay".to_string())),
+            ("retired", Document::Bool(true)),
+        ])),
+    );
+
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000003",
+            "gamma-three",
+            "SKILL",
+            "3.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_descriptors(Descriptors {
+            agent_skills_definition: Some(AgentSkillsDefinitionDescriptor {
+                data: Some("{\"skills\":[\"tideCharts\"]}".to_string()),
+                additional_data: Some(AgentSkillsAdditionalData {
+                    skill_md: Some(AgentSkillsMdDescriptor {
+                        data: Some("# harborGuide".to_string()),
+                        data_schema_version: None,
+                        source: Some(descriptor_source("skills/manifest-krill.md")),
+                    }),
+                    ..AgentSkillsAdditionalData::default()
+                }),
+                ..AgentSkillsDefinitionDescriptor::default()
+            }),
+            ..Descriptors::default()
+        }),
+    );
+
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000004",
+            "delta-four",
+            "CUSTOM",
+            "4.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_descriptors(Descriptors {
+            custom: Some(CustomDescriptor {
+                data: Some("{\"operation\":\"mintCoupon\"}".to_string()),
+            }),
+            http: Some(HttpDescriptor {
+                source: Some(descriptor_source("http/pelican")),
+            }),
+            ..Descriptors::default()
+        }),
+    );
+
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000005",
+            "epsilon-five",
+            "CUSTOM",
+            "5.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_descriptors(Descriptors {
+            agui: Some(AgUiDescriptor {
+                source: Some(descriptor_source("agui/narwhal")),
+            }),
+            ..Descriptors::default()
+        }),
+    );
+
+    // The five records one query ranks against each other, each carrying the same term in
+    // exactly one source: the name, the displayName, the description, a descriptor payload
+    // and a custom-metadata text value.
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000006",
+            "refundorder-gateway",
+            "CUSTOM",
+            "6.0.0",
+            "APPROVED",
+            created_at,
+        ),
+    );
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000007",
+            "eta-seven",
+            "CUSTOM",
+            "7.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_custom_metadata(document_object(&[(
+            "handoffnote",
+            Document::String("refundorder helper".to_string()),
+        )])),
+    );
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000008",
+            "theta-eight",
+            "CUSTOM",
+            "8.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_description("Handles refundorder retries"),
+    );
+    seed_record(
+        &engine,
+        TEXT_REGISTRY,
+        Seeded::new(
+            "txt000000009",
+            "iota-nine",
+            "CUSTOM",
+            "9.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_display_name("Refundorder console"),
+    );
+
+    seed_custom_metadata_schema(
+        &engine,
+        TEXT_REGISTRY,
+        default_schema(
+            "{\"type\":\"object\",\"properties\":{\
+               \"ownerteam\":{\"type\":\"string\"},\
+               \"retired\":{\"type\":\"boolean\"},\
+               \"handoffnote\":{\"type\":\"string\"}}}",
+        ),
+    );
+
+    seed_record(
+        &engine,
+        SCHEMALESS_TEXT_REGISTRY,
+        Seeded::new(
+            SCHEMALESS_TEXT_RECORD,
+            "kappa-ten",
+            "CUSTOM",
+            "1.0.0",
+            "APPROVED",
+            created_at,
+        )
+        .with_custom_metadata(document_object(&[(
+            "ownerteam",
+            Document::String("bluejay".to_string()),
+        )])),
+    );
+
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router
+}
+
+/// The methods whose result set the query's terms decide: the two the model declares and
+/// the absent member the Region defaults to `HYBRID` for.
+const TERM_RANKED_SEARCH_TYPES: [Option<&str>; 3] = [Some(KEYWORD), Some(HYBRID), None];
+
+/// A term carried by a descriptor or by a custom-metadata text value matches the record
+/// carrying it: the model ranks a query against "the record name, description, descriptors,
+/// and custom metadata text values", so a record is no longer excluded for carrying the
+/// query's terms in a source outside its name, displayName and description.
+///
+/// The rows span the sources the rule generalises over — every descriptor entry a record
+/// can carry, each of its text members (a payload, a schema version, the URL it was taken
+/// from) including the ones nested in `additionalData`, and a custom-metadata text value —
+/// plus the values that are no record text: a metadata boolean and a metadata key.
+#[tokio::test]
+async fn a_search_matches_the_descriptor_and_custom_metadata_text_the_model_names() {
+    let router = text_sources_router();
+    // (the source the term occurs in, searchQuery, the records it matches)
+    let rows: [(&str, &str, Vec<&str>); 19] = [
+        ("an mcpServer data payload (a tool name)", "refundorder", vec![
+            "txt000000006",
+            "txt000000009",
+            "txt000000008",
+            "txt000000001",
+            "txt000000007",
+        ]),
+        (
+            "an mcpServer additionalData tools payload",
+            "listinvoices",
+            vec!["txt000000001"],
+        ),
+        (
+            "an mcpServer dataSchemaVersion",
+            "2026-04-09",
+            vec!["txt000000001"],
+        ),
+        (
+            "an mcpServer source URL",
+            "zebrafish",
+            vec!["txt000000001"],
+        ),
+        (
+            "an a2aAgentCard data payload",
+            "itineraryplanner",
+            vec!["txt000000002"],
+        ),
+        (
+            "an a2aAgentCard data payload, the query in another casing",
+            "ITINERARYPLANNER",
+            vec!["txt000000002"],
+        ),
+        (
+            "an agentSkillsDefinition data payload",
+            "tidecharts",
+            vec!["txt000000003"],
+        ),
+        (
+            "an agentSkillsDefinition additionalData skillMd payload",
+            "harborGuide",
+            vec!["txt000000003"],
+        ),
+        (
+            "an agentSkillsDefinition additionalData skillMd source URL",
+            "krill",
+            vec!["txt000000003"],
+        ),
+        (
+            "a custom descriptor data payload",
+            "mintcoupon",
+            vec!["txt000000004"],
+        ),
+        ("an http descriptor source URL", "pelican", vec!["txt000000004"]),
+        ("an agui descriptor source URL", "narwhal", vec!["txt000000005"]),
+        (
+            "a custom-metadata text value",
+            "bluejay",
+            vec!["txt000000002"],
+        ),
+        (
+            "one term in the record's name and one only in its descriptor",
+            "beta itineraryplanner",
+            vec!["txt000000002"],
+        ),
+        (
+            "terms carried by two different records, so no record carries both",
+            "alpha bluejay",
+            vec![],
+        ),
+        (
+            "a custom-metadata KEY, which is no text value of the record",
+            "ownerteam",
+            vec![],
+        ),
+        (
+            "the key of a custom-metadata text value",
+            "handoffnote",
+            vec![],
+        ),
+        (
+            "a custom-metadata BOOLEAN value, which is no text value",
+            "true",
+            vec![],
+        ),
+        (
+            "a term no source of any record's text carries",
+            "flamingo",
+            vec![],
+        ),
+    ];
+    for (source, query, expected) in rows {
+        for search_type in TERM_RANKED_SEARCH_TYPES {
+            let case = format!("{source}, searchType={search_type:?}, query {query:?}");
+            let mut body = search_body(TEXT_REGISTRY, query, search_type);
+            body["maxResults"] = json!(20);
+            let (status, response) = post(&router, SEARCH_PATH, &body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status}: {response}"
+            );
+            let found = record_ids(&case, &response);
+            assert_eq!(
+                found, expected,
+                "case {case:?}: expected {expected:?}, got {found:?}"
+            );
+        }
+    }
+}
+
+/// The rank is the most specific field the query's terms occur in, and the two sources the
+/// model names beyond the summary's own text members are the least specific of them: a
+/// descriptor match ranks after a name, displayName or description match, and a
+/// custom-metadata match after the descriptor.
+#[tokio::test]
+async fn a_search_ranks_a_descriptor_match_after_the_more_specific_fields() {
+    let router = text_sources_router();
+    // Each of these records carries the term in exactly one source, most specific first.
+    let expected = vec![
+        "txt000000006".to_string(),
+        "txt000000009".to_string(),
+        "txt000000008".to_string(),
+        "txt000000001".to_string(),
+        "txt000000007".to_string(),
+    ];
+    for search_type in TERM_RANKED_SEARCH_TYPES {
+        let case = format!("searchType={search_type:?} ranking name, displayName, description, descriptor, metadata");
+        let mut body = search_body(TEXT_REGISTRY, "refundorder", search_type);
+        body["maxResults"] = json!(20);
+        let (status, response) = post(&router, SEARCH_PATH, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {response}"
+        );
+        let found = record_ids(&case, &response);
+        assert_eq!(
+            found, expected,
+            "case {case:?}: expected {expected:?}, got {found:?}"
+        );
+    }
+}
+
+/// `SEMANTIC` "[r]anks records by semantic similarity to the query", over the same text a
+/// keyword ranking matches, so a query reading like a record's descriptor payload or its
+/// custom-metadata text ranks that record first.
+#[tokio::test]
+async fn a_semantic_search_scores_descriptor_and_custom_metadata_text() {
+    let router = text_sources_router();
+    // (the source the query reads like, searchQuery, the record it must rank first)
+    let rows: [(&str, &str, &str); 5] = [
+        (
+            "an mcpServer additionalData tools payload",
+            "{\"tools\":[\"listInvoices\"]}",
+            "txt000000001",
+        ),
+        (
+            "an a2aAgentCard data payload",
+            "{\"skills\":[\"itineraryPlanner\"]}",
+            "txt000000002",
+        ),
+        (
+            "an agentSkillsDefinition additionalData skillMd payload",
+            "# harborGuide",
+            "txt000000003",
+        ),
+        (
+            "a custom descriptor data payload",
+            "{\"operation\":\"mintCoupon\"}",
+            "txt000000004",
+        ),
+        ("a custom-metadata text value", "bluejay", "txt000000002"),
+    ];
+    for (source, query, first) in rows {
+        let case = format!("SEMANTIC over a query reading like {source}");
+        let mut body = search_body(TEXT_REGISTRY, query, Some(SEMANTIC));
+        body["maxResults"] = json!(20);
+        let (status, response) = post(&router, SEARCH_PATH, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {response}"
+        );
+        let found = record_ids(&case, &response);
+        assert_eq!(
+            found.first().map(String::as_str),
+            Some(first),
+            "case {case:?}: expected {first} ranked first, got {found:?}"
+        );
+    }
+}
+
+/// A search reads the custom metadata the record STORES, the same document a
+/// `customMetadata.{key}` filter is evaluated against: what the owning registry's schema
+/// configuration decides is only whether the answer carries that metadata back.
+#[tokio::test]
+async fn a_search_matches_stored_metadata_text_whatever_the_registry_declares() {
+    let router = text_sources_router();
+    for search_type in TERM_RANKED_SEARCH_TYPES {
+        let case = format!("searchType={search_type:?} over a registry declaring no schema");
+        let mut body = search_body(SCHEMALESS_TEXT_REGISTRY, "bluejay", search_type);
+        body["maxResults"] = json!(20);
+        let (status, response) = post(&router, SEARCH_PATH, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {response}"
+        );
+        let found = record_ids(&case, &response);
+        assert_eq!(
+            found,
+            vec![SCHEMALESS_TEXT_RECORD.to_string()],
+            "case {case:?}: a stored metadata text value must match, got {found:?}"
+        );
+        // And the record it matched publishes none of that metadata, so what was matched is
+        // what the record stores.
+        assert_published_metadata(&case, &only_summary(&case, &response), None);
+    }
+}
+
+/// A search reads a BOUNDED amount of one record's text: a search ranks every discoverable
+/// record of the registry it was given, so what one request can ask the emulator to scan is
+/// capped per record rather than growing with the size of the payloads a record carries.
+/// The rows place the same distinctive term at the start of a long payload and far beyond
+/// any such cap, so the first is read and the second is not.
+#[tokio::test]
+async fn a_search_reads_a_bounded_prefix_of_one_record_s_text() {
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let created_at = DateTime::from_secs(CREATED_AT_SECS);
+    // Far longer than any per-record text budget the service reads, so the rows do not
+    // depend on the exact number it chooses.
+    let filler = "x".repeat(64 * 1024);
+    for (record_id, data) in [
+        ("txt000000011", format!("withinbudget {filler}")),
+        ("txt000000012", format!("{filler} beyondbudget")),
+    ] {
+        seed_record(
+            &engine,
+            BOUNDED_TEXT_REGISTRY,
+            Seeded::new(record_id, record_id, "CUSTOM", "1.0.0", "APPROVED", created_at)
+                .with_descriptors(Descriptors {
+                    custom: Some(CustomDescriptor { data: Some(data) }),
+                    ..Descriptors::default()
+                }),
+        );
+    }
+    let mut router = MultiServiceRouter::new();
+    router.set_request_authentication(false);
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+
+    // (where the term sits in the payload, searchQuery, the records it matches)
+    let rows: [(&str, &str, Vec<&str>); 2] = [
+        (
+            "at the start of a long descriptor payload",
+            "withinbudget",
+            vec!["txt000000011"],
+        ),
+        (
+            "past any bounded prefix of a descriptor payload",
+            "beyondbudget",
+            vec![],
+        ),
+    ];
+    for (position, query, expected) in rows {
+        for search_type in TERM_RANKED_SEARCH_TYPES {
+            let case = format!("a term {position}, searchType={search_type:?}");
+            let mut body = search_body(BOUNDED_TEXT_REGISTRY, query, search_type);
+            body["maxResults"] = json!(20);
+            let (status, response) = post(&router, SEARCH_PATH, &body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected 200, got {status}: {response}"
+            );
+            let found = record_ids(&case, &response);
+            assert_eq!(
+                found, expected,
+                "case {case:?}: expected {expected:?}, got {found:?}"
+            );
+        }
+    }
+}
+
+/// Every descriptor entry the model declares contributes its text, member by member — the
+/// entry keys are the model's own set (`state::DESCRIPTOR_TYPE_KEYS`, the member names of
+/// `smithy_query(query="shape", shape="Descriptors")`), and the seventh,
+/// `signatureAgentCard`, is an entry the plane that owns registry records holds no member
+/// for, so no seeded record can carry one.
+#[test]
+fn descriptor_text_reads_every_descriptor_entry_the_model_declares() {
+    let source = Some(discovered::DescriptorSource {
+        from_url: Some(discovered::DescriptorSourceFromUrl {
+            url: "https://example.invalid/taken-from".to_string(),
+        }),
+    });
+    // (the entry key, the descriptors a record carries, the text they contribute)
+    let rows: [(&str, discovered::Descriptors, Vec<&str>); 8] = [
+        (
+            "mcpServer",
+            discovered::Descriptors {
+                mcp_server: Some(discovered::McpServerDescriptor {
+                    data: Some("mcp-payload".to_string()),
+                    data_schema_version: Some("mcp-version".to_string()),
+                    additional_data: Some(discovered::McpServerAdditionalData {
+                        tools: Some(discovered::McpToolsDescriptor {
+                            data: Some("tools-payload".to_string()),
+                            data_schema_version: Some("tools-version".to_string()),
+                        }),
+                    }),
+                    source: source.clone(),
+                }),
+                ..discovered::Descriptors::default()
+            },
+            vec![
+                "mcp-payload",
+                "mcp-version",
+                "tools-payload",
+                "tools-version",
+                "https://example.invalid/taken-from",
+            ],
+        ),
+        (
+            "a2aAgentCard",
+            discovered::Descriptors {
+                a2a_agent_card: Some(discovered::A2aAgentCardDescriptor {
+                    data: Some("card-payload".to_string()),
+                    data_schema_version: Some("card-version".to_string()),
+                    source: source.clone(),
+                }),
+                ..discovered::Descriptors::default()
+            },
+            vec![
+                "card-payload",
+                "card-version",
+                "https://example.invalid/taken-from",
+            ],
+        ),
+        (
+            "agentSkillsDefinition",
+            discovered::Descriptors {
+                agent_skills_definition: Some(discovered::AgentSkillsDefinitionDescriptor {
+                    data: Some("skills-payload".to_string()),
+                    data_schema_version: Some("skills-version".to_string()),
+                    additional_data: Some(discovered::AgentSkillsAdditionalData {
+                        skill_md: Some(discovered::AgentSkillsMdDescriptor {
+                            data: Some("md-payload".to_string()),
+                            data_schema_version: Some("md-version".to_string()),
+                            source: source.clone(),
+                        }),
+                    }),
+                }),
+                ..discovered::Descriptors::default()
+            },
+            vec![
+                "skills-payload",
+                "skills-version",
+                "md-payload",
+                "md-version",
+                "https://example.invalid/taken-from",
+            ],
+        ),
+        (
+            "custom",
+            discovered::Descriptors {
+                custom: Some(discovered::CustomDescriptor {
+                    data: Some("custom-payload".to_string()),
+                }),
+                ..discovered::Descriptors::default()
+            },
+            vec!["custom-payload"],
+        ),
+        (
+            "http",
+            discovered::Descriptors {
+                http: Some(discovered::HttpDescriptor {
+                    source: source.clone(),
+                }),
+                ..discovered::Descriptors::default()
+            },
+            vec!["https://example.invalid/taken-from"],
+        ),
+        (
+            "agui",
+            discovered::Descriptors {
+                agui: Some(discovered::AgUiDescriptor {
+                    source: source.clone(),
+                }),
+                ..discovered::Descriptors::default()
+            },
+            vec!["https://example.invalid/taken-from"],
+        ),
+        (
+            "signatureAgentCard",
+            discovered::Descriptors {
+                signature_agent_card: Some(discovered::SignatureAgentCardDescriptor {
+                    data: Some("signature-payload".to_string()),
+                    data_schema_version: Some("signature-version".to_string()),
+                    source: source.clone(),
+                    additional_data: Some(discovered::SignatureAgentCardAdditionalData {
+                        category: Some("signature-category".to_string()),
+                    }),
+                }),
+                ..discovered::Descriptors::default()
+            },
+            vec![
+                "signature-payload",
+                "signature-version",
+                "https://example.invalid/taken-from",
+                "signature-category",
+            ],
+        ),
+        (
+            "a record carrying no descriptor entry at all",
+            discovered::Descriptors::default(),
+            vec![],
+        ),
+    ];
+    for (entry, descriptors, expected) in rows {
+        let found = descriptor_text(&descriptors);
+        assert_eq!(
+            found, expected,
+            "case {entry:?}: expected {expected:?}, got {found:?}"
+        );
+    }
+}
+

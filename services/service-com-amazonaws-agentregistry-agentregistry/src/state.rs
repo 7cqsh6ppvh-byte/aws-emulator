@@ -34,8 +34,12 @@ pub mod search_page;
 use std::collections::BTreeMap;
 
 use crate::ops::types::{
-    Descriptors, DiscoverableRegistryRecordSummary, RegistryRecordSummary,
-    ResourceNotFoundException, ValidationException, ValidationExceptionField,
+    A2aAgentCardDescriptor, AgUiDescriptor, AgentSkillsAdditionalData,
+    AgentSkillsDefinitionDescriptor, AgentSkillsMdDescriptor, CustomDescriptor, DescriptorSource,
+    DescriptorSourceFromUrl, Descriptors, DiscoverableRegistryRecordSummary, HttpDescriptor,
+    McpServerAdditionalData, McpServerDescriptor, McpToolsDescriptor, RegistryRecordSummary,
+    ResourceNotFoundException, SignatureAgentCardAdditionalData, SignatureAgentCardDescriptor,
+    ValidationException, ValidationExceptionField,
 };
 use ::aws_smithy_types::{DateTime, Document};
 
@@ -106,6 +110,114 @@ pub fn descriptor_types(descriptors: &Descriptors) -> Vec<String> {
         .filter(|(_, present)| *present)
         .map(|(key, _)| (*key).to_string())
         .collect()
+}
+
+/// Every text value the protocol descriptors of a record carry, in the order the
+/// `Descriptors` structure declares its members, borrowed from the record itself.
+///
+/// `SearchType$KEYWORD` ranks a query against "the record name, description, descriptors,
+/// and custom metadata text values", so the text a descriptor holds — the protocol payload
+/// a `data` member carries, the schema version it is written against, the URL it was taken
+/// from, the category it declares — is part of what a search reads a record's text from.
+/// Every structure is destructured exhaustively, so a text member added to the model fails
+/// to compile here until it is named. A record carries at most one of each entry, so the
+/// number of values this yields is fixed by the model and not by anything a caller sends.
+pub fn descriptor_text(descriptors: &Descriptors) -> Vec<&str> {
+    let Descriptors {
+        mcp_server,
+        a2a_agent_card,
+        agent_skills_definition,
+        custom,
+        http,
+        agui,
+        signature_agent_card,
+    } = descriptors;
+    let mut text: Vec<&str> = Vec::new();
+    if let Some(McpServerDescriptor {
+        data,
+        data_schema_version,
+        additional_data,
+        source,
+    }) = mcp_server
+    {
+        text.extend(data.as_deref());
+        text.extend(data_schema_version.as_deref());
+        if let Some(McpServerAdditionalData {
+            tools:
+                Some(McpToolsDescriptor {
+                    data,
+                    data_schema_version,
+                }),
+        }) = additional_data
+        {
+            text.extend(data.as_deref());
+            text.extend(data_schema_version.as_deref());
+        }
+        text.extend(source_text(source));
+    }
+    if let Some(A2aAgentCardDescriptor {
+        data,
+        data_schema_version,
+        source,
+    }) = a2a_agent_card
+    {
+        text.extend(data.as_deref());
+        text.extend(data_schema_version.as_deref());
+        text.extend(source_text(source));
+    }
+    if let Some(AgentSkillsDefinitionDescriptor {
+        data,
+        data_schema_version,
+        additional_data,
+    }) = agent_skills_definition
+    {
+        text.extend(data.as_deref());
+        text.extend(data_schema_version.as_deref());
+        if let Some(AgentSkillsAdditionalData {
+            skill_md:
+                Some(AgentSkillsMdDescriptor {
+                    data,
+                    data_schema_version,
+                    source,
+                }),
+        }) = additional_data
+        {
+            text.extend(data.as_deref());
+            text.extend(data_schema_version.as_deref());
+            text.extend(source_text(source));
+        }
+    }
+    if let Some(CustomDescriptor { data }) = custom {
+        text.extend(data.as_deref());
+    }
+    if let Some(HttpDescriptor { source }) = http {
+        text.extend(source_text(source));
+    }
+    if let Some(AgUiDescriptor { source }) = agui {
+        text.extend(source_text(source));
+    }
+    if let Some(SignatureAgentCardDescriptor {
+        data,
+        data_schema_version,
+        source,
+        additional_data,
+    }) = signature_agent_card
+    {
+        text.extend(data.as_deref());
+        text.extend(data_schema_version.as_deref());
+        text.extend(source_text(source));
+        if let Some(SignatureAgentCardAdditionalData { category }) = additional_data {
+            text.extend(category.as_deref());
+        }
+    }
+    text
+}
+
+/// The text a descriptor's `source` carries: the URL the descriptor was taken from.
+fn source_text(source: &Option<DescriptorSource>) -> Option<&str> {
+    let DescriptorSource { from_url } = source.as_ref()?;
+    let DescriptorSourceFromUrl { url } = from_url.as_ref()?;
+    Some(url.as_str())
 }
 
 /// The registry id inside a `RegistryIdentifier`, which the model lets a caller
@@ -328,6 +440,12 @@ impl RegistryRecord {
     /// The descriptor entry keys present on this record.
     pub fn descriptor_types(&self) -> Vec<String> {
         descriptor_types(&self.descriptors)
+    }
+
+    /// Every text value this record's protocol descriptors carry: one of the text sources
+    /// a search ranks a query against ([`descriptor_text`]).
+    pub fn descriptor_text(&self) -> Vec<&str> {
+        descriptor_text(&self.descriptors)
     }
 
     /// The custom metadata a discovery response PUBLISHES for this record.
