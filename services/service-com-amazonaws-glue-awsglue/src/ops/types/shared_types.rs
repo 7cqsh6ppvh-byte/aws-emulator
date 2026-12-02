@@ -377,7 +377,14 @@ pub struct DataSource {
     pub data_quality_glue_table: Option<DataQualityGlueTable>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GlueTable")]
+/// `GlueTable` as this service answers one, declared from this crate's overlay model
+/// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`): the
+/// snapshot's own five members, with the type discriminator the Data Catalog writes onto
+/// this nested structure beside them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#GlueTable",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GlueTable {
     pub database_name: String,
@@ -385,9 +392,19 @@ pub struct GlueTable {
     pub catalog_id: Option<String>,
     pub connection_name: Option<String>,
     pub additional_options: Option<std::collections::HashMap<String, String>>,
+    /// The awsJson1.1 type discriminator the Data Catalog writes onto this nested
+    /// structure — this shape's own name. Stamped by
+    /// `crate::state::reported_data_source`, which is how every read that echoes a data
+    /// source builds it.
+    pub __type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityGlueTable")]
+/// `DataQualityGlueTable` as this service answers one, declared from this crate's overlay
+/// model for the same reason as [`GlueTable`].
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#DataQualityGlueTable",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DataQualityGlueTable {
     pub database_name: String,
@@ -396,6 +413,9 @@ pub struct DataQualityGlueTable {
     pub connection_name: Option<String>,
     pub additional_options: Option<std::collections::HashMap<String, String>>,
     pub pre_processing_query: Option<String>,
+    /// The awsJson1.1 type discriminator the Data Catalog writes onto this nested
+    /// structure — this shape's own name. See [`GlueTable::__type`].
+    pub __type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityRuleResult")]
@@ -2964,12 +2984,22 @@ pub struct ConditionCheckFailureException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#Capabilities")]
+/// `Capabilities` as the connection-type catalog answers them, declared from this crate's
+/// overlay model (`smithy-model/local-additions.json`): the snapshot's three supported-*
+/// lists, with the type discriminator the catalog writes onto this nested structure beside
+/// them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#Capabilities",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Capabilities {
     pub supported_authentication_types: Vec<String>,
     pub supported_data_operations: Vec<String>,
     pub supported_compute_environments: Vec<String>,
+    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
+    /// nested structure — this shape's own name. See [`Property::__type`].
+    pub __type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#RestConfiguration")]

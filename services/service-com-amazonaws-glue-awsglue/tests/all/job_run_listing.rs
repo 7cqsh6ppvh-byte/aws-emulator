@@ -298,14 +298,19 @@ async fn every_page_size_walks_every_run_exactly_once() {
     let expected = newest_first(&started, start_offsets);
 
     // (case, the page size asked for, how many pages the walk must take)
+    //
+    // A page the requested size CLOSED carries a continuation token, whether or not a run
+    // is left beyond it, so a walk whose last full page exhausted the history takes one
+    // more page — the empty, untokened one that states the history is over. A page shorter
+    // than the size asked for ends the walk where it is.
     let rows: &[(&str, Option<i32>, usize)] = &[
         ("no page size", None, 1),
         // The published lower bound of `MaxResults` (`OrchestrationPageSize200`, range
-        // 1..200): one run per page.
-        ("the smallest page the model accepts", Some(1), 7),
+        // 1..200): one run per page, then the empty page that ends the walk.
+        ("the smallest page the model accepts", Some(1), 8),
         ("a page smaller than the stored count", Some(3), 3),
         ("a page one short of the stored count", Some(6), 2),
-        ("a page exactly the stored count", Some(7), 1),
+        ("a page exactly the stored count", Some(7), 2),
         ("a page larger than the stored count", Some(50), 1),
         // The published upper bound.
         ("the largest page the model accepts", Some(200), 1),

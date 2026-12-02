@@ -251,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             result_id: Some(result.id.clone()),
             ruleset_evaluation_run_id: Some(result.ruleset_evaluation_run_id.clone()),
             ruleset_name: Some(result.ruleset_name.clone()),
-            data_source: Some(result.data_source.clone()),
+            data_source: Some(crate::state::reported_data_source(&result.data_source)),
             started_on: Some(crate::state::to_date_time(result.started_on)),
             completed_on: Some(crate::state::to_date_time(result.completed_on)),
             rule_results: Some(result.to_rule_results()),

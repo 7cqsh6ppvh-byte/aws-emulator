@@ -222,11 +222,41 @@ async fn a_listing_serves_every_partition_in_catalog_order() {
             expected,
             "case {case:?}: expected the partitions in catalog order {expected:?}, got {body}"
         );
-        assert!(
-            body.get("NextToken").is_none(),
-            "case {case:?}: a listing that served every partition must carry no NextToken, \
-             got {body}"
-        );
+        // A page that carried a partition hands back a cursor whether or not a partition is
+        // left beyond it: the only page that states the scan is over is one that comes back
+        // EMPTY, which is what the continuation of the last partition answers — so a walk
+        // that follows the cursor ends there, having served each partition exactly once.
+        let token = body
+            .get("NextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match token {
+            None => assert!(
+                expected.is_empty(),
+                "case {case:?}: a page that carried a partition must carry a NextToken, got \
+                 {body}"
+            ),
+            Some(cursor) => {
+                assert!(
+                    !expected.is_empty(),
+                    "case {case:?}: a page that carried no partition carries no NextToken, \
+                     got {body}"
+                );
+                let mut beyond = request.clone();
+                beyond["NextToken"] = json!(cursor);
+                let last = list(&router, &beyond).await;
+                assert_eq!(
+                    listed_values(&last),
+                    Vec::<Vec<String>>::new(),
+                    "case {case:?}: the page past the last partition serves none, got {last}"
+                );
+                assert!(
+                    last.get("NextToken").is_none(),
+                    "case {case:?}: the page that serves no partition ends the scan and \
+                     carries no NextToken, got {last}"
+                );
+            }
+        }
 
         // Each element is the SAME projection the single-partition read serves.
         for (index, row) in expected.iter().enumerate() {

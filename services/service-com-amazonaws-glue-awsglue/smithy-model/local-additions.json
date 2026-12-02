@@ -1,0 +1,244 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.glue#GlueTable": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": {
+          "target": "com.amazonaws.glue#NameString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "TableName": {
+          "target": "com.amazonaws.glue#NameString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "CatalogId": { "target": "com.amazonaws.glue#NameString" },
+        "ConnectionName": { "target": "com.amazonaws.glue#NameString" },
+        "AdditionalOptions": { "target": "com.amazonaws.glue#GlueTableAdditionalOptions" },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+    "com.amazonaws.glue#DataQualityGlueTable": {
+      "type": "structure",
+      "members": {
+        "DatabaseName": {
+          "target": "com.amazonaws.glue#NameString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "TableName": {
+          "target": "com.amazonaws.glue#NameString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "CatalogId": { "target": "com.amazonaws.glue#NameString" },
+        "ConnectionName": { "target": "com.amazonaws.glue#NameString" },
+        "AdditionalOptions": { "target": "com.amazonaws.glue#GlueTableAdditionalOptions" },
+        "PreProcessingQuery": { "target": "com.amazonaws.glue#PreProcessingQueryString" },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+    "com.amazonaws.glue#Property": {
+      "type": "structure",
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.glue#PropertyName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Description": {
+          "target": "com.amazonaws.glue#PropertyDescriptionString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Required": {
+          "target": "com.amazonaws.glue#Bool",
+          "traits": { "smithy.api#required": {} }
+        },
+        "DefaultValue": { "target": "smithy.api#String" },
+        "PropertyTypes": {
+          "target": "com.amazonaws.glue#PropertyTypes",
+          "traits": { "smithy.api#required": {}, "smithy.api#default": [] }
+        },
+        "AllowedValues": { "target": "com.amazonaws.glue#AllowedValues" },
+        "DataOperationScopes": { "target": "com.amazonaws.glue#DataOperations" },
+        "KeyOverride": { "target": "smithy.api#String" },
+        "PropertyLocation": { "target": "com.amazonaws.glue#PropertyLocation" },
+        "PropertyType": { "target": "smithy.api#String" },
+        "Validations": { "target": "com.amazonaws.glue#ListOfString" },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+    "com.amazonaws.glue#AuthConfiguration": {
+      "type": "structure",
+      "members": {
+        "AuthenticationType": {
+          "target": "com.amazonaws.glue#Property",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SecretArn": { "target": "com.amazonaws.glue#Property" },
+        "OAuth2Properties": { "target": "com.amazonaws.glue#PropertiesMap" },
+        "BasicAuthenticationProperties": { "target": "com.amazonaws.glue#PropertiesMap" },
+        "CustomAuthenticationProperties": { "target": "com.amazonaws.glue#PropertiesMap" },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+    "com.amazonaws.glue#Capabilities": {
+      "type": "structure",
+      "members": {
+        "SupportedAuthenticationTypes": {
+          "target": "com.amazonaws.glue#AuthenticationTypes",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SupportedDataOperations": {
+          "target": "com.amazonaws.glue#DataOperations",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SupportedComputeEnvironments": {
+          "target": "com.amazonaws.glue#ComputeEnvironments",
+          "traits": { "smithy.api#required": {} }
+        },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+
+    "com.amazonaws.glue#NameString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 255 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\t]*$"
+      }
+    },
+    "com.amazonaws.glue#DescriptionString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 2048 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$"
+      }
+    },
+    "com.amazonaws.glue#PreProcessingQueryString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 51200 },
+        "smithy.api#pattern": "^[\\u0020-\\uD7FF\\uE000-\\uFFFD\\uD800\\uDC00-\\uDBFF\\uDFFF\\r\\n\\t]*$"
+      }
+    },
+    "com.amazonaws.glue#GlueTableAdditionalOptions": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.glue#NameString" },
+      "value": { "target": "com.amazonaws.glue#DescriptionString" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 10 } }
+    },
+    "com.amazonaws.glue#PropertyName": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 128 } }
+    },
+    "com.amazonaws.glue#PropertyDescriptionString": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 1024 } }
+    },
+    "com.amazonaws.glue#Bool": { "type": "boolean" },
+    "com.amazonaws.glue#ListOfString": {
+      "type": "list",
+      "member": { "target": "smithy.api#String" }
+    },
+    "com.amazonaws.glue#PropertyTypes": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#PropertyType" }
+    },
+    "com.amazonaws.glue#PropertyType": {
+      "type": "enum",
+      "members": {
+        "USER_INPUT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "USER_INPUT" }
+        },
+        "SECRET": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SECRET" }
+        },
+        "READ_ONLY": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "READ_ONLY" }
+        },
+        "UNUSED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UNUSED" }
+        },
+        "SECRET_OR_USER_INPUT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SECRET_OR_USER_INPUT" }
+        }
+      }
+    },
+    "com.amazonaws.glue#PropertyLocation": {
+      "type": "enum",
+      "members": {
+        "HEADER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "HEADER" }
+        },
+        "BODY": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BODY" } },
+        "QUERY_PARAM": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "QUERY_PARAM" }
+        },
+        "PATH": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "PATH" } }
+      }
+    },
+    "com.amazonaws.glue#AllowedValues": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#AllowedValue" }
+    },
+    "com.amazonaws.glue#AllowedValue": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#DataOperations": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#DataOperation" }
+    },
+    "com.amazonaws.glue#DataOperation": {
+      "type": "enum",
+      "members": {
+        "READ": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "READ" } },
+        "WRITE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "WRITE" } }
+      }
+    },
+    "com.amazonaws.glue#PropertiesMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.glue#PropertyName" },
+      "value": { "target": "com.amazonaws.glue#Property" }
+    },
+    "com.amazonaws.glue#AuthenticationTypes": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#AuthenticationType" }
+    },
+    "com.amazonaws.glue#AuthenticationType": {
+      "type": "enum",
+      "members": {
+        "BASIC": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "BASIC" } },
+        "OAUTH2": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "OAUTH2" }
+        },
+        "CUSTOM": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CUSTOM" }
+        },
+        "IAM": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "IAM" } }
+      }
+    },
+    "com.amazonaws.glue#ComputeEnvironments": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#ComputeEnvironment" }
+    },
+    "com.amazonaws.glue#ComputeEnvironment": {
+      "type": "enum",
+      "members": {
+        "SPARK": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "SPARK" } },
+        "ATHENA": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ATHENA" }
+        },
+        "PYTHON": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PYTHON" }
+        }
+      }
+    }
+  }
+}

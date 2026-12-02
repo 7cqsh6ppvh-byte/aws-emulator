@@ -644,6 +644,55 @@ pub fn data_source_table(data_source: &DataSource) -> Option<DataSourceTable> {
         })
 }
 
+/// A stored `DataSource` the way a read REPORTS one: the table the request named, with its
+/// `CatalogId` resolved and its nested table structure carrying the `__type` tag.
+///
+/// Two things the wire answer carries that a stored data source need not:
+///
+/// * `CatalogId` is optional on both table members and defaults to "the Amazon Web Services
+///   account ID" when a request names none ([`resolve_catalog_id`]), so the catalog the
+///   table was resolved UNDER is what a read reports — a client that re-addresses the table
+///   from the echo then addresses the same table rather than guessing a catalog.
+/// * the nested table structure carries the Data Catalog's awsJson1.1 type discriminator,
+///   its own shape name ([`GLUE_TABLE_TYPE_TAG`] /
+///   [`DATA_QUALITY_GLUE_TABLE_TYPE_TAG`]), so a client dispatching on the tag can tell
+///   which of the two kinds of table the data source carries.
+///
+/// The projection belongs to the READ, not to the record: a request may send a data source
+/// with or without a catalog id and with or without a tag of its own, and every read answers
+/// with the resolved catalog and this service's own tag either way — which is why this is
+/// stamped on the way out, beside [`ComAmazonawsGlueAwsglueState`]'s other reported
+/// projections, rather than folded into what the start stored.
+#[must_use]
+pub fn reported_data_source(stored: &DataSource) -> DataSource {
+    DataSource {
+        glue_table: stored.glue_table.as_ref().map(|table| GlueTable {
+            catalog_id: Some(resolve_catalog_id(table.catalog_id.as_ref())),
+            __type: Some(GLUE_TABLE_TYPE_TAG.to_string()),
+            ..table.clone()
+        }),
+        data_quality_glue_table: stored.data_quality_glue_table.as_ref().map(|table| {
+            DataQualityGlueTable {
+                catalog_id: Some(resolve_catalog_id(table.catalog_id.as_ref())),
+                __type: Some(DATA_QUALITY_GLUE_TABLE_TYPE_TAG.to_string()),
+                ..table.clone()
+            }
+        }),
+    }
+}
+
+/// Every entry of an `AdditionalDataSources` map as a read reports it
+/// ([`reported_data_source`]), keyed by the reference string it arrived under.
+#[must_use]
+pub fn reported_data_sources(
+    stored: &HashMap<String, DataSource>,
+) -> HashMap<String, DataSource> {
+    stored
+        .iter()
+        .map(|(reference, source)| (reference.clone(), reported_data_source(source)))
+        .collect()
+}
+
 /// One data quality rule recommendation run, as `StartDataQualityRuleRecommendationRun`
 /// recorded it.
 ///
@@ -851,7 +900,7 @@ impl DataQualityRuleRecommendationRunEntry {
             run_id: Some(self.id.clone()),
             status: Some(self.status.clone()),
             started_on: Some(to_date_time(self.started_on)),
-            data_source: Some(self.data_source.clone()),
+            data_source: Some(reported_data_source(&self.data_source)),
             created_ruleset_name: self.created_ruleset_name.clone(),
             recommendation_mode: Some(self.recommendation_mode.clone()),
         }
@@ -1244,7 +1293,7 @@ impl DataQualityRulesetEvaluationRunEntry {
             run_id: Some(self.id.clone()),
             status: Some(self.status.clone()),
             started_on: Some(to_date_time(self.started_on)),
-            data_source: Some(self.data_source.clone()),
+            data_source: Some(reported_data_source(&self.data_source)),
         }
     }
 
@@ -1254,8 +1303,11 @@ impl DataQualityRulesetEvaluationRunEntry {
     pub fn to_evaluation_run(&self) -> DataQualityRulesetEvaluationRun {
         DataQualityRulesetEvaluationRun {
             run_id: Some(self.id.clone()),
-            data_source: Some(self.data_source.clone()),
-            additional_data_sources: self.additional_data_sources.clone(),
+            data_source: Some(reported_data_source(&self.data_source)),
+            additional_data_sources: self
+                .additional_data_sources
+                .as_ref()
+                .map(reported_data_sources),
             role: Some(self.role.clone()),
             number_of_workers: Some(self.number_of_workers),
             timeout: Some(self.timeout),

@@ -114,14 +114,15 @@ impl RegisteredConnectionTypeEntry {
         ConnectionTypeSummary {
             connection_type: self.connection_type.clone(),
             description: self.description.clone(),
-            capabilities: Capabilities {
+            capabilities: tagged_capabilities(Capabilities {
                 supported_authentication_types: self
                     .connector_authentication_configuration
                     .authentication_types
                     .clone(),
                 supported_data_operations: family.supported_data_operations(),
                 supported_compute_environments: family.supported_compute_environments(),
-            },
+                __type: None,
+            }),
         }
     }
 
@@ -156,14 +157,14 @@ impl RegisteredConnectionTypeEntry {
     /// type" — `RegisterConnectionTypeRequest$ConnectionProperties`).
     ///
     /// Each parameter is keyed by its own name, as every properties map of this surface is
-    /// keyed (`PropertiesMap`'s key targets `PropertyName`, "the name of the property"). The
-    /// BASE URL is keyed by [`BASE_URL_PROPERTY`] instead — the key a create of such a
-    /// connection states the base URL under, which is one key whatever display name the
-    /// registration gave that declaration, because the declaration is the member
+    /// keyed (`PropertiesMap`'s key targets `PropertyName`, "the name of the property"), and
+    /// each descriptor's `Name` — "the name of the property" too — is that same key, so the
+    /// key a create sends a value under and the name the descriptor reports cannot disagree.
+    /// The BASE URL is keyed by [`BASE_URL_PROPERTY`]: the key a create of such a connection
+    /// states the base URL under, which is one key whatever the registration called that
+    /// declaration, because the declaration is the member
     /// `ConnectionPropertiesConfiguration$Url`: "the base instance URL for the endpoint that
-    /// this connection type will connect to". The declaration's own name stays on the
-    /// descriptor's `Name`, which is the display name of the property and not the key a
-    /// create sends it under.
+    /// this connection type will connect to".
     fn connection_property_descriptors(&self) -> HashMap<String, Property> {
         let mut descriptors = descriptor_map(
             self.connection_properties
@@ -173,20 +174,29 @@ impl RegisteredConnectionTypeEntry {
                 .collect(),
         );
         if let Some(url) = &self.connection_properties.url {
-            descriptors.insert(BASE_URL_PROPERTY.to_string(), descriptor_of(url));
+            descriptors.insert(
+                BASE_URL_PROPERTY.to_string(),
+                Property {
+                    name: BASE_URL_PROPERTY.to_string(),
+                    ..descriptor_of(url)
+                },
+            );
         }
         descriptors
     }
 
     /// How a connection of this type supplies its credentials: the authentication types the
-    /// registration declared, each described with the properties THAT REGISTRATION declared
-    /// for it rather than with the generic descriptors a shipped connector reports.
+    /// registration declared, each described with the properties the service publishes for
+    /// that kind of credential, and with the properties THAT REGISTRATION declared for a
+    /// kind taking the place of the published ones.
     ///
     /// A type the registration declared no authentication type for takes no credentials, and
     /// reports no configuration at all, exactly as a shipped connector that takes none does.
-    /// Nothing is reported for a secret either: a custom connector's credentials are the
-    /// properties its own registration declared, which states no Secrets Manager secret to
-    /// hold them in.
+    /// Everything that follows from the KIND of credential rather than from the registration
+    /// is reported the way it is for a shipped connector — in particular the Secrets Manager
+    /// secret the credentials may be held in instead of on the connection
+    /// ([`takes_stored_credentials`]), which is a property of the authentication type and not
+    /// something a registration states.
     fn authentication_descriptors(&self) -> Option<AuthConfiguration> {
         let configuration = &self.connector_authentication_configuration;
         let types: Vec<&str> = configuration
@@ -195,19 +205,15 @@ impl RegisteredConnectionTypeEntry {
             .map(String::as_str)
             .collect();
         let mut descriptors = authentication_configuration(&types)?;
-        descriptors.secret_arn = None;
-        descriptors.basic_authentication_properties = configuration
-            .basic_authentication_properties
-            .as_ref()
-            .map(basic_descriptors);
-        descriptors.o_auth2_properties = configuration
-            .o_auth2_properties
-            .as_ref()
-            .map(oauth2_descriptors);
-        descriptors.custom_authentication_properties = configuration
-            .custom_authentication_properties
-            .as_ref()
-            .map(custom_descriptors);
+        if let Some(basic) = configuration.basic_authentication_properties.as_ref() {
+            descriptors.basic_authentication_properties = Some(basic_descriptors(basic));
+        }
+        if let Some(oauth2) = configuration.o_auth2_properties.as_ref() {
+            descriptors.o_auth2_properties = Some(oauth2_descriptors(oauth2));
+        }
+        if let Some(custom) = configuration.custom_authentication_properties.as_ref() {
+            descriptors.custom_authentication_properties = Some(custom_descriptors(custom));
+        }
         Some(descriptors)
     }
 }
@@ -280,6 +286,9 @@ fn oauth2_descriptors(properties: &ConnectorOAuth2Properties) -> HashMap<String,
             data_operation_scopes: None,
             key_override: None,
             property_location: None,
+            property_type: Some(PROPERTY_TYPE_USER_INPUT.to_string()),
+            validations: Some(Vec::new()),
+            __type: Some(PROPERTY_TYPE_TAG.to_string()),
         },
     );
     descriptors
@@ -336,6 +345,12 @@ fn descriptor_of(property: &ConnectorProperty) -> Property {
         data_operation_scopes: None,
         key_override: property.key_override.clone(),
         property_location: property.property_location.clone(),
+        // The primary of the one type the declaration states, and the empty validation
+        // list, exactly as the catalogue's own descriptors report them
+        // ([`crate::state::connection_type_catalog`]'s property builder).
+        property_type: Some(property.property_type.clone()),
+        validations: Some(Vec::new()),
+        __type: Some(PROPERTY_TYPE_TAG.to_string()),
     }
 }
 

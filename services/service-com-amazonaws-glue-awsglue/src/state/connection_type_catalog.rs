@@ -47,6 +47,33 @@ pub use entries::*;
 /// the three the connection tests already name ([`AUTHENTICATION_TYPE_BASIC`]).
 pub const AUTHENTICATION_TYPE_IAM: &str = "IAM";
 
+/// The `__type` tag the connection-type catalog writes onto a nested `Property`, i.e. that
+/// structure's own Smithy shape name, unqualified — the same rule the Data Catalog's own
+/// tags follow ([`crate::state::PRINCIPAL_PERMISSIONS_TYPE_TAG`]), so a client that
+/// dispatches on the tag can identify each entry of the document.
+pub const PROPERTY_TYPE_TAG: &str = "Property";
+
+/// The `__type` tag the connection-type catalog writes onto a nested `AuthConfiguration`.
+/// See [`PROPERTY_TYPE_TAG`].
+const AUTH_CONFIGURATION_TYPE_TAG: &str = "AuthConfiguration";
+
+/// The `__type` tag the connection-type catalog writes onto a nested `Capabilities`. See
+/// [`PROPERTY_TYPE_TAG`].
+const CAPABILITIES_TYPE_TAG: &str = "Capabilities";
+
+/// The capabilities of a connection type as the catalog REPORTS them: what it supports, plus
+/// the shape tag ([`CAPABILITIES_TYPE_TAG`]).
+///
+/// The one place the tag is stamped, so `DescribeConnectionType` and `ListConnectionTypes`
+/// cannot report the same capabilities tagged differently.
+#[must_use]
+pub fn tagged_capabilities(capabilities: Capabilities) -> Capabilities {
+    Capabilities {
+        __type: Some(CAPABILITIES_TYPE_TAG.to_string()),
+        ..capabilities
+    }
+}
+
 /// The Glue Spark runtime, one of the modelled `ComputeEnvironment` values
 /// ([`crate::ops::types::COMPUTE_ENVIRONMENT_VALUES`]).
 const COMPUTE_ENVIRONMENT_SPARK: &str = "SPARK";
@@ -199,7 +226,7 @@ impl ConnectionTypeEntry {
     /// own entry, and what a job may do with it and which runtimes can use it from the way it
     /// reaches its source.
     pub fn capabilities(&self) -> Capabilities {
-        Capabilities {
+        tagged_capabilities(Capabilities {
             supported_authentication_types: self
                 .authentication_types
                 .iter()
@@ -207,7 +234,8 @@ impl ConnectionTypeEntry {
                 .collect(),
             supported_data_operations: self.family.supported_data_operations(),
             supported_compute_environments: self.family.supported_compute_environments(),
-        }
+            __type: None,
+        })
     }
 
     /// What the service states about this type wherever it states it: its name, what a
@@ -671,6 +699,7 @@ pub fn authentication_configuration(authentication_types: &[&str]) -> Option<Aut
             .then(basic_authentication_properties),
         custom_authentication_properties: supports(AUTHENTICATION_TYPE_CUSTOM)
             .then(custom_authentication_properties),
+        __type: Some(AUTH_CONFIGURATION_TYPE_TAG.to_string()),
     })
 }
 
@@ -842,6 +871,12 @@ fn enforce_ssl_property() -> Property {
 }
 
 /// One property of a connection type.
+///
+/// `PropertyType` and `PropertyTypes` are the same statement in two members: the list is
+/// what the model binds, and the single-valued member names its PRIMARY entry — so the
+/// primary is taken from the list here rather than stated twice. `Validations` is the empty
+/// list: what constrains a property of this catalog is its type and its allowed values, and
+/// no entry declares a validation beyond those.
 fn property(name: &str, description: &str, required: bool, property_type: &str) -> Property {
     Property {
         name: name.to_string(),
@@ -853,6 +888,9 @@ fn property(name: &str, description: &str, required: bool, property_type: &str) 
         data_operation_scopes: None,
         key_override: None,
         property_location: None,
+        property_type: Some(property_type.to_string()),
+        validations: Some(Vec::new()),
+        __type: Some(PROPERTY_TYPE_TAG.to_string()),
     }
 }
 

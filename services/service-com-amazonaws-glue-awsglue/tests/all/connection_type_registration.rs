@@ -365,7 +365,17 @@ async fn a_registered_connection_type_is_described_as_it_was_registered() {
         );
         let declared_url = &request["ConnectionProperties"]["Url"];
         let reported_url = &read["ConnectionProperties"][BASE_URL_KEY];
-        for member in ["Name", "Required", "DefaultValue", "PropertyLocation"] {
+        // "The name of the property" is the key a create states it under, which for the base
+        // URL is `URL` whatever the declaration called it: the map key and the descriptor's
+        // own `Name` are the one name, so a client reading either addresses the same
+        // property.
+        assert_eq!(
+            reported_url.get("Name").and_then(Value::as_str),
+            Some(BASE_URL_KEY),
+            "case {case}: the base URL property is named by the key a create states it \
+             under, got {reported_url}"
+        );
+        for member in ["Required", "DefaultValue", "PropertyLocation"] {
             assert_eq!(
                 reported_url.get(member),
                 declared_url.get(member),

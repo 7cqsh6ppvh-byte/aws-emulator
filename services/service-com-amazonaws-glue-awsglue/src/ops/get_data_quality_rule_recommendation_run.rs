@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetDataQualityRuleRecommendationRunOutput {
             run_id: Some(run.id.clone()),
-            data_source: Some(run.data_source.clone()),
+            data_source: Some(crate::state::reported_data_source(&run.data_source)),
             role: Some(run.role.clone()),
             number_of_workers: Some(run.number_of_workers),
             timeout: Some(run.timeout),

@@ -574,6 +574,12 @@ impl CrawlerEntry {
     ///   ([`Self::last_crawl`]) — the same crawl [`Self::to_crawler`] reports as
     ///   `LastCrawl`, so a metrics read and a crawler read cannot disagree about which
     ///   crawl they describe.
+    /// * `AssetsCreated`, `AssetsUpdated` and `AssetsDeleted` count the catalog ASSETS that
+    ///   same crawl wrote — the newer, wider counters the service reports beside the table
+    ///   ones. A crawl of this service catalogues its targets as TABLES and writes no other
+    ///   kind of catalog object ([`Self::settle_crawl_if_due`] records exactly what the
+    ///   crawl wrote), so the assets one wrote are those tables; a crawler none of whose
+    ///   crawls has finished wrote nothing, and reports zero.
     pub fn to_crawler_metrics(&self) -> CrawlerMetrics {
         let finished = self.last_crawl();
         CrawlerMetrics {
@@ -593,6 +599,9 @@ impl CrawlerEntry {
             tables_created: finished.map_or(0, |crawl| crawl.tables_created),
             tables_updated: finished.map_or(0, |crawl| crawl.tables_updated),
             tables_deleted: finished.map_or(0, |crawl| crawl.tables_deleted),
+            assets_created: finished.map_or(0, |crawl| crawl.tables_created),
+            assets_updated: finished.map_or(0, |crawl| crawl.tables_updated),
+            assets_deleted: finished.map_or(0, |crawl| crawl.tables_deleted),
         }
     }
 

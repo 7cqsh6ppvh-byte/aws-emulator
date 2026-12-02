@@ -259,9 +259,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // run.
         let job_runs: Vec<JobRun> = page.iter().map(|run| run.to_job_run()).collect();
         // The token names the last entry of the page, taken from the page itself so there
-        // is no index arithmetic to underflow on an empty page, and is absent once the
-        // page reaches the end of the listing.
-        let next_token = if end < ordered.len() {
+        // is no index arithmetic to underflow on an empty page.
+        //
+        // A FULL page carries one: the page was closed by the size the request asked for
+        // rather than by the end of the history, and the service answers a cursor whenever
+        // that is what closed it — it does not promise a further run exists. A page SHORTER
+        // than that size reached the end of the history, so it ends the listing and carries
+        // none; a continuation of a full page that exhausted the history is then that short
+        // page, empty and untokened, which is what stops a walk.
+        let next_token = if page.len() == page_size {
             page.last().copied().map(page_cursor)
         } else {
             None

@@ -10,6 +10,12 @@
 //! left exactly as it is: this operation models no state error, and the run the caller
 //! asked to stop has already stopped.
 //!
+//! The answer names the run that was cancelled and the status it is in afterwards — the
+//! `RunId` the request addressed and the `TaskStatusType` the single-run read reports at
+//! that instant — so a caller needs no second read to learn either. Neither member is in
+//! this crate's on-disk model of the response, which binds none at all; both are carried by
+//! the hand-declared serializer in `super::types` (see `types/recorded_catalog_members.rs`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -212,6 +218,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         let stopping = run.cancel(now);
+        // What the cancel left the run in, read off the run itself: `STOPPING` for one it
+        // asked to stop, and the terminal status an already-finished run was in.
+        let status = run.status.clone();
         ::tracing::info!(
             operation = "CancelDataQualityRuleRecommendationRun",
             run = %input.run_id,
@@ -219,8 +228,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "cancelled a Glue data quality rule recommendation run"
         );
 
-        // The response carries no member: what the caller reads back is the run's status,
-        // through `GetDataQualityRuleRecommendationRun`.
-        Ok(CancelDataQualityRuleRecommendationRunOutput {})
+        // The cancel answers WHICH run it cancelled and what that run came to, so a caller
+        // needs no second read to learn either: the id it addressed, and the status the run
+        // is in now that the cancel has been applied.
+        Ok(CancelDataQualityRuleRecommendationRunOutput {
+            run_id: Some(input.run_id.clone()),
+            status: Some(status),
+        })
     }
 }

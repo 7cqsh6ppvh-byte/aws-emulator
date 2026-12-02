@@ -19,14 +19,48 @@ pub struct GetCrawlerMetricsInput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#GetCrawlerMetricsResponse")]
+/// `GetCrawlerMetricsResponse`: the metrics of the selected crawlers, one bounded page at a
+/// time.
+///
+/// Member set and order from `smithy_query(query="operation", operation="GetCrawlerMetrics")`.
+/// The schema and the serializer come from `types/recorded_catalog_members.rs` rather than
+/// from the derive because [`CrawlerMetrics`] carries members the on-disk model does not
+/// declare, so it is written by a hand-declared serializer and has no read path for the
+/// derive to call (see that module's note).
 #[derive(Debug, Clone, Default)]
 pub struct GetCrawlerMetricsOutput {
     pub crawler_metrics_list: Option<Vec<CrawlerMetrics>>,
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CrawlerMetrics")]
+glue_schema_and_serializer!(
+    GetCrawlerMetricsOutput,
+    GET_CRAWLER_METRICS_OUTPUT_SCHEMA,
+    "com.amazonaws.glue#GetCrawlerMetricsResponse",
+    "com.amazonaws.glue",
+    "GetCrawlerMetricsResponse",
+    (
+        M_CRAWLER_METRICS_LIST,
+        crawler_metrics_list,
+        "CrawlerMetricsList",
+        0,
+        opt,
+        list_of_struct(CrawlerMetrics)
+    ),
+    (M_NEXT_TOKEN, next_token, "NextToken", 1, opt, string),
+);
+
+/// `CrawlerMetrics`: "Metrics for a specified crawler."
+///
+/// Member set and order from `smithy_query(query="shape", shape="CrawlerMetrics")`, plus the
+/// three ASSET counters the service reports beside the table counters
+/// (`AssetsCreated`, `AssetsUpdated`, `AssetsDeleted`) and the on-disk model does not
+/// declare — which is why the schema and the serializer come from
+/// `types/recorded_catalog_members.rs` rather than from the derive (see that module's note).
+/// Every member the model does declare keeps the index and the encoding the model gives it;
+/// each counter it does not is `NonNegativeInteger`-shaped like the table counters beside it
+/// and, like them, is always reported, so a client reading the asset counters reads a number
+/// rather than nothing.
 #[derive(Debug, Clone, Default)]
 pub struct CrawlerMetrics {
     pub crawler_name: Option<String>,
@@ -37,5 +71,97 @@ pub struct CrawlerMetrics {
     pub tables_created: i32,
     pub tables_updated: i32,
     pub tables_deleted: i32,
+    pub assets_created: i32,
+    pub assets_updated: i32,
+    pub assets_deleted: i32,
 }
+
+glue_schema_and_serializer!(
+    CrawlerMetrics,
+    CRAWLER_METRICS_SCHEMA,
+    "com.amazonaws.glue#CrawlerMetrics",
+    "com.amazonaws.glue",
+    "CrawlerMetrics",
+    (M_CRAWLER_NAME, crawler_name, "CrawlerName", 0, opt, string),
+    (
+        M_TIME_LEFT_SECONDS,
+        time_left_seconds,
+        "TimeLeftSeconds",
+        1,
+        req,
+        double
+    ),
+    (
+        M_STILL_ESTIMATING,
+        still_estimating,
+        "StillEstimating",
+        2,
+        req,
+        boolean
+    ),
+    (
+        M_LAST_RUNTIME_SECONDS,
+        last_runtime_seconds,
+        "LastRuntimeSeconds",
+        3,
+        req,
+        double
+    ),
+    (
+        M_MEDIAN_RUNTIME_SECONDS,
+        median_runtime_seconds,
+        "MedianRuntimeSeconds",
+        4,
+        req,
+        double
+    ),
+    (
+        M_TABLES_CREATED,
+        tables_created,
+        "TablesCreated",
+        5,
+        req,
+        integer
+    ),
+    (
+        M_TABLES_UPDATED,
+        tables_updated,
+        "TablesUpdated",
+        6,
+        req,
+        integer
+    ),
+    (
+        M_TABLES_DELETED,
+        tables_deleted,
+        "TablesDeleted",
+        7,
+        req,
+        integer
+    ),
+    (
+        M_ASSETS_CREATED,
+        assets_created,
+        "AssetsCreated",
+        8,
+        req,
+        recorded("com.amazonaws.glue.recorded", integer)
+    ),
+    (
+        M_ASSETS_UPDATED,
+        assets_updated,
+        "AssetsUpdated",
+        9,
+        req,
+        recorded("com.amazonaws.glue.recorded", integer)
+    ),
+    (
+        M_ASSETS_DELETED,
+        assets_deleted,
+        "AssetsDeleted",
+        10,
+        req,
+        recorded("com.amazonaws.glue.recorded", integer)
+    ),
+);
 

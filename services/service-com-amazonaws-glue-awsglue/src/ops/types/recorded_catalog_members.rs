@@ -46,6 +46,12 @@ macro_rules! glue_shape_type {
     (integer) => {
         ::aws_smithy_schema::ShapeType::Integer
     };
+    (double) => {
+        ::aws_smithy_schema::ShapeType::Double
+    };
+    (boolean) => {
+        ::aws_smithy_schema::ShapeType::Boolean
+    };
     (structure) => {
         ::aws_smithy_schema::ShapeType::Structure
     };
@@ -68,9 +74,9 @@ macro_rules! glue_shape_type {
 
 /// One member's schema, as the vendored codegen would emit it.
 ///
-/// `$kind` is the member's shape kind — `string`, `integer`, `timestamp`, `structure`,
-/// `list_of_string`, `list_of_struct(T)`, `map_of_struct(T)`, or, where the value is
-/// written through one of this crate's reported projections,
+/// `$kind` is the member's shape kind — `string`, `integer`, `double`, `boolean`,
+/// `timestamp`, `structure`, `list_of_string`, `list_of_struct(T)`, `map_of_struct(T)`, or,
+/// where the value is written through one of this crate's reported projections,
 /// `wrapped_struct(W)` / `list_of_wrapped_struct(T, W)` — or
 /// `recorded("<namespace>", <kind>)` for a member the model does not declare at all.
 macro_rules! glue_member_schema {
@@ -126,6 +132,12 @@ macro_rules! glue_write_member {
     };
     ($s:ident, $m:expr, $v:expr, integer) => {
         $s.write_integer($m, *$v)?;
+    };
+    ($s:ident, $m:expr, $v:expr, double) => {
+        $s.write_double($m, *$v)?;
+    };
+    ($s:ident, $m:expr, $v:expr, boolean) => {
+        $s.write_boolean($m, *$v)?;
     };
     ($s:ident, $m:expr, $v:expr, structure) => {
         $s.write_struct($m, $v)?;

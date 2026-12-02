@@ -512,11 +512,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "A continuation token, if the returned list of partitions does not include
             // the last one": it names the last entry of the page, taken from the page
             // itself so there is no index arithmetic to underflow on an empty page.
-            let next_token = if end < scanned.len() {
-                page.last().map(|partition| cursor_of(&partition.values))
-            } else {
-                None
-            };
+            //
+            // A partition SCAN hands back a cursor for every page that carried a partition,
+            // whether or not one is left beyond it: the scan is bounded by the size the
+            // request asked for and by the region it was given, so the only page that states
+            // the enumeration is over is one that comes back EMPTY — which is what a
+            // continuation of the last partition answers, and what stops a walk. A client
+            // that stops at the first page with no token therefore sees the whole selection,
+            // and one that stops at a page shorter than `MaxResults` does not.
+            let next_token = page
+                .last()
+                .map(|partition| cursor_of(&partition.values));
             ::tracing::info!(
                 operation = "GetPartitions",
                 catalog_id = %catalog_id,

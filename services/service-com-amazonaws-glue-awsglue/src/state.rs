@@ -438,6 +438,7 @@ use crate::ops::types::{
     DataQualityRuleRecommendationRunDescription, DataQualityRuleRecommendationRunFilter,
     DataQualityRulesetFilterCriteria,
     DataQualityRulesetListDetails, DataQualityTargetTable,
+    DataQualityGlueTable,
     DataQualityRuleResult,
     DataSource, Database, DatabaseIdentifier, DatabaseInput,
     Edge, EncryptionAtRest, EncryptionConfiguration, ErrorDetail, EventBatchingCondition,
@@ -957,6 +958,15 @@ pub const PRINCIPAL_PERMISSIONS_TYPE_TAG: &str = "PrincipalPermissions";
 /// The `__type` tag the Data Catalog writes onto a nested `ErrorDetail`. See
 /// [`PRINCIPAL_PERMISSIONS_TYPE_TAG`] for the rule.
 pub const ERROR_DETAIL_TYPE_TAG: &str = "ErrorDetail";
+
+/// The `__type` tag the Data Catalog writes onto the `GlueTable` nested inside a
+/// `DataSource`. See [`PRINCIPAL_PERMISSIONS_TYPE_TAG`] for the rule: the tag is the
+/// structure's own Smithy shape name, unqualified.
+pub const GLUE_TABLE_TYPE_TAG: &str = "GlueTable";
+
+/// The `__type` tag the Data Catalog writes onto the `DataQualityGlueTable` nested inside a
+/// `DataSource`. See [`GLUE_TABLE_TYPE_TAG`].
+pub const DATA_QUALITY_GLUE_TABLE_TYPE_TAG: &str = "DataQualityGlueTable";
 
 /// A stored grant as the catalog REPORTS it: the stored members plus the `__type` tag.
 ///

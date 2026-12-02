@@ -317,7 +317,7 @@ impl DataQualityResultEntry {
     pub fn to_result_description(&self) -> DataQualityResultDescription {
         DataQualityResultDescription {
             result_id: Some(self.id.clone()),
-            data_source: Some(self.data_source.clone()),
+            data_source: Some(reported_data_source(&self.data_source)),
             job_name: None,
             job_run_id: None,
             started_on: Some(to_date_time(self.started_on)),

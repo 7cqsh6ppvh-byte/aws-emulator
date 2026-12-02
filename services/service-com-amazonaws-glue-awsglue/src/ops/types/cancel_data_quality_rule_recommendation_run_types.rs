@@ -17,8 +17,44 @@ pub struct CancelDataQualityRuleRecommendationRunInput {
     pub run_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CancelDataQualityRuleRecommendationRunResponse")]
+/// `CancelDataQualityRuleRecommendationRunResponse`: the run the cancel addressed and the
+/// status it left it in.
+///
+/// RECORDED, not modelled: the on-disk `CancelDataQualityRuleRecommendationRunResponse`
+/// binds no member at all
+/// (`smithy_query(query="operation", operation="CancelDataQualityRuleRecommendationRun")`
+/// reports an empty output shape), while the service answers the cancel with the run's
+/// `RunId` and the `TaskStatusType` the cancel left it in — so the caller is told WHICH run
+/// was cancelled and what it came to without a second read. Both members therefore carry
+/// their schema and serializer from `types/recorded_catalog_members.rs` rather than from the
+/// derive (see that module's note).
 #[derive(Debug, Clone, Default)]
 pub struct CancelDataQualityRuleRecommendationRunOutput {
+    pub run_id: Option<String>,
+    pub status: Option<String>,
 }
+
+glue_schema_and_serializer!(
+    CancelDataQualityRuleRecommendationRunOutput,
+    CANCEL_DATA_QUALITY_RULE_RECOMMENDATION_RUN_OUTPUT_SCHEMA,
+    "com.amazonaws.glue#CancelDataQualityRuleRecommendationRunResponse",
+    "com.amazonaws.glue",
+    "CancelDataQualityRuleRecommendationRunResponse",
+    (
+        M_RUN_ID,
+        run_id,
+        "RunId",
+        0,
+        opt,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+    (
+        M_STATUS,
+        status,
+        "Status",
+        1,
+        opt,
+        recorded("com.amazonaws.glue.recorded", string)
+    ),
+);
 

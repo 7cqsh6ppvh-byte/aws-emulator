@@ -34,7 +34,15 @@ pub struct DescribeConnectionTypeOutput {
     pub rest_configuration: Option<RestConfiguration>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#Property")]
+/// `Property` as the connection-type catalog answers one, declared from this crate's
+/// overlay model (`smithy-model/local-additions.json`, see
+/// `smithy-model/LOCAL-ADDITIONS.md`): the snapshot's own nine members, plus the primary
+/// property type, the validation list and the type discriminator the catalog writes beside
+/// them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#Property",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Property {
     pub name: String,
@@ -46,6 +54,20 @@ pub struct Property {
     pub data_operation_scopes: Option<Vec<String>>,
     pub key_override: Option<String>,
     pub property_location: Option<String>,
+    /// The PRIMARY type of this property: the first of [`Self::property_types`], which is
+    /// what the single-valued member the service carries beside the list names. Derived
+    /// from the modelled list by the catalog's property builders, never stated separately,
+    /// so the two can never disagree.
+    pub property_type: Option<String>,
+    /// The validations the catalog declares for this property's value beyond its type and
+    /// its allowed values — none for every property this service publishes, so the list is
+    /// reported EMPTY rather than absent.
+    pub validations: Option<Vec<String>>,
+    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
+    /// nested structure — this shape's own name. Stamped by the catalog's own property
+    /// builders (`crate::state::connection_type_catalog`), which is how every descriptor a
+    /// read of a connection type reports is built.
+    pub __type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#AllowedValue")]
@@ -55,7 +77,12 @@ pub struct AllowedValue {
     pub value: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#AuthConfiguration")]
+/// `AuthConfiguration` as the connection-type catalog answers one, declared from this
+/// crate's overlay model for the same reason as [`Property`].
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#AuthConfiguration",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct AuthConfiguration {
     pub authentication_type: Property,
@@ -63,6 +90,9 @@ pub struct AuthConfiguration {
     pub o_auth2_properties: Option<std::collections::HashMap<String, Property>>,
     pub basic_authentication_properties: Option<std::collections::HashMap<String, Property>>,
     pub custom_authentication_properties: Option<std::collections::HashMap<String, Property>>,
+    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
+    /// nested structure — this shape's own name. See [`Property::__type`].
+    pub __type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ComputeEnvironmentConfiguration")]
