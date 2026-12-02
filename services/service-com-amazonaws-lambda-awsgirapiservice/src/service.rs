@@ -637,7 +637,10 @@ impl<O> StatedPerOperation<O> {
 /// the model wrapped it in, are therefore decided here too
 /// (`service_common::unapplied_patterns`, which reads which members carry one off this
 /// operation's own input schema) and stated together with what the walk itself found, in the
-/// order AWS's validator aggregates one request's clauses in.
+/// order this service's validator aggregates one request's clauses in: the members as the
+/// input shape declares them, and the clauses about ONE member as they were evaluated — that
+/// member's bound requirement before its expression requirement
+/// (`service_common::unapplied_patterns::stated_together_keeping_clause_order`).
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -657,31 +660,14 @@ fn stated_refusal<O: Operation>(
             // only what an input schema names (see [`crate::state::arn_member_form`]).
             |pattern| pattern == crate::state::ARN_OR_EMPTY_PATTERN,
         );
-    let violations = stated_in_order(service_common::unapplied_patterns::stated_together(
+    let violations = service_common::unapplied_patterns::stated_together_keeping_clause_order(
         O::INPUT_SCHEMA,
         walked,
         unapplied,
-    ));
+    );
     collections.extend(validation::submitted_maps(req, &violations));
     let stated = stated_violations(Some(O::NAME), &violations, &collections)?;
     Some((violations, stated))
-}
-
-/// The violations of ONE refusal in the order this service states their clauses: the members
-/// in the order the operation's input shape declares them, and within one member the
-/// `@pattern` requirement before every other requirement of that member.
-///
-/// Both orders are `service-common`'s — the first is what the merge above applies when it has
-/// a clause of its own to place, and the second is stated for every refusal here, because
-/// AWS's validator reports a value outside both a `@pattern` and a `@length` as the grammar
-/// clause and then the bound clause while the framework's own walk emits the bound first
-/// (`service_common::validation_message::in_pattern_first_order`). Only the ORDER changes:
-/// every clause, its member path and its requirement stay as they were collected.
-fn stated_in_order(violations: Vec<Violation>) -> Vec<Violation> {
-    service_common::validation_message::in_pattern_first_order(&violations)
-        .into_iter()
-        .cloned()
-        .collect()
 }
 
 /// How this service words a constraint refusal, from the violations alone: the code and the
@@ -1147,11 +1133,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // An unauthenticated caller keeps the framework's 403 code and wording.
             return None;
         };
-        // The clause order is this service's too, and it is the same one the wrapped path
-        // states (see [`stated_in_order`]), so the two cannot report one request's two broken
-        // requirements in two orders.
-        let ordered = stated_in_order(violations.clone());
-        stated_violations(None, &ordered, &std::collections::HashMap::new())
+        // The clause ORDER is the framework walk's own, which is the order this service's
+        // validator evaluates a member's requirements in (the bound before the expression) —
+        // the same order the wrapped path states, so the two cannot report one request's two
+        // broken requirements in two orders.
+        stated_violations(None, violations, &std::collections::HashMap::new())
     }
 
     fn override_routing_error(

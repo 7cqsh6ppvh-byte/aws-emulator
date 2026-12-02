@@ -59,8 +59,10 @@
 //! The violations are handed back STRUCTURALLY, for the caller to state in its own service's
 //! envelope and under its own error code, counted together with the ones the walk did find:
 //! a request breaking an expression the boundary applies AND one it skips is still ONE
-//! counted refusal. [`stated_together`] is that merge, in the order AWS's own validator
-//! states the clauses of one request.
+//! counted refusal. [`stated_together`] is that merge, in the order a validator that states a
+//! member's expression clause first states one request's clauses;
+//! [`stated_together_keeping_clause_order`] is the same merge for a service whose recordings
+//! show that member's bound clause first.
 //!
 //! # The other way an expression goes unapplied
 //!
@@ -574,15 +576,20 @@ fn locked<T>(cache: &'static LazyLock<Mutex<T>>) -> MutexGuard<'static, T> {
 /// walk reported ([`crate::validation::refusing_violations`]) and the ones whose expression
 /// that walk could not compile ([`unapplied_violations`]) together.
 ///
-/// Two orders are stated here, both AWS's:
+/// Two orders are stated here:
 ///
 /// * the MEMBERS are stated in the order the operation's input shape declares them — the
 ///   order the framework's own walk reports its violations in — so a clause the walk could
 ///   not see is stated where its member sits rather than after everything the walk did see;
 /// * the clauses about ONE member state that member's `@pattern` requirement BEFORE its
-///   other requirements, which is the order AWS's validator aggregates them in (a value
-///   outside both a `@pattern` and a `@length` is reported as the pattern clause then the
-///   length clause), where the framework's walk emits the length clause first.
+///   other requirements, which is the order several services' validators aggregate them in
+///   (a value outside both a `@pattern` and a `@length` is reported as the pattern clause
+///   then the length clause), where the framework's walk emits the length clause first.
+///
+/// WHICH of the two within-member orders a service states is that service's own recorded
+/// behaviour: a service whose refusals state a member's BOUND clause before its expression
+/// clause takes [`stated_together_keeping_clause_order`] instead, which places the members
+/// identically and leaves the clauses about one member as they were collected.
 ///
 /// Held to [`MAX_VIOLATIONS`], the ceiling the walk itself collects under, so the clause
 /// count of one message stays a constant of this tree rather than something a request
@@ -593,6 +600,42 @@ pub fn stated_together(
     walked: Vec<Violation>,
     unapplied: Vec<Violation>,
 ) -> Vec<Violation> {
+    merged(schema, walked, unapplied, pattern_first)
+}
+
+/// The same merge as [`stated_together`], for a service that states the clauses about ONE
+/// member in the order its validator EVALUATES them: the bound requirement (`@length`,
+/// `@range`) before the `@pattern` requirement.
+///
+/// The MEMBERS are placed exactly as [`stated_together`] places them, in the order the
+/// operation's input shape declares them. The only difference is that no second key is
+/// applied, so the clauses about one member keep the order they were collected in — the
+/// walk's own clauses, which are the bounds it checks before an expression, and then the
+/// clause whose expression that walk could not apply.
+///
+/// Nothing but the ORDER differs: each clause, its member path and its requirement stay as
+/// they were collected, so a service that takes this cannot word a constraint differently
+/// from one that takes the other.
+#[must_use]
+pub fn stated_together_keeping_clause_order(
+    schema: &'static Schema,
+    walked: Vec<Violation>,
+    unapplied: Vec<Violation>,
+) -> Vec<Violation> {
+    merged(schema, walked, unapplied, |_| 0)
+}
+
+/// The one merge both orders go through: the members in the order `schema` declares them and
+/// the clauses about one member by `rank`, held to [`MAX_VIOLATIONS`].
+///
+/// The sort is STABLE, so two clauses one key cannot separate keep the order they were
+/// collected in.
+fn merged(
+    schema: &'static Schema,
+    walked: Vec<Violation>,
+    unapplied: Vec<Violation>,
+    rank: fn(&ViolationKind) -> usize,
+) -> Vec<Violation> {
     if unapplied.is_empty() {
         return walked;
     }
@@ -601,7 +644,7 @@ pub fn stated_together(
     violations.sort_by_key(|violation| {
         (
             declared_position(schema, &violation.path),
-            pattern_first(&violation.kind),
+            rank(&violation.kind),
         )
     });
     violations.truncate(MAX_VIOLATIONS);
@@ -761,6 +804,31 @@ mod tests {
         ShapeType::Structure,
         "input",
         0,
+    );
+
+    /// An input shape declaring TWO members, for the cases about WHERE a clause is placed:
+    /// each member resolves to its own declared position, which is what separates the
+    /// clauses of one member from another's.
+    static DECLARED_NAME: Schema = Schema::new_member(
+        ShapeId::from_static("test#Declared$name", "test", "name"),
+        ShapeType::String,
+        "name",
+        0,
+    );
+
+    /// The second member the shape below declares.
+    static DECLARED_OTHER: Schema = Schema::new_member(
+        ShapeId::from_static("test#Declared$other", "test", "other"),
+        ShapeType::String,
+        "other",
+        1,
+    );
+
+    /// The input shape those two members are declared by, in that order.
+    static DECLARED_MEMBERS: Schema = Schema::new_struct(
+        ShapeId::from_static("test#Declared", "test", "Declared"),
+        ShapeType::Structure,
+        &[&DECLARED_NAME, &DECLARED_OTHER],
     );
 
     /// RULE: the check IS the model's own expression, look-around honoured, as a FIND over
@@ -1152,8 +1220,55 @@ mod tests {
         );
     }
 
+    /// RULE: the two within-member orders place the MEMBERS identically — each clause where
+    /// the input shape declares its member — and differ only in where a member's own
+    /// `@pattern` clause sits among its other clauses: first under [`stated_together`], and
+    /// left where it was collected (so after the bound the walk checked first) under
+    /// [`stated_together_keeping_clause_order`].
+    #[test]
+    fn the_two_orders_differ_only_in_where_a_members_pattern_clause_sits() {
+        fn about(at: &str, kind: ViolationKind) -> Violation {
+            Violation {
+                path: at.to_string(),
+                kind,
+                value: Some("v".to_string()),
+                sensitive: false,
+            }
+        }
+        let name_bound = || about("name", ViolationKind::MinLength(1));
+        let name_pattern = || about("name", ViolationKind::Pattern("^x$".to_string()));
+        let other_bound = || about("other", ViolationKind::MaxLength(8));
+        // The walk reports the members in the order the shape declares them, and the clause
+        // whose expression it could not apply arrives after everything it did see.
+        let walked = || vec![name_bound(), other_bound()];
+        let unapplied = || vec![name_pattern()];
+
+        // (case, the order, the clauses it states)
+        type Merge = fn(&'static Schema, Vec<Violation>, Vec<Violation>) -> Vec<Violation>;
+        let rows: [(&str, Merge, Vec<Violation>); 2] = [
+            (
+                "the expression clause of a member first",
+                stated_together,
+                vec![name_pattern(), name_bound(), other_bound()],
+            ),
+            (
+                "the clauses of a member as they were collected",
+                stated_together_keeping_clause_order,
+                vec![name_bound(), name_pattern(), other_bound()],
+            ),
+        ];
+        for (case, order, expected) in rows {
+            let stated = order(&DECLARED_MEMBERS, walked(), unapplied());
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
     /// RULE: with nothing the boundary skipped, the walk's own violations are handed back
-    /// untouched — this module reorders no refusal it has nothing to add to.
+    /// untouched — this module reorders no refusal it has nothing to add to, under either
+    /// within-member order.
     #[test]
     fn a_refusal_with_nothing_unapplied_is_untouched() {
         let walked = vec![
@@ -1174,6 +1289,12 @@ mod tests {
         assert_eq!(
             stated, walked,
             "expected the walk's own violations unchanged, got {stated:?}"
+        );
+        let kept =
+            stated_together_keeping_clause_order(&NO_DECLARED_MEMBERS, walked.clone(), Vec::new());
+        assert_eq!(
+            kept, walked,
+            "expected the walk's own violations unchanged under the other order, got {kept:?}"
         );
     }
 }

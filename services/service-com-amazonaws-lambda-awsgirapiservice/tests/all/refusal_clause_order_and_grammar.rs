@@ -5,10 +5,10 @@
 //!
 //! Three rules are under test, each a property of the REFUSAL rather than of one operation:
 //!
-//! 1. the clauses about ONE member are stated with that member's `@pattern` requirement
-//!    FIRST and its other requirements after it, so a client that reads the first reported
-//!    constraint of a value outside both its grammar and its bound is told about the
-//!    grammar;
+//! 1. the clauses about ONE member are stated in the order this service's validator
+//!    evaluates that member's requirements — its `@length`/`@range` BOUND first and its
+//!    `@pattern` grammar after it — so a client that reads the first reported constraint of
+//!    a value outside both its bound and its grammar is told about the bound;
 //! 2. a member's declared `@pattern` is applied to every value, whatever regular-expression
 //!    constructs the expression is written with — a look-around included — so a value the
 //!    expression does not admit is refused with the grammar clause rather than admitted;
@@ -18,9 +18,9 @@
 //! Every row drives the real operations over HTTP and asserts on the wire answer (the
 //! status, the error code and the whole `message`), so a clause assembled anywhere but from
 //! the request fails here. The rows span what each rule generalises over: which operation
-//! and which member carried the value, which binding it arrived in (a request BODY, a URI
-//! LABEL, a QUERY parameter), which requirements the value broke, and which end of the
-//! expression it fell outside.
+//! and which member carried the value, which binding it arrived in (a request BODY, a member
+//! of a NESTED structure in the body, a URI LABEL, a QUERY parameter, a bound HEADER), which
+//! requirements the value broke, and which end of the expression it fell outside.
 
 use std::sync::Arc;
 
@@ -103,26 +103,31 @@ async fn given_function(
     make_activation_due(engine);
 }
 
-/// One row of the ordering table: how a failing assertion names it, the request, and the
-/// clauses the refusal must state in that order.
+/// One row of the ordering table: how a failing assertion names it, the request (its method,
+/// URI, body and any header the value is bound to), and the clauses the refusal must state
+/// in that order.
 struct OrderCase {
     label: &'static str,
     method: &'static str,
     uri: String,
     body: Value,
+    headers: Vec<(&'static str, String)>,
     clauses: Vec<String>,
 }
 
-/// RULES 1 and 2 together: a value outside BOTH its member's grammar and one of that
-/// member's bounds is refused with the grammar clause first and the bound clause second —
-/// and the grammar clause is stated even where the expression carries a look-around, which
-/// is the construct the boundary's own engine cannot compile.
+/// RULES 1 and 2 together: a value outside BOTH one of its member's bounds and that member's
+/// grammar is refused with the bound clause first and the grammar clause second — the order
+/// this service's validator evaluates a member's requirements in — and the grammar clause is
+/// stated even where the expression carries a look-around, which is the construct the
+/// boundary's own engine cannot compile.
 ///
 /// The rows span the model's own surface: the member's binding (a request body member, a
-/// URI label, a query parameter), WHICH bound was broken (a `@length` maximum and a
-/// `@length` minimum), and whether the expression carries a look-around.
+/// member of a nested structure in the body, a URI label, a query parameter, a bound HEADER),
+/// WHICH bound was broken (a `@length` maximum and a `@length` minimum), and whether the
+/// expression carries a look-around — which decides whether the grammar clause comes from the
+/// framework's walk or is merged in beside it.
 #[tokio::test]
-async fn a_members_grammar_clause_is_stated_before_its_bound_clause() {
+async fn a_members_bound_clause_is_stated_before_its_grammar_clause() {
     let engine = Arc::new(engine::InMemoryEngine::new());
     let router = router_on(&engine);
     given_function(&engine, &router, "clause-order").await;
@@ -146,6 +151,55 @@ async fn a_members_grammar_clause_is_stated_before_its_bound_clause() {
 
     let cases = vec![
         OrderCase {
+            // `DurableExecutionName` is `@length(min: 1, max: 64)`,
+            // `@pattern("^[a-zA-Z0-9-_]+$")`
+            // (`smithy_query(query="operation", operation="Invoke")`), and it arrives in a
+            // bound HEADER: the empty value breaks the minimum and the grammar both.
+            label: "an invocation's durable-execution name, empty, in a bound header",
+            method: "POST",
+            uri: format!("{FUNCTIONS_URI}/clause-order/invocations"),
+            body: json!({}),
+            headers: vec![("x-amz-durable-execution-name", String::new())],
+            clauses: vec![
+                clause(
+                    "",
+                    "durableExecutionName",
+                    "Member must have length greater than or equal to 1",
+                ),
+                clause("", "durableExecutionName", &grammar("[a-zA-Z0-9-_]+")),
+            ],
+        },
+        OrderCase {
+            // `LoggingConfig.LogGroup` is `@length(min: 1, max: 512)`,
+            // `@pattern("^[\.\-_/#A-Za-z0-9]+$")`
+            // (`smithy_query(query="shape", shape="LoggingConfig")`), and it sits inside a
+            // NESTED structure of the body, so its clauses are stated at the dotted path.
+            label: "a function's log group, empty, inside a nested structure of the body",
+            method: "POST",
+            uri: FUNCTIONS_URI.to_string(),
+            body: json!({
+                "FunctionName": "clause-order-log-group",
+                "Role": ROLE,
+                "Runtime": "python3.12",
+                "Handler": "index.handler",
+                "Code": { "ZipFile": zip_file(b"def handler(event, context):\n    return {}\n") },
+                "LoggingConfig": { "LogFormat": "JSON", "LogGroup": "" },
+            }),
+            headers: Vec::new(),
+            clauses: vec![
+                clause(
+                    "",
+                    "loggingConfig.logGroup",
+                    "Member must have length greater than or equal to 1",
+                ),
+                clause(
+                    "",
+                    "loggingConfig.logGroup",
+                    &grammar(r"[\.\-_/#A-Za-z0-9]+"),
+                ),
+            ],
+        },
+        OrderCase {
             // `Action` is `@length(min: 0, max: 22)`, `@pattern("^lambda:GetLayerVersion$")`
             // (`smithy_query(query="operation", operation="AddLayerVersionPermission")`): a
             // value of 23 characters breaks both.
@@ -157,16 +211,17 @@ async fn a_members_grammar_clause_is_stated_before_its_bound_clause() {
                 "Action": "lambda:GetLayerVersions",
                 "Principal": "000000000000",
             }),
+            headers: Vec::new(),
             clauses: vec![
                 clause(
                     "lambda:GetLayerVersions",
                     "action",
-                    &grammar("lambda:GetLayerVersion"),
+                    "Member must have length less than or equal to 22",
                 ),
                 clause(
                     "lambda:GetLayerVersions",
                     "action",
-                    "Member must have length less than or equal to 22",
+                    &grammar("lambda:GetLayerVersion"),
                 ),
             ],
         },
@@ -179,16 +234,17 @@ async fn a_members_grammar_clause_is_stated_before_its_bound_clause() {
             method: "GET",
             uri: format!("{FUNCTIONS_URI}/clause-order/aliases?FunctionVersion="),
             body: Value::Null,
+            headers: Vec::new(),
             clauses: vec![
                 clause(
                     "",
                     "functionVersion",
-                    &grammar(r"(\$LATEST(\.PUBLISHED)?|[0-9]+)"),
+                    "Member must have length greater than or equal to 1",
                 ),
                 clause(
                     "",
                     "functionVersion",
-                    "Member must have length greater than or equal to 1",
+                    &grammar(r"(\$LATEST(\.PUBLISHED)?|[0-9]+)"),
                 ),
             ],
         },
@@ -197,47 +253,62 @@ async fn a_members_grammar_clause_is_stated_before_its_bound_clause() {
             // `@pattern("^((?!^\d+$)^[0-9a-zA-Z-_]+$)$")`
             // (`smithy_query(query="operation", operation="DeleteFunctionUrlConfig")`): the
             // expression carries a negative look-around, and the empty value breaks the
-            // grammar and the minimum both.
+            // minimum and the grammar both.
             label: "a function-url qualifier, empty, against a look-around expression",
             method: "DELETE",
             uri: "/2021-10-31/functions/clause-order/url?Qualifier=".to_string(),
             body: Value::Null,
+            headers: Vec::new(),
             clauses: vec![
-                clause("", "qualifier", &grammar(r"((?!^\d+$)^[0-9a-zA-Z-_]+$)")),
                 clause(
                     "",
                     "qualifier",
                     "Member must have length greater than or equal to 1",
                 ),
+                clause("", "qualifier", &grammar(r"((?!^\d+$)^[0-9a-zA-Z-_]+$)")),
             ],
         },
         OrderCase {
             // `Name` targets `Alias`, `@length(min: 1, max: 128)`,
             // `@pattern("^(?!^[0-9]+$)([a-zA-Z0-9-_]+)$")`
             // (`smithy_query(query="operation", operation="CreateAlias")`): an all-digit
-            // name of 129 characters is outside the look-around and past the maximum, and it
+            // name of 129 characters is past the maximum and outside the look-around, and it
             // arrives in the request BODY.
             label: "an alias name, all digits and one past its maximum, in the body",
             method: "POST",
             uri: format!("{FUNCTIONS_URI}/clause-order/aliases"),
             body: json!({ "Name": "9".repeat(129), "FunctionVersion": "$LATEST" }),
+            headers: Vec::new(),
             clauses: vec![
                 clause(
                     &"9".repeat(129),
                     "name",
-                    &grammar(r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)"),
+                    "Member must have length less than or equal to 128",
                 ),
                 clause(
                     &"9".repeat(129),
                     "name",
-                    "Member must have length less than or equal to 128",
+                    &grammar(r"(?!^[0-9]+$)([a-zA-Z0-9-_]+)"),
                 ),
             ],
         },
     ];
 
     for case in cases {
-        let answer = json_call(&router, case.method, &case.uri, &case.body).await;
+        let payload = if case.body.is_null() {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&case.body).expect("the test request body must serialize")
+        };
+        let answer = crate::function_lifecycle::send(
+            &router,
+            case.method,
+            &case.uri,
+            "application/json",
+            payload,
+            &case.headers,
+        )
+        .await;
         assert_eq!(
             (answer.status, answer.error_code()),
             (400, VALIDATION_EXCEPTION.to_string()),

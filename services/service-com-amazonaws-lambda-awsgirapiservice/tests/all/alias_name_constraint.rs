@@ -245,15 +245,16 @@ impl RefusedName {
         }
     }
 
-    /// A row outside BOTH the member's `@pattern` and its `@length` maximum, whose clauses
-    /// AWS states grammar first and bound second.
+    /// A row outside BOTH the member's `@length` maximum and its `@pattern`, whose clauses
+    /// this service states bound first and grammar second — the order its validator
+    /// evaluates a member's requirements in.
     fn pattern_and_too_long(case: &'static str, name: impl Into<String>) -> Self {
         Self {
             case,
             name: name.into(),
             requirements: vec![
-                format!("Member must satisfy regular expression pattern: {ALIAS_EXPRESSION}"),
                 format!("Member must have length less than or equal to {ALIAS_MAX_LEN}"),
+                format!("Member must satisfy regular expression pattern: {ALIAS_EXPRESSION}"),
             ],
         }
     }
