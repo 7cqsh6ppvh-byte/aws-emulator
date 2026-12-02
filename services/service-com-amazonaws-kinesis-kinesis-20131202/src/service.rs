@@ -110,9 +110,20 @@
 //! different error class from a constraint refusal, which is what a client branches on.
 //! [`unreadable_values`] answers that class — in the encoding the request arrived in — ahead
 //! of the constraint walk above, because that is the order the two layers run in.
+//!
+//! ## This service's sixth edited seam: the method the endpoint dispatches on
+//!
+//! This endpoint serves a body-only RPC protocol, so its whole API is dispatched by
+//! `X-Amz-Target` on ONE method and a request arriving on any other names no route here at
+//! all. [`front_door`] owns which method that is, and [`EmulatedService::override_operation`]
+//! — the seam the router consults FIRST — hands back the tree's one answer for a route an
+//! endpoint binds nothing for ([`::service_common::front_door::UnroutedRoute`]), so such a
+//! request is answered before any operation of this model is reached and nothing of any
+//! stream is read or written for it.
 
 mod authorization;
 mod cbor;
+mod front_door;
 mod submitted_batch;
 mod unreadable_values;
 mod validation;
@@ -159,6 +170,11 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// [`EventStreamRoute`] and routed by [`EmulatedService::override_operation`], built from
     /// the same shared engine as everything else.
     subscribe_to_shard: EventStreamRoute<crate::ops::subscribe_to_shard::SubscribeToShard<Eng>>,
+    /// The endpoint's own answer for a request this endpoint dispatches to no operation at
+    /// all — a verb its API is not served on ([`front_door`]) — which is the tree's one
+    /// statement of that answer. Held here because [`Service::override_operation`] hands back
+    /// a borrow of `self`.
+    endpoint_surface: ::service_common::front_door::UnroutedRoute,
 }
 
 /// The operation this service serves as an event stream, by the key the protocol resolves.
@@ -271,6 +287,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             subscribe_to_shard: EventStreamRoute(
                 crate::ops::subscribe_to_shard::SubscribeToShard::new(Arc::clone(&engine)),
             ),
+            endpoint_surface: ::service_common::front_door::UnroutedRoute,
         }
     }
 }
@@ -465,6 +482,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
+        // The endpoint's own HTTP surface comes first, because it is what a request meets
+        // before any operation of this model is named: this API is dispatched on one METHOD
+        // ([`front_door`]), and a request arriving on any other binds no route here, so it is
+        // answered there rather than by the operation its target happens to name.
+        if !front_door::dispatched(req) {
+            return Some(&self.endpoint_surface);
+        }
         // NOT a re-route: the key is the one the generated table's own protocol resolves,
         // and the operation it names is the one served — wrapped in `StatedPerOperation` so
         // a refused request is worded the way this service words it. A key the model does

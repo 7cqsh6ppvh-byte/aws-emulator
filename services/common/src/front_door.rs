@@ -92,6 +92,24 @@
 //! own published quota and is therefore passed in rather than stated here;
 //! [`ContentLengthCapped`] is the wrapper a service serves its operations behind to apply
 //! one.
+//!
+//! # The stage ahead of all of them: whether the endpoint BINDS the route at all
+//!
+//! An endpoint answers only the routes it binds, and which those are is read from the request
+//! line alone — the method and the path — before who is calling, how large the call is or what
+//! it says. A request on a route an endpoint binds nothing for is answered by the endpoint
+//! itself: HTTP [`UNROUTED_ROUTE_STATUS`] whose whole body is the bare element naming the
+//! fault ([`unrouted_route_response`]), with no envelope, no operation, no member and no
+//! value, because the endpoint read none — and no media type announced, because the body is a
+//! document of no api. It is deliberately not the 400 an operation answers a request it DID
+//! receive and found invalid: a client that tells "no such route" from "bad request for this
+//! operation" reads the status.
+//!
+//! WHICH routes an endpoint binds is each endpoint's own fact and is therefore not stated
+//! here — the method a body-only RPC protocol dispatches on, the paths a REST endpoint
+//! publishes — so a service reads its request line itself and hands [`UnroutedRoute`] back
+//! from its `override_operation` seam for a request it binds nothing for. That answer is the
+//! same wherever it is reached from, which is why it lives here.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema::Schema;
@@ -101,7 +119,7 @@ use aws_smithy_types::body::SdkBody;
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation, OperationContext,
     OperationRoutingTable, Refused, ServerHttpProtocol, Service, ServiceIdentity, Violation,
-    ViolationKind, WireProtocol,
+    ViolationKind, WireProtocol, UNRECOGNISED_PROTOCOL_BODY,
 };
 
 use crate::validation::SubmittedEcho;
@@ -276,6 +294,61 @@ impl<O: ErasedOperation> ErasedOperation for ContentLengthCapped<O> {
     /// not change which schemes sign it.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {
         self.operation.auth_schemes()
+    }
+}
+
+/// The HTTP status an endpoint answers a request on a route it binds NOTHING for with: the
+/// request reached an endpoint that serves nothing there, which is a missing route rather
+/// than a request an operation read and refused (400), a caller it could not verify (401)
+/// or a resource the caller may not reach (403).
+pub const UNROUTED_ROUTE_STATUS: u16 = 404;
+
+/// What an endpoint answers a request on a route it binds nothing for: the bare element
+/// naming the fault, under [`UNROUTED_ROUTE_STATUS`].
+///
+/// Nothing in it comes from the request: no route matched, so there is no operation, member,
+/// value or sentence to report — and no media type is announced, because the body is a
+/// document of no api. The bytes are the framework's own for exactly this fault
+/// ([`UNRECOGNISED_PROTOCOL_BODY`], which it answers a request naming none of a service's
+/// protocols with), so the one wording lives in one place.
+#[must_use]
+pub fn unrouted_route_response() -> RtResponse {
+    RtResponse::new(
+        StatusCode::try_from(UNROUTED_ROUTE_STATUS).expect("the refusal's status is a constant"),
+        SdkBody::from(UNRECOGNISED_PROTOCOL_BODY),
+    )
+}
+
+/// The endpoint's own answer for a request it binds no route for, as the one
+/// [`ErasedOperation`] a service hands back from
+/// [`smithy_server_runtime::Service::override_operation`] for such a request.
+///
+/// WHICH requests those are is each endpoint's own fact — the method a body-only RPC
+/// protocol dispatches on, the paths a REST endpoint publishes — so a service decides that
+/// from the request line itself and serves this for the ones it binds nothing for. What this
+/// answers is the part that is the same for every endpoint ([`unrouted_route_response`]).
+///
+/// Stateless: its answer is computed from nothing at all, and nothing it is handed is read
+/// or written — no stored state of any service is touched for a request no route was found
+/// for.
+#[derive(Debug, Clone, Copy)]
+pub struct UnroutedRoute;
+
+impl ErasedOperation for UnroutedRoute {
+    fn run<'r>(
+        &'r self,
+        _svc: &'r dyn Service,
+        _req: &'r RtRequest,
+        _ctx: &'r OperationContext<'r>,
+    ) -> BoxFuture<'r, RtResponse> {
+        Box::pin(async move { unrouted_route_response() })
+    }
+
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        // `None` is "defer to the modelled operation the routing key names", so a request
+        // that names one is signed exactly as that operation's model declares it: answering
+        // an unbound route cannot weaken any scheme.
+        None
     }
 }
 

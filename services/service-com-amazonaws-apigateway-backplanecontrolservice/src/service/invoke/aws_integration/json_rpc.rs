@@ -23,7 +23,10 @@
 //!
 //! The call is made THROUGH THE EMULATOR this service runs within, over the in-process
 //! transport `OperationContext::callback` hands a handler: nothing is invented and no
-//! connection is opened. What the addressed service answered in process is what the method
+//! connection is opened. The request carries the VERB the integration declares
+//! ([`backend_verb`]) — `Integration$httpMethod` is the integration's own HTTP method type — so
+//! what an api serves on a verb other than the one its operations are dispatched on is that
+//! api's answer to give. What the addressed service answered in process is what the method
 //! response carries — its status, its media type and its bytes, refusals included — for the
 //! integration response to map, so a template written against the service's own answer
 //! (`$input.path('$.ShardId')`) reads exactly what that service sent.
@@ -132,6 +135,15 @@ const MESSAGE_MEMBER: &str = "Message";
 /// The header a JSON-RPC request names its operation in.
 const TARGET_HEADER: &str = "x-amz-target";
 
+/// The verb a call is made with when the integration record declares none of its own: the one
+/// a request of these protocols carries, since each publishes no per-operation HTTP binding
+/// and reaches every operation at the service root.
+///
+/// It is a FALLBACK and not the verb this module sends: `Integration$httpMethod` "specifies
+/// the integration's HTTP method type", so the verb the integration DECLARES is the one the
+/// backend request carries ([`backend_verb`]).
+const PROTOCOL_METHOD: &str = "POST";
+
 /// What the input document of a call names as the resource it addresses.
 #[derive(Debug, PartialEq, Eq)]
 enum Addressed {
@@ -160,6 +172,9 @@ pub(super) struct Call {
     region: String,
     /// The operation the `action` form names, e.g. `PutRecord`.
     action: String,
+    /// The verb the backend request is made with: the one `Integration$httpMethod` declares
+    /// ([`backend_verb`]), sent to that api unchanged.
+    method: String,
     /// The resource the integration request's own document addresses.
     addressed: Addressed,
     /// The integration request's body: the rendered request template, which IS the
@@ -274,9 +289,35 @@ fn resolved(
         partition: arn.partition.to_string(),
         region: region.to_string(),
         action: action.to_string(),
+        method: backend_verb(integration),
         addressed: addressed_resource(api, &body),
         body,
     })
+}
+
+/// The verb `integration`'s backend request is made with: the one the integration DECLARES,
+/// as the record holds it.
+///
+/// `Integration$httpMethod` "specifies the integration's HTTP method type" and "for all other
+/// types, you must specify this property", so the verb is a property of the integration rather
+/// than of this plane: it is carried to the addressed api VERBATIM, and what that api serves on
+/// it — an operation, or nothing at all — is that api's own decision to make. An HTTP method is
+/// a case-sensitive token on the wire, so nothing here re-spells it: the record already holds
+/// the verb the catalog spells, because the operations that WRITE one store it that way
+/// (`crate::ops::put_integration::integration_method_key`, which `UpdateIntegration` and the
+/// import path share). Re-spelling it here would send a verb the record does not carry, and
+/// would disagree with every endpoint that matches its own method exactly.
+///
+/// A record that declares none at all is called with the verb that protocol's own requests
+/// carry ([`PROTOCOL_METHOD`]).
+fn backend_verb(integration: &GetIntegrationOutput) -> String {
+    integration
+        .http_method
+        .as_deref()
+        .map(str::trim)
+        .filter(|verb| !verb.is_empty())
+        .unwrap_or(PROTOCOL_METHOD)
+        .to_string()
 }
 
 /// The resource the integration request's document addresses, by the identifier members `api`
@@ -343,9 +384,9 @@ pub(super) fn access_denied(call: &Call, principal: &str) -> Answered {
 /// it answered.
 ///
 /// The request is the one that api takes: its operation in the `X-Amz-Target` header, the
-/// integration request's document as the body, signed for that service in the call's Region by
-/// the tree's one in-process signer with the credential the callback hands this handler —
-/// which is never reported or logged.
+/// integration request's document as the body, made with the verb the integration declares and
+/// signed for that service in the call's Region by the tree's one in-process signer with the
+/// credential the callback hands this handler — which is never reported or logged.
 ///
 /// `Err` only where there is no answer FROM THE SERVICE to report at all — the request could
 /// not be built or signed, it reached no such service in this emulator, or the answer is
@@ -357,7 +398,7 @@ pub(super) async fn answered(
 ) -> Result<Answered, UnservedIntegration> {
     let host = format!("{}.{}.amazonaws.com", call.api.subdomain, call.region);
     let built = ::http::Request::builder()
-        .method("POST")
+        .method(call.method.as_str())
         .uri(format!("https://{host}/"))
         .header(::http::header::HOST, &host)
         .header(::http::header::CONTENT_TYPE, call.api.media_type)
@@ -396,8 +437,54 @@ mod tests {
             partition: "aws".to_string(),
             region: "eu-west-1".to_string(),
             action: action.to_string(),
+            method: PROTOCOL_METHOD.to_string(),
             addressed: addressed_resource(api, body.as_bytes()),
             body: body.as_bytes().to_vec(),
+        }
+    }
+
+    /// RULE: the backend request carries the verb the integration DECLARES, as the record
+    /// holds it, whatever that verb is, and only a record declaring none at all is called with
+    /// the verb that protocol's own requests carry.
+    #[test]
+    fn the_backend_request_carries_the_verb_the_integration_declares() {
+        /// (case, the `httpMethod` the integration record carries, the verb the call is made
+        /// with)
+        type Row<'a> = (&'a str, Option<&'a str>, &'a str);
+        let rows: &[Row<'_>] = &[
+            (
+                "the verb such an api serves its operations on",
+                Some("POST"),
+                "POST",
+            ),
+            ("a verb that is not that one", Some("PUT"), "PUT"),
+            ("a read verb", Some("GET"), "GET"),
+            ("a delete verb", Some("DELETE"), "DELETE"),
+            ("a patch verb", Some("PATCH"), "PATCH"),
+            ("a head verb", Some("HEAD"), "HEAD"),
+            (
+                "a verb a record holds in another case, which travels as the record holds it",
+                Some("put"),
+                "put",
+            ),
+            (
+                "a verb with the whitespace a record may carry around it",
+                Some(" GET "),
+                "GET",
+            ),
+            ("a record declaring no verb at all", None, PROTOCOL_METHOD),
+            ("a record declaring an empty verb", Some(""), PROTOCOL_METHOD),
+        ];
+        for (case, declared, expected) in rows {
+            let integration = GetIntegrationOutput {
+                http_method: declared.map(str::to_string),
+                ..GetIntegrationOutput::default()
+            };
+            let actual = backend_verb(&integration);
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected the call to be made with {expected:?}, got {actual:?}"
+            );
         }
     }
 
