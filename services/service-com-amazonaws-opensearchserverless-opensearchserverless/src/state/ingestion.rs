@@ -155,9 +155,15 @@ pub fn ingestion_stream_not_found_message(id: &str) -> String {
     format!("Ingestion stream with ID {id} is not found")
 }
 
-/// How this service words an ingestion job that is not there, from its id.
+/// How this service words an ingestion job a request addressed by id and nothing holds:
+/// `Ingestion Job ID <id> is not found`, with the id taken verbatim from the request.
+///
+/// The sentence is the service's own for this resource — every refusal of this service names
+/// the resource kind the way the service itself words it, and that wording differs from one
+/// kind to the next (`Collection with ID …`, `CollectionGroup with ID '…' cannot be found.`,
+/// `Security config with id: … does not exist`), so each kind keeps its own.
 pub fn ingestion_job_not_found_message(id: &str) -> String {
-    format!("Ingestion job with ID {id} is not found")
+    format!("Ingestion Job ID {id} is not found")
 }
 
 /// How this service words a create whose ingestion-stream name is already taken in the
