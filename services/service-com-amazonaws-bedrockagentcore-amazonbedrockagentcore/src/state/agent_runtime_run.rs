@@ -28,6 +28,12 @@
 //! A deployment that serves none of the three is reported as work nothing ran, not answered
 //! with a body: there is no entry point to deliver the invocation to.
 //!
+//! The other thing a caller reads off a deployed agent is its own A2A AGENT CARD
+//! ([`read_agent_card`]), and it is the same delivery: the card is a document the AGENT
+//! serves, at the route the A2A protocol reads it at ([`AGENT_CARD_ROUTE`]), so a read of it
+//! is a GET of that route against the server the deployed code stands up — answered with what
+//! that code served, and reported as serving no card when it stands up no server at all.
+//!
 //! # The engine is NOT this module's
 //!
 //! No second execution substrate is introduced here. The interpreter is
@@ -258,6 +264,16 @@ pub fn agent_run_budget() -> Budget {
     }
 }
 
+/// The route an A2A agent serves its own agent card at, and which a read of that card is
+/// therefore delivered to.
+///
+/// It is the route the data plane's own URI for the read mirrors: `GET
+/// /runtimes/{agentRuntimeArn}/invocations/.well-known/agent-card.json` (source:
+/// smithy_query query="operation" operation="GetAgentCard", member `http.uri`) is this route
+/// under the invocations path a runtime is addressed on, exactly as an invocation is
+/// delivered to `POST /invocations`.
+pub const AGENT_CARD_ROUTE: &str = "/.well-known/agent-card.json";
+
 /// One invocation to deliver: the deployed code, the entry point it is delivered through,
 /// and everything the request carried.
 #[derive(Debug)]
@@ -316,6 +332,27 @@ pub enum AgentRunFailure {
     NotRun(String),
 }
 
+/// One READ of a deployed agent's own A2A agent card: the deployed code, and what the read is
+/// addressed to it as.
+///
+/// The card is a document the AGENT serves, at the route the A2A protocol reads it at
+/// ([`AGENT_CARD_ROUTE`]), so a read of it is delivered to the deployed code exactly as an
+/// invocation is — it carries no payload and no media types, because a read of the card
+/// states none.
+#[derive(Debug)]
+pub struct AgentCardRead<'a> {
+    /// The artifact's own modules, as object storage holds them.
+    pub modules: &'a [PackageModule],
+    /// The artifact's `entryPoint`: the file the deployed code is read from.
+    pub entry_point: &'a [String],
+    /// The `runtimeSessionId` the read reaches the agent under.
+    pub session_id: &'a str,
+    /// The ARN the read addressed.
+    pub invoked_arn: &'a str,
+    /// The environment the runtime version configures its agent with.
+    pub environment: &'a BTreeMap<String, String>,
+}
+
 /// Deliver `run` to the deployed agent and answer with what it produced.
 ///
 /// Nothing of the run happens on the async executor and nothing of it happens under this
@@ -326,10 +363,49 @@ pub async fn run_agent(run: &AgentRun<'_>) -> Result<AgentAnswer, AgentRunFailur
         Ok(event) => event,
         Err(reason) => return Err(AgentRunFailure::NotRun(reason)),
     };
+    delivered(
+        &event,
+        run.modules,
+        run.environment,
+        run.session_id,
+        run.invoked_arn,
+    )
+    .await
+}
+
+/// Read the A2A agent card the deployed code serves, and answer with what it served.
+///
+/// The same delivery an invocation takes, to the route the card is read at: nothing of the
+/// card is composed here, so an agent that serves no card answers the read as its own code
+/// does rather than with a document this emulator wrote.
+pub async fn read_agent_card(read: &AgentCardRead<'_>) -> Result<AgentAnswer, AgentRunFailure> {
+    let event = match card_event(read) {
+        Ok(event) => event,
+        Err(reason) => return Err(AgentRunFailure::NotRun(reason)),
+    };
+    delivered(
+        &event,
+        read.modules,
+        read.environment,
+        read.session_id,
+        read.invoked_arn,
+    )
+    .await
+}
+
+/// Hand ONE event to the deployed code and answer with what the contract reports: the one
+/// delivery path, taken by an invocation of the agent and by a read of its agent card alike.
+async fn delivered(
+    event: &str,
+    artifact: &[PackageModule],
+    environment: &BTreeMap<String, String>,
+    session_id: &str,
+    invoked_arn: &str,
+) -> Result<AgentAnswer, AgentRunFailure> {
     // The artifact's own modules first, then the two this emulator supplies: the contract the
     // invocation is delivered by, and the app package the agent registered its entry point
     // with, so a vendored copy of that package is not what serves the invocation.
-    let mut modules = run.modules.to_vec();
+    let mut modules = artifact.to_vec();
     modules.push(PackageModule {
         path: APP_PACKAGE.to_string(),
         source: APP_PACKAGE_SOURCE.to_string(),
@@ -342,9 +418,10 @@ pub async fn run_agent(run: &AgentRun<'_>) -> Result<AgentAnswer, AgentRunFailur
         path: CONTRACT_MODULE.to_string(),
         source: CONTRACT_SOURCE.to_string(),
     });
-    let environment = run.environment.clone();
-    let session = run.session_id.to_string();
-    let invoked_arn = run.invoked_arn.to_string();
+    let environment = environment.clone();
+    let event = event.to_string();
+    let session = session_id.to_string();
+    let invoked_arn = invoked_arn.to_string();
     let budget = agent_run_budget();
     let (sender, receiver) = ::tokio::sync::oneshot::channel();
     let spawned = ::std::thread::Builder::new()
@@ -460,6 +537,37 @@ fn run_event(run: &AgentRun<'_>) -> Result<String, String> {
     ::serde_json::to_string(&event)
         .map_err(|error| format!("the invocation could not be handed to the agent: {error}"))
 }
+
+/// The EVENT one READ of the agent card is handed: the entry point the deployed code is read
+/// from, the route the card is read at, and what identifies the read.
+///
+/// `delivery` is what tells the contract which of the two it is serving: a read of the card
+/// is a GET of the card's own route, so it reaches only the route the deployed code serves
+/// and never the entry point an invocation is delivered to.
+fn card_event(read: &AgentCardRead<'_>) -> Result<String, String> {
+    let event = ::serde_json::json!({
+        "entryPoint": read.entry_point,
+        "delivery": CARD_DELIVERY,
+        "method": "GET",
+        "route": AGENT_CARD_ROUTE,
+        "payload": "",
+        "contentType": "",
+        "accept": CARD_MEDIA_TYPE,
+        "sessionId": read.session_id,
+        "userId": "",
+        "runtimeArn": read.invoked_arn,
+    });
+    ::serde_json::to_string(&event)
+        .map_err(|error| format!("the card read could not be handed to the agent: {error}"))
+}
+
+/// What the contract is told to deliver when the call reads the agent card rather than
+/// invoking the agent.
+const CARD_DELIVERY: &str = "agentCard";
+
+/// The media type a read of the agent card asks the card in: the A2A agent card is a JSON
+/// document.
+const CARD_MEDIA_TYPE: &str = "application/json";
 
 /// What the contract ANSWERED, as the answer this operation reports.
 fn answered(answer: &str) -> Result<AgentAnswer, AgentRunFailure> {
@@ -604,6 +712,13 @@ _EVENT_STREAM_MEDIA_TYPE = "text/event-stream"
 # The route AWS delivers an invocation of an agent runtime to, and the method it delivers it
 # with: the deployed code serves `POST /invocations`.
 _INVOCATIONS_ROUTE = "/invocations"
+
+# The route an A2A agent serves its own agent card at, which a read of the card is delivered
+# to with a GET.
+_AGENT_CARD_ROUTE = "/.well-known/agent-card.json"
+
+# What the host asks for when the call reads the agent card rather than invoking the agent.
+_CARD_DELIVERY = "agentCard"
 
 # The header the session an invocation runs under reaches the deployed code in.
 _SESSION_HEADER = "X-Amzn-Bedrock-AgentCore-Runtime-Session-Id"
@@ -762,7 +877,10 @@ def _handler_class(module):
 
 
 def _request_bytes(event, payload):
-    """The invocation as the HTTP request AWS delivers to the deployed code."""
+    """The request as the HTTP request AWS delivers to the deployed code: an invocation of
+    the agent, or a read of the card the agent serves."""
+    method = (event.get("method") or "POST").strip() or "POST"
+    route = (event.get("route") or _INVOCATIONS_ROUTE).strip() or _INVOCATIONS_ROUTE
     headers = [
         ("Host", "localhost:%d" % _AGENT_PORT),
         ("Content-Type", (event.get("contentType") or "").strip() or _JSON_MEDIA_TYPE),
@@ -778,7 +896,7 @@ def _request_bytes(event, payload):
     user = (event.get("userId") or "").strip()
     if user:
         headers.append(("X-Amzn-Bedrock-AgentCore-Runtime-User-Id", user))
-    head = "POST %s HTTP/1.1\r\n" % _INVOCATIONS_ROUTE
+    head = "%s %s HTTP/1.1\r\n" % (method, route)
     for name, value in headers:
         head += "%s: %s\r\n" % (name, value)
     head += "\r\n"
@@ -904,6 +1022,23 @@ def invoke(event, context):
     # code stands up registers its handler instead of waiting on a socket.
     _host_the_listener()
     module = importlib.import_module(_module_of(entry[0]))
+    if (event.get("delivery") or "") == _CARD_DELIVERY:
+        # The agent card is a document the AGENT serves, at its own route: only the server
+        # the deployed code stands up can answer a GET of that route, so the read is
+        # delivered there and to nothing else. A deployment that stands none up serves no
+        # card, and says so rather than having one composed for it.
+        serving = _handler_class(module)
+        if serving is None:
+            raise RuntimeError(
+                "the deployed code at %r stands up no server, so it serves no agent card at "
+                "%s" % (entry[0], _AGENT_CARD_ROUTE)
+            )
+        status, content_type, body = _over_http(serving, event, b"")
+        return {
+            "body": base64.b64encode(body).decode("ascii"),
+            "contentType": content_type or _JSON_MEDIA_TYPE,
+            "statusCode": status,
+        }
     how, delivered = _delivered_to(module, entry)
     if how == "http":
         status, content_type, body = _over_http(delivered, event, payload)

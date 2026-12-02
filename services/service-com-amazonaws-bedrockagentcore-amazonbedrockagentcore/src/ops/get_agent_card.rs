@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetAgentCard
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetAgentCard`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Reports the A2A agent card of one endpoint of one agent runtime: the document the
+//! DEPLOYED CODE of that endpoint serves at the route the A2A protocol reads a card at
+//! ([`crate::state::AGENT_CARD_ROUTE`]), which is the route this operation's own URI mirrors
+//! (`GET /runtimes/{agentRuntimeArn}/invocations/.well-known/agent-card.json`).
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetAgentCard::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Four decisions, in the order AWS takes them:
+//!
+//! 1. IAM — the identity-based policies in force on the calling principal decide whether it
+//!    may read the card of the agent the request addresses ([`crate::state::authorize`]),
+//!    ahead of this service resolving anything the request named, so a refusal discloses
+//!    nothing about what exists;
+//! 2. the ENDPOINT — an agent runtime and its endpoints are created through the CONTROL
+//!    plane, so the agent and the alias are resolved against the component that owns them
+//!    ([`crate::state::resolve_runtime_endpoint`]), and a request naming neither is answered
+//!    with the modelled 404 that names the qualifier and the agent it asked for;
+//! 3. the DEPLOYMENT — what that endpoint runs is the artifact the version it points at was
+//!    deployed from ([`crate::state::deployed_agent`]), read out of the object storage that
+//!    holds it, because the card is the deployed code's own document and nothing else can
+//!    produce it;
+//! 4. the CARD — the read is delivered to that code ([`crate::state::read_agent_card`]) in
+//!    the session the request names, and the document that code served is what this answers
+//!    with. A deployment serving no card at that route is the modelled 424, worded on what
+//!    its code answered: no card is composed here.
 //!
 //! ## Shape of an operation
 //!
@@ -102,6 +116,23 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use ::service_com_amazonaws_bedrockagentcorecontrol_amazonbedrockagentcorecontrol as control_plane;
+
+/// How many reads of a deployed agent's card this service serves at once.
+///
+/// An EMULATOR bound: each one runs the agent's own code in an interpreter in this process, so
+/// the number of them bounds what the engine can hold however many calls arrive at once, and it
+/// keeps the blocking pool from filling with CPU-bound runs. It is the service's own, over every
+/// caller of this endpoint.
+const MAX_CONCURRENT_CARD_READS: usize = 4;
+
+/// How long a call waits for one of those run slots before it is answered with the modelled
+/// `ThrottlingException` instead of queueing behind other callers' agents.
+const PERMIT_WAIT: Duration = Duration::from_secs(5);
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -141,6 +172,31 @@ impl From<GetAgentCardErrorModeled> for GetAgentCardError {
     }
 }
 
+/// This operation's modelled 404 `ResourceNotFoundException`: the agent or the alias the
+/// request named resolved to nothing to read a card off.
+fn not_found(message: impl Into<String>) -> GetAgentCardErrorModeled {
+    GetAgentCardErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.into()),
+    })
+}
+
+/// This operation's modelled 424 `RuntimeClientError`: the deployment the read addresses
+/// served no agent card — nothing in this emulator can run it, its code could not be loaded,
+/// or its own code answered the card's route with something that is no card.
+fn runtime_client_error(message: impl Into<String>) -> GetAgentCardErrorModeled {
+    GetAgentCardErrorModeled::RuntimeClientError(RuntimeClientError {
+        message: Some(message.into()),
+    })
+}
+
+/// This operation's modelled 500 `InternalServerException`, for what is this emulator's fault
+/// rather than the request's.
+fn internal(message: impl Into<String>) -> GetAgentCardErrorModeled {
+    GetAgentCardErrorModeled::InternalServerException(InternalServerException {
+        message: Some(message.into()),
+    })
+}
+
 /// The `GetAgentCard` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -149,6 +205,9 @@ impl From<GetAgentCardErrorModeled> for GetAgentCardError {
 /// concrete engine where it mounts the service, not here.
 pub struct GetAgentCard<Eng> {
     engine: ::std::sync::Arc<Eng>,
+    /// The run slots [`MAX_CONCURRENT_CARD_READS`] declares, held by the service rather than by
+    /// one request, so the bound is over every caller of this endpoint.
+    reads: Arc<::tokio::sync::Semaphore>,
 }
 
 impl<Eng> GetAgentCard<Eng> {
@@ -156,7 +215,10 @@ impl<Eng> GetAgentCard<Eng> {
     /// construction-time dependency, so engine access is guaranteed by the time any
     /// request runs. Called by the generated `EmulatedService::new(engine)` constructor.
     pub fn new(engine: ::std::sync::Arc<Eng>) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            reads: Arc::new(::tokio::sync::Semaphore::new(MAX_CONCURRENT_CARD_READS)),
+        }
     }
 }
 
@@ -177,18 +239,201 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetAgentCard` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetAgentCardErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetAgentCard"))
+        // IAM decides FIRST, before anything the request named is resolved: the resource this
+        // call addresses is the agent its ARN names, taken from the request alone.
+        crate::state::authorize(&*self.engine, ctx, Self::NAME, &input.agent_runtime_arn)
+            .map_err(GetAgentCardErrorModeled::AccessDeniedException)?;
+
+        // The endpoint this read is addressed to, read off the component that owns agent
+        // runtimes: an agent that does not exist serves no card, and an alias naming no
+        // endpoint on one addresses nothing either.
+        let addressed = crate::state::resolve_runtime_endpoint(
+            &*self.engine,
+            &input.agent_runtime_arn,
+            input.qualifier.as_deref(),
+            SystemTime::now(),
+        )
+        .map_err(|unavailable| match unavailable {
+            crate::state::RuntimeEndpointUnavailable::NotFound(message) => not_found(message),
+            crate::state::RuntimeEndpointUnavailable::StoreUnavailable(message) => {
+                internal(message)
+            }
+        })?;
+
+        // WHAT that endpoint runs: the artifact the version it points at was deployed from,
+        // which is where the card comes from.
+        let deployed = crate::state::deployed_agent(
+            &*self.engine,
+            &input.agent_runtime_arn,
+            &addressed.agent_runtime_id,
+            &addressed.endpoint_name,
+        )
+        .map_err(|unavailable| match unavailable {
+            crate::state::AgentUnavailable::NotFound(message) => not_found(message),
+            crate::state::AgentUnavailable::StoreUnavailable(message) => internal(message),
+            crate::state::AgentUnavailable::NotRunnable(message) => runtime_client_error(message),
+        })?;
+        if !crate::state::runs_python(&deployed.runtime) {
+            return Err(runtime_client_error(crate::state::no_engine_for(&deployed.runtime)).into());
+        }
+
+        // The deployed code itself, out of the object storage that holds the artifact — the
+        // component that owns agent runtimes reads it, because the location is its record.
+        let region = crate::state::request_region(ctx.parts());
+        let objects = control_plane::state::artifact_code(ctx, &region, &deployed.code)
+            .await
+            .map_err(|unavailable| match unavailable {
+                control_plane::state::CodeUnavailable::NotHeld(message) => {
+                    runtime_client_error(message)
+                }
+                control_plane::state::CodeUnavailable::Unreadable(message) => internal(message),
+            })?;
+        let modules = crate::state::deployed_modules(&objects).map_err(runtime_client_error)?;
+
+        // The session the read reaches the agent in, which `StopRuntimeSession` stops: the
+        // caller's own id names it, and a request naming none reaches the agent in the
+        // session this service establishes for it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| internal("the shared engine does not carry this service's state"))?;
+        let session_id = match input.runtime_session_id.clone() {
+            Some(named) if !named.is_empty() => named,
+            _ => {
+                let mut store = state.lock();
+                let seq = store.next_seq();
+                crate::state::mint_runtime_session_id(seq)
+            }
+        };
+
+        // One of the service's run slots, waited for only as long as [`PERMIT_WAIT`]: past that
+        // the caller is throttled rather than left queueing behind other callers' agents. Held
+        // until this read ends, however it ends.
+        let permit = ::tokio::time::timeout(PERMIT_WAIT, Arc::clone(&self.reads).acquire_owned())
+            .await
+            .map_err(|_| {
+                GetAgentCardErrorModeled::ThrottlingException(ThrottlingException {
+                    message: Some(
+                        "Too many reads are running on this agent runtime. Retry the request."
+                            .to_string(),
+                    ),
+                })
+            })?
+            .map_err(|error| internal(format!("the run slots are gone: {error}")))?;
+        let served = crate::state::read_agent_card(&crate::state::AgentCardRead {
+            modules: &modules,
+            entry_point: &deployed.entry_point,
+            session_id: &session_id,
+            invoked_arn: &input.agent_runtime_arn,
+            environment: &deployed.environment,
+        })
+        .await;
+        drop(permit);
+
+        // The read really reached the agent in that session, so the session is recorded
+        // whatever the agent served: a later call addresses the session this read ran in
+        // exactly as it addresses the one an invocation ran in.
+        {
+            let mut store = state.lock();
+            store.insert_runtime_session(crate::state::RuntimeSessionRecord::started(
+                &addressed.agent_runtime_id,
+                &addressed.endpoint_name,
+                &session_id,
+                SystemTime::now(),
+            ));
+        }
+
+        let served = served.map_err(|failure| match failure {
+            crate::state::AgentRunFailure::Raised {
+                error_type,
+                error_message,
+            } => runtime_client_error(format!(
+                "the deployed agent raised {error_type}: {error_message}"
+            )),
+            crate::state::AgentRunFailure::Stopped(reason) => runtime_client_error(reason),
+            crate::state::AgentRunFailure::NotRun(reason) => internal(reason),
+        })?;
+        // Only an answer the agent SERVED the card in carries one: code that answers the
+        // card's route with anything else serves no card there, which is a failure of the
+        // dependency this read goes through rather than a card of its own.
+        if !(200..300).contains(&served.status) {
+            return Err(runtime_client_error(served_no_card(served.status)).into());
+        }
+        let agent_card = card_document(&served.body)
+            .ok_or_else(|| runtime_client_error(CARD_IS_NO_DOCUMENT.to_string()))?;
+
+        Ok(GetAgentCardOutput {
+            // The session the read reached the agent in, which a later call addresses it by.
+            runtime_session_id: Some(session_id),
+            agent_card,
+            // "The status code of the request": the status the DEPLOYED CODE served the card
+            // with, which is this response's own code.
+            status_code: Some(i32::from(served.status)),
+        })
+    }
+}
+
+/// How a read is refused when the deployed code answered the card's route with an error
+/// status: the status it answered is what the sentence names, and the agent's own logs are
+/// where the reason for it is.
+fn served_no_card(status: u16) -> String {
+    format!(
+        "Received error ({status}) from agent card endpoint. Please check your CloudWatch logs \
+         for more information."
+    )
+}
+
+/// How a read is refused when what the deployed code served at the card's route is no agent
+/// card document at all.
+const CARD_IS_NO_DOCUMENT: &str =
+    "the agent runtime did not serve an A2A agent card document at the card's route";
+
+/// How deep a served card is read: a document nested deeper than this is read no further, so
+/// a deployment cannot make this emulator recurse without bound over its own answer.
+const MAX_CARD_DEPTH: usize = 64;
+
+/// The CARD the deployed code served, as the document this operation reports.
+///
+/// An agent card is a JSON object — the A2A agent card document the `agentCard` member
+/// carries — so bytes that are not one are no card at all: `None` is what the refusal above
+/// is worded on.
+fn card_document(served: &[u8]) -> Option<::aws_smithy_types::Document> {
+    let value: ::serde_json::Value = ::serde_json::from_slice(served).ok()?;
+    if !value.is_object() {
+        return None;
+    }
+    Some(document_of(&value, 0))
+}
+
+/// The card document as the wire carries it, member for member.
+fn document_of(value: &::serde_json::Value, depth: usize) -> ::aws_smithy_types::Document {
+    use ::aws_smithy_types::{Document, Number};
+
+    if depth >= MAX_CARD_DEPTH {
+        return Document::Null;
+    }
+    match value {
+        ::serde_json::Value::Null => Document::Null,
+        ::serde_json::Value::Bool(flag) => Document::Bool(*flag),
+        ::serde_json::Value::Number(number) => {
+            if let Some(whole) = number.as_u64() {
+                Document::Number(Number::PosInt(whole))
+            } else if let Some(whole) = number.as_i64() {
+                Document::Number(Number::NegInt(whole))
+            } else {
+                Document::Number(Number::Float(number.as_f64().unwrap_or_default()))
+            }
+        }
+        ::serde_json::Value::String(text) => Document::String(text.clone()),
+        ::serde_json::Value::Array(items) => Document::Array(
+            items
+                .iter()
+                .map(|item| document_of(item, depth + 1))
+                .collect(),
+        ),
+        ::serde_json::Value::Object(members) => Document::Object(
+            members
+                .iter()
+                .map(|(name, member)| (name.clone(), document_of(member, depth + 1)))
+                .collect(),
+        ),
     }
 }
