@@ -131,7 +131,7 @@ async fn given_bytes(router: &MultiServiceRouter, key: &str, body: &[u8]) {
 }
 
 /// The keys Amazon S3 holds under `prefix` — `ListObjectsV2`, read off the listing it answers.
-async fn keys_under(router: &MultiServiceRouter, prefix: &str) -> Vec<String> {
+pub(crate) async fn keys_under(router: &MultiServiceRouter, prefix: &str) -> Vec<String> {
     let answer = send(
         router,
         "s3",
@@ -157,7 +157,7 @@ async fn keys_under(router: &MultiServiceRouter, prefix: &str) -> Vec<String> {
 }
 
 /// The text of one object — `GetObject`.
-async fn object_text(router: &MultiServiceRouter, key: &str) -> String {
+pub(crate) async fn object_text(router: &MultiServiceRouter, key: &str) -> String {
     let answer = send(router, "s3", "GET", &format!("/{BUCKET}/{key}"), &[], Vec::new()).await;
     assert_eq!(
         answer.status,
