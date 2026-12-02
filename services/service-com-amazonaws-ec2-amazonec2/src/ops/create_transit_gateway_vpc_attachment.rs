@@ -248,22 +248,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // last writer left them in.
         store.materialize_due_transitions();
 
-        // "The ID of the transit gateway" (`TransitGatewayId`) the VPC is attached to, resolved
-        // FIRST: an attachment is a resource OF a transit gateway, so an id this account holds
-        // no gateway for — one it never held, and one whose own delete has finished — has
-        // nothing to attach the VPC to, and that is the fault a caller is told about before the
-        // resources the attachment would SPAN. Reporting a subnet instead would send a client
-        // to fix a parameter that may well be right and never mention the one that is wrong,
-        // which is the same reading every operation of this crate takes of the resource its
-        // call is OF.
-        let Some(transit_gateway) = store.transit_gateway_in_service(&input.transit_gateway_id)
-        else {
-            return Err(state::invalid_transit_gateway_id_not_found(
-                &input.transit_gateway_id,
-            ));
-        };
-        let gateway_options = transit_gateway.options.clone();
-
         // "The IDs of one or more subnets. You can specify only one subnet per Availability
         // Zone" (`SubnetIds`): the transit gateway "uses one IP address from each specified
         // subnet", so each subnet has to be a subnet of the VPC being attached — a subnet this
@@ -296,6 +280,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             zones.push(zone);
             subnet_ids.push(subnet_id.clone());
         }
+
+        // "The ID of the transit gateway" (`TransitGatewayId`) the VPC is attached to, resolved
+        // AFTER the subnets the attachment would place its interfaces in: EC2 resolves this
+        // action's SUBNET references before the gateway reference, so a request that names
+        // neither a subnet nor a gateway this account holds is refused about the subnet. An id
+        // this account holds no gateway for — one it never held, and one whose own delete has
+        // finished — has nothing to attach the VPC to, which is the fault a caller is told
+        // about once the placement the request asked for resolves.
+        let Some(transit_gateway) = store.transit_gateway_in_service(&input.transit_gateway_id)
+        else {
+            return Err(state::invalid_transit_gateway_id_not_found(
+                &input.transit_gateway_id,
+            ));
+        };
+        let gateway_options = transit_gateway.options.clone();
 
         // "The ID of the VPC" (`VpcId`), and "the ID of the Amazon Web Services account that
         // owns the VPC" (`TransitGatewayVpcAttachment$VpcOwnerId`), which is read off the

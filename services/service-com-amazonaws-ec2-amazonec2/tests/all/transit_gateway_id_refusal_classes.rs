@@ -24,14 +24,16 @@
 //! One row sends a value far longer than any id EC2 issues, where the sentence names only the
 //! leading [`MAX_ECHOED_RESOURCE_ID_CHARS`] characters, so no request can grow the answer.
 //!
-//! The ORDER this pins also covers the attachment create's own: the gateway an attachment is OF
-//! is resolved before the subnets the attachment would span, so a request naming an absent
-//! gateway is told about the gateway rather than about a subnet it also got wrong.
+//! The attachment create resolves the SUBNETS it would place its interfaces in before the
+//! gateway it attaches them to, so its rows attach a VPC and a subnet this store really holds
+//! and are about the gateway alone.
 
 use ec2::state::MAX_ECHOED_RESOURCE_ID_CHARS;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 
-use super::ec2_query::{call, emulator, error_code, error_message};
+use smithy_server_runtime::MultiServiceRouter;
+
+use super::ec2_query::{call, emulator, error_code, error_message, required};
 
 /// The Region every call here is signed for.
 const REGION: &str = "us-east-1";
@@ -41,11 +43,27 @@ fn p(name: &str, value: &str) -> (String, String) {
     (name.to_string(), value.to_string())
 }
 
-/// A well-formed VPC id and subnet id this store holds nothing for: the attachment create
-/// resolves the GATEWAY first, so neither has to exist for its rows to be about the gateway.
-const VPC_ID: &str = "vpc-0123456789abcdef0";
-/// See [`VPC_ID`].
-const SUBNET_ID: &str = "subnet-0123456789abcdef0";
+/// The VPC and the subnet the attachment rows attach, created over the wire so the only
+/// reference such a row gets wrong is the gateway's: that create resolves its subnets before
+/// the gateway, so a row naming a subnet this store holds nothing for would be refused about
+/// the subnet instead.
+async fn attachable_subnet(router: &MultiServiceRouter) -> (String, String) {
+    let (_status, body) = call(router, REGION, "CreateVpc", &[p("CidrBlock", "10.0.0.0/16")]).await;
+    let vpc_id = required("setup", &body, "vpcId");
+    let (_status, body) = call(
+        router,
+        REGION,
+        "CreateSubnet",
+        &[
+            p("VpcId", &vpc_id),
+            p("CidrBlock", "10.0.1.0/24"),
+            p("AvailabilityZone", "us-east-1a"),
+        ],
+    )
+    .await;
+    let subnet_id = required("setup", &body, "subnetId");
+    (vpc_id, subnet_id)
+}
 
 /// The sentences EC2 words for the two classes, spelled here independently of the service so
 /// the suite pins the WIRE text.
@@ -66,12 +84,12 @@ struct Resolver {
 }
 
 /// The operations this rule is driven over.
-fn resolvers() -> Vec<Resolver> {
+fn resolvers(vpc_id: &str, subnet_id: &str) -> Vec<Resolver> {
     vec![
         Resolver {
             case: "the VPC attachment create",
             action: "CreateTransitGatewayVpcAttachment",
-            beside: vec![p("VpcId", VPC_ID), p("SubnetIds.1", SUBNET_ID)],
+            beside: vec![p("VpcId", vpc_id), p("SubnetIds.1", subnet_id)],
         },
         Resolver {
             case: "the route table create",
@@ -134,8 +152,9 @@ const INSIDE_THE_FORM: [(&str, &str); 3] = [
 #[tokio::test]
 async fn a_transit_gateway_id_is_refused_by_class_before_it_is_looked_up() {
     let (router, _engine) = emulator();
+    let (vpc_id, subnet_id) = attachable_subnet(&router).await;
 
-    for resolver in resolvers() {
+    for resolver in resolvers(&vpc_id, &subnet_id) {
         for (shape, value) in OUTSIDE_THE_FORM {
             let case = format!("{} given {shape}", resolver.case);
             let mut params = resolver.beside.clone();
@@ -193,8 +212,9 @@ async fn a_transit_gateway_id_is_refused_by_class_before_it_is_looked_up() {
 #[tokio::test]
 async fn the_class_never_swaps_between_syntax_and_existence() {
     let (router, _engine) = emulator();
+    let (vpc_id, subnet_id) = attachable_subnet(&router).await;
 
-    for resolver in resolvers() {
+    for resolver in resolvers(&vpc_id, &subnet_id) {
         for (shape, value, syntax) in OUTSIDE_THE_FORM
             .iter()
             .map(|(shape, value)| (*shape, *value, true))

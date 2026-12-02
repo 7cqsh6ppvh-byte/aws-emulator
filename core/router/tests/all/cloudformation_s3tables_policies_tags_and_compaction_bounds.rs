@@ -16,10 +16,13 @@
 //!    `GetTableBucketPolicy`/`GetTablePolicy` then answer — and a stack's own deletion takes
 //!    the policy away again.
 //! 2. **CloudFormation propagates a stack operation's `Tags` to every resource it creates
-//!    whose owning create takes a tag set, and a type whose schema states that it does not
-//!    carry CloudFormation's own system tags carries the stack's tags and the declaration's
-//!    alone.** So `ListTagsForResource` on the table bucket and on the table a stack created
-//!    answers exactly those, with no key in AWS's reserved namespace.
+//!    whose owning create takes a tag set, and records the three tags that name the stack and
+//!    the resource's place in it on every such resource whose owning service takes a key in
+//!    AWS's reserved namespace on the in-process provisioning path — Amazon S3 Tables does.**
+//!    So `ListTagsForResource` on the table bucket and on the table a stack created answers
+//!    with the stack's tags, the declaration's own, and `aws:cloudformation:stack-name`,
+//!    `aws:cloudformation:stack-id` and `aws:cloudformation:logical-id`, and with no other key
+//!    of that namespace.
 //! 3. **A number outside the closed range a resource type's registry schema states for a
 //!    property is refused by the pre-deployment validation, which deploys nothing and records
 //!    the schema validator's own sentence at that property's path.** The
@@ -91,6 +94,12 @@ const TARGET_FILE_SIZE_MAX_MB: i64 = 512;
 /// AWS's reserved tag-key namespace, which is the prefix of the three records CloudFormation
 /// keeps about a resource it provisioned.
 const RESERVED_TAG_PREFIX: &str = "aws:";
+
+/// The three tags CloudFormation records on a resource it provisioned: the stack's name, the
+/// stack's id and the resource's logical id in that stack.
+const STACK_NAME_TAG: &str = "aws:cloudformation:stack-name";
+const STACK_ID_TAG: &str = "aws:cloudformation:stack-id";
+const LOGICAL_ID_TAG: &str = "aws:cloudformation:logical-id";
 
 /// The members a validation result is recorded on a stack operation's events as
 /// (`DescribeEvents`: `ValidationName`, `ValidationStatus`, `ValidationFailureMode`,
@@ -516,9 +525,15 @@ async fn a_stack_propagates_its_own_tags_to_the_table_bucket_and_the_table() {
 
         let bucket_arn = table_bucket_arn(row.region, row.bucket);
         let table_arn = table_arn_of(&router, case, row.region, &bucket_arn).await;
+        let stack_id = opt_element(&described, "StackId").unwrap_or_else(|| {
+            panic!("case {case:?}: expected the stack's own id, got {described}")
+        });
 
         // The bucket carries the tags its declaration asked for and the ones the stack
-        // propagated; the table, which declares none, carries the propagated ones alone.
+        // propagated; the table, which declares none, carries the propagated ones. Both carry
+        // the three records CloudFormation keeps about a resource it provisioned, which is
+        // what a client that found the resource from the SERVICE side reads the owning stack
+        // out of.
         let mut on_the_bucket: BTreeMap<String, String> = row
             .declared
             .iter()
@@ -526,10 +541,13 @@ async fn a_stack_propagates_its_own_tags_to_the_table_bucket_and_the_table() {
             .collect();
         let propagated: BTreeMap<String, String> = tags.iter().cloned().collect();
         on_the_bucket.extend(propagated.clone());
-        for (resource, arn, expected) in [
-            ("the table bucket", bucket_arn.as_str(), on_the_bucket),
-            ("the table", table_arn.as_str(), propagated),
+        for (resource, arn, logical_id, mut expected) in [
+            ("the table bucket", bucket_arn.as_str(), BUCKET, on_the_bucket),
+            ("the table", table_arn.as_str(), TABLE, propagated),
         ] {
+            expected.insert(STACK_NAME_TAG.to_string(), row.stack.to_string());
+            expected.insert(STACK_ID_TAG.to_string(), stack_id.clone());
+            expected.insert(LOGICAL_ID_TAG.to_string(), logical_id.to_string());
             let (code, listed) = s3tables(
                 &router,
                 row.region,
@@ -558,10 +576,19 @@ async fn a_stack_propagates_its_own_tags_to_the_table_bucket_and_the_table() {
                 held, expected,
                 "case {case:?}: expected {resource} to carry {expected:?}, got {held:?}"
             );
-            assert!(
-                held.keys().all(|key| !key.starts_with(RESERVED_TAG_PREFIX)),
-                "case {case:?}: {resource} must carry no key of the reserved namespace, got \
-                 {held:?}"
+            // The only keys of the reserved namespace are the three records: the namespace is
+            // CloudFormation's and the owning service's, not a place a propagated tag set
+            // reaches.
+            let reserved: Vec<&str> = held
+                .keys()
+                .map(String::as_str)
+                .filter(|key| key.starts_with(RESERVED_TAG_PREFIX))
+                .collect();
+            assert_eq!(
+                reserved,
+                vec![LOGICAL_ID_TAG, STACK_ID_TAG, STACK_NAME_TAG],
+                "case {case:?}: expected {resource} to carry the three records of the reserved \
+                 namespace and nothing else from it, got {held:?}"
             );
         }
     }

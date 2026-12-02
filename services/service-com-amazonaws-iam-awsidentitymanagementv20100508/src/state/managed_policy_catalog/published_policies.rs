@@ -500,6 +500,21 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["logs:*"],"Resource":"arn:aws:logs:*:*:*"},{"Effect":"Allow","Action":["s3:GetObject","s3:PutObject"],"Resource":"arn:aws:s3:::*"}]}"#),
     },
+    // The operator grant AWS publishes for a Lambda MANAGED EC2 capacity provider at the
+    // account ROOT: the attachment a client puts on the role it hands Lambda as the capacity
+    // provider's operator role. Its ARN is the one a client addresses it by
+    // (`arn:aws:iam::aws:policy/AWSLambdaManagedEC2ResourceOperator`), and the text of the
+    // grant is one this project has not read, so the entry carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AWSLambdaManagedEC2ResourceOperator",
+        policy_id: "ANPA6WKZQJMTVLPHR3YN4",
+        default_version_id: "v1",
+        published: "2025-11-20T18:14:37Z",
+        revised: "2025-11-20T18:14:37Z",
+        is_attachable: true,
+        document: None,
+    },
     // The operator grant AWS publishes for a Lambda network connector at the account ROOT:
     // the attachment a client puts on the role it operates one through. Its document is
     // carried because the serving service proves the role against it, and it states exactly
