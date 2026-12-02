@@ -23,14 +23,20 @@
 //! The checks implemented here are the ones that read the policy's own grammar: the
 //! document's JSON, the elements each statement may hold, the shape of an action, a
 //! resource ARN and a principal, and the security warnings for a grant that reaches
-//! further than its author is likely to have meant (see the issue codes below). What
-//! they deliberately do NOT cover, so that silence here is not read as a pass:
+//! further than its author is likely to have meant (see the issue codes below). Beside
+//! them, [`dynamodb_conditions`] reads a statement's `Condition` against the ACTIONS it
+//! names, for the condition keys DynamoDB defines over an item's attributes: a key tested
+//! against a value it cannot hold, or on an action whose request never carries it, binds
+//! nothing, and an attribute restriction that does not bound what the call hands back
+//! still hands back the whole item. What these checks deliberately do NOT cover, so that
+//! silence here is not read as a pass:
 //!
-//! * the catalogs. No check validates an action, a condition operator or a condition
-//!   key against the set of services, operators and keys AWS publishes, so a typo in
-//!   a known-shaped name (`StringEqualss`, `aws:Principalrn`, `s3:GetObjekt`) is not
-//!   reported. Those catalogs are not in this service's model and are not invented
-//!   here.
+//! * the catalogs of NAMES. No check validates an action, a condition operator or a
+//!   condition key against the set of services, operators and keys AWS publishes, so a
+//!   typo in a known-shaped name (`StringEqualss`, `aws:Principalrn`, `s3:GetObjekt`) is
+//!   not reported. Those catalogs are not in this service's model and are not invented
+//!   here. The per-service condition-key checks that DO run are the DynamoDB ones above,
+//!   whose keys, value sets and actions that carry them that service's own API declares.
 //! * the resource-type-specific suite. `validatePolicyResourceType` selects no checks:
 //!   it is only validated against `policyType` (the combination the model documents),
 //!   so the per-resource-type checks (`AWS::S3::Bucket` and the rest) do not run.
@@ -129,6 +135,15 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The checks over DynamoDB's attribute-level condition keys, which read a statement's
+/// `Condition` against the actions it names.
+///
+/// The generated `ops` module declares this operation's file with an explicit path, so a
+/// child of it resolves beside the operation files rather than under this operation's own
+/// directory — hence the path here, which keeps the checks in `validate_policy/`.
+#[path = "validate_policy/dynamodb_conditions.rs"]
+mod dynamodb_conditions;
+
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -162,6 +177,10 @@ const FINDING_TYPE_ERROR: &str = "ERROR";
 /// "Security warnings report when the policy allows access that we consider overly
 /// permissive."
 const FINDING_TYPE_SECURITY_WARNING: &str = "SECURITY_WARNING";
+/// A warning reports a part of the policy that does not do what its author meant it to: it
+/// is functional JSON, so it is not an error, and it reaches no further than its author
+/// wrote, so it is not a security warning either.
+const FINDING_TYPE_WARNING: &str = "WARNING";
 /// A suggestion reports an improvement that does not change what the policy allows.
 const FINDING_TYPE_SUGGESTION: &str = "SUGGESTION";
 
@@ -1143,6 +1162,7 @@ impl Linter<'_> {
         let resources = self.lint_resources(statement, path);
         let principals = self.lint_principals(statement, path);
         self.lint_condition(statement, path);
+        self.lint_dynamodb_conditions(statement, path, effect.as_deref(), &actions);
         self.lint_security(statement, path, effect.as_deref(), &actions, &resources, &principals);
     }
 

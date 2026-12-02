@@ -65,3 +65,12 @@ In every case ValidatePolicy itself answered 200 with a paginated, empty `findin
 3. Statement B: the same Attributes condition on dynamodb:GetItem — expect DYNAMODB_ATTRIBUTES_WITHOUT_SELECT (SECURITY_WARNING); observe []. Add StringEquals dynamodb:Select=SPECIFIC_ATTRIBUTES — expect [].
 4. Statement C: Allow dynamodb:Query with Condition StringEquals dynamodb:Select="specific_attributes" — expect one ERROR DYNAMODB_INVALID_SELECT_VALUE naming the value and the four valid values; observe [].
 5. Statement D: Allow dynamodb:PutItem plus Deny dynamodb:PutItem conditioned on StringEquals dynamodb:Select=ALL_ATTRIBUTES — expect one WARNING DYNAMODB_WRONG_CONDITION_FOR_ACTION; observe []. Re-key the Deny on dynamodb:ReturnValues=ALL_OLD — expect [].
+
+## Resolution
+
+All four checks are implemented, in `services/service-com-amazonaws-accessanalyzer-accessanalyzer/src/ops/validate_policy/dynamodb_conditions.rs`: each DynamoDB attribute-level condition clause is read against the actions its statement names and against the key's own value set, so none of the four classes answers an empty list any more. The rule, the catalog of actions and the generalisation are documented in that module's header, and the behaviour is pinned by a table in `tests/all/policy_validation.rs`.
+
+Two divergences remain, each re-filed or out of scope rather than claimed here:
+
+1. `DYNAMODB_ATTRIBUTES_WITHOUT_SELECT` and `DYNAMODB_WRONG_CONDITION_FOR_ACTION` report at the right `findingType`, with the right `issueCode`, at the right location, but their `findingDetails` text is NOT the service's own — this report quotes neither (`<details>`, `<details ending "…">`), and the recorded assertions compare the whole string, so their two units still fail. That narrow gap is filed as its own report, `20261127T121250Z-accessanalyzer-validatepolicy-dynamodb-finding-details-wording.md`, and is NOT claimed as working here. The three sentences this report does quote (`DYNAMODB_REPLACE_OPERATION_WITH_ATTRIBUTES`, `DYNAMODB_ATTRIBUTES_WITHOUT_RETURN_VALUES`, `DYNAMODB_INVALID_SELECT_VALUE`) are reproduced exactly, as templates filled from the request.
+2. The `attributes-condition-on-put-item-…` recording gets past its ValidatePolicy findings assertion and then stops in its own DynamoDB data-plane half (the put that should drop the unlisted attribute), which no `Issue-Key` of this report names and which is not this operation.

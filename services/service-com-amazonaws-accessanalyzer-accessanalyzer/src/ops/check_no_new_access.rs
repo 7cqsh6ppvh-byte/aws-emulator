@@ -754,6 +754,19 @@ pub mod policy {
 
     impl Operator {
         /// Whether a request-context `actual` satisfies this operator against one
+        /// policy-supplied `expected` value, charged to one comparison's budget.
+        ///
+        /// The public form of [`Operator::matches`], for a caller outside this module
+        /// that compares one pair of values rather than walking a policy — so a string is
+        /// compared one way in this crate. Like [`wildcard_match`], a comparison that
+        /// outruns the budget answers that it does not match.
+        #[must_use]
+        pub fn satisfied_by(self, expected: &str, actual: &str) -> bool {
+            self.matches(expected, actual, &mut Budget::new(MAX_COMPARISON_STEPS))
+                .unwrap_or(false)
+        }
+
+        /// Whether a request-context `actual` satisfies this operator against one
         /// policy-supplied `expected` value. `None` when the budget ran out.
         fn matches(self, expected: &str, actual: &str, budget: &mut Budget) -> Option<bool> {
             if let Self::StringLike = self {
@@ -1398,8 +1411,9 @@ pub mod policy {
     /// reversed (`Not…`) operator, and whether it carries the `…IfExists` suffix.
     ///
     /// `None` for an operator this engine does not model — including the multivalued set
-    /// operators, which qualify an operator with a `ForAllValues:`/`ForAnyValue:` prefix.
-    fn parse_operator(name: &str) -> Option<(Operator, bool, bool)> {
+    /// operators, which qualify an operator with a `ForAllValues:`/`ForAnyValue:` prefix,
+    /// so a caller that accepts a qualified operator strips the qualifier first.
+    pub fn parse_operator(name: &str) -> Option<(Operator, bool, bool)> {
         if name.contains(':') {
             return None;
         }

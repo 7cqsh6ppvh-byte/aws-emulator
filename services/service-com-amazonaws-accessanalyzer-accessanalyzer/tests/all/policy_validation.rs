@@ -40,6 +40,7 @@ const RESOURCE_CONTROL: &str = "RESOURCE_CONTROL_POLICY";
 const ERROR: &str = "ERROR";
 const SECURITY_WARNING: &str = "SECURITY_WARNING";
 const SUGGESTION: &str = "SUGGESTION";
+const WARNING: &str = "WARNING";
 
 /// What the assertions read off a `ValidatePolicy` response, added to the shared
 /// harness's [`Reply`] rather than copied beside it.
@@ -1428,3 +1429,663 @@ async fn a_report_longer_than_the_ceiling_is_refused_rather_than_truncated() {
         reply.code()
     );
 }
+
+// ---------------------------------------------------------------------------
+// DynamoDB's attribute-level condition keys.
+//
+// The rule these rows span: a condition key binds a request only where that request
+// carries the key, and only to the values the key can hold — so each key is read against
+// the ACTIONS the statement names (`dynamodb:Select` for the reads that state a
+// selection, `dynamodb:ReturnValues` for the writes that hand something back) and against
+// its own value set, and an attribute restriction that leaves the paired key free still
+// hands back the whole item. The recorded cases are four rows among them; the rest vary
+// the action, the key, the operator, the value, the effect and the pairing.
+// ---------------------------------------------------------------------------
+
+/// The table the statements below name. WHICH table it is is part of no rule under test.
+const DYNAMODB_TABLE: &str = "arn:aws:dynamodb:us-east-1:123456789012:table/catalog";
+
+/// The issue codes the DynamoDB condition-key checks report.
+const REPLACE_WITH_ATTRIBUTES: &str = "DYNAMODB_REPLACE_OPERATION_WITH_ATTRIBUTES";
+const ATTRIBUTES_WITHOUT_RETURN_VALUES: &str = "DYNAMODB_ATTRIBUTES_WITHOUT_RETURN_VALUES";
+const ATTRIBUTES_WITHOUT_SELECT: &str = "DYNAMODB_ATTRIBUTES_WITHOUT_SELECT";
+const INVALID_SELECT_VALUE: &str = "DYNAMODB_INVALID_SELECT_VALUE";
+const INVALID_RETURN_VALUES_VALUE: &str = "DYNAMODB_INVALID_RETURN_VALUES_VALUE";
+const WRONG_CONDITION_FOR_ACTION: &str = "DYNAMODB_WRONG_CONDITION_FOR_ACTION";
+
+/// The `Condition` an attribute-limited statement carries, listing two attribute names.
+const ATTRIBUTES_ONLY: &str = r#"{"ForAllValues:StringEquals":{"dynamodb:Attributes":["sku","label"]}}"#;
+
+/// One statement of a DynamoDB case: its effect, the action it names, and its `Condition`
+/// as JSON text (`""` for a statement carrying none).
+type DynamoStatement = (&'static str, &'static str, &'static str);
+
+/// One DynamoDB condition-key case.
+#[derive(Debug)]
+struct DynamoRow {
+    case: &'static str,
+    statements: &'static [DynamoStatement],
+    /// Every `DYNAMODB_*` finding the document must draw, as `(findingType, issueCode)`,
+    /// and nothing else: a row expecting none pins that the checks stay silent.
+    expected: &'static [(&'static str, &'static str)],
+}
+
+/// The class of statements the DynamoDB condition-key checks run over.
+const DYNAMODB_ROWS: &[DynamoRow] = &[
+    // --- an attribute restriction on a write ----------------------------------
+    DynamoRow {
+        // The recorded case: a put replaces the item, so the attribute list binds
+        // nothing, and nothing bounds what the put hands back.
+        case: "an Attributes-limited PutItem grant",
+        statements: &[("Allow", "dynamodb:PutItem", ATTRIBUTES_ONLY)],
+        expected: &[
+            (WARNING, REPLACE_WITH_ATTRIBUTES),
+            (SECURITY_WARNING, ATTRIBUTES_WITHOUT_RETURN_VALUES),
+        ],
+    },
+    DynamoRow {
+        // An update writes only the attributes it names, so only the pairing warning.
+        case: "an Attributes-limited UpdateItem grant",
+        statements: &[("Allow", "dynamodb:UpdateItem", ATTRIBUTES_ONLY)],
+        expected: &[(SECURITY_WARNING, ATTRIBUTES_WITHOUT_RETURN_VALUES)],
+    },
+    DynamoRow {
+        case: "an Attributes-limited DeleteItem grant",
+        statements: &[("Allow", "dynamodb:DeleteItem", ATTRIBUTES_ONLY)],
+        expected: &[(SECURITY_WARNING, ATTRIBUTES_WITHOUT_RETURN_VALUES)],
+    },
+    DynamoRow {
+        // A batch write replaces each item it stores, and has no ReturnValues member for
+        // a condition to bound, so the pairing warning does not apply to it.
+        case: "an Attributes-limited BatchWriteItem grant",
+        statements: &[("Allow", "dynamodb:BatchWriteItem", ATTRIBUTES_ONLY)],
+        expected: &[(WARNING, REPLACE_WITH_ATTRIBUTES)],
+    },
+    DynamoRow {
+        case: "an Attributes-limited PutItem grant that bounds ReturnValues too",
+        statements: &[(
+            "Allow",
+            "dynamodb:PutItem",
+            r#"{"ForAllValues:StringEquals":{"dynamodb:Attributes":["sku"]},"StringEquals":{"dynamodb:ReturnValues":["NONE","UPDATED_OLD"]}}"#,
+        )],
+        expected: &[(WARNING, REPLACE_WITH_ATTRIBUTES)],
+    },
+    DynamoRow {
+        // A deny hands nothing back, so the pairing checks have nothing to warn about.
+        case: "an Attributes-limited PutItem deny",
+        statements: &[("Deny", "dynamodb:PutItem", ATTRIBUTES_ONLY)],
+        expected: &[(WARNING, REPLACE_WITH_ATTRIBUTES)],
+    },
+    // --- an attribute restriction on a read -----------------------------------
+    DynamoRow {
+        // The recorded case: nothing bounds which attributes the read asks for.
+        case: "an Attributes-limited GetItem grant",
+        statements: &[("Allow", "dynamodb:GetItem", ATTRIBUTES_ONLY)],
+        expected: &[(SECURITY_WARNING, ATTRIBUTES_WITHOUT_SELECT)],
+    },
+    DynamoRow {
+        case: "an Attributes-limited Query grant",
+        statements: &[("Allow", "dynamodb:Query", ATTRIBUTES_ONLY)],
+        expected: &[(SECURITY_WARNING, ATTRIBUTES_WITHOUT_SELECT)],
+    },
+    DynamoRow {
+        case: "an Attributes-limited BatchGetItem grant",
+        statements: &[("Allow", "dynamodb:BatchGetItem", ATTRIBUTES_ONLY)],
+        expected: &[(SECURITY_WARNING, ATTRIBUTES_WITHOUT_SELECT)],
+    },
+    DynamoRow {
+        case: "a Scan grant whose attribute list is read with ForAnyValue",
+        statements: &[(
+            "Allow",
+            "dynamodb:Scan",
+            r#"{"ForAnyValue:StringEquals":{"dynamodb:Attributes":["sku"]}}"#,
+        )],
+        expected: &[(SECURITY_WARNING, ATTRIBUTES_WITHOUT_SELECT)],
+    },
+    DynamoRow {
+        // The recorded safe twin: the Select condition answers the warning.
+        case: "an Attributes-limited GetItem grant that bounds Select too",
+        statements: &[(
+            "Allow",
+            "dynamodb:GetItem",
+            r#"{"ForAllValues:StringEquals":{"dynamodb:Attributes":["sku","label"]},"StringEquals":{"dynamodb:Select":"SPECIFIC_ATTRIBUTES"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        // A Null test asks only whether the key is present, so it restricts neither the
+        // attributes nor the selection.
+        case: "a GetItem grant whose only Attributes clause is a presence test",
+        statements: &[(
+            "Allow",
+            "dynamodb:GetItem",
+            r#"{"Null":{"dynamodb:Attributes":"false"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        // An IfExists spelling still names the attributes the author meant to allow, so
+        // the restriction is read as one and its missing pairing is reported.
+        case: "an IfExists Attributes restriction on a GetItem grant",
+        statements: &[(
+            "Allow",
+            "dynamodb:GetItem",
+            r#"{"ForAllValues:StringEqualsIfExists":{"dynamodb:Attributes":["sku"]}}"#,
+        )],
+        expected: &[(SECURITY_WARNING, ATTRIBUTES_WITHOUT_SELECT)],
+    },
+    DynamoRow {
+        // The other way round: a Select clause that is skipped for a request carrying no
+        // selection leaves that read unbounded, so it does not answer the warning.
+        case: "an Attributes-limited GetItem grant whose Select clause is skipped when absent",
+        statements: &[(
+            "Allow",
+            "dynamodb:GetItem",
+            r#"{"ForAllValues:StringEquals":{"dynamodb:Attributes":["sku"]},"StringEqualsIfExists":{"dynamodb:Select":"SPECIFIC_ATTRIBUTES"}}"#,
+        )],
+        expected: &[(SECURITY_WARNING, ATTRIBUTES_WITHOUT_SELECT)],
+    },
+    DynamoRow {
+        // The attribute list is restricted and the selection is compared against the bare
+        // wildcard, which no selection equals: the read is unbounded AND the clause is
+        // dead.
+        case: "an Attributes-limited Query grant whose Select is the bare wildcard",
+        statements: &[(
+            "Allow",
+            "dynamodb:Query",
+            r#"{"ForAllValues:StringEquals":{"dynamodb:Attributes":["sku"]},"StringEquals":{"dynamodb:Select":"*"}}"#,
+        )],
+        expected: &[
+            (ERROR, INVALID_SELECT_VALUE),
+            (SECURITY_WARNING, ATTRIBUTES_WITHOUT_SELECT),
+        ],
+    },
+    // --- a key compared against a value it cannot hold ------------------------
+    DynamoRow {
+        // The recorded case: the comparison is case-sensitive, so the grant is dead.
+        case: "a lower-cased Select value on Query",
+        statements: &[(
+            "Allow",
+            "dynamodb:Query",
+            r#"{"StringEquals":{"dynamodb:Select":"specific_attributes"}}"#,
+        )],
+        expected: &[(ERROR, INVALID_SELECT_VALUE)],
+    },
+    DynamoRow {
+        case: "a misspelled Select value on Scan",
+        statements: &[(
+            "Allow",
+            "dynamodb:Scan",
+            r#"{"StringEquals":{"dynamodb:Select":"COUNTS"}}"#,
+        )],
+        expected: &[(ERROR, INVALID_SELECT_VALUE)],
+    },
+    DynamoRow {
+        case: "one bad value among the selections on Query",
+        statements: &[(
+            "Allow",
+            "dynamodb:Query",
+            r#"{"StringEquals":{"dynamodb:Select":["COUNT","ALL_PROJECTED_ATTRIBUTES","every_attribute"]}}"#,
+        )],
+        expected: &[(ERROR, INVALID_SELECT_VALUE)],
+    },
+    DynamoRow {
+        case: "the selection DynamoDB defines on Query",
+        statements: &[(
+            "Allow",
+            "dynamodb:Query",
+            r#"{"StringEquals":{"dynamodb:Select":"SPECIFIC_ATTRIBUTES"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        // A pattern that matches a selection restricts the read to it, so there is no
+        // value outside the set to report.
+        case: "a Select pattern matching a selection on Query",
+        statements: &[(
+            "Allow",
+            "dynamodb:Query",
+            r#"{"StringLike":{"dynamodb:Select":"SPECIFIC_*"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        case: "a lower-cased Select value compared without regard to case on Query",
+        statements: &[(
+            "Allow",
+            "dynamodb:Query",
+            r#"{"StringEqualsIgnoreCase":{"dynamodb:Select":"specific_attributes"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        case: "a lower-cased ReturnValues value on PutItem",
+        statements: &[(
+            "Allow",
+            "dynamodb:PutItem",
+            r#"{"StringEquals":{"dynamodb:ReturnValues":"all_old"}}"#,
+        )],
+        expected: &[(ERROR, INVALID_RETURN_VALUES_VALUE)],
+    },
+    DynamoRow {
+        // The comparison direction does not change what the key can hold: a selection
+        // DynamoDB does not define is one no request carries, so naming it in a deny list
+        // excludes nothing.
+        case: "a negated Select comparison naming a value the key cannot hold",
+        statements: &[(
+            "Allow",
+            "dynamodb:Query",
+            r#"{"StringNotEquals":{"dynamodb:Select":"specific_attributes"}}"#,
+        )],
+        expected: &[(ERROR, INVALID_SELECT_VALUE)],
+    },
+    DynamoRow {
+        // A negated comparison is satisfied by a request that carries nothing for the key,
+        // so a put — which states no selection — meets it and the deny fires.
+        case: "a negated Select comparison on a PutItem deny",
+        statements: &[(
+            "Deny",
+            "dynamodb:PutItem",
+            r#"{"StringNotEquals":{"dynamodb:Select":"ALL_ATTRIBUTES"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        case: "every ReturnValues value DynamoDB defines on UpdateItem",
+        statements: &[(
+            "Allow",
+            "dynamodb:UpdateItem",
+            r#"{"StringEquals":{"dynamodb:ReturnValues":["NONE","ALL_OLD","UPDATED_OLD","ALL_NEW","UPDATED_NEW"]}}"#,
+        )],
+        expected: &[],
+    },
+    // --- a key tested on an action whose request never carries it -------------
+    DynamoRow {
+        // The recorded case: a put carries no selection, so the deny never fires.
+        case: "a Select-keyed deny on PutItem",
+        statements: &[
+            ("Allow", "dynamodb:PutItem", ""),
+            (
+                "Deny",
+                "dynamodb:PutItem",
+                r#"{"StringEquals":{"dynamodb:Select":"ALL_ATTRIBUTES"}}"#,
+            ),
+        ],
+        expected: &[(WARNING, WRONG_CONDITION_FOR_ACTION)],
+    },
+    DynamoRow {
+        // The recorded safe twin: a put does carry what it hands back.
+        case: "a ReturnValues-keyed deny on PutItem",
+        statements: &[
+            ("Allow", "dynamodb:PutItem", ""),
+            (
+                "Deny",
+                "dynamodb:PutItem",
+                r#"{"StringEquals":{"dynamodb:ReturnValues":"ALL_OLD"}}"#,
+            ),
+        ],
+        expected: &[],
+    },
+    DynamoRow {
+        // The same defect the other way round: a read hands nothing back.
+        case: "a ReturnValues-keyed deny on Query",
+        statements: &[(
+            "Deny",
+            "dynamodb:Query",
+            r#"{"StringEquals":{"dynamodb:ReturnValues":"ALL_OLD"}}"#,
+        )],
+        expected: &[(WARNING, WRONG_CONDITION_FOR_ACTION)],
+    },
+    DynamoRow {
+        // A clause asking whether the key is ABSENT is met by a request that carries no
+        // selection, which every put is, so the deny fires rather than going dead.
+        case: "a deny on PutItem that fires when no selection is stated",
+        statements: &[(
+            "Deny",
+            "dynamodb:PutItem",
+            r#"{"Null":{"dynamodb:Select":"true"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        // Asking the other way demands the key, which a put never carries.
+        case: "a deny on PutItem that demands a selection be stated",
+        statements: &[(
+            "Deny",
+            "dynamodb:PutItem",
+            r#"{"Null":{"dynamodb:Select":"false"}}"#,
+        )],
+        expected: &[(WARNING, WRONG_CONDITION_FOR_ACTION)],
+    },
+    DynamoRow {
+        // An IfExists comparison is skipped for a request carrying no selection, so the
+        // deny applies to every put instead of none.
+        case: "an IfExists Select comparison on a PutItem deny",
+        statements: &[(
+            "Deny",
+            "dynamodb:PutItem",
+            r#"{"StringEqualsIfExists":{"dynamodb:Select":"ALL_ATTRIBUTES"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        // A wildcard names the reads too, which do carry a selection.
+        case: "a Select-keyed grant on every DynamoDB action",
+        statements: &[(
+            "Allow",
+            "dynamodb:*",
+            r#"{"StringEquals":{"dynamodb:Select":"ALL_ATTRIBUTES"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        // The statement names no action these keys are defined for, so nothing is known
+        // about whether its request carries one.
+        case: "a Select-keyed grant on another service's action",
+        statements: &[(
+            "Allow",
+            "s3:GetObject",
+            r#"{"StringEquals":{"dynamodb:Select":"ALL_ATTRIBUTES"}}"#,
+        )],
+        expected: &[],
+    },
+    DynamoRow {
+        // Both defects at once, each reported by its own check.
+        case: "a bad Select value on an action that carries no selection",
+        statements: &[(
+            "Deny",
+            "dynamodb:PutItem",
+            r#"{"StringEquals":{"dynamodb:Select":"all"}}"#,
+        )],
+        expected: &[
+            (ERROR, INVALID_SELECT_VALUE),
+            (WARNING, WRONG_CONDITION_FOR_ACTION),
+        ],
+    },
+];
+
+/// The policy document one DynamoDB row validates: its statements over one table, under
+/// the current policy grammar so no version finding joins the report.
+fn dynamodb_document(statements: &[DynamoStatement]) -> String {
+    let statements: Vec<Value> = statements
+        .iter()
+        .map(|(effect, action, condition)| {
+            let mut statement = json!({
+                "Effect": effect,
+                "Action": action,
+                "Resource": DYNAMODB_TABLE,
+            });
+            if !condition.is_empty() {
+                statement["Condition"] = serde_json::from_str(condition)
+                    .unwrap_or_else(|error| panic!("the row's Condition is JSON: {error}"));
+            }
+            statement
+        })
+        .collect();
+    json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
+}
+
+/// Every `DYNAMODB_*` finding a reply carries, as `(findingType, issueCode)`, sorted so a
+/// row's expectation is a SET and the order the checks ran in is not under test.
+fn dynamodb_findings(reply: &Reply) -> Vec<(String, String)> {
+    let mut reported: Vec<(String, String)> = reply
+        .findings()
+        .iter()
+        .map(|finding| (string(finding, "findingType"), string(finding, "issueCode")))
+        .filter(|(_, issue_code)| issue_code.starts_with("DYNAMODB_"))
+        .collect();
+    reported.sort();
+    reported
+}
+
+/// Each DynamoDB condition key is read against the actions the statement names and
+/// against the values the key can hold, and an attribute restriction that leaves the
+/// paired key free is reported as the leak it is.
+#[tokio::test]
+async fn the_dynamodb_condition_key_checks_read_each_key_against_the_action() {
+    let emulator = Emulator::new();
+    for row in DYNAMODB_ROWS {
+        let document = dynamodb_document(row.statements);
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        assert_eq!(
+            reply.status,
+            200,
+            "case {:?}: expected HTTP 200, got {} ({})",
+            row.case,
+            reply.status,
+            reply.code()
+        );
+        let reported = dynamodb_findings(&reply);
+        let mut expected: Vec<(String, String)> = row
+            .expected
+            .iter()
+            .map(|(finding_type, issue_code)| {
+                ((*finding_type).to_string(), (*issue_code).to_string())
+            })
+            .collect();
+        expected.sort();
+        assert_eq!(
+            reported, expected,
+            "case {:?}: expected the DynamoDB findings {expected:?}, got {reported:?} (every \
+             issue code reported: {:?})",
+            row.case,
+            reply.issue_codes()
+        );
+        // Every one of them is located at the condition clause it read.
+        for finding in reply.findings() {
+            let issue_code = string(finding, "issueCode");
+            if !issue_code.starts_with("DYNAMODB_") {
+                continue;
+            }
+            let paths: Vec<Vec<Value>> = finding
+                .get("locations")
+                .and_then(Value::as_array)
+                .unwrap_or_else(|| panic!("case {:?}: {issue_code} reported no locations", row.case))
+                .iter()
+                .map(|location| {
+                    location
+                        .get("path")
+                        .and_then(Value::as_array)
+                        .unwrap_or_else(|| panic!("case {:?}: a location has a path", row.case))
+                        .clone()
+                })
+                .collect();
+            assert!(
+                paths
+                    .iter()
+                    .any(|path| path.contains(&json!({"key": "Condition"}))),
+                "case {:?}: expected {issue_code} to point at the Condition it read, got {paths:?}",
+                row.case
+            );
+        }
+    }
+}
+
+/// What each DynamoDB finding TELLS the author, where the service's own sentence for the
+/// check is known: the fixed text, with the action and the value taken from the statement
+/// the check read — so the same check worded about another action or another value says so.
+///
+/// The two findings whose sentence the service has not stated are not pinned to a wording
+/// here; the rule each of their texts has to satisfy is asserted by the two tests below.
+#[tokio::test]
+async fn the_dynamodb_findings_name_the_action_and_the_value_they_read() {
+    let emulator = Emulator::new();
+    let cases: &[(&str, &[DynamoStatement], &str, &str)] = &[
+        (
+            "a put replaces the item it stores",
+            &[("Allow", "dynamodb:PutItem", ATTRIBUTES_ONLY)],
+            REPLACE_WITH_ATTRIBUTES,
+            "The dynamodb:PutItem action replaces the entire item, so dynamodb:Attributes cannot \
+             restrict access at the attribute level. That condition only applies to UpdateItem; \
+             use dynamodb:UpdateItem for attribute-level access control.",
+        ),
+        (
+            "so does each item a batch write stores",
+            &[("Allow", "dynamodb:BatchWriteItem", ATTRIBUTES_ONLY)],
+            REPLACE_WITH_ATTRIBUTES,
+            "The dynamodb:BatchWriteItem action replaces the entire item, so dynamodb:Attributes \
+             cannot restrict access at the attribute level. That condition only applies to \
+             UpdateItem; use dynamodb:UpdateItem for attribute-level access control.",
+        ),
+        (
+            "a write that hands back whatever it likes",
+            &[("Allow", "dynamodb:UpdateItem", ATTRIBUTES_ONLY)],
+            ATTRIBUTES_WITHOUT_RETURN_VALUES,
+            "Restricting dynamodb:Attributes without limiting dynamodb:ReturnValues allows write \
+             operations to return the entire item, which can expose attributes outside the \
+             allowed list. We recommend that you restrict dynamodb:ReturnValues to NONE, \
+             UPDATED_OLD, or UPDATED_NEW.",
+        ),
+        (
+            "a lower-cased selection",
+            &[(
+                "Allow",
+                "dynamodb:Query",
+                r#"{"StringEquals":{"dynamodb:Select":"specific_attributes"}}"#,
+            )],
+            INVALID_SELECT_VALUE,
+            "The value for dynamodb:Select is not valid. Update specific_attributes to one of \
+             ALL_ATTRIBUTES, ALL_PROJECTED_ATTRIBUTES, SPECIFIC_ATTRIBUTES, or COUNT.",
+        ),
+        (
+            "another selection the key cannot hold",
+            &[(
+                "Allow",
+                "dynamodb:Scan",
+                r#"{"StringEquals":{"dynamodb:Select":"Count"}}"#,
+            )],
+            INVALID_SELECT_VALUE,
+            "The value for dynamodb:Select is not valid. Update Count to one of ALL_ATTRIBUTES, \
+             ALL_PROJECTED_ATTRIBUTES, SPECIFIC_ATTRIBUTES, or COUNT.",
+        ),
+        (
+            // The same sentence as the row above, about the other enum-valued key: its
+            // name and its value list are what the finding fills in.
+            "a value the write key cannot hold",
+            &[(
+                "Allow",
+                "dynamodb:PutItem",
+                r#"{"StringEquals":{"dynamodb:ReturnValues":"all_old"}}"#,
+            )],
+            INVALID_RETURN_VALUES_VALUE,
+            "The value for dynamodb:ReturnValues is not valid. Update all_old to one of NONE, \
+             ALL_OLD, UPDATED_OLD, ALL_NEW, or UPDATED_NEW.",
+        ),
+    ];
+
+    for (case, statements, issue_code, details) in cases {
+        let document = dynamodb_document(statements);
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        let reported = details_of(&reply, issue_code, case);
+        assert_eq!(
+            reported.as_str(), *details,
+            "case {case:?}: expected {issue_code} to report {details:?}, got {reported:?}"
+        );
+    }
+}
+
+/// The `findingDetails` a reply reports under `issue_code`.
+fn details_of(reply: &Reply, issue_code: &str, case: &str) -> String {
+    let finding = reply.finding(issue_code).unwrap_or_else(|| {
+        panic!(
+            "case {case:?}: expected a {issue_code} finding, got {:?}",
+            reply.issue_codes()
+        )
+    });
+    string(finding, "findingDetails")
+}
+
+/// The pairing check is ONE sentence for both projection keys: the finding about a read is
+/// the finding about a write with the key it is missing, the operations whose request
+/// carries that key and the values to bound it to filled in.
+///
+/// The write side is pinned to the service's own sentence by the table above; this reads
+/// that side back off the service and derives the read side from it, so no second wording
+/// is written down here.
+#[tokio::test]
+async fn the_pairing_findings_are_one_sentence_for_both_projection_keys() {
+    let emulator = Emulator::new();
+    let write = validate(
+        &emulator,
+        &dynamodb_document(&[("Allow", "dynamodb:UpdateItem", ATTRIBUTES_ONLY)]),
+        IDENTITY,
+    )
+    .await;
+    let read = validate(
+        &emulator,
+        &dynamodb_document(&[("Allow", "dynamodb:GetItem", ATTRIBUTES_ONLY)]),
+        IDENTITY,
+    )
+    .await;
+    let written = details_of(&write, ATTRIBUTES_WITHOUT_RETURN_VALUES, "the write side");
+    let expected = written
+        .replace("dynamodb:ReturnValues", "dynamodb:Select")
+        .replace("write operations", "read operations")
+        .replace("NONE, UPDATED_OLD, or UPDATED_NEW", "SPECIFIC_ATTRIBUTES");
+    let reported = details_of(&read, ATTRIBUTES_WITHOUT_SELECT, "the read side");
+    assert_eq!(
+        reported, expected,
+        "case \"the read side of the pairing check\": expected the write side's sentence with \
+         its key, operations and recommended values filled in ({expected:?}), got {reported:?}"
+    );
+}
+
+/// The wrong-condition finding ends in the guidance the service gives for this pair of
+/// keys, and names the action and the condition key the statement wrote — read over
+/// several statements, so neither is a literal the check carries.
+#[tokio::test]
+async fn the_wrong_condition_finding_names_the_action_and_the_key_it_read() {
+    /// The service's guidance for the pair, which every finding of this check ends with.
+    const GUIDANCE: &str = "Use dynamodb:Select with read actions and dynamodb:ReturnValues \
+                            with write actions.";
+    let emulator = Emulator::new();
+    let cases: &[(&str, DynamoStatement, &str)] = &[
+        (
+            "a read key on a write action",
+            (
+                "Deny",
+                "dynamodb:PutItem",
+                r#"{"StringEquals":{"dynamodb:Select":"ALL_ATTRIBUTES"}}"#,
+            ),
+            "dynamodb:Select",
+        ),
+        (
+            "a write key on a read action",
+            (
+                "Deny",
+                "dynamodb:Query",
+                r#"{"StringEquals":{"dynamodb:ReturnValues":"ALL_OLD"}}"#,
+            ),
+            "dynamodb:ReturnValues",
+        ),
+        (
+            "the read key on another write action, granted rather than denied",
+            (
+                "Allow",
+                "dynamodb:UpdateItem",
+                r#"{"StringEquals":{"dynamodb:Select":"COUNT"}}"#,
+            ),
+            "dynamodb:Select",
+        ),
+    ];
+
+    for (case, statement, condition_key) in cases {
+        let document = dynamodb_document(std::slice::from_ref(statement));
+        let reply = validate(&emulator, &document, IDENTITY).await;
+        let reported = details_of(&reply, WRONG_CONDITION_FOR_ACTION, case);
+        assert!(
+            reported.ends_with(GUIDANCE),
+            "case {case:?}: expected the finding to end with {GUIDANCE:?}, got {reported:?}"
+        );
+        assert!(
+            reported.contains(condition_key),
+            "case {case:?}: expected the finding to name {condition_key:?}, got {reported:?}"
+        );
+        let (_, action, _) = statement;
+        assert!(
+            reported.contains(action),
+            "case {case:?}: expected the finding to name {action:?}, got {reported:?}"
+        );
+    }
+}
+
