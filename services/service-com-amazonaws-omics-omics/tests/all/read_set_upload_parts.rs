@@ -1554,16 +1554,14 @@ async fn completing_an_upload_forms_a_read_set_from_the_parts_it_lists() {
         read_set_ids.push(read_set_id.clone());
 
         // The read set is readable back through its own Get, every member from the one
-        // stored record. The status is the transient one the completion leaves behind
-        // until the clock moves it, so both values are admitted here and the move itself
-        // is awaited below.
+        // stored record. The completion is what formed its files out of parts this service
+        // already held, so the very next call already reports it active.
         let (status, metadata) = read_set_metadata(&router, &store, &read_set_id).await;
         assert_eq!(status, 200, "case {case:?}: expected 200, got {metadata:?}");
-        let reported_status = metadata.get("status").and_then(Value::as_str);
-        assert!(
-            reported_status == Some(READ_SET_STATUS_PROCESSING_UPLOAD)
-                || reported_status == Some(READ_SET_STATUS_ACTIVE),
-            "case {case:?}: expected a read set still being processed or already active, \
+        assert_eq!(
+            metadata.get("status").and_then(Value::as_str),
+            Some(READ_SET_STATUS_ACTIVE),
+            "case {case:?}: expected the read set a completion formed to be active, \
              got {metadata:?}"
         );
         assert_members(
@@ -1714,10 +1712,15 @@ async fn completing_an_upload_forms_a_read_set_from_the_parts_it_lists() {
             "case {case:?}: expected the upload-not-found message, got {body:?}"
         );
 
-        // The status the clock owes the read set arrives, and its creation instant does
-        // not move with it.
-        let settled = await_read_set_status(&router, &store, &read_set_id, READ_SET_STATUS_ACTIVE)
-            .await;
+        // Read again: the status stays what it was and the creation instant does not move
+        // with a later read.
+        let (status, settled) = read_set_metadata(&router, &store, &read_set_id).await;
+        assert_eq!(status, 200, "case {case:?}: expected 200, got {settled:?}");
+        assert_eq!(
+            settled.get("status").and_then(Value::as_str),
+            Some(READ_SET_STATUS_ACTIVE),
+            "case {case:?}: expected the read set to stay active, got {settled:?}"
+        );
         assert_eq!(
             settled.get("creationTime"),
             metadata.get("creationTime"),

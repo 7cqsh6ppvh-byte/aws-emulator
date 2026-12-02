@@ -510,13 +510,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             generated_from: upload.generated_from,
             reference_arn: upload.reference_arn,
             file_type: upload.source_file_type,
-            // The parts are in and the service is still forming the read set's files out
-            // of them, so the status a completion leaves behind is the transient one and
-            // the move to active is owed to the clock.
-            status: crate::state::READ_SET_STATUS_PROCESSING_UPLOAD.to_string(),
+            // The read set is formed out of parts this service already holds, and this
+            // call is what forms its files out of them, so there is nothing left for the
+            // service to build once it answers: the read set the caller is handed back is
+            // already usable, which is the status it is stored in, with no transition owed
+            // to the clock.
+            status: crate::state::READ_SET_STATUS_ACTIVE.to_string(),
             status_message: None,
             creation_time_ms: now_ms,
-            status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
+            status_due_at_ms: None,
             creation_type: crate::state::CREATION_TYPE_UPLOAD.to_string(),
             // No creation job: a read set a direct upload formed was produced by no
             // import job, so there is no job id for a caller to resolve.

@@ -159,13 +159,18 @@ pub const SEQUENCE_STORE_STATUS_CREATING: &str = "CREATING";
 /// enum.
 pub const SEQUENCE_STORE_STATUS_ACTIVE: &str = "ACTIVE";
 
-/// `ReadSetStatus` a read set carries from the moment the upload that formed it was
-/// completed, from the modelled `ReadSetStatus` enum: the service has taken the uploaded
-/// parts and is still turning them into the read set's files.
+/// The `ReadSetStatus` of a read set whose files the service has not finished forming out
+/// of uploaded parts, from the modelled `ReadSetStatus` enum: a read set in it holds no
+/// data a caller can read yet.
+///
+/// No operation here leaves a read set in it: completing an upload forms the read set's
+/// files out of parts this service already holds, so the read set that call answers is
+/// formed by the time its caller can ask about it.
 pub const READ_SET_STATUS_PROCESSING_UPLOAD: &str = "PROCESSING_UPLOAD";
 
-/// The `ReadSetStatus` the clock owes a `PROCESSING_UPLOAD` read set, from the same
-/// enum: the status a read set a caller can read back holds.
+/// The `ReadSetStatus` of a formed read set, from the same enum: the status a read set
+/// carries from the moment the completion that formed it answered, and the one its data
+/// can be read under.
 pub const READ_SET_STATUS_ACTIVE: &str = "ACTIVE";
 
 /// The `ReadSetStatus` of a read set that has been deleted, from the same enum. A read
@@ -1075,8 +1080,11 @@ pub struct ReadSet {
 }
 
 impl ReadSet {
-    /// Apply the `PROCESSING_UPLOAD` -> `ACTIVE` move the clock already owed this read
-    /// set by `now_ms`, under the same rule every other record settles by.
+    /// Apply the move to [`READ_SET_STATUS_ACTIVE`] the clock already owed this read set
+    /// by `now_ms`, under the same rule every other record settles by.
+    ///
+    /// A completed upload owes none — the read set it forms is already formed when it
+    /// answers — so this changes nothing unless a record carries a due instant.
     pub fn settle(&mut self, now_ms: i64) {
         settle_creating(
             &mut self.status,
