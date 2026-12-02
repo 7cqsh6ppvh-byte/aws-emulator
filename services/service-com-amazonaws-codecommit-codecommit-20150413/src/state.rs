@@ -45,6 +45,9 @@ pub mod repository_state_events;
 /// trigger's members have to say, and the modelled error each problem with one is
 /// answered with.
 mod triggers;
+/// Whether a trigger's DESTINATION admits the delivery this service makes to it: the one
+/// reading of that authorization boundary.
+pub mod trigger_destination_access;
 /// The record a repository trigger sends to its destination, and the one place this
 /// crate sends it.
 pub mod trigger_notifications;

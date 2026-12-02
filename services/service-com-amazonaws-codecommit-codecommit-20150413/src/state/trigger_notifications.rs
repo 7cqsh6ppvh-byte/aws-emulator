@@ -66,6 +66,17 @@
 //! either — it is what that trigger's `failedExecutions` entry reports, carrying the
 //! answer the service that owns the destination gave
 //! ([`TriggerNotification::failure_message`]).
+//!
+//! # Who may be sent to
+//!
+//! A record is handed over only to a destination that ADMITS this service's delivery: the
+//! delivery is made by CodeCommit as its own service principal on behalf of the repository,
+//! so the destination's own resource-based policy is what permits it
+//! ([`super::trigger_destination_access`]) — the one place that question is answered, so a
+//! test of a trigger and a reference that really moved reach a destination on the same
+//! terms. A destination that admits nothing is reported as a trigger whose record was not
+//! sent, under the one fixed wording CodeCommit states such a destination in
+//! ([`super::trigger_destination_access::DESTINATION_INACCESSIBLE_MESSAGE`]).
 
 use super::*;
 
@@ -149,6 +160,10 @@ pub struct TriggerNotification {
     /// of the operation's lists, because every trigger a caller submits is answered
     /// for.
     addressed: Option<(Destination, String)>,
+    /// The ARN of the repository the trigger is on: WHAT the delivery is made on behalf of,
+    /// and so the `aws:SourceArn` the destination's own grant to this service is scoped by
+    /// ([`super::trigger_destination_access`]).
+    pub repository_arn: String,
     /// The record itself, as the destination receives it.
     pub payload: String,
 }
@@ -237,6 +252,7 @@ pub fn notification(
         trigger_name: trigger.name.clone(),
         destination_arn: trigger.destination_arn.clone(),
         addressed,
+        repository_arn: repository.arn.clone(),
         payload: record(repository, trigger, change, at),
     }
 }
@@ -446,12 +462,36 @@ impl TriggerNotification {
     /// queued for invocation" (`Invoke$InvocationType`'s `Event` value). So what a test
     /// reports for a function destination is whether Lambda ACCEPTED the invocation,
     /// which is what CodeCommit can observe of it.
+    ///
+    /// The function's own grant to this service is read FIRST, and a function that admits
+    /// this service nothing is never invoked: the invocation CodeCommit would make is the
+    /// one such a grant permits, so a destination without it is a destination the record
+    /// was not sent to ([`super::trigger_destination_access`]).
     async fn invoke(
         &self,
         callback: &::smithy_server_runtime::EmbeddedEmulator,
         region: &str,
     ) -> Result<(), String> {
-        lambda_client(callback, region)
+        let client = lambda_client(callback, region);
+        if super::trigger_destination_access::function_invocation_grant(
+            &client,
+            &self.destination_arn,
+            &self.repository_arn,
+        )
+        .await
+            == super::trigger_destination_access::InvocationGrant::Withheld
+        {
+            ::tracing::debug!(
+                destination = %self.destination_arn,
+                trigger = %self.trigger_name,
+                "a repository trigger's function destination does not grant this service the \
+                 invocation, so no record is sent to it"
+            );
+            return Err(
+                super::trigger_destination_access::DESTINATION_INACCESSIBLE_MESSAGE.to_string(),
+            );
+        }
+        client
             .invoke()
             .function_name(&self.destination_arn)
             .invocation_type(::aws_sdk_lambda::types::InvocationType::Event)

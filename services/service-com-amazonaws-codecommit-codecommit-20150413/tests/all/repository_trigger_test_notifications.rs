@@ -57,6 +57,9 @@ use service_com_amazonaws_codecommit_codecommit_20150413::state::trigger_notific
 
 use crate::harness::error_with_message;
 use crate::repository_lifecycle::{base64, is_object_id, is_uuid, ok, string_at, REGION};
+use crate::repository_trigger_destination_grant::{
+    grant_invoke, repository_arn, DESTINATION_INACCESSIBLE_MESSAGE,
+};
 use crate::wire::{
     caller_arn, fresh_client_request_token, hold_long_term_key, DEFAULT_ACCESS_KEY_ID,
 };
@@ -73,17 +76,17 @@ const CONSUMER: &str = "AKIDACCOUNT";
 /// Generous on purpose: it bounds a POLL LOOP that ends as soon as the record is on the
 /// queue, so a fast machine never waits for it and a machine running the whole
 /// workspace's tests at once is not failed by it.
-const DELIVERY_DEADLINE: Duration = Duration::from_secs(120);
+pub(crate) const DELIVERY_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How long a poll loop waits between looks.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The execution role the test's function is created with; Lambda only stores it.
-const EXECUTION_ROLE: &str = "arn:aws:iam::123456789012:role/service-role/lambda-exec";
+pub(crate) const EXECUTION_ROLE: &str = "arn:aws:iam::123456789012:role/service-role/lambda-exec";
 
 /// This service beside Amazon SNS, Amazon SQS and Lambda on one shared engine, so a
 /// trigger's destination really receives what this service sends it.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -193,7 +196,7 @@ async fn sqs(router: &MultiServiceRouter, operation: &str, body: &Value) -> Valu
 
 /// One `restJson1` call against the Lambda emulator through the same front door,
 /// answering its status and parsed body.
-async fn lambda(
+pub(crate) async fn lambda(
     router: &MultiServiceRouter,
     method: &str,
     uri: &str,
@@ -288,7 +291,7 @@ fn topic_arn(name: &str) -> String {
 }
 
 /// The ARN of a Lambda function `name` in this account and Region.
-fn function_arn(name: &str) -> String {
+pub(crate) fn function_arn(name: &str) -> String {
     format!(
         "arn:aws:lambda:{REGION}:{}:function:{name}",
         engine::emulator_account_id()
@@ -366,10 +369,10 @@ async fn awaited_records(router: &MultiServiceRouter, url: &str, expected: usize
 
 /// What one `TestRepositoryTriggers` call reported: the names it tested successfully,
 /// and the `(trigger, failureMessage)` pairs it could not.
-type Report = (Vec<String>, Vec<(String, String)>);
+pub(crate) type Report = (Vec<String>, Vec<(String, String)>);
 
 /// Test `triggers` against `repository`, answering the report.
-async fn test_triggers(
+pub(crate) async fn test_triggers(
     router: &MultiServiceRouter,
     repository: &str,
     triggers: &Value,
@@ -838,30 +841,46 @@ async fn a_function_destination_is_invoked_and_a_missing_one_is_reported() {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
+    // The function admits THIS repository's triggers: a destination is reached only when
+    // its own resource policy grants this service the invocation, which is what
+    // `repository_trigger_destination_grant` spans; here the grant is in place, so what
+    // this case reports is the invocation itself.
+    grant_invoke(
+        &router,
+        "on-reference-change",
+        Some(&repository_arn("trigger-functions")),
+    )
+    .await;
+
     // (case, the trigger's name, the destination it names, whether the destination
-    // accepts the record)
-    let rows: Vec<(&str, &str, String, bool)> = vec![
+    // accepts the record, whether the failure is stated in CodeCommit's OWN fixed
+    // wording for a destination it cannot reach rather than carrying the destination
+    // service's answer)
+    let rows: Vec<(&str, &str, String, bool, bool)> = vec![
         (
-            "a function this account holds",
+            "a function this account holds, granting this repository the invocation",
             "to-a-function",
             function_arn("on-reference-change"),
             true,
+            false,
         ),
         (
             "a function no account holds",
             "to-a-missing-function",
             function_arn("never-created"),
             false,
+            true,
         ),
         (
             "a topic no account holds",
             "to-a-missing-topic",
             topic_arn("never-created"),
             false,
+            false,
         ),
     ];
 
-    for (case, name, destination, accepted) in rows {
+    for (case, name, destination, accepted, codecommit_wording) in rows {
         let sent = json!([{
             "name": name,
             "destinationArn": destination,
@@ -891,6 +910,14 @@ async fn a_function_destination_is_invoked_and_a_missing_one_is_reported() {
             trigger, name,
             "case {case:?}: a failure names the trigger that did not run, got {trigger:?}"
         );
+        if codecommit_wording {
+            assert_eq!(
+                message, DESTINATION_INACCESSIBLE_MESSAGE,
+                "case {case:?}: a destination CodeCommit cannot reach is stated in its own \
+                 fixed wording, got {message:?}"
+            );
+            continue;
+        }
         assert!(
             message.contains(&destination),
             "case {case:?}: the failure must say which destination could not be reached, got \
