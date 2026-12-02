@@ -30,13 +30,15 @@ use std::time::{Duration, SystemTime};
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     offers_cluster_version, unsupported_minor_version_update_message,
     ComAmazonawsEksAwswesleyfrontendState, CLUSTER_ACTIVATION_DELAY, MAX_ROLLBACK_TIMEOUT_MINUTES,
-    MIN_ROLLBACK_TIMEOUT_MINUTES, PLATFORM_VERSION, STATUS_ACTIVE, STATUS_UPDATING,
-    UNSUPPORTED_KUBERNETES_VERSION_MESSAGE, UPDATE_COMPLETION_DELAY, UPDATE_IN_PROGRESS,
-    UPDATE_SUCCESSFUL, UPDATE_TYPE_VERSION, UPDATE_TYPE_VERSION_ROLLBACK,
+    MIN_ROLLBACK_TIMEOUT_MINUTES, OWED_MOVE_SETTLEMENT_WINDOW, PLATFORM_VERSION, STATUS_ACTIVE,
+    STATUS_UPDATING, UNSUPPORTED_KUBERNETES_VERSION_MESSAGE, UPDATE_COMPLETION_DELAY,
+    UPDATE_IN_PROGRESS, UPDATE_SUCCESSFUL, UPDATE_TYPE_VERSION, UPDATE_TYPE_VERSION_ROLLBACK,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator_with_engine, encode_label, error_code, Answer};
+use crate::wire::{
+    call, emulator_with_engine, encode_label, error_code, hold_cluster_update, Answer,
+};
 
 const REGION: &str = "us-west-2";
 
@@ -265,7 +267,17 @@ async fn a_version_update_moves_the_cluster_one_minor_version_in_the_direction_i
     for row in &moves {
         create_cluster(&router, &row.cluster, Some(&row.from)).await;
     }
-    settle_creation().await;
+    // Each cluster is READ into `ACTIVE`: the reporting call that follows the create
+    // settles the move the clock owes it, so nothing here waits on the wall clock.
+    for row in &moves {
+        let described = describe_cluster(&router, &row.cluster).await;
+        assert_eq!(
+            described.body["cluster"]["status"],
+            serde_json::json!("ACTIVE"),
+            "setup: the cluster {:?} must read back ACTIVE, got {described:?}",
+            row.cluster
+        );
+    }
 
     // Every row's update is started before anything is settled, so each one is observed
     // while it is still in flight.
@@ -308,8 +320,18 @@ async fn a_version_update_moves_the_cluster_one_minor_version_in_the_direction_i
             param_value(&answer, "PlatformVersion")
         );
 
+        let id = update_id_of(&answer);
         // The update is asynchronous: while it runs the cluster is `UPDATING` and still
-        // reports the version it is moving AWAY from.
+        // reports the version it is moving AWAY from. The instant it is owed its
+        // completion at is held PAST the window a reporting call waits an owed move out
+        // in, so the row observes the cluster mid-update however fast the test runs.
+        hold_cluster_update(
+            &engine,
+            REGION,
+            &row.cluster,
+            &id,
+            SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+        );
         let described = describe_cluster(&router, &row.cluster).await;
         assert_eq!(
             described.body["cluster"]["status"],
@@ -327,7 +349,6 @@ async fn a_version_update_moves_the_cluster_one_minor_version_in_the_direction_i
             described.body["cluster"]["version"]
         );
 
-        let id = update_id_of(&answer);
         let read_back = describe_update(&router, &row.cluster, &id).await;
         assert_eq!(
             read_back.status, 200,
@@ -342,7 +363,17 @@ async fn a_version_update_moves_the_cluster_one_minor_version_in_the_direction_i
         started.push((row, id));
     }
 
-    settle_update().await;
+    // The clock HAS reached the instant each update is owed its completion at: the
+    // instants are moved into the past rather than waited for.
+    for (row, id) in &started {
+        hold_cluster_update(
+            &engine,
+            REGION,
+            &row.cluster,
+            id,
+            SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW,
+        );
+    }
 
     for (row, id) in &started {
         let case = format!("{} -> {}", row.from, row.to);

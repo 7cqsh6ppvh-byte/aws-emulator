@@ -554,12 +554,31 @@ fn eks_refuses_a_security_group_outside_the_vpc_the_cluster_sits_in() {
                 "case {case:?}: the answer must carry the update it started, got {}",
                 accepted.text
             );
-            let updating = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
             assert_eq!(
-                updating.body["cluster"]["status"],
-                serde_json::json!("UPDATING"),
-                "case {case:?}: the cluster must be reported under the update, got {}",
-                updating.text
+                accepted.body["update"]["status"],
+                serde_json::json!("InProgress"),
+                "case {case:?}: the accepting call reports the update it started in \
+                 flight, got {}",
+                accepted.text
+            );
+            // The read that FOLLOWS the accepted update answers the cluster the clock
+            // has handed back: EKS settles the update it accepted over one span, and a
+            // reporting call waits that span out rather than telling a client that
+            // polls to come back for it. What the update CHANGED is on the cluster by
+            // then — the security group the request named.
+            let settled = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
+            assert_eq!(
+                settled.body["cluster"]["status"],
+                serde_json::json!("ACTIVE"),
+                "case {case:?}: the read after the update sees the cluster handed back, got {}",
+                settled.text
+            );
+            assert_eq!(
+                settled.body["cluster"]["resourcesVpcConfig"]["securityGroupIds"],
+                serde_json::json!([first_groups[0]]),
+                "case {case:?}: the completed update left the group it named on the \
+                 cluster, got {}",
+                settled.text
             );
         })
         .expect("spawn the eks security-group-vpc thread")

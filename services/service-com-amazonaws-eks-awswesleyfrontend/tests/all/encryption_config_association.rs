@@ -294,7 +294,17 @@ async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
             "case {case:?}: expected 200 from CreateCluster, got {created:?}"
         );
     }
-    settle_creation().await;
+    // The read that follows each create settles the cluster into `ACTIVE`, which is
+    // what lets it take an association.
+    for (case, name, _) in &cases {
+        let described = describe(&router, name).await;
+        assert_eq!(
+            described.cluster()["status"],
+            serde_json::json!("ACTIVE"),
+            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            described.cluster()["status"]
+        );
+    }
 
     let mut ids = BTreeSet::new();
     for (case, name, encryption_config) in &cases {
@@ -359,37 +369,41 @@ async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
             "case {case:?}: expected the requested keyArn in the update param, got {reported:?}"
         );
 
-        // The update is asynchronous: the cluster is UPDATING and still reports no
-        // encryption configuration while it runs, and the update itself reads back
-        // through DescribeUpdate in that transient state.
+        // The update is asynchronous: a MUTATION sent straight after it still meets
+        // the update in flight — the cluster takes one at a time — which is what makes
+        // the window it runs in non-zero.
+        let refused = associate(&router, name, &requested).await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_deref()),
+            (409, Some("ResourceInUseException")),
+            "case {case:?}: a second association while the first update runs is refused, \
+             got {refused:?}"
+        );
+
+        // And the reporting call that FOLLOWS answers the settled update: a reporting
+        // call waits out the move the clock owes rather than telling a polling client
+        // to come back for it.
         let polled = describe_update(&router, name, &id).await;
         assert_eq!(
             polled.status, 200,
             "case {case:?}: expected 200 from DescribeUpdate, got {polled:?}"
         );
+        for member in ["id", "type", "params", "createdAt"] {
+            assert_eq!(
+                polled.update()[member],
+                started.update()[member],
+                "case {case:?}: DescribeUpdate must report the update that was started, \
+                 got {polled:?}"
+            );
+        }
         assert_eq!(
-            polled.update(),
-            started.update(),
-            "case {case:?}: DescribeUpdate must report the update that was started, got {polled:?}"
-        );
-
-        let during = describe(&router, name).await;
-        assert_eq!(
-            during.cluster()["status"],
-            serde_json::json!("UPDATING"),
-            "case {case:?}: a cluster under an update is UPDATING, got {:?}",
-            during.cluster()["status"]
-        );
-        assert_eq!(
-            during.cluster()["encryptionConfig"],
-            serde_json::Value::Null,
-            "case {case:?}: the configuration is not on the cluster until the update \
-             completes, got {:?}",
-            during.cluster()["encryptionConfig"]
+            polled.update()["status"],
+            serde_json::json!("Successful"),
+            "case {case:?}: the read after the association sees the update the clock has \
+             completed, got {:?}",
+            polled.update()["status"]
         );
     }
-
-    settle_update().await;
 
     for (case, name, encryption_config) in &cases {
         let cluster = describe(&router, name).await;

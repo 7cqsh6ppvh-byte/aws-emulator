@@ -44,9 +44,9 @@ use std::time::{Duration, SystemTime};
 use service_com_amazonaws_eks_awswesleyfrontend::ops::types::UpdateParam;
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     ComAmazonawsEksAwswesleyfrontendState, UpdateRecord, UpdateScope, CANCELLATION_STATUS_SUCCESSFUL,
-    STATUS_ACTIVE, STATUS_UPDATING, UPDATE_CANCELLED, UPDATE_COMPLETION_DELAY, UPDATE_FAILED,
-    UPDATE_IN_PROGRESS, UPDATE_SUCCESSFUL, UPDATE_TYPE_VERSION_ROLLBACK,
-    VERSION_ROLLBACK_NODE_PHASE,
+    OWED_MOVE_SETTLEMENT_WINDOW, STATUS_ACTIVE, STATUS_UPDATING, UPDATE_CANCELLED,
+    UPDATE_COMPLETION_DELAY, UPDATE_FAILED, UPDATE_IN_PROGRESS, UPDATE_SUCCESSFUL,
+    UPDATE_TYPE_VERSION_ROLLBACK, VERSION_ROLLBACK_NODE_PHASE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -295,7 +295,15 @@ async fn an_update_is_cancelled_only_while_a_cancellation_can_still_stop_it() {
     create_cluster(&router, REGION, "auto-mode-cluster", Mode::AutoMode).await;
     create_cluster(&router, REGION, "self-managed-cluster", Mode::SelfManaged).await;
 
-    let in_flight = Some(UPDATE_COMPLETION_DELAY);
+    // An update the clock owes its completion LATER than the window a reporting call
+    // waits an owed move out in ([`OWED_MOVE_SETTLEMENT_WINDOW`]): a row that reads
+    // such an update back finds it exactly as the call under test left it, however
+    // fast the test runs.
+    let in_flight = Some(2 * OWED_MOVE_SETTLEMENT_WINDOW);
+    // How long ago an update that the clock HAS already carried to its terminal status
+    // was created: further back than the completion above, so the instant it was owed
+    // that status at has passed.
+    let already_completed = 2 * OWED_MOVE_SETTLEMENT_WINDOW + Duration::from_secs(1);
     // An update still in flight well past its node rollback phase: the phase is derived
     // from `createdAt`, so the row only has to arrive after it, and the long completion
     // keeps the row's meaning independent of how fast the test runs. The cancellable
@@ -332,7 +340,7 @@ async fn an_update_is_cancelled_only_while_a_cancellation_can_still_stop_it() {
             id: "33333333-3333-3333-3333-333333333333",
             update_type: UPDATE_TYPE_VERSION_ROLLBACK,
             status: UPDATE_IN_PROGRESS,
-            age: UPDATE_COMPLETION_DELAY + Duration::from_secs(1),
+            age: already_completed,
             completes_after: in_flight,
             mode: Mode::AutoMode,
             expected: Expected::Refused(400, NOT_IN_A_STATE_TO_CANCEL),
@@ -376,7 +384,7 @@ async fn an_update_is_cancelled_only_while_a_cancellation_can_still_stop_it() {
             id: "66666666-6666-6666-6666-66666666666a",
             update_type: "ConfigUpdate",
             status: UPDATE_IN_PROGRESS,
-            age: UPDATE_COMPLETION_DELAY + Duration::from_secs(1),
+            age: already_completed,
             completes_after: in_flight,
             mode: Mode::AutoMode,
             expected: Expected::Refused(400, NOT_CANCELLABLE),
@@ -630,14 +638,16 @@ async fn an_update_is_cancelled_only_while_a_cancellation_can_still_stop_it() {
 #[tokio::test]
 async fn an_update_started_by_a_real_producer_is_refused_for_its_type() {
     const CLUSTER: &str = "producer-cluster";
-    let (router, _engine) = emulator_with_engine();
+    let (router, engine) = emulator_with_engine();
     create_cluster(&router, REGION, CLUSTER, Mode::AutoMode).await;
-    // The producer starts an update only on an `ACTIVE` cluster.
-    tokio::time::sleep(
-        service_com_amazonaws_eks_awswesleyfrontend::state::CLUSTER_ACTIVATION_DELAY
-            + Duration::from_millis(150),
-    )
-    .await;
+    // The producer starts an update only on an `ACTIVE` cluster, and the read that
+    // follows the create is what settles it.
+    let settled = describe_cluster(&router, CLUSTER).await;
+    assert_eq!(
+        settled.body["cluster"]["status"],
+        serde_json::json!(STATUS_ACTIVE),
+        "setup: the read after the create must see the cluster ACTIVE, got {settled:?}"
+    );
 
     let started = call(
         &router,
@@ -665,6 +675,16 @@ async fn an_update_started_by_a_real_producer_is_refused_for_its_type() {
         .as_str()
         .expect("setup: the started update carries an id")
         .to_owned();
+    // The update is held in flight past the window a reporting call waits an owed move
+    // out in, so the read-back below finds the update exactly as the refused
+    // cancellation left it.
+    crate::wire::hold_cluster_update(
+        &engine,
+        REGION,
+        CLUSTER,
+        &update_id,
+        SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+    );
 
     let answer = cancel_update(&router, CLUSTER, &update_id, None).await;
     assert_eq!(
@@ -700,14 +720,16 @@ async fn an_update_started_by_a_real_producer_is_refused_for_its_type() {
 #[tokio::test]
 async fn an_unsupported_update_is_refused_the_same_way_running_or_finished() {
     const CLUSTER: &str = "logging-cluster";
-    let (router, _engine) = emulator_with_engine();
+    let (router, engine) = emulator_with_engine();
     create_cluster(&router, REGION, CLUSTER, Mode::AutoMode).await;
-    // The producer starts an update only on an `ACTIVE` cluster.
-    tokio::time::sleep(
-        service_com_amazonaws_eks_awswesleyfrontend::state::CLUSTER_ACTIVATION_DELAY
-            + Duration::from_millis(150),
-    )
-    .await;
+    // The producer starts an update only on an `ACTIVE` cluster, and the read that
+    // follows the create is what settles it.
+    let settled = describe_cluster(&router, CLUSTER).await;
+    assert_eq!(
+        settled.body["cluster"]["status"],
+        serde_json::json!(STATUS_ACTIVE),
+        "setup: the read after the create must see the cluster ACTIVE, got {settled:?}"
+    );
 
     let started = call(
         &router,
@@ -729,12 +751,17 @@ async fn an_unsupported_update_is_refused_the_same_way_running_or_finished() {
         .expect("setup: the started update carries an id")
         .to_owned();
 
-    // Row 1: the update is still in flight. Row 2: the clock has carried it to its
-    // terminal status. The refusal must be identical.
+    // Row 1: the update is still in flight — its completion is held past the window a
+    // reporting call waits an owed move out in. Row 2: the clock has carried it to its
+    // terminal status — that instant is moved into the past. The refusal must be
+    // identical, and nothing here waits on the clock.
     for case in ["still in progress", "already successful"] {
-        if case == "already successful" {
-            tokio::time::sleep(UPDATE_COMPLETION_DELAY + Duration::from_millis(250)).await;
-        }
+        let owed_at = if case == "still in progress" {
+            SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW
+        } else {
+            SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW
+        };
+        crate::wire::hold_cluster_update(&engine, REGION, CLUSTER, &update_id, owed_at);
         let expected_status = if case == "still in progress" {
             UPDATE_IN_PROGRESS
         } else {

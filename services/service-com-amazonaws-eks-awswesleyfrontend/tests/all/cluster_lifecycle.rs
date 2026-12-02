@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    CLUSTER_ACTIVATION_DELAY, MAX_CLUSTERS, MAX_STORED_CLUSTERS, MAX_TAGS_PER_RESOURCE,
+    MAX_CLUSTERS, MAX_STORED_CLUSTERS, MAX_TAGS_PER_RESOURCE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1028,35 +1028,12 @@ async fn delete_removes_the_cluster_and_deletion_protection_refuses() {
             removed.cluster()["name"]
         );
 
-        // THE ACCEPTED DELETE IS NOT THE REMOVAL: the cluster stays readable in
-        // `DELETING`, under the ARN it always had, and is still listed until the
-        // deletion finishes — which is what a waiter polling a teardown reads.
-        let deleting = describe(&router, &name).await;
-        assert_eq!(
-            deleting.status, 200,
-            "case {case:?}: a cluster whose delete was accepted is still readable, got \
-             {deleting:?}"
-        );
-        assert_eq!(
-            deleting.cluster()["status"],
-            serde_json::json!("DELETING"),
-            "case {case:?}: an independent read reports DELETING, got {:?}",
-            deleting.cluster()["status"]
-        );
-        assert_eq!(
-            deleting.cluster()["arn"],
-            removed.cluster()["arn"],
-            "case {case:?}: the deleting cluster keeps its ARN, got {:?}",
-            deleting.cluster()["arn"]
-        );
-        assert_eq!(
-            names_of(&list(&router, "").await),
-            vec![name.clone()],
-            "case {case:?}: a cluster being deleted is still listed"
-        );
-        // A delete that arrives in that window asks for the deletion that is already
-        // running, so it is answered with it: the cluster is being deleted, not
-        // absent.
+        // THE ACCEPTED DELETE IS NOT THE REMOVAL: the deletion it started runs over a
+        // span, and a delete that arrives inside that span asks for the deletion that
+        // is already running, so it is answered with it — the same cluster, under the
+        // ARN it always had, being deleted rather than absent. A MUTATION is what
+        // observes that window: a reporting call waits the owed removal out instead
+        // (see [`describe_until_absent`] below).
         let again = delete(&router, &name).await;
         assert_eq!(
             again.status, 200,
@@ -1096,12 +1073,14 @@ async fn delete_removes_the_cluster_and_deletion_protection_refuses() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a status move the clock owes is materialised by whichever read first runs
-// after it is due — and not before.
+// RULE: the status move the clock owes a new cluster is reported by the call that
+// ACCEPTED the create — `CREATING` — and the reporting call that FOLLOWS it answers
+// the settled record, while a MUTATION sent straight after still meets the gates
+// that transient status carries.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_new_cluster_reports_creating_until_the_clock_owes_it_active() {
+async fn a_new_cluster_reports_creating_and_the_read_that_follows_sees_it_active() {
     let router = emulator();
     for case in ["settling-a", "settling-b"] {
         let created = create(&router, &minimal_request(case)).await;
@@ -1116,27 +1095,30 @@ async fn a_new_cluster_reports_creating_until_the_clock_owes_it_active() {
             created.cluster()["status"]
         );
 
-        // A caller acting straight after the create still observes the transient
-        // state: the span is never zero.
-        let immediately = describe(&router, case).await;
+        // A caller MUTATING straight after the create still meets the state the
+        // cluster is in: the window the creation runs in is never zero, so work the
+        // cluster cannot take while it is being provisioned is refused.
+        let refused = call(
+            &router,
+            REGION,
+            "POST",
+            &format!("/clusters/{}/certificate-authorities", encode_label(case)),
+            "{}",
+        )
+        .await;
         assert_eq!(
-            immediately.cluster()["status"],
-            serde_json::json!("CREATING"),
-            "case {case:?}: a describe straight after the create still sees \
-             CREATING, got {:?}",
-            immediately.cluster()["status"]
+            refused.status, 409,
+            "case {case:?}: a cluster that is still being provisioned takes no \
+             certificate authority, got {refused:?}"
         );
-    }
 
-    tokio::time::sleep(CLUSTER_ACTIVATION_DELAY + std::time::Duration::from_millis(250)).await;
-
-    for case in ["settling-a", "settling-b"] {
+        // The reporting call that FOLLOWS the accepting call answers the settled
+        // record: nothing here waits for the clock.
         let described = describe(&router, case).await;
         assert_eq!(
             described.cluster()["status"],
             serde_json::json!("ACTIVE"),
-            "case {case:?}: once the activation delay has passed the cluster is \
-             ACTIVE, got {:?}",
+            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
             described.cluster()["status"]
         );
         // Re-reading does not move it again or disturb anything else.

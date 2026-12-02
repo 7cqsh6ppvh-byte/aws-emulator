@@ -20,7 +20,8 @@ use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     ComAmazonawsEksAwswesleyfrontendState, UpdateRecord, UpdateScope, CLUSTER_ACTIVATION_DELAY,
-    MAX_UPDATES_PER_CLUSTER, UPDATE_COMPLETION_DELAY, UPDATE_SUCCESSFUL,
+    MAX_UPDATES_PER_CLUSTER, OWED_MOVE_SETTLEMENT_WINDOW, UPDATE_COMPLETION_DELAY,
+    UPDATE_SUCCESSFUL,
 };
 use service_com_amazonaws_eks_awswesleyfrontend::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -506,7 +507,7 @@ fn rows() -> Vec<Row> {
 
 #[tokio::test]
 async fn a_config_change_starts_a_typed_update_that_completes_onto_the_cluster() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let rows = rows();
 
     for row in &rows {
@@ -517,11 +518,19 @@ async fn a_config_change_starts_a_typed_update_that_completes_onto_the_cluster()
             row.case
         );
     }
-    settle_creation().await;
 
     let mut ids = BTreeSet::new();
     for row in &rows {
+        // The read that follows the create settles the cluster into `ACTIVE`, which
+        // is what lets it take an update.
         let before = describe(&router, row.cluster).await;
+        assert_eq!(
+            before.cluster()["status"],
+            serde_json::json!("ACTIVE"),
+            "case {:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            row.case,
+            before.cluster()["status"]
+        );
         let (pointer, expected) = &row.expected[0];
         let was = before.cluster().pointer(pointer).cloned();
 
@@ -574,7 +583,16 @@ async fn a_config_change_starts_a_typed_update_that_completes_onto_the_cluster()
 
         // The update is asynchronous: while it runs the cluster is UPDATING and still
         // reports the configuration it had, and the update reads back through
-        // DescribeUpdate in that transient state.
+        // DescribeUpdate in that transient state. The instant it is owed its
+        // completion at is held PAST the window a reporting call waits an owed move
+        // out in, so this is observed however fast the test runs.
+        crate::wire::hold_cluster_update(
+            &engine,
+            REGION,
+            row.cluster,
+            &id,
+            SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+        );
         let during = describe(&router, row.cluster).await;
         assert_eq!(
             during.cluster()["status"],
@@ -604,9 +622,15 @@ async fn a_config_change_starts_a_typed_update_that_completes_onto_the_cluster()
             "case {:?}: DescribeUpdate must report the update that was started, got {polled:?}",
             row.case
         );
+        // The clock HAS reached the instant that update is owed its completion at.
+        crate::wire::hold_cluster_update(
+            &engine,
+            REGION,
+            row.cluster,
+            &id,
+            SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW,
+        );
     }
-
-    settle_update().await;
 
     for row in &rows {
         let after = describe(&router, row.cluster).await;

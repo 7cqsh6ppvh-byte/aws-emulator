@@ -23,10 +23,12 @@
 //! actual value.
 
 use std::collections::BTreeSet;
+use std::time::SystemTime;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    cluster_not_found_message, encode_page_token, encode_scoped_page_token, CAPABILITIES_LISTING,
-    CA_DISTRIBUTION_DELAY, CLUSTER_ACTIVATION_DELAY,
+    cluster_not_found_message, encode_page_token, encode_scoped_page_token,
+    ComAmazonawsEksAwswesleyfrontendState, CAPABILITIES_LISTING, CA_DISTRIBUTION_DELAY,
+    OWED_MOVE_SETTLEMENT_WINDOW,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -34,7 +36,31 @@ use crate::certificate_authority::{
     append_authority, create_cluster, describe_authority, describe_cluster, settle, str_member,
     REGION,
 };
-use crate::wire::{call, emulator, encode_label, Answer};
+use crate::wire::{call, emulator, emulator_with_engine, encode_label, Answer};
+
+/// Hold the instant one certificate authority's trust distribution is owed
+/// `COMPLETE` at.
+///
+/// A reporting call waits out a move the clock owes within one settlement window
+/// ([`OWED_MOVE_SETTLEMENT_WINDOW`]), so a row that has to see a distribution still
+/// IN FLIGHT holds the instant past that window rather than racing the clock.
+fn hold_distribution(
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    cluster: &str,
+    authority_id: &str,
+    complete_at: SystemTime,
+) {
+    let store = engine.state::<ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .clusters
+        .get_mut(&(REGION.to_string(), cluster.to_string()))
+        .unwrap_or_else(|| panic!("the cluster {cluster:?} must be in the store"));
+    let authority = record
+        .certificate_authority_mut(authority_id)
+        .unwrap_or_else(|| panic!("the certificate authority {authority_id:?} must be stored"));
+    authority.distribution_complete_at = Some(complete_at);
+}
 
 /// The members a `CertificateAuthoritySummary` carries, which is what the listing
 /// reports and what the corresponding `DescribeCertificateAuthority` read must
@@ -108,13 +134,22 @@ pub(crate) async fn signer_id(router: &MultiServiceRouter, case: &str, cluster: 
 
 /// An `ACTIVE` cluster, which is the precondition every certificate-authority call
 /// in this suite needs.
+///
+/// The READ is what settles it: a reporting call waits out the move the clock owes a
+/// new cluster, so nothing here waits on the wall clock.
 pub(crate) async fn active_cluster(router: &MultiServiceRouter, case: &str, cluster: &str) {
     let created = create_cluster(router, REGION, cluster).await;
     assert_eq!(
         created.status, 200,
         "case {case:?}: setup CreateCluster expected 200, got {created:?}"
     );
-    settle(CLUSTER_ACTIVATION_DELAY).await;
+    let described = describe_cluster(router, REGION, cluster).await;
+    assert_eq!(
+        described.body["cluster"]["status"],
+        serde_json::json!("ACTIVE"),
+        "case {case:?}: the read after the create must see the cluster ACTIVE, got \
+         {described:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -126,7 +161,7 @@ pub(crate) async fn active_cluster(router: &MultiServiceRouter, case: &str, clus
 
 #[tokio::test]
 async fn listing_reports_every_stored_authority_and_agrees_with_the_read() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     // Rows differ along how many certificate authorities the cluster holds, how far
     // the successor's trust distribution has got by the time of the listing, and the
@@ -135,6 +170,10 @@ async fn listing_reports_every_stored_authority_and_agrees_with_the_read() {
         case: &'static str,
         cluster: &'static str,
         append: bool,
+        /// Whether the distribution the append started has been reached by the clock
+        /// when the listing runs. A row that wants it still in flight HOLDS the
+        /// instant it is due at past the window a reporting call waits an owed move
+        /// out in, rather than racing the clock.
         settle_distribution: bool,
         expected_distribution: &'static str,
     }
@@ -192,8 +231,15 @@ async fn listing_reports_every_stored_authority_and_agrees_with_the_read() {
             expected.insert(0, id.clone());
             successor = Some(id);
         }
-        if row.settle_distribution {
-            settle(CA_DISTRIBUTION_DELAY).await;
+        if let Some(id) = &successor {
+            if !row.settle_distribution {
+                hold_distribution(
+                    &engine,
+                    row.cluster,
+                    id,
+                    SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+                );
+            }
         }
 
         let answer = list_authorities(&router, row.cluster, "").await;

@@ -242,6 +242,68 @@ where
     }
 }
 
+/// Move the instant one of a cluster's asynchronous updates is owed its
+/// `Successful` status at — and with it the status the cluster is handed back to
+/// when that update completes.
+///
+/// A REPORTING call of this service waits out a move the clock owes within one
+/// settlement window
+/// ([`service_com_amazonaws_eks_awswesleyfrontend::state::OWED_MOVE_SETTLEMENT_WINDOW`]),
+/// so an update owed its completion inside that window is one no read observes in
+/// flight. A suite that has to observe a cluster WHILE its update runs therefore
+/// holds that instant PAST the window, and moves it into the past to let the next
+/// call complete it — it drives the clock rather than waiting on it.
+///
+/// Here rather than in each suite for the same reason the rest of this module is: a
+/// second copy is a second place where the driving can drift.
+pub fn hold_cluster_update(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    cluster: &str,
+    update_id: &str,
+    completes_at: std::time::SystemTime,
+) {
+    let store = engine
+        .state::<service_com_amazonaws_eks_awswesleyfrontend::state::ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .clusters
+        .get_mut(&(region.to_string(), cluster.to_string()))
+        .unwrap_or_else(|| panic!("the cluster {cluster:?} must be in the store"));
+    let update = record
+        .updates
+        .get_mut(update_id)
+        .unwrap_or_else(|| panic!("the update {update_id:?} must be on the cluster {cluster:?}"));
+    update.succeeds_at = Some(completes_at);
+}
+
+/// Move the instant the on-demand insights refresh of one cluster is owed its
+/// completion at.
+///
+/// Same purpose as [`hold_cluster_update`], for the other asynchronous span a
+/// cluster can be running: held PAST the settlement window the refresh is one every
+/// call finds still running, and moved into the past it is one the clock has already
+/// ended.
+pub fn hold_insights_refresh(
+    engine: &Arc<engine::InMemoryEngine>,
+    region: &str,
+    cluster: &str,
+    completes_at: std::time::SystemTime,
+) {
+    let store = engine
+        .state::<service_com_amazonaws_eks_awswesleyfrontend::state::ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .clusters
+        .get_mut(&(region.to_string(), cluster.to_string()))
+        .unwrap_or_else(|| panic!("the cluster {cluster:?} must be in the store"));
+    let refresh = record
+        .insights_refresh
+        .as_mut()
+        .unwrap_or_else(|| panic!("the cluster {cluster:?} must be running a refresh"));
+    refresh.completes_at = Some(completes_at);
+}
+
 /// [`call`], signed with `access_key_id` in the SigV4 credential scope — which is where
 /// this emulator reads WHICH principal a request speaks for. One request builder for both,
 /// so a suite that drives a particular caller cannot send a differently shaped request

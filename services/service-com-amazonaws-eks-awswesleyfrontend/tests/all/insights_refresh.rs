@@ -11,18 +11,20 @@
 //! cluster the refresh belongs to), and each assertion names its case and prints the
 //! actual value.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
     cluster_not_found_message, CLUSTER_ACTIVATION_DELAY, INSIGHTS_REFRESH_DURATION,
-    MAX_CLUSTER_NAME_LEN,
+    MAX_CLUSTER_NAME_LEN, OWED_MOVE_SETTLEMENT_WINDOW,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 // The harness every suite in this test binary shares, declared once in
 // `tests/all/wire.rs`: the router under test, one request, and the answer reduced
 // to what a client branches on.
-use crate::wire::{call, emulator, encode_label, error_code, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, hold_insights_refresh, Answer,
+};
 
 const REGION: &str = "us-west-2";
 
@@ -244,7 +246,7 @@ async fn a_start_while_a_refresh_runs_is_refused_and_changes_nothing() {
     ];
 
     for (index, (case, extra)) in cases.iter().enumerate() {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let name = format!("conflict-{index}");
         active_clusters(&router, &[name.as_str()]).await;
 
@@ -252,6 +254,15 @@ async fn a_start_while_a_refresh_runs_is_refused_and_changes_nothing() {
         assert_eq!(
             started.status, 200,
             "case {case:?}: expected 200 from the first StartInsightsRefresh, got {started:?}"
+        );
+        // The refresh the start began is HELD in flight past the window a reporting
+        // call waits an owed move out in, so every start below lands on a refresh that
+        // is really running and nothing here waits on the clock.
+        hold_insights_refresh(
+            &engine,
+            REGION,
+            &name,
+            SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
         );
         let running = describe_refresh(&router, &name).await;
         let started_at = instant(&running, "startedAt");

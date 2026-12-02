@@ -16,9 +16,9 @@
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    ComAmazonawsEksAwswesleyfrontendState, ADDON_ACTIVATION_DELAY, ADDON_DEFAULT_NAMESPACE,
-    CLUSTER_ACTIVATION_DELAY, MAX_ADDONS_PER_CLUSTER, MAX_KUBERNETES_NAME_LEN,
-    MAX_POD_IDENTITY_ASSOCIATIONS_PER_CLUSTER,
+    ComAmazonawsEksAwswesleyfrontendState, ADDON_DEFAULT_NAMESPACE, CLUSTER_ACTIVATION_DELAY,
+    MAX_ADDONS_PER_CLUSTER, MAX_KUBERNETES_NAME_LEN, MAX_POD_IDENTITY_ASSOCIATIONS_PER_CLUSTER,
+    OWED_MOVE_SETTLEMENT_WINDOW,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -147,12 +147,20 @@ pub(crate) async fn describe_association(
     .await
 }
 
-/// The add-on body with `status` dropped, so a read-back can be compared whole
-/// without racing the `CREATING` -> `ACTIVE` move the clock owes it.
-fn without_status(addon: &serde_json::Value) -> serde_json::Value {
+/// The add-on body with the two members the INSTALL's settlement decides dropped —
+/// `status` and the `health` issues that status carries — so a read-back can be
+/// compared whole against what the create wrote.
+///
+/// The create answers the add-on as it was taken (`CREATING`, nothing wrong with
+/// it) and the read that follows it answers the settled record, so those two
+/// members legitimately differ between the two answers; what the install settles
+/// IN is `addon_install_outcome`'s own rule. Every other member is the record the
+/// create wrote and must read back unchanged.
+fn without_settled_state(addon: &serde_json::Value) -> serde_json::Value {
     let mut copy = addon.clone();
     if let Some(object) = copy.as_object_mut() {
         object.remove("status");
+        object.remove("health");
     }
     copy
 }
@@ -375,22 +383,26 @@ async fn a_created_addon_reads_back_exactly_as_stored() {
             );
         }
 
-        // The read-back: the same record, byte for byte apart from the status the
-        // clock may already have moved.
+        // The read-back: the same record, byte for byte apart from the state the
+        // install has settled in by the time a read answers.
         let described = describe_addon(&router, "read-back", addon_name).await;
         assert_eq!(
             described.status, 200,
             "case {case:?}: expected 200 from DescribeAddon, got {described:?}"
         );
         assert_eq!(
-            without_status(described.addon()),
-            without_status(created.addon()),
+            without_settled_state(described.addon()),
+            without_settled_state(created.addon()),
             "case {case:?}: DescribeAddon must report what CreateAddon wrote"
         );
+        // The read that FOLLOWS the create answers the SETTLED install: the
+        // `CREATING` the create reported is a move the clock owed, so it is behind
+        // the add-on by the time this read answers.
         let status = described.addon()["status"].as_str().unwrap_or_default();
         assert!(
-            status == "CREATING" || status == "ACTIVE",
-            "case {case:?}: an add-on settles from CREATING to ACTIVE, got {status:?}"
+            status == "ACTIVE" || status == "DEGRADED",
+            "case {case:?}: the read after the create sees the install settled, got \
+             {status:?}"
         );
     }
 }
@@ -493,10 +505,11 @@ async fn a_cluster_still_being_provisioned_takes_an_addon_that_settles_after_it(
     let names = ["vpc-cni", "coredns", "kube-proxy"];
 
     create_cluster_in(&router, REGION, &cluster_request("settling")).await;
-    // The instant the cluster is owed `ACTIVE` is held a KNOWN span out rather than
-    // waited out, so what the rows below exercise is the state of the cluster rather
-    // than how fast the test runs: every install lands while it is still `CREATING`.
-    let cluster_hold = 2 * ADDON_ACTIVATION_DELAY;
+    // The instant the cluster is owed `ACTIVE` is held PAST the window a reporting
+    // call waits an owed move out in ([`OWED_MOVE_SETTLEMENT_WINDOW`]), so every row
+    // below runs against a cluster that is still being provisioned however fast the
+    // test runs — and nothing here waits for the clock: the due instants are MOVED.
+    let cluster_hold = 2 * OWED_MOVE_SETTLEMENT_WINDOW;
     set_cluster_activation(&engine, "settling", Some(SystemTime::now() + cluster_hold));
 
     for name in names {
@@ -518,10 +531,9 @@ async fn a_cluster_still_being_provisioned_takes_an_addon_that_settles_after_it(
         );
     }
 
-    // The install cannot settle before its cluster does: a span after the install —
-    // which is still inside the cluster's own span — every add-on still reports
-    // `CREATING`.
-    tokio::time::sleep(ADDON_ACTIVATION_DELAY + Duration::from_millis(100)).await;
+    // The install cannot settle before its cluster does: while the cluster is still
+    // being provisioned, every add-on of it reports `CREATING` however often it is
+    // read.
     for name in names {
         let described = describe_addon(&router, "settling", name).await;
         assert_eq!(
@@ -533,8 +545,14 @@ async fn a_cluster_still_being_provisioned_takes_an_addon_that_settles_after_it(
         );
     }
 
-    // A span after the cluster is owed `ACTIVE`, the add-ons have settled.
-    tokio::time::sleep(cluster_hold + ADDON_ACTIVATION_DELAY + Duration::from_millis(250)).await;
+    // Once the clock HAS reached both instants — the cluster's own, and the install's
+    // span after it — the installs have settled. Both are moved into the past rather
+    // than waited for.
+    let reached = SystemTime::now() - cluster_hold;
+    set_cluster_activation(&engine, "settling", Some(reached));
+    for name in names {
+        set_addon_activation(&engine, "settling", name, Some(reached));
+    }
     for name in names {
         let described = describe_addon(&router, "settling", name).await;
         assert_ne!(
@@ -596,6 +614,24 @@ fn set_cluster_activation(
         .unwrap_or_else(|| panic!("the cluster {cluster:?} must be in the store"));
     record.active_at = active_at;
     record.status = "CREATING".to_string();
+}
+
+/// Hold the instant one add-on's install is owed its terminal status at, for the
+/// same reason [`set_cluster_activation`] holds a cluster's: the suite drives the
+/// clock rather than waiting for it.
+fn set_addon_activation(
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    cluster: &str,
+    addon: &str,
+    active_at: Option<SystemTime>,
+) {
+    let store = engine.state::<ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .addons
+        .get_mut(&(REGION.to_string(), cluster.to_string(), addon.to_string()))
+        .unwrap_or_else(|| panic!("the add-on {addon:?} of {cluster:?} must be in the store"));
+    record.active_at = active_at;
 }
 
 // ---------------------------------------------------------------------------
@@ -1244,12 +1280,14 @@ async fn addons_are_scoped_to_their_own_cluster_and_region() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a status move the clock owes is materialised by whichever read first runs
-// after it is due — and not before.
+// RULE: the status an install is owed is reported by the call that ACCEPTED it —
+// `CREATING` — and the read that FOLLOWS that call answers the settled record:
+// the move was owed over one span, and a reporting call waits that span out
+// instead of telling a polling client to come back for it.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_new_addon_reports_creating_until_the_clock_owes_it_active() {
+async fn an_install_reports_creating_and_the_read_that_follows_sees_it_settled() {
     let router = emulator();
     active_cluster_with_nodes(&router, "settling-addons").await;
 
@@ -1271,27 +1309,14 @@ async fn a_new_addon_reports_creating_until_the_clock_owes_it_active() {
             "case {name:?}: CreateAddon reports CREATING, got {:?}",
             created.addon()["status"]
         );
-        // A caller acting straight after the create still observes the transient
-        // state: the span is never zero.
-        let immediately = describe_addon(&router, "settling-addons", name).await;
-        assert_eq!(
-            immediately.addon()["status"],
-            serde_json::json!("CREATING"),
-            "case {name:?}: a describe straight after the create still sees CREATING, \
-             got {:?}",
-            immediately.addon()["status"]
-        );
-    }
 
-    tokio::time::sleep(ADDON_ACTIVATION_DELAY + Duration::from_millis(250)).await;
-
-    for name in names {
+        // The read that FOLLOWS the accepting call answers the settled install:
+        // nothing here waits for the clock.
         let described = describe_addon(&router, "settling-addons", name).await;
         assert_eq!(
             described.addon()["status"],
             serde_json::json!("ACTIVE"),
-            "case {name:?}: once the activation delay has passed the add-on is ACTIVE, \
-             got {:?}",
+            "case {name:?}: the read after the create sees the install settled, got {:?}",
             described.addon()["status"]
         );
         // Re-reading does not move it again or disturb anything else.

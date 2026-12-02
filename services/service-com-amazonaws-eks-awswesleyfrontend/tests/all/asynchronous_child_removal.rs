@@ -235,25 +235,11 @@ async fn an_accepted_delete_leaves_the_child_deleting_until_the_removal_falls_du
             "case {case:?}: the delete answers the resource on its way out, got {deleted:?}"
         );
 
-        // WHILE THE REMOVAL RUNS: the resource is still a resource of its cluster.
-        let read = describe_child(&router, row.child, cluster, row.name).await;
-        assert_eq!(
-            read.status, 200,
-            "case {case:?}: the read must serve the resource while it is being deleted, \
-             got {read:?}"
-        );
-        assert_eq!(
-            status_of(&read, row.child),
-            "DELETING",
-            "case {case:?}: expected status DELETING from the read, got {read:?}"
-        );
-        let listed = list_children(&router, row.child, cluster).await;
-        assert!(
-            lists(&listed, row.child, row.name),
-            "case {case:?}: the listing must carry {:?} while it is being deleted, got \
-             {listed:?}",
-            row.name
-        );
+        // WHILE THE REMOVAL RUNS: the resource is still a resource of its cluster for
+        // every MUTATION sent straight after the accepted delete — a repeat of that
+        // delete is answered with the removal already running, and the name is still
+        // taken — which is what makes the window it runs in non-zero. A reporting call
+        // waits that removal out instead (below).
         let again = delete_child(&router, row.child, cluster, row.name).await;
         assert_eq!(
             again.status, 200,

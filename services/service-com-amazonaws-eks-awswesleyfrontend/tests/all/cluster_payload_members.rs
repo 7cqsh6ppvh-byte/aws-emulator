@@ -201,9 +201,18 @@ async fn the_members_a_provisioned_control_plane_has_appear_when_it_does() {
             created.cluster()["accessConfig"]
         );
 
-        // A read while the cluster is still CREATING reports exactly as little.
+        // The reporting call that FOLLOWS the create answers the cluster with its
+        // control plane provisioned — the members that only exist once there IS one
+        // appear exactly then — and it reports neither the idempotency token of the
+        // call that created it nor the creation-time access flag.
         let described = describe(&router, cluster_name(body)).await;
-        assert_unprovisioned(case, described.cluster());
+        assert_eq!(
+            described.cluster()["status"],
+            serde_json::json!("ACTIVE"),
+            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            described.cluster()["status"]
+        );
+        assert_provisioned(case, described.cluster());
         assert!(
             described.cluster()["accessConfig"]["bootstrapClusterCreatorAdminPermissions"]
                 .is_null(),
@@ -211,23 +220,9 @@ async fn the_members_a_provisioned_control_plane_has_appear_when_it_does() {
              flag, got {:?}",
             described.cluster()["accessConfig"]
         );
-    }
-
-    settle().await;
-
-    for (case, body) in &cases {
-        let described = describe(&router, cluster_name(body)).await;
-        assert_eq!(
-            described.cluster()["status"],
-            serde_json::json!("ACTIVE"),
-            "case {case:?}: the clock owes a new cluster ACTIVE, got {:?}",
-            described.cluster()["status"]
-        );
-        assert_provisioned(case, described.cluster());
         assert!(
             described.cluster()["clientRequestToken"].is_null(),
-            "case {case:?}: an ACTIVE cluster reports no clientRequestToken either, \
-             got {:?}",
+            "case {case:?}: a read reports no clientRequestToken either, got {:?}",
             described.cluster()["clientRequestToken"]
         );
     }
@@ -261,18 +256,29 @@ async fn the_delete_answers_with_the_cluster_as_it_stood() {
             created.status, 200,
             "case {case:?}: expected 200 from CreateCluster, got {created:?}"
         );
-        if *wait {
-            settle().await;
-        }
 
         // What the cluster reported right before the delete, so the delete's own
-        // answer can be compared with it.
-        let read_before = describe(&router, name).await;
-        assert_eq!(
-            read_before.status, 200,
-            "case {case:?}: the cluster must read back before the delete, got \
-             {read_before:?}"
-        );
+        // answer can be compared with it. The row that deletes an `ACTIVE` cluster
+        // READS it — the read that follows the create is what settles it — while the
+        // row that deletes one the clock still owes `ACTIVE` makes no read at all,
+        // and takes the record the create answered with.
+        let read_before = if *wait {
+            let described = describe(&router, name).await;
+            assert_eq!(
+                described.status, 200,
+                "case {case:?}: the cluster must read back before the delete, got \
+                 {described:?}"
+            );
+            assert_eq!(
+                described.cluster()["status"],
+                serde_json::json!("ACTIVE"),
+                "case {case:?}: the read before the delete sees the cluster ACTIVE, got {:?}",
+                described.cluster()["status"]
+            );
+            described
+        } else {
+            created
+        };
 
         let deleted = delete(&router, name).await;
         assert_eq!(

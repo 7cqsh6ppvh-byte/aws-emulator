@@ -14,17 +14,17 @@
 //! every suite in this crate shares, from `tests/all/wire.rs`; the add-on install
 //! and read-back are the helpers `tests/all/addon_lifecycle.rs` already exposes.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    addon_not_updatable_message, ADDON_ACTIVATION_DELAY, CLUSTER_ACTIVATION_DELAY,
-    UPDATE_COMPLETION_DELAY,
+    addon_not_updatable_message, ComAmazonawsEksAwswesleyfrontendState, ADDON_ACTIVATION_DELAY,
+    CLUSTER_ACTIVATION_DELAY, OWED_MOVE_SETTLEMENT_WINDOW, UPDATE_COMPLETION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::addon_lifecycle::{create_addon, describe_addon};
 use crate::nodegroup_lifecycle::{create_nodegroup_in, minimal_request as nodegroup_request};
-use crate::wire::{call, emulator, encode_label, error_code, Answer};
+use crate::wire::{call, emulator, emulator_with_engine, encode_label, error_code, Answer};
 
 /// The region every request in this suite is signed for — the one the shared
 /// add-on helpers use.
@@ -188,6 +188,43 @@ async fn wait_for_update() {
     tokio::time::sleep(UPDATE_COMPLETION_DELAY + Duration::from_millis(250)).await;
 }
 
+/// Move the instant one add-on update is owed its completion at — on the update
+/// record the cluster holds AND on the add-on whose change waits on it, which are
+/// owed at the same instant.
+///
+/// It is what lets a suite observe an add-on WHILE its update runs without waiting
+/// on the wall clock: held PAST [`OWED_MOVE_SETTLEMENT_WINDOW`] the update is in
+/// flight for every call, and moved into the past it is one the clock has already
+/// completed.
+fn hold_addon_update(
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    cluster: &str,
+    addon: &str,
+    update_id: &str,
+    completes_at: SystemTime,
+) {
+    let store = engine.state::<ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .clusters
+        .get_mut(&(REGION.to_string(), cluster.to_string()))
+        .unwrap_or_else(|| panic!("the cluster {cluster:?} must be in the store"));
+    let update = record
+        .updates
+        .get_mut(update_id)
+        .unwrap_or_else(|| panic!("the update {update_id:?} must be on the cluster"));
+    update.succeeds_at = Some(completes_at);
+    let record = guard
+        .addons
+        .get_mut(&(
+            REGION.to_string(),
+            cluster.to_string(),
+            addon.to_string(),
+        ))
+        .unwrap_or_else(|| panic!("the add-on {addon:?} of {cluster:?} must be in the store"));
+    record.active_at = Some(completes_at);
+}
+
 fn update_of(answer: &Answer) -> &serde_json::Value {
     &answer.body["update"]
 }
@@ -297,7 +334,7 @@ struct Case {
 
 #[tokio::test]
 async fn an_addon_update_applies_exactly_what_the_request_asked_to_change() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let cluster = "addon-update-cluster";
     active_cluster(&router, cluster).await;
 
@@ -492,8 +529,17 @@ async fn an_addon_update_applies_exactly_what_the_request_asked_to_change() {
             );
         }
 
-        // The update is ASYNCHRONOUS: until the clock completes it the add-on is
-        // `UPDATING` and still reports every value it had.
+        // The update is ASYNCHRONOUS: while it runs the add-on is `UPDATING` and
+        // still reports every value it had. Its completion is held PAST the window a
+        // reporting call waits an owed move out in, so the row observes the add-on
+        // mid-update however fast the test runs and nothing waits on the clock.
+        hold_addon_update(
+            &engine,
+            cluster,
+            addon,
+            &id,
+            SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+        );
         let during = describe_addon(&router, cluster, addon).await;
         assert_eq!(
             during.addon()["status"],
@@ -517,7 +563,16 @@ async fn an_addon_update_applies_exactly_what_the_request_asked_to_change() {
             );
         }
 
-        wait_for_update().await;
+        // Once the clock HAS reached the instant the update is owed its completion
+        // at, the next call completes it: the instant is moved into the past rather
+        // than waited for.
+        hold_addon_update(
+            &engine,
+            cluster,
+            addon,
+            &id,
+            SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW,
+        );
 
         let completed = describe_update(&router, cluster, &id, &format!("addonName={addon}")).await;
         assert_eq!(

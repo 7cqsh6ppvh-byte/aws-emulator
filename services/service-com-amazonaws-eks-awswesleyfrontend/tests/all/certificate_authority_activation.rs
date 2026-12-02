@@ -37,8 +37,8 @@
 use std::time::SystemTime;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    ComAmazonawsEksAwswesleyfrontendState, CA_DISTRIBUTION_DELAY, CA_ROLLBACK_WINDOW,
-    CLUSTER_ACTIVATION_DELAY, UPDATE_COMPLETION_DELAY,
+    ComAmazonawsEksAwswesleyfrontendState, CA_ROLLBACK_WINDOW, CLUSTER_ACTIVATION_DELAY,
+    UPDATE_COMPLETION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -98,8 +98,9 @@ pub(crate) async fn cluster_with_a_distributed_successor(
         created.status, 200,
         "case {case:?}: expected 200 from CreateCluster, got {created:?}"
     );
-    settle(CLUSTER_ACTIVATION_DELAY).await;
 
+    // Reading the cluster is what settles the move the clock owes a new one, so the
+    // signer below is read off a cluster that is already `ACTIVE`.
     let signer = signer_of(router, REGION, cluster).await;
     let signer_id = str_member(case, "cluster.certificateAuthority.active.id", &signer["id"]);
 
@@ -113,7 +114,15 @@ pub(crate) async fn cluster_with_a_distributed_successor(
         "certificateAuthority.id",
         &appended.body["certificateAuthority"]["id"],
     );
-    settle(CA_DISTRIBUTION_DELAY).await;
+    // And reading the successor settles the distribution the append started, which is
+    // what makes it activatable.
+    let distributed = describe_authority(router, REGION, cluster, &successor_id).await;
+    assert_eq!(
+        distributed.body["certificateAuthority"]["distributionStatus"],
+        serde_json::json!("COMPLETE"),
+        "case {case:?}: the read after the append sees the distribution COMPLETE, got {:?}",
+        distributed.body["certificateAuthority"]["distributionStatus"]
+    );
     (signer_id, successor_id)
 }
 
@@ -201,32 +210,37 @@ async fn activating_a_successor_promotes_it_and_retires_the_outgoing_authority()
         let update_created_at = epoch(case, "update.createdAt", &update["createdAt"]);
 
         // `DescribeUpdate` reads back the same object, so the update is a resource
-        // of the cluster rather than a value in this one response.
+        // of the cluster rather than a value in this one response — and it reads it
+        // back SETTLED, because a reporting call waits out the move the clock owes:
+        // every member but the status is the one the activation wrote, and the status
+        // is the `Successful` the clock owed it.
         let read_update = describe_update(&router, REGION, cluster, &update_id).await;
+        for member in ["id", "type", "params", "createdAt"] {
+            assert_eq!(
+                read_update.body["update"][member], update[member],
+                "case {case:?}: DescribeUpdate must answer with the update the \
+                 activation returned, got {:?}",
+                read_update.body["update"]
+            );
+        }
         assert_eq!(
-            read_update.body["update"], *update,
-            "case {case:?}: DescribeUpdate must answer with the update the \
-             activation returned, got {:?}",
-            read_update.body["update"]
+            read_update.body["update"]["status"],
+            serde_json::json!("Successful"),
+            "case {case:?}: the read after the activation sees the promotion the clock \
+             has completed, got {:?}",
+            read_update.body["update"]["status"]
         );
 
-        // Until the promotion is due the outgoing CA still signs: the cluster is
-        // under an update and reports the old signer.
-        let during = describe_cluster(&router, REGION, cluster).await;
+        // Until the promotion is due the CA is already on its way to signing: a
+        // caller MUTATING straight after the activation is refused for exactly that,
+        // which is what makes the window the promotion runs in non-zero.
+        let refused = activate_authority(&router, REGION, cluster, &successor_id, None).await;
         assert_eq!(
-            during.body["cluster"]["status"],
-            serde_json::json!("UPDATING"),
-            "case {case:?}: the cluster is UPDATING while the promotion runs, got {:?}",
-            during.body["cluster"]["status"]
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("InvalidRequestException")),
+            "case {case:?}: a second activation while the promotion runs is refused, got \
+             {refused:?}"
         );
-        assert_eq!(
-            during.body["cluster"]["certificateAuthority"]["active"]["id"],
-            serde_json::json!(signer_id),
-            "case {case:?}: the outgoing CA signs until the promotion is due, got {:?}",
-            during.body["cluster"]["certificateAuthority"]["active"]["id"]
-        );
-
-        settle(UPDATE_COMPLETION_DELAY).await;
 
         // The promoted CA is the signer, and its activation is recorded at the
         // instant the promotion was DUE — not at the instant some read noticed it.

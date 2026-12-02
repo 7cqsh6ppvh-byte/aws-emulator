@@ -40,15 +40,23 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/AddonRole";
 /// the request is judged ([`crate::addon_request_precedence`]).
 const OTHER_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/OtherAddonRole";
 
-/// One cluster in [`REGION`], waited into `ACTIVE` so the add-on layer that
+/// One cluster in [`REGION`], read back into `ACTIVE` so the add-on layer that
 /// requires a running control plane is past.
+///
+/// The read is what settles it: a reporting call waits out the move the clock owes
+/// a new cluster, so nothing here waits on the wall clock.
 async fn active_cluster(router: &MultiServiceRouter, name: &str) {
     let answer = create_cluster(router, &minimal_request(name)).await;
     assert_eq!(
         answer.status, 200,
         "setup CreateCluster {name:?}: got {answer:?}"
     );
-    tokio::time::sleep(CLUSTER_ACTIVATION_DELAY + Duration::from_millis(250)).await;
+    let described = crate::cluster_lifecycle::describe(router, name).await;
+    assert_eq!(
+        described.cluster()["status"],
+        serde_json::json!("ACTIVE"),
+        "setup: the read after CreateCluster {name:?} must see it ACTIVE, got {described:?}"
+    );
 }
 
 /// `DeleteAddon` over its modelled route, with `preserve` in the query string only
@@ -218,15 +226,28 @@ async fn a_deleted_addon_answers_the_record_that_left_and_is_then_gone() {
             created.status, 200,
             "case {case:?}: setup CreateAddon must succeed, got {created:?}"
         );
-        if *settle {
-            tokio::time::sleep(ADDON_ACTIVATION_DELAY + Duration::from_millis(250)).await;
-        }
 
-        let before = describe_addon(&router, "deleted-addons", addon_name).await;
-        assert_eq!(
-            before.status, 200,
-            "case {case:?}: the add-on must read back before the delete, got {before:?}"
-        );
+        // The record the delete has to answer with. A row that settles the install
+        // first reads it back — that read is what settles it, because a reporting
+        // call waits out the move the clock owes a new install — while the row
+        // deleted WHILE the clock still owes it `ACTIVE` takes the create's own
+        // answer, since any read would settle it.
+        let before_addon = if *settle {
+            let described = describe_addon(&router, "deleted-addons", addon_name).await;
+            assert_eq!(
+                described.status, 200,
+                "case {case:?}: the add-on must read back before the delete, got {described:?}"
+            );
+            assert_ne!(
+                described.addon()["status"],
+                serde_json::json!("CREATING"),
+                "case {case:?}: the read before the delete sees the install settled, got {:?}",
+                described.addon()["status"]
+            );
+            described.addon().clone()
+        } else {
+            created.addon().clone()
+        };
 
         let deleted = delete_addon(&router, "deleted-addons", addon_name, *preserve).await;
         assert_eq!(
@@ -241,15 +262,15 @@ async fn a_deleted_addon_answers_the_record_that_left_and_is_then_gone() {
         );
         assert_eq!(
             without_delete_markers(deleted.addon()),
-            without_delete_markers(before.addon()),
+            without_delete_markers(&before_addon),
             "case {case:?}: the delete answers the record that left, got {:?}",
             deleted.addon()
         );
         assert!(
-            epoch(&deleted.addon()["modifiedAt"]) >= epoch(&before.addon()["modifiedAt"]),
+            epoch(&deleted.addon()["modifiedAt"]) >= epoch(&before_addon["modifiedAt"]),
             "case {case:?}: the delete modified the add-on, so modifiedAt cannot go \
              backwards from {:?}, got {:?}",
-            before.addon()["modifiedAt"],
+            before_addon["modifiedAt"],
             deleted.addon()["modifiedAt"]
         );
         assert!(
@@ -259,30 +280,24 @@ async fn a_deleted_addon_answers_the_record_that_left_and_is_then_gone() {
             deleted.addon()["modifiedAt"]
         );
 
-        // The removal is ASYNCHRONOUS: until the clock has finished it the add-on
-        // is still an add-on of its cluster, reported in the status the delete
-        // answered with.
-        let deleting = describe_addon(&router, "deleted-addons", addon_name).await;
+        // The removal is ASYNCHRONOUS: the call that accepted it reports the add-on
+        // in `DELETING`, and a MUTATION sent straight after still finds the add-on of
+        // the cluster in the way — an install of the same name conflicts with the one
+        // on its way out.
+        let while_deleting = create_addon(
+            &router,
+            "deleted-addons",
+            &serde_json::json!({ "addonName": addon_name }),
+        )
+        .await;
         assert_eq!(
-            deleting.status, 200,
-            "case {case:?}: the add-on must still read back while it is deleting, got \
-             {deleting:?}"
+            while_deleting.status, 409,
+            "case {case:?}: an add-on on its way out is still in the way of an install, \
+             got {while_deleting:?}"
         );
-        assert_eq!(
-            deleting.addon()["status"],
-            serde_json::json!("DELETING"),
-            "case {case:?}: a deleting add-on reports DELETING, got {:?}",
-            deleting.addon()["status"]
-        );
-        let listed_while_deleting = list_addons(&router, "deleted-addons").await;
-        assert!(
-            listed_while_deleting.iter().any(|name| name == addon_name),
-            "case {case:?}: ListAddons lists an add-on that is still deleting, got \
-             {listed_while_deleting:?}"
-        );
-        tokio::time::sleep(ADDON_DELETION_DELAY + Duration::from_millis(250)).await;
 
-        // The add-on has left the store: neither read finds it any more.
+        // The READ that follows the accepted delete answers the finished removal:
+        // the add-on has left the store and neither read finds it any more.
         let after = describe_addon(&router, "deleted-addons", addon_name).await;
         assert_eq!(
             after.status, 404,

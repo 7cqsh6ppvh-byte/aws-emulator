@@ -233,21 +233,10 @@ async fn a_disassociated_configuration_is_removed_only_once_the_clock_completes_
         .expect("the call answers with the id of the update it started")
         .to_owned();
 
-    // While the update is in flight the configuration is still readable, and says it
-    // is on its way out.
-    let during = describe_config(&router, "idp-removal", "oidc", "provider").await;
-    assert_eq!(
-        during.status, 200,
-        "case while the update runs: the configuration is still readable, got {during:?}"
-    );
-    assert_eq!(
-        during.body["identityProviderConfig"]["oidc"]["status"],
-        serde_json::json!("DELETING"),
-        "case while the update runs: expected status DELETING, got {during:?}"
-    );
-
-    // A retry of the same call, carrying the same idempotency token, is answered with
-    // the update the first call started rather than refused as a miss.
+    // While the update is in flight a MUTATION sent straight after it still meets the
+    // removal that is running: a second disassociation is refused for the update in
+    // flight. A reporting call waits that removal out instead (below), so the window
+    // it runs in is observed by acting, not by reading.
     let token_body = serde_json::json!({
         "identityProviderConfig": { "type": "oidc", "name": "provider" },
         "clientRequestToken": "token-teardown",
@@ -268,8 +257,8 @@ async fn a_disassociated_configuration_is_removed_only_once_the_clock_completes_
         "case a second disassociation while the first runs: expected HTTP 409, got {with_token:?}"
     );
 
-    tokio::time::sleep(past(UPDATE_COMPLETION_DELAY)).await;
-
+    // The reporting call that FOLLOWS completes the update, so the configuration is
+    // gone from the cluster.
     let after = describe_config(&router, "idp-removal", "oidc", "provider").await;
     assert_eq!(
         after.status, 404,

@@ -4,20 +4,21 @@
 //! the wire through the same `MultiServiceRouter` the production binary mounts.
 //!
 //! RULE: a delete this service ACCEPTS starts a deletion and does not complete it.
-//! Until the clock finishes that deletion the resource is still there in its
-//! `DELETING` status — an independent `DescribeCluster` answers 200 with that status
-//! and with the identifiers the resource always had, the listing still names it, the
-//! name is still taken, and a delete sent again is answered with the deletion that
-//! is already running — and only once the deletion has finished does the name answer
-//! 404. That is what every client waiting out a teardown polls for: a deletion whose
-//! transient status no reader can observe gives a waiter the wrong answer (absent) at
-//! an instant when the resource is still being torn down.
+//! The call that accepted it reports the `DELETING` status the cluster is moving
+//! into, and the name is still that cluster's for every MUTATION sent straight
+//! after it — a delete sent again is answered with the deletion that is already
+//! running, and a create under the same name is the conflict a taken name earns —
+//! so the window the deletion runs in is never zero. The first REPORTING call that
+//! follows answers the finished deletion: the read is the 404 this API states for a
+//! cluster it does not hold and the listing has dropped the name, because a
+//! reporting call waits out the move the clock already owes rather than telling a
+//! client that polls to come back for it.
 //!
 //! The rows differ along what the rule generalises over: whether the cluster had
 //! reached `ACTIVE` or was still `CREATING` when the delete was accepted, the Region
-//! the request is signed for, whether the cluster carries tags, and which reader
-//! observes the window (the describe, the listing, the delete sent again, a create
-//! under the same name).
+//! the request is signed for, whether the cluster carries tags, and which caller
+//! observes the window (the delete sent again, a create under the same name, the
+//! describe, the listing).
 //!
 //! The wire harness (`Answer`, `emulator`, `call`, `encode_label`) is the shared one
 //! in `tests/all/wire.rs` and the `CreateCluster` body is `cluster_lifecycle`'s: no
@@ -88,7 +89,7 @@ struct Row {
     case: &'static str,
     region: &'static str,
     name: &'static str,
-    /// Whether the clock is given its `CREATING` -> `ACTIVE` move before the delete.
+    /// Whether the cluster is read into `ACTIVE` before the delete.
     settle: bool,
     /// Whether the create carries tags, so a row shows the window holding for a
     /// cluster that carries more than the required members.
@@ -96,13 +97,14 @@ struct Row {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: an accepted `DeleteCluster` leaves the cluster readable, listed and in the
-// way of its own name in `DELETING` until the clock has finished the deletion; only
-// then is it absent.
+// RULE: an accepted `DeleteCluster` reports `DELETING` and keeps the name for the
+// deletion it started — every mutation sent straight after it is answered against
+// that running deletion — and the reporting call that follows answers the finished
+// deletion: absent, and no longer listed.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_accepted_delete_leaves_the_cluster_deleting_until_the_deletion_finishes() {
+async fn an_accepted_delete_reports_deleting_and_holds_the_name_until_the_deletion_finishes() {
     let rows = [
         Row {
             case: "a cluster that reached ACTIVE",
@@ -149,20 +151,23 @@ async fn an_accepted_delete_leaves_the_cluster_deleting_until_the_deletion_finis
             created.status, 200,
             "case {case:?}: setup: the cluster must be created, got {created:?}"
         );
-        if settle {
+        let before = if settle {
+            // The read that follows the create answers the cluster the clock has
+            // settled; it is looked at again rather than waited for
+            // ([`crate::wire::read_until`]).
             read_until(
                 case,
                 "the cluster reported ACTIVE",
                 || describe_cluster(&router, region, name),
                 |read| read.cluster()["status"] == serde_json::json!("ACTIVE"),
             )
-            .await;
-        }
-        let before = describe_cluster(&router, region, name).await;
-        assert_eq!(
-            before.status, 200,
-            "case {case:?}: setup: the cluster must read back, got {before:?}"
-        );
+            .await
+        } else {
+            // A row that deletes the cluster while the clock still owes it `ACTIVE`
+            // makes no read at all: the record it is deleted from is the one the
+            // create answered with.
+            created
+        };
 
         // THE DELETE IS ACCEPTED and reports the status the cluster is moving into.
         let deleted = delete_cluster(&router, region, name).await;
@@ -176,41 +181,20 @@ async fn an_accepted_delete_leaves_the_cluster_deleting_until_the_deletion_finis
             "case {case:?}: the accepted delete reports {STATUS_DELETING}, got {:?}",
             deleted.cluster()["status"]
         );
-
-        // AN INDEPENDENT READ SEES THE SAME THING: the cluster is still there, in
-        // that status, under the identifiers it always had.
-        let during = describe_cluster(&router, region, name).await;
-        assert_eq!(
-            during.status, 200,
-            "case {case:?}: an independent read of a deleting cluster must be served, got \
-             {during:?}"
-        );
-        assert_eq!(
-            during.cluster()["status"],
-            serde_json::json!(STATUS_DELETING),
-            "case {case:?}: the independent read must report {STATUS_DELETING}, got {:?}",
-            during.cluster()["status"]
-        );
         for member in ["arn", "name", "createdAt"] {
             assert_eq!(
-                during.cluster()[member],
+                deleted.cluster()[member],
                 before.cluster()[member],
                 "case {case:?}: the deleting cluster keeps its {member}, got {:?}",
-                during.cluster()[member]
+                deleted.cluster()[member]
             );
         }
-        // And the listing still names it: a waiter that lists until the name is gone
-        // reads the same window the describe does.
-        assert_eq!(
-            listed_names(&list_clusters(&router, region).await),
-            vec![name.to_owned()],
-            "case {case:?}: a cluster being deleted is still listed"
-        );
 
         // THE NAME IS STILL TAKEN, and the deletion is running: a delete sent again
-        // is answered with that deletion — the same cluster, the same ARN, the status
-        // the deletion put it in — and a create under that name is the conflict a
-        // taken name earns; neither is an absent cluster.
+        // — a MUTATION, which never waits out what the clock owes — is answered with
+        // that deletion (the same cluster, the same ARN, the status the deletion put
+        // it in) and a create under that name is the conflict a taken name earns.
+        // Neither is an absent cluster, which is what makes the window non-zero.
         let again = delete_cluster(&router, region, name).await;
         assert_eq!(
             again.status, 200,
@@ -230,17 +214,15 @@ async fn an_accepted_delete_leaves_the_cluster_deleting_until_the_deletion_finis
             "case {case:?}: the name is taken while the deletion runs, got {retaken:?}"
         );
 
-        // ONCE THE DELETION HAS FINISHED the cluster is absent: the read is the 404
-        // this API states for a cluster it does not hold, the listing drops it, a
-        // delete is a not-found and the name is free again. Waited for by LOOKING
-        // AGAIN rather than for a span ([`crate::wire::read_until`]).
-        let gone = read_until(
-            case,
-            "the deleted cluster became absent",
-            || describe_cluster(&router, region, name),
-            |read| read.status == 404,
-        )
-        .await;
+        // THE REPORTING CALL THAT FOLLOWS ANSWERS THE FINISHED DELETION: the read is
+        // the 404 this API states for a cluster it does not hold, the listing has
+        // dropped it, a delete is a not-found and the name is free again.
+        let gone = describe_cluster(&router, region, name).await;
+        assert_eq!(
+            gone.status, 404,
+            "case {case:?}: the read after the accepted delete sees the deletion finished, \
+             got {gone:?}"
+        );
         assert_eq!(
             error_code(&gone),
             "ResourceNotFoundException",
@@ -276,12 +258,12 @@ async fn an_accepted_delete_leaves_the_cluster_deleting_until_the_deletion_finis
     }
 }
 
-/// The LISTING follows the deletion on its own: a client that only ever lists sees
-/// the cluster while it is being deleted and stops seeing it once the deletion has
-/// finished, with no read of that cluster having been made in between.
+/// The LISTING follows the deletion on its own: a client that only ever lists stops
+/// seeing the cluster once the deletion the delete accepted has finished, with no
+/// read of that cluster having been made in between.
 ///
 /// Worth its own row because the removal is a move the CLOCK owes: an operation that
-/// reports the store has to materialise what is due before it answers, or a listing
+/// reports the store has to settle what is owed before it answers, or a listing
 /// names a cluster a read of the same name answers 404 for.
 #[tokio::test]
 async fn the_listing_follows_the_deletion_with_no_read_in_between() {
@@ -295,19 +277,11 @@ async fn the_listing_follows_the_deletion_with_no_read_in_between() {
         deleted.status, 200,
         "the delete must be accepted, got {deleted:?}"
     );
-    assert_eq!(
-        listed_names(&list_clusters(&router, REGION).await),
-        vec![name.to_owned()],
-        "a cluster being deleted is still listed"
-    );
 
-    read_until(
-        "the listing follows the deletion",
-        "the listing dropped the deleted cluster",
-        || list_clusters(&router, REGION),
-        |listed| listed_names(listed).is_empty(),
-    )
-    .await;
+    assert!(
+        listed_names(&list_clusters(&router, REGION).await).is_empty(),
+        "the listing that follows the accepted delete has dropped the cluster"
+    );
 
     // And the name answers the not-found a client's waiter is looking for.
     let gone = describe_cluster(&router, REGION, name).await;
@@ -318,60 +292,68 @@ async fn the_listing_follows_the_deletion_with_no_read_in_between() {
     );
 }
 
-/// The window is never ZERO: a reader acting straight after the accepted delete
-/// still observes the transient status, for a cluster whose own creation window has
-/// not even closed yet.
+/// The window is never ZERO: a caller ACTING straight after the accepted delete
+/// still finds the deletion running, for a cluster whose own creation window has not
+/// even closed yet.
 ///
-/// The two windows are independent, which is what the second half reads: every read
-/// until the name becomes absent reports the deletion, never the `ACTIVE` the clock
-/// once owed the creation. It is driven by LOOKING AGAIN rather than by waiting out
-/// either span ([`crate::wire::read_until`]).
+/// The two windows are independent, which is what the second half reads: the cluster
+/// the clock still owed `ACTIVE` is never handed back to that status by the deletion
+/// it is in, and once the deletion has finished the name holds nothing — never the
+/// `ACTIVE` cluster the create was owed.
 #[tokio::test]
-async fn a_reader_straight_after_the_delete_still_observes_deleting() {
+async fn a_caller_acting_straight_after_the_delete_still_finds_the_deletion_running() {
     let router = emulator();
     let name = "window-immediate";
     let created = create_cluster(&router, REGION, &minimal_request(name)).await;
     assert_eq!(created.status, 200, "setup: {created:?}");
+    assert_eq!(
+        created.cluster()["status"],
+        serde_json::json!("CREATING"),
+        "setup: the clock still owes the new cluster ACTIVE, got {created:?}"
+    );
 
     let deleted = delete_cluster(&router, REGION, name).await;
     assert_eq!(
         deleted.status, 200,
         "the delete must be accepted, got {deleted:?}"
     );
-
-    let read = describe_cluster(&router, REGION, name).await;
     assert_eq!(
-        read.cluster()["status"],
+        deleted.cluster()["status"],
         serde_json::json!(STATUS_DELETING),
-        "a read straight after the delete still sees {STATUS_DELETING}, got {read:?}"
+        "the accepted delete reports {STATUS_DELETING}, got {deleted:?}"
     );
 
-    // Every status read between here and the name becoming absent is collected, so
-    // the `CREATING` -> `ACTIVE` move the clock owed the create — whose span closes
-    // inside this window — can be shown not to have been applied to a cluster that
-    // is being deleted.
-    let observed: std::cell::RefCell<Vec<serde_json::Value>> = std::cell::RefCell::new(Vec::new());
-    read_until(
+    // Every mutation sent straight after it is answered against the deletion that is
+    // running, never against an absent cluster and never against the `ACTIVE`
+    // cluster the create was owed.
+    for attempt in 1..=3 {
+        let again = delete_cluster(&router, REGION, name).await;
+        assert_eq!(
+            (again.status, &again.cluster()["status"]),
+            (200, &serde_json::json!(STATUS_DELETING)),
+            "attempt {attempt}: a delete inside the window is answered with the running \
+             deletion, got {again:?}"
+        );
+        let retaken = create_cluster(&router, REGION, &minimal_request(name)).await;
+        assert_eq!(
+            (retaken.status, error_code(&retaken).as_str()),
+            (409, "ResourceInUseException"),
+            "attempt {attempt}: the name is taken while the deletion runs, got {retaken:?}"
+        );
+    }
+
+    // And once the deletion has finished the name holds nothing: looked at again
+    // rather than waited for ([`crate::wire::read_until`]).
+    let gone = read_until(
         "the deletion finishes",
         "the deleted cluster became absent",
         || describe_cluster(&router, REGION, name),
-        |read| {
-            if read.status == 200 {
-                observed.borrow_mut().push(read.cluster()["status"].clone());
-            }
-            read.status == 404
-        },
+        |read| read.status == 404,
     )
     .await;
-    let observed = observed.into_inner();
-    assert!(
-        !observed.is_empty(),
-        "the deleting cluster must have been read at least once before it was absent"
-    );
-    assert!(
-        observed
-            .iter()
-            .all(|status| *status == serde_json::json!(STATUS_DELETING)),
-        "a deleting cluster is never handed back to ACTIVE, saw {observed:?}"
+    assert_eq!(
+        error_code(&gone),
+        "ResourceNotFoundException",
+        "a cluster whose deletion finished is not found, got {gone:?}"
     );
 }

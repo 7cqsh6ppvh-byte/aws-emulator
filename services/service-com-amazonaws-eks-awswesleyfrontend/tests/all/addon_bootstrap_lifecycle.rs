@@ -37,10 +37,10 @@
 use std::time::Duration;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    addon_configuration_violation_message, addon_not_updatable_message, ADDON_ACTIVATION_DELAY,
-    ADDON_CONFIGURATION_UNREADABLE_MESSAGE, ADDON_DELETION_DELAY, ADDON_ISSUE_SUBSCRIPTION_NEEDED,
-    ADDON_ISSUE_SUBSCRIPTION_NEEDED_MESSAGE, ADDON_OWNER_MARKETPLACE, CLUSTER_ACTIVATION_DELAY,
-    MAX_CONFIGURATION_BYTES, MAX_CONFIGURATION_DEPTH,
+    addon_configuration_violation_message, addon_not_updatable_message,
+    ADDON_CONFIGURATION_UNREADABLE_MESSAGE, ADDON_ISSUE_SUBSCRIPTION_NEEDED,
+    ADDON_ISSUE_SUBSCRIPTION_NEEDED_MESSAGE, ADDON_OWNER_MARKETPLACE, MAX_CONFIGURATION_BYTES,
+    MAX_CONFIGURATION_DEPTH,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -251,10 +251,12 @@ async fn declares_root_key(
 // ---------------------------------------------------------------------------
 // RULE 1: the add-on lifecycle is answerable one call after another. Every step
 // below is sent the moment the step before it was answered — no wait, no poll —
-// and each is answered as the asynchronous resource it addresses: `CREATING`
-// while the install is in flight, a retryable 409 for an add-on that has not
-// settled, `DELETING` for one on its way out, and a 409 for an install of one
-// that is already installed.
+// and each is answered as the asynchronous resource it addresses: the call that
+// ACCEPTS a move reports the transient status (`CREATING` for an install in
+// flight, `DELETING` for one on its way out), a MUTATION sent straight after it
+// meets the gates that status carries (a retryable 409 for an add-on that has not
+// settled, and for an install of one that is already installed), and the READ that
+// follows answers the record the clock has settled.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -297,25 +299,9 @@ async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
             installed.addon()["health"]
         );
 
-        // The read-back and the listing find it from the call that created it.
-        let described = describe_addon(&router, &cluster, addon).await;
-        assert_eq!(
-            described.status, 200,
-            "case {addon:?}: the add-on reads back, got {described:?}"
-        );
-        assert_eq!(
-            described.addon()["addonArn"],
-            installed.addon()["addonArn"],
-            "case {addon:?}: the read-back is the record the install wrote, got {:?}",
-            described.addon()
-        );
-        let listed = list_addons(&router, &cluster).await;
-        assert!(
-            listed.iter().any(|name| name == addon),
-            "case {addon:?}: ListAddons lists the installed add-on, got {listed:?}"
-        );
-
         // An install of the same add-on again is a CONFLICT, not a parameter error.
+        // It is sent straight after the install, with no read in between, so it is
+        // judged against the add-on the install left in `CREATING`.
         let again = create_addon(&router, &cluster, &serde_json::json!({ "addonName": addon })).await;
         assert_eq!(
             again.status, 409,
@@ -335,7 +321,8 @@ async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
 
         // An update of an add-on that has not settled is the same CLASS of refusal
         // — one a caller that waits can retry — and it names the add-on and the
-        // status it is in.
+        // status it is in. It is a MUTATION, so it too is judged against the
+        // transient record the install left behind.
         let updating = update_addon(
             &router,
             &cluster,
@@ -360,23 +347,36 @@ async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
             message_of(&updating)
         );
 
-        // Once the clock has settled the cluster and then the install, the add-on
-        // reports a terminal status and takes an update.
-        tokio::time::sleep(
-            CLUSTER_ACTIVATION_DELAY + ADDON_ACTIVATION_DELAY + Duration::from_millis(250),
-        )
-        .await;
-        let settled = describe_addon(&router, &cluster, addon).await;
+        // The read-back and the listing find it from the call that created it — and
+        // the read answers the record the clock has settled by then: the cluster
+        // reached `ACTIVE` and the install reached its terminal status, with no wait
+        // on the caller's side.
+        let described = describe_addon(&router, &cluster, addon).await;
+        assert_eq!(
+            described.status, 200,
+            "case {addon:?}: the add-on reads back, got {described:?}"
+        );
+        assert_eq!(
+            described.addon()["addonArn"],
+            installed.addon()["addonArn"],
+            "case {addon:?}: the read-back is the record the install wrote, got {:?}",
+            described.addon()
+        );
         assert_ne!(
-            settled.addon()["status"],
+            described.addon()["status"],
             serde_json::json!("CREATING"),
-            "case {addon:?}: the install settles once its cluster is running, got {:?}",
-            settled.addon()["status"]
+            "case {addon:?}: the read after the install sees it settled, got {:?}",
+            described.addon()["status"]
+        );
+        let listed = list_addons(&router, &cluster).await;
+        assert!(
+            listed.iter().any(|name| name == addon),
+            "case {addon:?}: ListAddons lists the installed add-on, got {listed:?}"
         );
 
-        // The delete answers the add-on in `DELETING`, and it stays readable and
-        // listed — and in the way of installing it again — until the clock has
-        // finished the removal.
+        // The delete answers the add-on in `DELETING`, and an install of it sent
+        // straight after is still in the way until the clock has finished the
+        // removal.
         let deleted = delete_addon(&router, &cluster, addon, None).await;
         assert_eq!(
             deleted.status, 200,
@@ -387,13 +387,6 @@ async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
             serde_json::json!("DELETING"),
             "case {addon:?}: the delete answers the add-on in DELETING, got {:?}",
             deleted.addon()["status"]
-        );
-        let deleting = describe_addon(&router, &cluster, addon).await;
-        assert_eq!(
-            deleting.addon()["status"],
-            serde_json::json!("DELETING"),
-            "case {addon:?}: the add-on reads back while it is deleting, got {:?}",
-            deleting.addon()["status"]
         );
         let reinstall = create_addon(&router, &cluster, &serde_json::json!({ "addonName": addon })).await;
         assert_eq!(
@@ -406,9 +399,8 @@ async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
             "case {addon:?}: expected ResourceInUseException, got {reinstall:?}"
         );
 
-        // After the removal the cluster holds it no more, and the same install is
-        // taken again.
-        tokio::time::sleep(ADDON_DELETION_DELAY + Duration::from_millis(250)).await;
+        // The READ that follows the delete answers the finished removal: the cluster
+        // holds it no more, and the same install is taken again.
         let gone = describe_addon(&router, &cluster, addon).await;
         assert_eq!(
             gone.status, 404,

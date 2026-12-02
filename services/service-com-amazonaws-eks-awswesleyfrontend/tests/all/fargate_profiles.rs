@@ -1132,27 +1132,36 @@ async fn the_listing_follows_the_store_as_profiles_come_and_go() {
         Some("DELETING"),
         "the delete answers the profile on its way out, got {deleted:?}"
     );
-    // WHILE THE REMOVAL RUNS the profile is still a profile of its cluster, so the
-    // listing still names it.
-    let during = list_profiles(&router, cluster, "").await;
-    assert!(
-        listed_names(&during).contains(&"fp-go".to_string()),
-        "a profile whose removal is still running is still named, got {during:?}"
-    );
-
-    // ONCE THE CLOCK HAS FINISHED IT the listing drops it — waited for by LOOKING
-    // AGAIN, never by waiting out the span.
-    let after = read_until(
-        "a finished removal",
-        "the listing drops the removed profile",
-        || list_profiles(&router, cluster, ""),
-        |answer| !listed_names(answer).contains(&"fp-go".to_string()),
+    // A MUTATION sent straight after the accepted delete still finds the profile of
+    // its cluster: a second delete is answered with the removal already running,
+    // which is what makes the window it runs in non-zero.
+    let again = call(
+        &router,
+        REGION,
+        "DELETE",
+        &format!(
+            "/clusters/{}/fargate-profiles/{}",
+            encode_label(cluster),
+            encode_label("fp-go")
+        ),
+        "",
     )
     .await;
     assert_eq!(
+        (again.status, profile(&again)["status"].as_str()),
+        (200, Some("DELETING")),
+        "a delete inside the window is answered with the running removal, got {again:?}"
+    );
+
+    // AND THE LISTING THAT FOLLOWS answers the finished removal: a reporting call
+    // waits out the move the clock owes rather than naming a profile that is on its
+    // way out.
+    let after = list_profiles(&router, cluster, "").await;
+    assert_eq!(
         listed_names(&after),
         vec!["fp-keep", "fp-stay"],
-        "the other profiles are untouched by the removal, got {after:?}"
+        "the listing after the delete drops the removed profile and leaves the others \
+         untouched, got {after:?}"
     );
 }
 

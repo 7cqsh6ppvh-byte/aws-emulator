@@ -4722,6 +4722,9 @@ pub mod kubernetes_workloads;
 mod nodegroup_ami_releases;
 mod nodegroup_capacity;
 mod nodegroups;
+// The settlement of the moves this service's clock owes its records: what is still
+// owed at an instant, and the wait a reporting call makes for it.
+mod owed_moves;
 mod pass_role;
 mod peers;
 /// The health probes a pod's container declares, as the protobuf projection reads
@@ -4778,6 +4781,7 @@ pub use kubernetes_services::{
 pub use nodegroup_ami_releases::*;
 pub use nodegroup_capacity::*;
 pub use nodegroups::*;
+pub use owed_moves::*;
 pub use pass_role::*;
 pub use peers::*;
 pub use reported_timestamps::*;

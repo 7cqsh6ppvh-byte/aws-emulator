@@ -13,21 +13,53 @@
 //! The wire harness (`Answer`, `emulator`, `call`, `encode_label`) is the shared one
 //! in `tests/all/wire.rs`, and the node group setup is `nodegroup_lifecycle`'s.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    NODEGROUP_ACTIVATION_DELAY, UPDATE_COMPLETION_DELAY,
+    ComAmazonawsEksAwswesleyfrontendState, NODEGROUP_ACTIVATION_DELAY,
+    OWED_MOVE_SETTLEMENT_WINDOW, UPDATE_COMPLETION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::REGION;
 use crate::nodegroup_lifecycle::{create_cluster, create_nodegroup_in, minimal_request};
-use crate::wire::{call, emulator, encode_label, error_code, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, hold_cluster_update, Answer,
+};
 
 /// A little longer than the span the clock owes a transition, so a read after it is
 /// certainly past the due instant.
 fn past(delay: Duration) -> Duration {
     delay + Duration::from_millis(250)
+}
+
+/// Move the instant one node group update is owed its completion at — on the update
+/// record the cluster holds AND on the node group whose change waits on it, which are
+/// owed at the same instant.
+///
+/// A reporting call waits out a move the clock owes within one settlement window, so
+/// a suite that has to observe the node group WHILE its update runs holds that
+/// instant past the window, and moves it into the past to let the next call complete
+/// it — it drives the clock rather than waiting on it.
+fn hold_nodegroup_update(
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
+    cluster: &str,
+    nodegroup: &str,
+    update_id: &str,
+    completes_at: SystemTime,
+) {
+    hold_cluster_update(engine, REGION, cluster, update_id, completes_at);
+    let store = engine.state::<ComAmazonawsEksAwswesleyfrontendState>();
+    let mut guard = store.lock();
+    let record = guard
+        .nodegroups
+        .get_mut(&(
+            REGION.to_string(),
+            cluster.to_string(),
+            nodegroup.to_string(),
+        ))
+        .unwrap_or_else(|| panic!("the node group {nodegroup:?} must be in the store"));
+    record.active_at = Some(completes_at);
 }
 
 async fn update_config(
@@ -269,7 +301,7 @@ async fn a_node_group_reports_a_change_only_once_the_clock_completes_the_update(
     ];
 
     for (index, case) in cases.iter().enumerate() {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let cluster = format!("ng-config-{index}");
         active_nodegroup(&router, &cluster).await;
 
@@ -297,7 +329,20 @@ async fn a_node_group_reports_a_change_only_once_the_clock_completes_the_update(
         );
 
         // The change is NOT visible while the update is in flight, and the node group
-        // says so: it is `UPDATING`.
+        // says so: it is `UPDATING`. The instant the update is owed its completion at
+        // is held PAST the window a reporting call waits an owed move out in, so this
+        // is observed however fast the test runs.
+        let update_id = started.body["update"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {:?}: the update must carry an id", case.name))
+            .to_owned();
+        hold_nodegroup_update(
+            &engine,
+            &cluster,
+            "ng",
+            &update_id,
+            SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+        );
         let during = describe_nodegroup(&router, &cluster, "ng").await;
         assert_eq!(
             during.body["nodegroup"]["status"],
@@ -316,7 +361,14 @@ async fn a_node_group_reports_a_change_only_once_the_clock_completes_the_update(
             );
         }
 
-        tokio::time::sleep(past(UPDATE_COMPLETION_DELAY)).await;
+        // The clock HAS reached the instant the update is owed its completion at.
+        hold_nodegroup_update(
+            &engine,
+            &cluster,
+            "ng",
+            &update_id,
+            SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW,
+        );
 
         let after = describe_nodegroup(&router, &cluster, "ng").await;
         assert_eq!(
@@ -610,7 +662,7 @@ async fn a_version_update_moves_the_node_group_only_once_the_clock_completes_it(
     ];
 
     for (index, (case, build)) in cases.iter().enumerate() {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let cluster = format!("ng-version-{index}");
         let cluster_version = active_nodegroup(&router, &cluster).await;
         let request = build(&cluster_version);
@@ -627,6 +679,20 @@ async fn a_version_update_moves_the_node_group_only_once_the_clock_completes_it(
             started.body["update"]["type"]
         );
 
+        // The instant the update is owed its completion at is held PAST the window a
+        // reporting call waits an owed move out in, so the node group is observed
+        // mid-update however fast the test runs.
+        let update_id = started.body["update"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: the update must carry an id"))
+            .to_owned();
+        hold_nodegroup_update(
+            &engine,
+            &cluster,
+            "ng",
+            &update_id,
+            SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+        );
         let during = describe_nodegroup(&router, &cluster, "ng").await;
         assert_eq!(
             during.body["nodegroup"]["status"],
@@ -635,7 +701,14 @@ async fn a_version_update_moves_the_node_group_only_once_the_clock_completes_it(
             during.body["nodegroup"]["status"]
         );
 
-        tokio::time::sleep(past(UPDATE_COMPLETION_DELAY)).await;
+        // The clock HAS reached the instant the update is owed its completion at.
+        hold_nodegroup_update(
+            &engine,
+            &cluster,
+            "ng",
+            &update_id,
+            SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW,
+        );
 
         let after = describe_nodegroup(&router, &cluster, "ng").await;
         assert_eq!(

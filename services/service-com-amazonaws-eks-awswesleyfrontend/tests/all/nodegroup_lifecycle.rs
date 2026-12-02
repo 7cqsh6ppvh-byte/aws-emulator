@@ -18,7 +18,6 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
     DEFAULT_SCALING_MAX_SIZE, DEFAULT_SCALING_MIN_SIZE, DEFAULT_WINDOWS_DISK_SIZE_GIB,
     DESIRED_SIZE_ABOVE_MAX_SIZE_MESSAGE, DISK_SIZE_MUST_BE_POSITIVE_MESSAGE, MAX_INSTANCE_TYPES,
     MAX_NODEGROUPS_PER_CLUSTER, MIN_DISK_SIZE_GIB, MIN_SIZE_ABOVE_DESIRED_SIZE_MESSAGE,
-    NODEGROUP_ACTIVATION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -685,12 +684,14 @@ async fn names_conflict_within_the_cluster_and_a_replayed_token_is_absorbed() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a status move the clock owes is materialised by whichever read first
-// runs after it is due — and not before.
+// RULE: the status move the clock owes a new node group is reported by the call
+// that ACCEPTED the create — `CREATING` — and the reporting call that FOLLOWS it
+// answers the settled record, while a MUTATION sent straight after still meets the
+// gates that transient status carries.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_new_nodegroup_reports_creating_until_the_clock_owes_it_active() {
+async fn a_new_nodegroup_reports_creating_and_the_read_that_follows_sees_it_active() {
     let router = emulator();
     create_cluster(&router, "settling-cluster").await;
 
@@ -707,26 +708,44 @@ async fn a_new_nodegroup_reports_creating_until_the_clock_owes_it_active() {
             nodegroup(&created)["status"]
         );
 
-        // A caller acting straight after the create still observes the
-        // transient state: the span is never zero.
-        let immediately = describe_nodegroup(&router, "settling-cluster", case).await;
+        // A caller MUTATING straight after the create still meets the state the
+        // cluster and its node group are in: the window the creation runs in is never
+        // zero, so a change to compute that has not settled is refused for the
+        // unsettled status it finds.
+        let refused = call(
+            &router,
+            REGION,
+            "POST",
+            &format!(
+                "/clusters/{}/node-groups/{}/update-config",
+                encode_label("settling-cluster"),
+                encode_label(case)
+            ),
+            &serde_json::json!({ "scalingConfig": { "desiredSize": 3 } }).to_string(),
+        )
+        .await;
         assert_eq!(
-            nodegroup(&immediately)["status"],
-            serde_json::json!("CREATING"),
-            "case {case:?}: a describe straight after the create still sees CREATING, got {:?}",
-            nodegroup(&immediately)["status"]
+            (refused.status, refused.error_type.as_deref()),
+            (400, Some("InvalidRequestException")),
+            "case {case:?}: compute that has not settled takes no change, got {refused:?}"
+        );
+        assert!(
+            refused
+                .message()
+                .contains("CREATING"),
+            "case {case:?}: the refusal names the unsettled status it found, got {:?}",
+            refused.message()
         );
     }
 
-    tokio::time::sleep(NODEGROUP_ACTIVATION_DELAY + std::time::Duration::from_millis(250)).await;
-
     for case in ["settling-a", "settling-b"] {
+        // The reporting call that FOLLOWS the accepting call answers the settled
+        // record: nothing here waits for the clock.
         let described = describe_nodegroup(&router, "settling-cluster", case).await;
         assert_eq!(
             nodegroup(&described)["status"],
             serde_json::json!("ACTIVE"),
-            "case {case:?}: once the activation delay has passed the node group is ACTIVE, got \
-             {:?}",
+            "case {case:?}: the read after the create sees the node group ACTIVE, got {:?}",
             nodegroup(&described)["status"]
         );
         let twice = describe_nodegroup(&router, "settling-cluster", case).await;

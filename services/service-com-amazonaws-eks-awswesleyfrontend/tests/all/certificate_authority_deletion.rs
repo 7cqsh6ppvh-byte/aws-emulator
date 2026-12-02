@@ -172,7 +172,15 @@ async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_
                     "case {case:?}: expected 200 from ActivateCertificateAuthority, got \
                      {activated:?}"
                 );
-                settle(UPDATE_COMPLETION_DELAY).await;
+                // The read that follows the activation settles the promotion the
+                // clock owes it, so the rotation is complete before the delete below.
+                let promoted = describe_authority(&router, REGION, cluster, &successor).await;
+                assert_eq!(
+                    promoted.body["certificateAuthority"]["signingStatus"],
+                    serde_json::json!("IN_USE"),
+                    "case {case:?}: the read after the activation sees the successor \
+                     signing, got {promoted:?}"
+                );
                 (signer.clone(), successor.clone())
             }
         };
@@ -212,26 +220,10 @@ async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_
             deleted.body["certificateAuthority"]["distributionStatus"]
         );
 
-        // While that update runs the record is still readable, reporting the
-        // distribution status of a CA on its way out, and the cluster is under the
-        // update.
-        let during = describe_authority(&router, REGION, cluster, &target).await;
-        assert_eq!(
-            during.body["certificateAuthority"]["distributionStatus"],
-            serde_json::json!("DELETING"),
-            "case {case:?}: a read reports the same DELETING status, got {during:?}"
-        );
-        let cluster_during = describe_cluster(&router, REGION, cluster).await;
-        assert_eq!(
-            cluster_during.body["cluster"]["status"],
-            serde_json::json!("UPDATING"),
-            "case {case:?}: the cluster is under the removal update, got {:?}",
-            cluster_during.body["cluster"]["status"]
-        );
-
         // A second call while the removal runs: a replayed token is absorbed onto
         // the update already running, and a call that replays nothing meets the
-        // cluster's concurrency gate.
+        // cluster's concurrency gate. Both are MUTATIONS, so both are judged against
+        // the removal that is still in flight — the window it runs in is never zero.
         let again = delete_authority(&router, REGION, cluster, &target, row.token).await;
         if row.retry_replays_the_token {
             assert_eq!(
@@ -247,10 +239,8 @@ async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_
             );
         }
 
-        settle(UPDATE_COMPLETION_DELAY).await;
-
-        // The update completed, so the record has left the trust bundle and the
-        // cluster is back to running nothing.
+        // The reporting call that follows completes the update, so the record has
+        // left the trust bundle and the cluster is back to running nothing.
         let after = describe_authority(&router, REGION, cluster, &target).await;
         assert_eq!(
             (after.status, error_code(&after).as_str()),

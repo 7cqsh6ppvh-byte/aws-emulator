@@ -304,17 +304,30 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
         );
 
         // The update is a resource of the cluster, not just a value in this
-        // response: `DescribeUpdate` reads back the same object.
+        // response: `DescribeUpdate` reads back the same object. It reads it back
+        // SETTLED — a reporting call waits out the move the clock owes, and the work
+        // this update IS is the trust distribution — so every member but its status
+        // is the one the append wrote, and the status is the `Successful` the clock
+        // owed it.
         let read_update = describe_update(&router, REGION, cluster, &update_id).await;
         assert_eq!(
             read_update.status, 200,
             "case {case:?}: the append's update is readable, got {read_update:?}"
         );
+        for member in ["id", "type", "params", "createdAt"] {
+            assert_eq!(
+                read_update.body["update"][member], update[member],
+                "case {case:?}: DescribeUpdate must answer with the update the append \
+                 returned, got {:?}",
+                read_update.body["update"]
+            );
+        }
         assert_eq!(
-            read_update.body["update"], *update,
-            "case {case:?}: DescribeUpdate must answer with the update the append \
-             returned, got {:?}",
-            read_update.body["update"]
+            read_update.body["update"]["status"],
+            serde_json::json!("Successful"),
+            "case {case:?}: the read after the append sees the update the clock has \
+             completed, got {:?}",
+            read_update.body["update"]["status"]
         );
 
         // The round trip: the recorded CA, read back through
@@ -325,13 +338,7 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
             "case {case:?}: expected 200 from DescribeCertificateAuthority, got {described:?}"
         );
         let authority = &described.body["certificateAuthority"];
-        for member in [
-            "id",
-            "createdAt",
-            "createdBy",
-            "signingStatus",
-            "distributionStatus",
-        ] {
+        for member in ["id", "createdAt", "createdBy", "signingStatus"] {
             assert_eq!(
                 authority[member], summary[member],
                 "case {case:?}: the read-back {member} must be the value the append \
@@ -339,6 +346,15 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
                 authority[member]
             );
         }
+        // The one member the clock moves: the distribution the append started is
+        // owed `COMPLETE` one span later, which the read that follows it answers.
+        assert_eq!(
+            authority["distributionStatus"],
+            serde_json::json!("COMPLETE"),
+            "case {case:?}: the read after the append sees the distribution complete, \
+             got {:?}",
+            authority["distributionStatus"]
+        );
 
         // `data` is "the Base64-encoded public certificate of the certificate
         // authority": it decodes, re-encodes to the same blob, and belongs to this
@@ -510,9 +526,11 @@ async fn the_certificate_authority_eks_provisions_with_a_cluster_is_the_signer()
 }
 
 // ---------------------------------------------------------------------------
-// RULE: a distribution move the clock owes is materialised by whichever read first
-// runs after it is due — and not before — and the update that tracks it reports
-// the state of the work it tracks.
+// RULE: the distribution move the clock owes an appended certificate authority is
+// reported `IN_PROGRESS` by the call that ACCEPTED the append, a MUTATION sent
+// straight after it still finds the cluster under that update, and the reporting
+// call that FOLLOWS answers the settled record — the distribution complete, the
+// update that tracks it `Successful` and the cluster `ACTIVE` again.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -527,7 +545,17 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
             "case {case:?}: expected 200 from CreateCluster, got {created:?}"
         );
     }
-    settle(CLUSTER_ACTIVATION_DELAY).await;
+    for (case, cluster) in cases {
+        // The read that follows the create settles the cluster, which is what lets it
+        // take the append below.
+        let described = describe_cluster(&router, REGION, cluster).await;
+        assert_eq!(
+            described.body["cluster"]["status"],
+            serde_json::json!("ACTIVE"),
+            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            described.body["cluster"]["status"]
+        );
+    }
 
     let mut appended_ids = Vec::new();
     for (case, cluster) in cases {
@@ -542,36 +570,33 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
             "certificateAuthority.id",
             &appended.body["certificateAuthority"]["id"],
         );
-
-        // A caller acting straight after the append still observes the transient
-        // state: the span is never zero.
-        let immediately = describe_authority(&router, REGION, cluster, &id).await;
         assert_eq!(
-            immediately.body["certificateAuthority"]["distributionStatus"],
+            appended.body["certificateAuthority"]["distributionStatus"],
             serde_json::json!("IN_PROGRESS"),
-            "case {case:?}: a read straight after the append still sees IN_PROGRESS, got {:?}",
-            immediately.body["certificateAuthority"]["distributionStatus"]
+            "case {case:?}: the accepting call reports the distribution in progress, got {:?}",
+            appended.body["certificateAuthority"]["distributionStatus"]
         );
-        // The cluster carries the update while it runs.
-        let cluster_now = describe_cluster(&router, REGION, cluster).await;
+
+        // A caller MUTATING straight after the append still finds the cluster under
+        // the update that distribution IS: the window it runs in is never zero.
+        let refused = append_authority(&router, REGION, cluster, Some("token-second")).await;
         assert_eq!(
-            cluster_now.body["cluster"]["status"],
-            serde_json::json!("UPDATING"),
-            "case {case:?}: the cluster is UPDATING while the append's update runs, got {:?}",
-            cluster_now.body["cluster"]["status"]
+            (refused.status, refused.error_type.as_deref()),
+            (409, Some("ResourceInUseException")),
+            "case {case:?}: a second append while the first update runs is refused, got \
+             {refused:?}"
         );
+
         let update_id = str_member(case, "update.id", &appended.body["update"]["id"]);
         appended_ids.push((case, cluster, id, token, update_id));
     }
-
-    settle(CA_DISTRIBUTION_DELAY).await;
 
     for (case, cluster, id, token, update_id) in &appended_ids {
         let described = describe_authority(&router, REGION, cluster, id).await;
         assert_eq!(
             described.body["certificateAuthority"]["distributionStatus"],
             serde_json::json!("COMPLETE"),
-            "case {case:?}: once the distribution delay has passed the CA is \
+            "case {case:?}: the read after the append sees the distribution \
              COMPLETE, got {:?}",
             described.body["certificateAuthority"]["distributionStatus"]
         );

@@ -33,7 +33,8 @@
 use std::time::SystemTime;
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    ComAmazonawsEksAwswesleyfrontendState, CLUSTER_ACTIVATION_DELAY, UPDATE_COMPLETION_DELAY,
+    ComAmazonawsEksAwswesleyfrontendState, CLUSTER_ACTIVATION_DELAY, OWED_MOVE_SETTLEMENT_WINDOW,
+    UPDATE_COMPLETION_DELAY,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -309,13 +310,20 @@ async fn an_operation_that_starts_an_update_is_refused_on_the_clusters_in_flight
     for row in &rows {
         let (case, cluster) = (row.case, row.cluster);
 
-        // A cluster that is ACTIVE and running nothing.
+        // A cluster that is ACTIVE and running nothing: the read that follows the
+        // create settles the move the clock owes it.
         let created = create_cluster(&router, REGION, cluster).await;
         assert_eq!(
             created.status, 200,
             "case {case:?}: expected 200 from CreateCluster, got {created:?}"
         );
-        settle(CLUSTER_ACTIVATION_DELAY).await;
+        let settled = describe_cluster(&router, REGION, cluster).await;
+        assert_eq!(
+            settled.body["cluster"]["status"],
+            serde_json::json!("ACTIVE"),
+            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            settled.body["cluster"]["status"]
+        );
 
         // The version a version row moves from is the cluster's own, read back
         // through `DescribeCluster`.
@@ -358,6 +366,17 @@ async fn an_operation_that_starts_an_update_is_refused_on_the_clusters_in_flight
                 )
             }
         };
+
+        // That update is held in flight PAST the window a reporting call waits an
+        // owed move out in, so the rows below judge a cluster that really is busy
+        // however fast the test runs.
+        crate::wire::hold_cluster_update(
+            &engine,
+            REGION,
+            cluster,
+            &blocking_id,
+            SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+        );
 
         // The call under test, while that update runs.
         let refused = perform(
@@ -407,7 +426,23 @@ async fn an_operation_that_starts_an_update_is_refused_on_the_clusters_in_flight
             blocking.body["update"]["status"]
         );
 
-        settle(UPDATE_COMPLETION_DELAY).await;
+        // The clock HAS reached the instant that update is owed its completion at:
+        // the instant is moved into the past rather than waited for, and the call
+        // that follows finds the cluster idle.
+        crate::wire::hold_cluster_update(
+            &engine,
+            REGION,
+            cluster,
+            &blocking_id,
+            SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW,
+        );
+        let idle = describe_cluster(&router, REGION, cluster).await;
+        assert_eq!(
+            idle.body["cluster"]["status"],
+            serde_json::json!("ACTIVE"),
+            "case {case:?}: a completed update hands the cluster back to ACTIVE, got {:?}",
+            idle.body["cluster"]["status"]
+        );
 
         // And the same call, with the cluster idle, is judged on its own merits: the
         // update it mints carries the very type the refusal named, and a body that

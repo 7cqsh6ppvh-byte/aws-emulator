@@ -21,7 +21,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{create, minimal_request, REGION};
+use crate::cluster_lifecycle::{create, describe as describe_cluster, minimal_request, REGION};
 use crate::wire::{call, emulator, encode_label, Answer};
 
 /// The canonical account every ARN this emulator mints carries
@@ -215,7 +215,18 @@ async fn an_associated_identity_provider_reads_back_exactly_as_stored() {
             "cluster {cluster:?}: expected 200 from CreateCluster, got {created:?}"
         );
     }
-    tokio::time::sleep(past(CLUSTER_ACTIVATION_DELAY)).await;
+    // The read that FOLLOWS each create settles the move the clock owes a new
+    // cluster, which is what lets it take an association: nothing here waits on the
+    // wall clock.
+    for (_, cluster, _, _) in &cases {
+        let described = describe_cluster(&router, cluster).await;
+        assert_eq!(
+            described.cluster()["status"],
+            serde_json::json!("ACTIVE"),
+            "cluster {cluster:?}: the read after the create must see it ACTIVE, got \
+             {described:?}"
+        );
+    }
 
     for (case, cluster, oidc, tags) in &cases {
         let mut request = serde_json::json!({ "oidc": oidc });
@@ -280,18 +291,30 @@ async fn an_associated_identity_provider_reads_back_exactly_as_stored() {
         );
 
         // The update lives on the cluster, so the caller tracks the association
-        // through `DescribeUpdate` and reads back the very same record.
+        // through `DescribeUpdate` — which reads back the very same record, SETTLED:
+        // a reporting call waits out the move the clock owes, so every member but the
+        // status is the one the association reported and the status is the
+        // `Successful` the clock owed it.
         let tracked = describe_update(&router, cluster, &update_id).await;
         assert_eq!(
             tracked.status, 200,
             "case {case:?}: expected 200 from DescribeUpdate for the association \
              update, got {tracked:?}"
         );
+        for member in ["id", "type", "params", "createdAt"] {
+            assert_eq!(
+                tracked.body["update"][member], update[member],
+                "case {case:?}: DescribeUpdate must answer the update the association \
+                 reported, got {:?}",
+                tracked.body["update"]
+            );
+        }
         assert_eq!(
-            tracked.body["update"], *update,
-            "case {case:?}: DescribeUpdate must answer the update the association \
-             reported, got {:?}",
-            tracked.body["update"]
+            tracked.body["update"]["status"],
+            serde_json::json!("Successful"),
+            "case {case:?}: the read after the association sees the update the clock \
+             has completed, got {:?}",
+            tracked.body["update"]["status"]
         );
 
         // `TagMap` is bounded 1..50, so a configuration with no tags reports no map.
@@ -350,8 +373,9 @@ async fn an_associated_identity_provider_reads_back_exactly_as_stored() {
         );
         assert_eq!(
             read["status"],
-            serde_json::json!("CREATING"),
-            "case {case:?}: a just-associated configuration is CREATING, got {:?}",
+            serde_json::json!("ACTIVE"),
+            "case {case:?}: the read after the associate sees the configuration the \
+             clock has settled, got {:?}",
             read["status"]
         );
 
@@ -383,9 +407,10 @@ async fn an_associated_identity_provider_reads_back_exactly_as_stored() {
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the association is asynchronous — the configuration is `CREATING` and its
-// update `InProgress` until the span the clock owes them has passed, and then both
-// have moved, without any later call.
+// RULE: the association is asynchronous — the call that accepts it reports the
+// configuration `CREATING` and its update `InProgress`, and the reporting call that
+// FOLLOWS answers both settled: the configuration `ACTIVE` and the update
+// `Successful`, without the caller waiting out the span.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
@@ -422,32 +447,21 @@ async fn an_association_settles_when_the_clock_owes_it() {
             .unwrap_or_default()
             .to_owned();
 
-        // A caller acting straight after the call still sees the transient state: the
-        // span is never zero.
-        let immediately = describe_config(&router, cluster, "oidc", name).await;
+        // The accepting call reports the transient state the association starts in.
         assert_eq!(
-            oidc_of(&immediately)["status"],
-            serde_json::json!("CREATING"),
-            "case {case:?}: a describe straight after the associate still sees \
-             CREATING, got {:?}",
-            oidc_of(&immediately)["status"]
-        );
-        let tracked = describe_update(&router, cluster, &update_id).await;
-        assert_eq!(
-            tracked.body["update"]["status"],
+            associated.body["update"]["status"],
             serde_json::json!("InProgress"),
-            "case {case:?}: the association update is still InProgress, got {:?}",
-            tracked.body["update"]["status"]
+            "case {case:?}: the accepting call reports the update InProgress, got {:?}",
+            associated.body["update"]["status"]
         );
 
-        settle_update().await;
-
+        // The reporting call that FOLLOWS answers both settled.
         let described = describe_config(&router, cluster, "oidc", name).await;
         assert_eq!(
             oidc_of(&described)["status"],
             serde_json::json!("ACTIVE"),
-            "case {case:?}: once the delay has passed the configuration is ACTIVE, \
-             got {:?}",
+            "case {case:?}: the read after the associate sees the configuration \
+             ACTIVE, got {:?}",
             oidc_of(&described)["status"]
         );
         let settled = describe_update(&router, cluster, &update_id).await;

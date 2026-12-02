@@ -33,13 +33,18 @@
 //! which this suite reuses rather than keeping a copy of.
 
 use std::collections::BTreeSet;
+use std::time::SystemTime;
 
-use service_com_amazonaws_eks_awswesleyfrontend::state::MAX_CLUSTER_NAME_LEN;
+use service_com_amazonaws_eks_awswesleyfrontend::state::{
+    MAX_CLUSTER_NAME_LEN, OWED_MOVE_SETTLEMENT_WINDOW,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_authority::{is_uuid, REGION};
 use crate::certificate_authority_rotation::active_cluster;
-use crate::wire::{call, emulator, encode_label, error_code, Answer, POLL_DEADLINE};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, hold_insights_refresh, Answer,
+};
 
 /// The sentence the cluster-insights plane refuses a second refresh with. Written out
 /// here rather than composed from the service's own constants, so a change to that
@@ -109,35 +114,31 @@ fn relayed_request_id(case: &str, actual: &str) -> String {
 /// the first start began (as `DescribeInsightsRefresh` reports it) and the refusal the
 /// second earned.
 ///
-/// A SERVED second start means the first refresh had already ended, so that start is
-/// the beginning of the next refresh and the pair is judged again from it — never by
-/// issuing a further first start, which the refresh it just began would refuse. The
-/// condition under test is "a start while one runs", so it is waited for by looking
-/// again rather than by racing a span. A generous deadline bounds the wait; nothing
-/// here asserts how fast the host runs.
+/// The refresh the first start began is HELD in flight past the window a reporting
+/// call waits an owed move out in
+/// ([`OWED_MOVE_SETTLEMENT_WINDOW`]), so the second start lands on a refresh that is
+/// really running whatever the host's speed — the condition under test is "a start
+/// while one runs", and nothing here waits on the clock.
 async fn conflicting_start(
     router: &MultiServiceRouter,
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
     case: &str,
     cluster: &str,
 ) -> (Answer, Answer) {
-    let deadline = std::time::Instant::now() + POLL_DEADLINE;
-    let mut started = start_refresh(router, cluster).await;
-    loop {
-        assert_eq!(
-            started.status, 200,
-            "case {case:?}: expected 200 from the start that begins a refresh, got {started:?}"
-        );
-        let running = describe_refresh(router, cluster).await;
-        let again = start_refresh(router, cluster).await;
-        if again.status != 200 {
-            return (running, again);
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "case {case:?}: no second start ever landed on a running refresh, last {again:?}"
-        );
-        started = again;
-    }
+    let started = start_refresh(router, cluster).await;
+    assert_eq!(
+        started.status, 200,
+        "case {case:?}: expected 200 from the start that begins a refresh, got {started:?}"
+    );
+    hold_insights_refresh(
+        engine,
+        REGION,
+        cluster,
+        SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
+    );
+    let running = describe_refresh(router, cluster).await;
+    let again = start_refresh(router, cluster).await;
+    (running, again)
 }
 
 /// The longest name this API accepts, built from the maximum the model states so the
@@ -173,10 +174,10 @@ async fn a_start_while_a_refresh_runs_is_refused_in_the_insights_plane_wording()
 
     let mut ids: BTreeSet<String> = BTreeSet::new();
     for (case, name) in &cases {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         active_cluster(&router, case, name).await;
 
-        let (running, refused) = conflicting_start(&router, case, name).await;
+        let (running, refused) = conflicting_start(&router, &engine, case, name).await;
         assert_eq!(
             refused.status, 400,
             "case {case:?}: expected 400 from the second StartInsightsRefresh, got {refused:?}"
@@ -248,11 +249,11 @@ async fn every_extra_start_earns_the_same_sentence_with_its_own_relayed_id() {
     let cases: Vec<(&str, usize)> = vec![("two extra starts", 2), ("five extra starts", 5)];
 
     for (index, (case, extra)) in cases.iter().enumerate() {
-        let router = emulator();
+        let (router, engine) = emulator_with_engine();
         let name = format!("conflict-rounds-{index}");
         active_cluster(&router, case, &name).await;
 
-        let (_, first) = conflicting_start(&router, case, &name).await;
+        let (_, first) = conflicting_start(&router, &engine, case, &name).await;
         let mut ids: BTreeSet<String> = BTreeSet::new();
         ids.insert(relayed_request_id(case, &first.message()));
 
