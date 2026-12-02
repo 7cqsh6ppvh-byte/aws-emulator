@@ -214,7 +214,10 @@ impl AutoScalingState {
     /// capacity the request left the group with, and the capacities the group moved between.
     ///
     /// A change stated as constraints names them, because what asked for the capacity is the
-    /// new bounds rather than a capacity on its own.
+    /// new bounds rather than a capacity on its own — and then states the capacity the group
+    /// moved between in the ONE wording every cause of this service states it in
+    /// ([`Self::capacity_change_cause`]): the bounds are part of WHAT asked for the change,
+    /// not a second way of wording the change itself.
     pub fn constraints_change_cause(
         at: SystemTime,
         reason: &str,
@@ -223,12 +226,13 @@ impl AutoScalingState {
         to: i32,
     ) -> String {
         let (min_size, max_size, desired_capacity) = bounds;
-        clause(
+        Self::capacity_change_cause(
             at,
             &format!(
-                "{reason} to min: {min_size}, max: {max_size}, desired: {desired_capacity} \
-                 changed the desired capacity from {from} to {to}."
+                "{reason} to min: {min_size}, max: {max_size}, desired: {desired_capacity}"
             ),
+            from,
+            to,
         )
     }
 
@@ -255,6 +259,35 @@ impl AutoScalingState {
         format!(
             "{requested}{CLAUSE_SEPARATOR}{}",
             clause(at, &kind.convergence_sentence(from, to))
+        )
+    }
+
+    /// The cause the activity of ONE instance the group's own scale-in CHOSE records: the
+    /// clauses of [`Self::convergence_cause`], and then the clause naming the instance that
+    /// choice fell on.
+    ///
+    /// A scale-in does two things a scale-out does not have to: it closes the difference
+    /// between the capacity the group holds and the capacity it wants, and it picks WHICH
+    /// member pays for it ([`super::termination_policies::scale_in_selection`]). Both are
+    /// reasons the activity began, so the cause states both — the convergence clause and then
+    /// the selection clause — while a launch, which selects nothing, states the convergence
+    /// clause alone. A termination a CALLER named selects nothing either: its own clause names
+    /// the instance the request named ([`user_requested_instance_move_cause`]).
+    ///
+    /// The fixed text states that the instance was selected to be terminated; the variable
+    /// parts are the instant and the instance id, read from the selection itself. The instant
+    /// is stated by [`clause`], the one place a cause states one.
+    pub(crate) fn scale_in_selection_cause(
+        requested: &str,
+        at: SystemTime,
+        from: i32,
+        to: i32,
+        instance_id: &str,
+    ) -> String {
+        format!(
+            "{}{CLAUSE_SEPARATOR}{}",
+            Self::convergence_cause(requested, InstanceLifecycle::Terminated, at, from, to),
+            clause(at, &format!("instance {instance_id} was selected for termination."))
         )
     }
 

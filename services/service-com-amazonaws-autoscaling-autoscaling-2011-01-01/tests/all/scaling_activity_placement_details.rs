@@ -984,7 +984,7 @@ async fn a_convergence_activity_states_the_request_and_the_step_it_took() {
                     at,
                     format!(
                         "a user request update of AutoScalingGroup constraints to min: {min}, \
-                         max: {max}, desired: {desired} changed the desired capacity from {} to \
+                         max: {max}, desired: {desired} changing the desired capacity from {} to \
                          {desired}.",
                         row.created
                     ),
@@ -994,16 +994,20 @@ async fn a_convergence_activity_states_the_request_and_the_step_it_took() {
         };
 
         // The newest activity is the step that change made, and it states the clause of the
-        // request that asked for it beside the step's own.
+        // request that asked for it beside the step's own — and, for a scale-in, the clause
+        // naming the instance the group's own selection chose to terminate.
         let reported = activities_of(&router, &name).await;
         let newest = reported
             .first()
             .unwrap_or_else(|| panic!("case {:?}: the change must record an activity", row.case));
+        let scaled_in = newest.description.starts_with("Terminating");
         let clauses = cause_clauses(row.case, &newest.cause);
+        let expected_clauses = if scaled_in { 3 } else { 2 };
         assert_eq!(
             clauses.len(),
-            2,
-            "case {:?}: a convergence states the request and its own step, got {:?}",
+            expected_clauses,
+            "case {:?}: a convergence states the request, its own step and — for a scale-in \
+             — its selection, got {:?}",
             row.case,
             newest.cause
         );
@@ -1018,6 +1022,18 @@ async fn a_convergence_activity_states_the_request_and_the_step_it_took() {
             "case {:?}: expected the convergence step's clause, got {:?}",
             row.case, clauses[1].1
         );
+        if scaled_in {
+            assert_eq!(
+                clauses[2].1,
+                format!(
+                    "instance {} was selected for termination.",
+                    newest.instance_id()
+                ),
+                "case {:?}: expected the selection's own clause, got {:?}",
+                row.case,
+                clauses[2].1
+            );
+        }
     }
 }
 

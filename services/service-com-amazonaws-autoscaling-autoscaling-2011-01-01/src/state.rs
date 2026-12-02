@@ -2741,12 +2741,15 @@ impl AutoScalingState {
             );
         }
         for instance_id in reuse.terminated {
-            let cause = Self::convergence_cause(
+            // The activity of an instance the group's own SCALE-IN chose states the step the
+            // convergence took and the choice it made of which member pays for it
+            // ([`Self::scale_in_selection_cause`]).
+            let cause = Self::scale_in_selection_cause(
                 cause,
-                InstanceLifecycle::Terminated,
                 now,
                 met_capacity,
                 desired_capacity,
+                &instance_id,
             );
             self.record_instance_lifecycle_change(
                 engine,
